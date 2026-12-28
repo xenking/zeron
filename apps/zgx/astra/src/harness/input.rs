@@ -1,0 +1,412 @@
+use super::*;
+use api::{QueuedPrompt, QueuedPromptMode};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::{fs::File, io::Read};
+
+pub(super) struct Sending {
+    started: Instant,
+    text: String,
+    queued: Option<QueuedPrompt>,
+}
+
+fn mode_named(mode: &str) -> Result<QueuedPromptMode> {
+    match mode {
+        "queue" => Ok(QueuedPromptMode::Queue),
+        "steer" => Ok(QueuedPromptMode::Steer),
+        "after_yield" => Ok(QueuedPromptMode::AfterYield),
+        _ => Err("Invalid delivery mode".into()),
+    }
+}
+
+fn key() -> String {
+    format!("astra-{}", Uuid::new_v4())
+}
+
+fn attach_files(prompt: &mut QueuedPrompt, files: Vec<PathBuf>) -> Result {
+    let mut budget: u64 = 32 * 1024 * 1024;
+    for path in files {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("Invalid file name")?;
+        if !path.is_absolute() || !path.is_file() {
+            return Err("Choose a regular file".into());
+        }
+        let file = File::open(&path).map_err(|e| e.to_string())?;
+        let limit = budget.min(16 * 1024 * 1024);
+        let mut bytes = Vec::new();
+        file.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        let size = bytes.len() as u64;
+        if size > limit {
+            return Err("Attachments are limited to 16 MiB each and 32 MiB together".into());
+        }
+        budget -= size;
+        let mime = match path
+            .extension()
+            .and_then(|x| x.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "png" => "image/png",
+            "jpeg" | "jpg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "mov" => "video/quicktime",
+            "mp4" => "video/mp4",
+            "webm" => "video/webm",
+            "txt" => "text/plain",
+            "md" => "text/markdown",
+            "pdf" => "application/pdf",
+            "json" => "application/json",
+            _ => "application/octet-stream",
+        };
+        let data = STANDARD.encode(bytes);
+        if mime.starts_with("image/") || mime.starts_with("video/") {
+            prompt.images.push((mime.into(), data));
+        } else {
+            prompt.attachments.push(api::Attachment::File {
+                name: name.into(),
+                mime: mime.into(),
+                size,
+                data: Some(data),
+                path: None,
+            });
+        }
+    }
+    Ok(())
+}
+
+impl Worker {
+    pub(super) fn check_ack(&mut self) -> bool {
+        if let Some(sending) = &self.session.sending
+            && sending.started.elapsed() >= Duration::from_secs(15)
+            && !self.view.retry_ready
+        {
+            self.view.delivery = "Unconfirmed".into();
+            self.view.retry_ready = true;
+            self.view.error = Some(
+                "Delivery is unconfirmed. Check the session before taking further action.".into(),
+            );
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn accepted(&mut self) {
+        if self
+            .session
+            .sending
+            .as_ref()
+            .is_some_and(|p| p.queued.is_none())
+            && let Some(sent) = self.session.sending.take()
+        {
+            self.view.delivery = "Accepted".into();
+            self.view.retry_ready = false;
+            self.append("user", sent.text);
+            self.set_status("generating".into());
+        }
+    }
+
+    pub(super) fn queue(&mut self, prompts: Vec<QueuedPrompt>) {
+        self.view.queue = prompts
+            .iter()
+            .map(|p| Queued {
+                id: p.client_id.clone(),
+                text: p.content.clone(),
+                mode: match p.mode {
+                    QueuedPromptMode::Queue => "queue",
+                    QueuedPromptMode::AfterYield => "after_yield",
+                    QueuedPromptMode::Steer => "steer",
+                }
+                .into(),
+                editing: p.editing,
+                skill: p.active_skill.clone(),
+                attachments: p.attachments.len() + p.images.len(),
+            })
+            .collect();
+        if let Some(id) = self.view.unconfirmed_id.as_ref()
+            && prompts.iter().any(|p| p.client_id == *id)
+        {
+            self.view.delivery = "Queued".into();
+            self.view.unconfirmed_id = None;
+            self.view.retry_ready = false;
+            self.session.sending = None;
+        }
+        self.session.prompts = prompts;
+    }
+
+    pub(super) fn delivered(&mut self, ids: &[String]) {
+        if self
+            .view
+            .unconfirmed_id
+            .as_ref()
+            .is_some_and(|id| ids.contains(id))
+        {
+            self.view.delivery = "Delivered".into();
+            self.view.unconfirmed_id = None;
+            self.view.retry_ready = false;
+            self.session.sending = None;
+        }
+        self.session.prompts.retain(|p| !ids.contains(&p.client_id));
+        self.view.queue.retain(|p| !ids.contains(&p.id));
+    }
+
+    pub(super) fn sync_queue(&mut self) -> Result {
+        self.supports("queued_prompts")?;
+        let prompts = self.client.get_queued_prompts(self.id()?).map_err(reason)?;
+        self.queue(prompts);
+        Ok(())
+    }
+
+    fn enqueue(&mut self, prompt: QueuedPrompt) -> Result {
+        let id = self.id()?.to_owned();
+        self.view.delivery = "Submitting".into();
+        self.view.unconfirmed_id = Some(prompt.client_id.clone());
+        self.view.retry_ready = false;
+        self.session.sending = Some(Sending {
+            started: Instant::now(),
+            text: String::new(),
+            queued: Some(prompt.clone()),
+        });
+        match self.client.queue_prompt(&id, prompt) {
+            Ok(()) => {
+                self.view.delivery = "Queued".into();
+                self.view.unconfirmed_id = None;
+                self.session.sending = None;
+                self.sync_queue()
+            }
+            Err(e) => {
+                if matches!(e.kind, sdk::ErrorKind::Harness(_)) {
+                    self.view.delivery = "Rejected".into();
+                    self.session.sending = None;
+                    self.view.unconfirmed_id = None;
+                } else {
+                    self.view.delivery = "Unconfirmed".into();
+                }
+                Err(reason(e))
+            }
+        }
+    }
+
+    pub(super) fn submit(
+        &mut self,
+        text: String,
+        mode: &str,
+        skill: Option<String>,
+        files: Vec<PathBuf>,
+        cwd: Option<String>,
+    ) -> Result {
+        if self.view.rollout.is_some() {
+            return Err("A checkpoint is holding this session".into());
+        }
+        if self.session.sending.is_some() {
+            return Err("A submission is unconfirmed".into());
+        }
+        if text.trim().is_empty() && files.is_empty() {
+            return Err("Enter a message or choose an attachment".into());
+        }
+        let immediate = mode == "send";
+        self.supports("sessions")?;
+        if immediate {
+            if self.view.running {
+                return Err("Choose Queue or Steer during a turn".into());
+            }
+            if skill.is_some() {
+                self.supports("skill_message_v1")?;
+            }
+        } else {
+            self.supports("queued_prompts")?;
+            if mode == "queue" {
+                self.supports("queued_prompt_fifo_v1")?;
+            }
+            if skill.is_some() {
+                self.supports("queued_prompt_active_skill")?;
+            }
+        }
+        let mut prompt = QueuedPrompt {
+            client_id: key(),
+            content: text,
+            images: Vec::new(),
+            attachments: Vec::new(),
+            mode: if immediate {
+                QueuedPromptMode::AfterYield
+            } else {
+                mode_named(mode)?
+            },
+            active_skill: skill,
+            editing: false,
+        };
+        attach_files(&mut prompt, files)?;
+        if !prompt.attachments.is_empty() {
+            self.supports(api::FILE_ATTACHMENTS_CAPABILITY)?;
+        }
+        self.active()?;
+        if self.view.session_id.is_none() {
+            let cwd = cwd
+                .filter(|p| Path::new(p).is_absolute() && !p.contains('\0'))
+                .ok_or("Choose an absolute working directory")?;
+            if self.local && !Path::new(&cwd).is_dir() {
+                return Err("Working directory is unavailable".into());
+            }
+            let stream = self.client.events(None);
+            let session = self
+                .client
+                .create_session(Some(cwd.clone()))
+                .map_err(reason)?;
+            if session.working_dir.as_deref() != Some(cwd.as_str()) {
+                let _ = self.client.detach_session(&session.session_id);
+                return Err("Server did not confirm the requested working directory".into());
+            }
+            self.bound(session, false, stream);
+            if let Some(model) = self.view.pending_model.take() {
+                let result = self
+                    .client
+                    .set_model_switch(self.id()?, &model)
+                    .map_err(reason)?;
+                let applied = matches!(&result, api::ModelSwitchState::Applied);
+                self.switch(result, Some(model));
+                if !applied {
+                    return Err("Prompt held. Check the model switch before sending.".into());
+                }
+            }
+        }
+        self.active()?;
+        if !immediate {
+            return self.enqueue(prompt);
+        }
+        let session_id = self.id()?.to_owned();
+        self.session.sending = Some(Sending {
+            started: Instant::now(),
+            text: prompt.content.clone(),
+            queued: None,
+        });
+        self.view.delivery = "Awaiting acceptance".into();
+        let result = if let Some(active_skill) = prompt.active_skill {
+            self.client.notify(ApiRequest::SendSkillMessage {
+                session_id,
+                content: prompt.content,
+                active_skill,
+                system_reminder: None,
+                images: prompt.images,
+                attachments: prompt.attachments,
+                resume_cache_pause: false,
+            })
+        } else {
+            self.client.send_message_with_attachments(
+                &session_id,
+                &prompt.content,
+                prompt.images,
+                prompt.attachments,
+                None,
+            )
+        };
+        if let Err(error) = result {
+            self.view.delivery = "Unconfirmed".into();
+            return Err(reason(error));
+        }
+        Ok(())
+    }
+
+    pub(super) fn mutate_queue(&mut self, command: Command) -> Result {
+        use Command::*;
+        self.supports("queued_prompts")?;
+        let session = self.id()?.to_owned();
+        let known = |id: &str| {
+            self.session
+                .prompts
+                .iter()
+                .find(|p| p.client_id == id)
+                .ok_or("That prompt has already left the queue")
+        };
+        match command {
+            RetryQueue { id } => {
+                if !self.view.retry_ready || self.view.unconfirmed_id.as_ref() != Some(&id) {
+                    return Err("Retry unavailable".into());
+                }
+                self.sync_queue()?;
+                let prompt = self
+                    .session
+                    .sending
+                    .as_ref()
+                    .and_then(|s| s.queued.clone())
+                    .ok_or("Already accepted")?;
+                self.active()?;
+                return self.enqueue(prompt);
+            }
+            Remove { id } => {
+                self.supports("queued_prompt_mutations_v1")?;
+                if self.view.unconfirmed_id.as_ref() != Some(&id) {
+                    known(&id)?;
+                }
+                let outcome = self
+                    .client
+                    .remove_queued_prompt(&session, &key(), &id)
+                    .map_err(reason)?;
+                if matches!(
+                    outcome,
+                    api::QueuedPromptRemovalOutcome::Removed
+                        | api::QueuedPromptRemovalOutcome::AlreadyDelivered
+                ) {
+                    self.delivered(&[id]);
+                }
+                self.view.status = format!("Removal: {outcome:?}");
+            }
+            Hold { id, editing } => {
+                self.supports("queued_prompt_editing")?;
+                known(&id)?;
+                self.client
+                    .set_queued_prompt_editing(&session, &key(), &id, editing)
+                    .map_err(reason)?;
+            }
+            Edit { id, text } => {
+                self.supports("queued_prompt_mutations_v1")?;
+                let p = known(&id)?;
+                let outcome = self
+                    .client
+                    .edit_queued_prompt_with_attachments(
+                        &session,
+                        &key(),
+                        &id,
+                        text,
+                        p.images.clone(),
+                        p.attachments.clone(),
+                    )
+                    .map_err(reason)?;
+                self.view.status = format!("Edit: {outcome:?}");
+            }
+            Mode { id, mode } => {
+                known(&id)?;
+                if mode == "queue" {
+                    self.supports("queued_prompt_fifo_v1")?;
+                }
+                self.client
+                    .set_queued_prompt_mode(&session, &id, mode_named(&mode)?)
+                    .map_err(reason)?;
+            }
+            Reorder { ids } => {
+                self.supports("queued_prompt_mutations_v1")?;
+                let unique: HashSet<_> = ids.iter().collect();
+                if ids.len() != self.session.prompts.len()
+                    || unique.len() != ids.len()
+                    || ids.iter().any(|id| known(id).is_err())
+                {
+                    return Err("Queue changed. Refresh and try again.".into());
+                }
+                self.client
+                    .reorder_queued_prompts(&session, &key(), ids)
+                    .map_err(reason)?;
+            }
+            Interrupt { id } => {
+                known(&id)?;
+                self.client
+                    .interrupt_queued_prompt(&session, &id)
+                    .map_err(reason)?;
+            }
+            _ => return Err("Not a queue operation".into()),
+        }
+        self.sync_queue()
+    }
+}

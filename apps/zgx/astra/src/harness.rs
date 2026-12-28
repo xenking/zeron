@@ -1,0 +1,839 @@
+//! One nonblocking view per Harness binding. Only the server executes prompts.
+use jcode_sdk::{self as sdk, ApiEvent, ApiRequest, EventStream, JcodeClient, api};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+mod commands;
+mod decisions;
+mod input;
+#[cfg(test)]
+mod tests;
+mod transcript;
+mod transport;
+pub use transport::Profile;
+
+type Result<T = ()> = std::result::Result<T, String>;
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Command {
+    Refresh,
+    Search {
+        query: String,
+    },
+    Earlier,
+    Clean {
+        enabled: bool,
+    },
+    New {
+        working_dir: String,
+        text: String,
+    },
+    Send {
+        text: String,
+    },
+    Compose {
+        text: String,
+        #[serde(default = "send_mode")]
+        mode: String,
+        skill: Option<String>,
+        #[serde(default)]
+        files: Vec<PathBuf>,
+        working_dir: Option<String>,
+    },
+    Answer {
+        id: String,
+        revision: u64,
+        choice: String,
+        #[serde(default)]
+        comment: String,
+    },
+    Form {
+        id: String,
+        revision: u64,
+        answers: Vec<sdk::AskAnswer>,
+    },
+    Decline {
+        id: String,
+        revision: u64,
+    },
+    Cancel,
+    Stop,
+    CancelRollout,
+    RetryEgress,
+    RetryQueue {
+        id: String,
+    },
+    AcknowledgeUncertain,
+    Remove {
+        id: String,
+    },
+    Edit {
+        id: String,
+        text: String,
+    },
+    Hold {
+        id: String,
+        editing: bool,
+    },
+    Reorder {
+        ids: Vec<String>,
+    },
+    Mode {
+        id: String,
+        mode: String,
+    },
+    Interrupt {
+        id: String,
+    },
+    Models,
+    SetModel {
+        model: String,
+    },
+    Speed {
+        mode: api::SpeedMode,
+    },
+    CancelModel,
+    Effort {
+        effort: String,
+    },
+    Route {
+        account: Option<String>,
+    },
+    Details {
+        panel: String,
+    },
+    Compact,
+    Threshold {
+        tokens: Option<usize>,
+    },
+    Shake {
+        confirmation: Option<String>,
+    },
+    Transcribe {
+        wav: Vec<u8>,
+    },
+    DismissTranscript,
+    ExtendWorker {
+        calls: u32,
+        seconds: u32,
+    },
+}
+
+fn send_mode() -> String {
+    "send".into()
+}
+
+#[derive(Clone, Serialize)]
+pub struct Session {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub parent_id: Option<String>,
+    pub working_dir: Option<String>,
+    pub saved: bool,
+    pub updated_at_ms: Option<i64>,
+    pub snippet: Option<String>,
+    pub message_id: Option<String>,
+    pub worker: Option<sdk::WorkerMeta>,
+}
+
+impl From<sdk::SessionInfo> for Session {
+    fn from(s: sdk::SessionInfo) -> Self {
+        Self {
+            title: s
+                .title
+                .or(s.agent_label)
+                .unwrap_or_else(|| s.session_id.clone()),
+            id: s.session_id,
+            status: s.status,
+            parent_id: s.parent_session_id,
+            working_dir: s.working_dir,
+            saved: s.saved,
+            updated_at_ms: s.updated_at_ms,
+            worker: None,
+            snippet: None,
+            message_id: None,
+        }
+    }
+}
+
+#[derive(Default, Clone, Serialize)]
+pub struct Row {
+    pub id: String,
+    pub role: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub detail: Value,
+    pub timestamp_ms: Option<i64>,
+    #[serde(skip)]
+    live: bool,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Decision {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub revision: u64,
+    pub choices: Vec<String>,
+    pub blocked: bool,
+    pub requester: Option<String>,
+    pub questions: Vec<sdk::AskQuestion>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Queued {
+    pub id: String,
+    pub text: String,
+    pub mode: String,
+    pub editing: bool,
+    pub skill: Option<String>,
+    pub attachments: usize,
+}
+
+#[derive(Clone, Default, Serialize)]
+pub struct View {
+    pub online: bool,
+    pub generation: u64,
+    pub server: String,
+    pub revision: Option<String>,
+    pub host_id: Option<String>,
+    pub status: String,
+    pub error: Option<String>,
+    pub capabilities: Vec<String>,
+    pub catalog: Vec<Session>,
+    pub session_id: Option<String>,
+    pub working_dir: Option<String>,
+    pub read_only: bool,
+    pub rows: Vec<Row>,
+    pub running: bool,
+    pub clean: bool,
+    pub earlier: bool,
+    pub decisions: Vec<Decision>,
+    pub workers: Vec<sdk::SwarmMemberInfo>,
+    pub background: Value,
+    pub queue: Vec<Queued>,
+    pub unconfirmed_id: Option<String>,
+    pub retry_ready: bool,
+    pub delivery: String,
+    #[serde(skip)]
+    submission: u64,
+    pub rollout: Option<String>,
+    pub egress: Option<String>,
+    pub model: Option<String>,
+    pub pending_model: Option<String>,
+    pub provider: Option<String>,
+    pub account: Option<String>,
+    pub effort: Option<String>,
+    pub speed: Option<api::SpeedMode>,
+    pub speed_options: Vec<api::SpeedOption>,
+    pub prompt_tokens: Option<u64>,
+    pub budget: Option<usize>,
+    pub models: Vec<String>,
+    pub routes: Vec<sdk::ModelRouteInfo>,
+    pub skills: Vec<Value>,
+    pub details: Value,
+    pub transcript: Option<String>,
+}
+
+enum Action {
+    Open {
+        id: String,
+        host: Option<String>,
+        read_only: bool,
+    },
+    Close,
+    Command(Command, u64),
+}
+
+struct Binding {
+    actions: SyncSender<(u64, Action)>,
+    current: Arc<AtomicU64>,
+    latest: Arc<Mutex<Option<View>>>,
+    client: Arc<Mutex<Option<JcodeClient>>>,
+}
+
+#[derive(Default)]
+pub struct Harness {
+    pub view: View,
+    binding: Option<Binding>,
+    submitted: bool,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.disconnect();
+    }
+}
+
+impl Harness {
+    pub fn connect(&mut self, profile: Profile) {
+        self.connect_bound(profile, None, false);
+    }
+
+    pub fn connect_bound(
+        &mut self,
+        profile: Profile,
+        expected_host: Option<String>,
+        managed: bool,
+    ) {
+        self.disconnect();
+        self.view.status = "Connecting".into();
+        let (tx, rx) = mpsc::sync_channel(12);
+        let current = Arc::new(AtomicU64::new(self.view.generation));
+        let latest = Arc::new(Mutex::new(None));
+        let client = Arc::new(Mutex::new(None));
+        self.binding = Some(Binding {
+            actions: tx,
+            current: current.clone(),
+            latest: latest.clone(),
+            client: client.clone(),
+        });
+        let generation = self.view.generation;
+        if let Err(e) = thread::Builder::new()
+            .name("astra-harness".into())
+            .spawn(move || {
+                let publish = |view: View| {
+                    if let Ok(mut slot) = latest.lock() {
+                        *slot = Some(view);
+                    }
+                };
+                match profile.dial() {
+                    Ok(connection) => {
+                        if current.load(Ordering::Acquire) != generation {
+                            return;
+                        }
+                        if expected_host.is_some()
+                            && expected_host.as_deref() != connection.openrig_self_host_id()
+                        {
+                            publish(offline(
+                                generation,
+                                "Harness host identity changed. Check the selected profile.".into(),
+                            ));
+                            return;
+                        }
+                        if let Ok(mut slot) = client.lock() {
+                            *slot = Some(connection.clone());
+                        }
+                        let mut worker = Worker::new(
+                            connection,
+                            generation,
+                            current,
+                            profile.is_local(),
+                            managed || matches!(profile, Profile::Private { .. }),
+                        );
+                        worker.run(rx, &publish);
+                        if let Ok(mut slot) = client.lock() {
+                            *slot = None;
+                        }
+                    }
+                    Err(message) => publish(offline(generation, message)),
+                }
+            })
+        {
+            self.binding = None;
+            self.view = offline(generation, e.to_string());
+        }
+    }
+
+    pub fn client(&self) -> Option<JcodeClient> {
+        self.view.session_id.as_ref()?;
+        self.search_client()
+    }
+
+    pub fn search_client(&self) -> Option<JcodeClient> {
+        if !self.view.online || self.view.read_only {
+            return None;
+        }
+        self.binding
+            .as_ref()?
+            .client
+            .lock()
+            .ok()?
+            .clone()
+            .filter(|c| !c.is_closed())
+    }
+
+    pub fn open(&mut self, session_id: &str, read_only: bool) -> Result {
+        self.select(session_id, None, read_only)
+    }
+
+    pub fn open_bound(&mut self, session_id: &str, expected_host: &str, read_only: bool) -> Result {
+        if expected_host.is_empty() || self.view.host_id.as_deref() != Some(expected_host) {
+            return Err("Fleet host does not match this Harness".into());
+        }
+        self.select(session_id, Some(expected_host.to_owned()), read_only)
+    }
+
+    fn select(&mut self, id: &str, host: Option<String>, read_only: bool) -> Result {
+        if !self.view.online {
+            return Err("Harness is offline".into());
+        }
+        if id.is_empty() || id.trim() != id || id.chars().any(char::is_control) {
+            return Err("Invalid session ID".into());
+        }
+        if self.view.session_id.as_deref() == Some(id) {
+            if self.view.read_only && !read_only {
+                return Err("This session is read-only".into());
+            }
+            if read_only == self.view.read_only {
+                return Ok(());
+            }
+        }
+        self.change(
+            Action::Open {
+                id: id.into(),
+                host,
+                read_only,
+            },
+            "Attaching",
+        )
+    }
+
+    fn change(&mut self, action: Action, status: &str) -> Result {
+        let binding = self.binding.as_ref().ok_or("Disconnected")?;
+        let generation = self.view.generation + 1;
+        binding
+            .actions
+            .try_send((generation, action))
+            .map_err(|_| "Harness is busy or offline")?;
+        binding.current.store(generation, Ordering::Release);
+        self.view.clear_session(generation);
+        self.view.status = status.into();
+        self.submitted = false;
+        Ok(())
+    }
+
+    pub fn dispatch(&mut self, command: Command) -> Result {
+        if !self.view.online {
+            return Err("Harness is offline".into());
+        }
+        if self.view.read_only && !command.read_only() {
+            return Err("This session is read-only".into());
+        }
+        if matches!(command, Command::RetryEgress) && self.view.egress.is_none() {
+            return Err("The attached turn is not waiting for egress".into());
+        }
+        let submission = matches!(
+            command,
+            Command::Send { .. } | Command::New { .. } | Command::Compose { .. }
+        );
+        if submission && self.submitted {
+            return Err("Submission already in progress".into());
+        }
+        let binding = self.binding.as_ref().ok_or("Disconnected")?;
+        let number = self.view.submission + u64::from(submission);
+        binding
+            .actions
+            .try_send((self.view.generation, Action::Command(command, number)))
+            .map_err(|_| "Harness is busy or offline")?;
+        if submission {
+            self.view.submission = number;
+            self.submitted = true;
+            self.view.delivery = "Submitting".into();
+        }
+        Ok(())
+    }
+
+    pub fn close(&mut self) {
+        if self.view.online && self.change(Action::Close, "Detaching").is_err() {
+            self.disconnect();
+        }
+    }
+
+    pub fn disconnect(&mut self) {
+        let generation = self.view.generation + 1;
+        if let Some(binding) = self.binding.take() {
+            binding.current.store(generation, Ordering::Release);
+        }
+        self.view = View {
+            generation,
+            status: "Offline".into(),
+            ..View::default()
+        };
+        self.submitted = false;
+    }
+
+    pub fn poll(&mut self) -> bool {
+        let Some(binding) = &self.binding else {
+            return false;
+        };
+        let Ok(mut slot) = binding.latest.try_lock() else {
+            return false;
+        };
+        let Some(next) = slot.take() else {
+            return false;
+        };
+        if next.generation != self.view.generation
+            || next.online && next.submission < self.view.submission
+        {
+            return false;
+        }
+        self.view = next;
+        self.submitted = matches!(
+            self.view.delivery.as_str(),
+            "Submitting" | "Awaiting acceptance" | "Unconfirmed"
+        );
+        true
+    }
+}
+
+fn offline(generation: u64, message: String) -> View {
+    View {
+        generation,
+        status: "Offline".into(),
+        error: Some(message),
+        ..View::default()
+    }
+}
+
+impl View {
+    fn clear_session(&mut self, generation: u64) {
+        *self = View {
+            generation,
+            online: self.online,
+            status: "Connected".into(),
+            host_id: self.host_id.take(),
+            server: mem::take(&mut self.server),
+            revision: self.revision.take(),
+            capabilities: mem::take(&mut self.capabilities),
+            catalog: mem::take(&mut self.catalog),
+            ..View::default()
+        }
+    }
+}
+
+impl Command {
+    fn read_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Refresh
+                | Self::Search { .. }
+                | Self::Earlier
+                | Self::Clean { .. }
+                | Self::Models
+                | Self::Details { .. }
+                | Self::DismissTranscript
+        )
+    }
+}
+
+struct Worker {
+    client: JcodeClient,
+    view: View,
+    current: Arc<AtomicU64>,
+    local: bool,
+    private: bool,
+    events: Option<EventStream>,
+    catalog_retry: Option<(Instant, usize)>,
+    session: State,
+}
+
+#[derive(Default)]
+struct State {
+    before: Option<String>,
+    cursor_history: HashSet<String>,
+    next_row: u64,
+    legacy_message: Option<String>,
+    cards: HashMap<String, decisions::Card>,
+    swarm_version: u64,
+    prompts: Vec<api::QueuedPrompt>,
+    sending: Option<input::Sending>,
+    rollout: Option<String>,
+    refresh: bool,
+}
+
+impl Worker {
+    fn new(
+        client: JcodeClient,
+        generation: u64,
+        current: Arc<AtomicU64>,
+        local: bool,
+        private: bool,
+    ) -> Self {
+        let view = View {
+            generation,
+            online: true,
+            read_only: private,
+            status: "Connected".into(),
+            server: client.server.clone(),
+            revision: client.runtime_identity.as_ref().map(|r| r.git_hash.clone()),
+            host_id: client.openrig_self_host_id().map(str::to_owned),
+            capabilities: client.capabilities.clone(),
+            ..View::default()
+        };
+        Self {
+            client,
+            view,
+            current,
+            local,
+            private,
+            events: None,
+            catalog_retry: None,
+            session: State::default(),
+        }
+    }
+
+    fn run(&mut self, rx: Receiver<(u64, Action)>, publish: &impl Fn(View)) {
+        publish(self.view.clone());
+        if !self.private
+            && let Err(e) = self.catalog()
+        {
+            self.view.error = Some(e);
+        }
+        let mut dirty = true;
+        let mut pulse = Instant::now();
+        loop {
+            if self.client.is_closed()
+                || pulse.elapsed() > Duration::from_secs(30) && self.client.ping().is_err()
+            {
+                let mut view = offline(
+                    self.current.load(Ordering::Acquire),
+                    "Connection lost. Check access and reconnect to this host.".into(),
+                );
+                if self.session.sending.is_some() {
+                    view.delivery = "Unconfirmed".into();
+                }
+                publish(view);
+                break;
+            }
+            if pulse.elapsed() > Duration::from_secs(30) {
+                pulse = Instant::now();
+            }
+            for _ in 0..256 {
+                let Some(event) = self
+                    .events
+                    .as_ref()
+                    .and_then(|e| e.next_timeout(Duration::ZERO))
+                else {
+                    break;
+                };
+                self.event(event);
+                dirty = true;
+            }
+            if self.session.refresh {
+                self.session.refresh = false;
+                if let Err(e) = self.history(false) {
+                    self.view.error = Some(e);
+                }
+                dirty = true;
+            }
+            dirty |= self.check_ack();
+            if dirty {
+                publish(self.view.clone());
+                dirty = false;
+            }
+            let (generation, action) = match rx.recv_timeout(Duration::from_millis(25)) {
+                Ok(action) => action,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some((due, attempt)) = self.catalog_retry
+                        && Instant::now() >= due
+                    {
+                        self.catalog_retry = None;
+                        if self.active().is_ok() {
+                            self.view.error = self.catalog_attempt(attempt).err();
+                            dirty = true;
+                        }
+                    }
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            // Every explicit action supersedes a pending background list, including search.
+            self.catalog_retry = None;
+            if generation < self.current.load(Ordering::Acquire) {
+                continue;
+            }
+            self.view.error = None;
+            let result = match action {
+                Action::Open {
+                    id,
+                    host,
+                    read_only,
+                } => self.attach(generation, &id, host.as_deref(), read_only),
+                Action::Close => self.detach(generation),
+                Action::Command(command, number) if generation == self.view.generation => {
+                    if number > self.view.submission {
+                        self.view.submission = number;
+                        self.view.delivery = "Rejected".into();
+                    }
+                    self.command(command)
+                }
+                Action::Command(..) => continue,
+            };
+            if let Err(message) = result {
+                self.view.error = Some(message);
+            }
+            dirty = true;
+        }
+        let _ = self.detach(self.view.generation);
+    }
+
+    fn active(&self) -> Result {
+        if self.current.load(Ordering::Acquire) != self.view.generation || self.client.is_closed() {
+            return Err("This connection is no longer active".into());
+        }
+        Ok(())
+    }
+
+    fn supports(&self, capability: &str) -> Result {
+        if self.client.supports(capability) {
+            Ok(())
+        } else {
+            Err(format!("Server does not support {capability}"))
+        }
+    }
+
+    fn catalog(&mut self) -> Result {
+        self.catalog_attempt(0)
+    }
+
+    fn catalog_attempt(&mut self, attempt: usize) -> Result {
+        if self.private {
+            return Err("Private connection is scoped to a single session".into());
+        }
+        self.supports("sessions")?;
+        let frame = self
+            .client
+            .request(ApiRequest::ListSessions {
+                include_archived: false,
+                limit: Some(100),
+            })
+            .map_err(|error| {
+                // Never stall an attached transcript for a retry or replay a user command.
+                if matches!(error.kind, sdk::ErrorKind::Timeout)
+                    && self.view.session_id.is_none()
+                    && let Some(delay) = [500, 2_000].get(attempt)
+                {
+                    self.catalog_retry =
+                        Some((Instant::now() + Duration::from_millis(*delay), attempt + 1));
+                }
+                reason(error)
+            })?;
+        match frame.event {
+            ApiEvent::Sessions {
+                sessions,
+                mut workers,
+            } => {
+                self.view.catalog = sessions
+                    .into_iter()
+                    .map(|s| {
+                        let mut row = Session::from(s);
+                        row.worker = workers.remove(&row.id);
+                        row
+                    })
+                    .collect();
+                Ok(())
+            }
+            ApiEvent::Error { message, .. } => Err(message),
+            _ => Err("Invalid session catalog".into()),
+        }
+    }
+
+    fn detach(&mut self, generation: u64) -> Result {
+        self.events = None;
+        self.session = State::default();
+        let old = self.view.session_id.take();
+        self.view.clear_session(generation);
+        self.view.read_only = self.private;
+        if let Some(id) = old {
+            self.client.detach_session(&id).map_err(reason)?;
+        }
+        Ok(())
+    }
+
+    fn attach(&mut self, generation: u64, id: &str, host: Option<&str>, read_only: bool) -> Result {
+        self.detach(generation)?;
+        self.supports("sessions")?;
+        if host.is_some() && host != self.client.openrig_self_host_id() {
+            return Err("Harness host mismatch".into());
+        }
+        let stream = self.client.events(Some(id));
+        let (session, pending) = self
+            .client
+            .attach_session_with_pending_asks(id)
+            .map_err(reason)?;
+        if session.session_id != id {
+            let _ = self.client.detach_session(&session.session_id);
+            return Err("Server attached the wrong session".into());
+        }
+        self.bound(session, read_only || self.private, stream);
+        self.active()?;
+        self.history(false)?;
+        if self.client.supports("queued_prompts") {
+            self.sync_queue()?;
+        }
+        if let Some(ids) = pending {
+            self.view.status = if ids.is_empty() {
+                self.view.status.clone()
+            } else {
+                "Waiting for an answer".into()
+            };
+        }
+        Ok(())
+    }
+
+    fn bound(&mut self, session: sdk::SessionInfo, read_only: bool, stream: EventStream) {
+        self.view.session_id = Some(session.session_id.clone());
+        self.view.working_dir = session.working_dir.clone();
+        self.view.read_only = read_only;
+        self.view.clean =
+            self.client.supports("clean_history_v1") && self.client.supports("bounded_history_v1");
+        self.set_status(session.status.clone());
+        if !self.view.catalog.iter().any(|s| s.id == session.session_id) {
+            self.view.catalog.insert(0, Session::from(session));
+        }
+        self.events = Some(stream);
+    }
+
+    fn id(&self) -> Result<&str> {
+        self.view
+            .session_id
+            .as_deref()
+            .ok_or_else(|| "Open a Jcode session first".into())
+    }
+
+    fn set_status(&mut self, status: String) {
+        // Session announcements are separate from a processing snapshot in Attached.
+        if status == "attached" {
+            return;
+        }
+        if matches!(
+            status.as_str(),
+            "Idle" | "idle" | "Stopped" | "stopped" | "done" | "error"
+        ) {
+            self.view.egress = None;
+        }
+        self.view.running = matches!(
+            status.as_str(),
+            "running" | "generating" | "tool_running" | "thinking" | "streaming" | "processing"
+        );
+        if let Some(row) = self
+            .view
+            .catalog
+            .iter_mut()
+            .find(|r| Some(&r.id) == self.view.session_id.as_ref())
+        {
+            row.status.clone_from(&status);
+        }
+        self.view.status = status;
+    }
+}
+
+fn reason(error: sdk::Error) -> String {
+    error.to_string()
+}

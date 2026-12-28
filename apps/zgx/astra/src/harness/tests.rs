@@ -1,0 +1,386 @@
+use super::*;
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixListener,
+};
+
+fn fixture(
+    version: u32,
+    host: &'static str,
+    closed_after_send: bool,
+) -> (Profile, thread::JoinHandle<Vec<Value>>) {
+    let socket = std::env::temp_dir().join(format!("a-{}.sock", &Uuid::new_v4().to_string()[..12]));
+    let listener = UnixListener::bind(&socket).unwrap();
+    let profile = Profile::Local {
+        socket: socket.clone(),
+    };
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut trace = Vec::new();
+        for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let id = request["id"].clone();
+            let session =
+                json!({"session_id":"same","title":host,"status":"idle","working_dir":"/project"});
+            let event = match request["req"].as_str().unwrap() {
+                "hello" => {
+                    json!({"ev":"hello_ok","version":version,"server":"fixture","capabilities":["sessions","streaming","queued_prompts","history_row_ids","session_search","routing_v1",format!("openrig_self_host_id={host}")]})
+                }
+                "ping" => json!({"ev":"pong"}),
+                "list_sessions" => {
+                    if host == "slow" && !trace.iter().any(|r: &Value| r["req"] == "list_sessions")
+                    {
+                        trace.push(request);
+                        continue;
+                    }
+                    json!({"ev":"sessions","sessions":[session,{"session_id":"worker","parent_session_id":"same","status":"idle"}]})
+                }
+                "attach_session" => {
+                    if host == "egress" {
+                        for event in [
+                            json!({"v":1,"ev":"connection_phase","session_id":"same","phase":"waiting for egress proxy 'test': timed out"}),
+                            json!({"v":1,"ev":"connection_phase","session_id":"unrelated","phase":"streaming"}),
+                        ] {
+                            writeln!(stream, "{event}").unwrap();
+                        }
+                    }
+                    for event in [
+                        json!({"v":1,"ev":"session_recovery","session_id":"same","continuation_message":"never resubmit","reconnect_notice":"Resuming"}),
+                        json!({"v":1,"ev":"ask_request","session_id":"same","request_id":"q","tool_call_id":"t","revision":2,"questions":[{"question":"Pick","options":[{"label":"A"},{"label":"B"}]}]}),
+                        json!({"v":1,"ev":"ask_request","session_id":"same","request_id":"owner","tool_call_id":"o","kind":"hook_approval","revision":1,"questions":[{"question":"Approve?","options":[{"label":"A"},{"label":"B"}]}]}),
+                        json!({"v":1,"ev":"routing_gate","session_id":"elsewhere","gate_id":"unrelated","reason":"wait","options":[]}),
+                    ] {
+                        writeln!(stream, "{event}").unwrap();
+                    }
+                    json!({"ev":"attached","session":session,"pending_ask_ids":["q","owner"]})
+                }
+                "get_history" => {
+                    json!({"ev":"history","session_id":"same","messages":[{"role":"user","content":host,"id":"real:1"}]})
+                }
+                "get_queued_prompts" => {
+                    json!({"ev":"queued_prompts","session_id":"same","prompts":[{"client_id":"p","content":"later","mode":"after_yield"}]})
+                }
+                "ask_response" | "detach_session" => json!({"ev":"ok"}),
+                "retry_egress" => {
+                    let next = json!({"v":1,"ev":"connection_phase","session_id":"same","phase":"retrying (2/4)"});
+                    writeln!(stream, "{next}").unwrap();
+                    json!({"ev":"ok"})
+                }
+                "send_message" => {
+                    trace.push(request);
+                    if closed_after_send {
+                        break;
+                    }
+                    for event in [
+                        json!({"v":1,"ev":"message_accepted","session_id":"same"}),
+                        json!({"v":1,"ev":"text_delta","session_id":"same","message_id":"m","text":"incomplete"}),
+                        json!({"v":1,"ev":"text_done","session_id":"same","message_id":"m"}),
+                        json!({"v":1,"ev":"text_replace","session_id":"same","message_id":"m","text":"A\u{1f603}"}),
+                        json!({"v":1,"ev":"text_delta","session_id":"same","message_id":"m","text":"\u{4e00}"}),
+                        json!({"v":1,"ev":"ask_closed","session_id":"same","request_id":"owner","closure":{"outcome":"answered","by":"another client"}}),
+                    ] {
+                        writeln!(stream, "{event}").unwrap();
+                    }
+                    continue;
+                }
+                other => panic!("Unexpected operation: {other}"),
+            };
+            trace.push(request);
+            let mut reply = event;
+            reply["v"] = json!(1);
+            reply["reply_to"] = id;
+            if writeln!(stream, "{reply}").is_err() {
+                break;
+            }
+        }
+        std::fs::remove_file(socket).unwrap();
+        trace
+    });
+    (profile, server)
+}
+
+fn until(h: &mut Harness, condition: impl Fn(&View) -> bool) {
+    for _ in 0..600 {
+        h.poll();
+        if condition(&h.view) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    panic!("timeout: {} {:?}", h.view.status, h.view.error)
+}
+
+fn open(
+    host: &'static str,
+    close: bool,
+    read_only: bool,
+) -> (Harness, thread::JoinHandle<Vec<Value>>) {
+    let (profile, server) = fixture(1, host, close);
+    let mut h = Harness::default();
+    h.connect(profile);
+    until(&mut h, |v| v.catalog.len() == 2);
+    assert!(h.open_bound("same", "another-host", read_only).is_err());
+    h.open_bound("same", host, read_only).unwrap();
+    until(&mut h, |v| {
+        v.rows.len() == 1 && v.decisions.len() == 2 && v.queue.len() == 1
+    });
+    assert_eq!(h.view.rows[0].text, host);
+    (h, server)
+}
+
+#[test]
+fn guarded_hello_rejects_wrong_major_before_catalog() {
+    let (profile, server) = fixture(2, "one", false);
+    let mut h = Harness::default();
+    h.connect(profile);
+    until(&mut h, |v| v.error.is_some());
+    assert!(!h.view.online);
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
+fn same_id_different_machines_and_read_only_fleet_detach() {
+    let (mut first, a) = open("one", false, true);
+    let (mut second, b) = open("two", false, true);
+    first.open_bound("same", "one", true).unwrap();
+    assert!(
+        first
+            .dispatch(Command::Send {
+                text: "forbidden".into()
+            })
+            .is_err()
+    );
+    assert!(first.dispatch(Command::Cancel).is_err());
+    assert!(first.open("same", false).is_err());
+    assert_ne!(first.view.rows[0].text, second.view.rows[0].text);
+    first.close();
+    until(&mut first, |v| v.status == "Connected");
+    assert!(first.view.rows.is_empty() && first.view.decisions.is_empty());
+    first.disconnect();
+    second.disconnect();
+    for server in [a, b] {
+        let trace = server.join().unwrap();
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|r| r["req"] == "attach_session")
+                .count(),
+            1
+        );
+        assert_eq!(trace.last().unwrap()["req"], "detach_session");
+        assert_eq!(
+            trace[0]["client"],
+            format!("astra-zgx/{}", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
+
+#[test]
+fn typed_revision_owner_only_and_utf8_correction() {
+    let (mut h, server) = open("one", false, false);
+    let answer = |id: &str, revision| Command::Answer {
+        id: id.into(),
+        revision,
+        choice: "A".into(),
+        comment: "test".into(),
+    };
+    h.dispatch(answer("ask:q", 1)).unwrap();
+    until(&mut h, |v| v.error.is_some());
+    h.dispatch(answer("ask:owner", 1)).unwrap();
+    h.dispatch(answer("ask:q", 2)).unwrap();
+    until(&mut h, |v| v.decisions.len() == 1);
+    h.dispatch(Command::Send {
+        text: "message".into(),
+    })
+    .unwrap();
+    assert!(
+        h.dispatch(Command::Send {
+            text: "message".into()
+        })
+        .is_err()
+    );
+    until(&mut h, |v| v.decisions.is_empty() && v.rows.len() == 3);
+    assert_eq!(h.view.rows[2].text, "A\u{1f603}\u{4e00}");
+    assert_eq!(h.view.delivery, "Accepted");
+    h.disconnect();
+    let trace = server.join().unwrap();
+    let answers: Vec<_> = trace
+        .iter()
+        .filter(|r| r["req"] == "ask_response")
+        .collect();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0]["response"]["revision"], 2);
+    assert_eq!(answers[0]["response"]["answers"][0]["selected"][0], "A");
+    assert_eq!(
+        trace.iter().filter(|r| r["req"] == "send_message").count(),
+        1
+    );
+}
+
+#[test]
+fn disconnect_between_write_and_acceptance_hides_history_without_a_replay() {
+    let (mut h, server) = open("one", true, false);
+    h.dispatch(Command::Send {
+        text: "once".into(),
+    })
+    .unwrap();
+    until(&mut h, |v| !v.online);
+    assert_eq!(h.view.delivery, "Unconfirmed");
+    assert!(h.view.rows.is_empty() && h.view.catalog.is_empty() && h.view.decisions.is_empty());
+    assert!(h.client().is_none());
+    assert_eq!(
+        server
+            .join()
+            .unwrap()
+            .iter()
+            .filter(|r| r["req"] == "send_message")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn rejects_insecure_remote_and_unverified_local_targets() {
+    assert!(
+        Profile::Iroh {
+            target: "x".into(),
+            relay_urls: vec!["http://localhost".into()]
+        }
+        .dial()
+        .is_err()
+    );
+    assert!(
+        Profile::Paired {
+            origin: "http://127.0.0.1".into(),
+            token: "example".into()
+        }
+        .dial()
+        .is_err()
+    );
+    assert!(
+        Profile::Local {
+            socket: "relative".into()
+        }
+        .dial()
+        .is_err()
+    );
+    assert!(
+        Profile::Private {
+            socket: std::env::temp_dir(),
+            device: 0,
+            inode: 0
+        }
+        .dial()
+        .is_err()
+    );
+}
+
+#[test]
+fn bound_host_is_checked_before_catalog_and_seats_do_not_list() {
+    let (profile, server) = fixture(1, "one", false);
+    let mut h = Harness::default();
+    h.connect_bound(profile, Some("two".into()), true);
+    until(&mut h, |view| view.error.is_some());
+    assert!(!h.view.online);
+    assert_eq!(server.join().unwrap().len(), 2);
+    let (profile, server) = fixture(1, "one", false);
+    h.connect_bound(profile, Some("one".into()), true);
+    until(&mut h, |view| view.online);
+    assert!(h.view.read_only);
+    h.open_bound("same", "one", true).unwrap();
+    until(&mut h, |view| !view.rows.is_empty());
+    assert!(h.client().is_none());
+    h.disconnect();
+    assert!(
+        !server
+            .join()
+            .unwrap()
+            .iter()
+            .any(|r| r["req"] == "list_sessions")
+    );
+}
+
+#[test]
+fn only_an_attached_writable_egress_wait_can_request_a_probe() {
+    let (mut h, server) = open("egress", false, false);
+    until(&mut h, |v| v.egress.is_some());
+    assert_eq!(
+        h.view.egress.as_deref(),
+        Some("waiting for egress proxy 'test': timed out")
+    );
+    h.dispatch(Command::RetryEgress).unwrap();
+    until(&mut h, |v| {
+        v.egress.is_none() && v.status == "retrying (2/4)"
+    });
+    assert!(h.dispatch(Command::RetryEgress).is_err());
+    h.disconnect();
+    let trace = server.join().unwrap();
+    let probes: Vec<_> = trace
+        .iter()
+        .filter(|r| r["req"] == "retry_egress")
+        .collect();
+    assert_eq!(probes.len(), 1);
+    assert_eq!(probes[0]["session_id"], "same");
+    assert!(!trace.iter().any(|r| r["req"] == "send_message"));
+
+    let (mut h, server) = open("egress", false, true);
+    until(&mut h, |v| v.egress.is_some());
+    assert!(h.dispatch(Command::RetryEgress).is_err());
+    h.close();
+    until(&mut h, |v| v.session_id.is_none() && v.egress.is_none());
+    h.disconnect();
+    assert!(
+        !server
+            .join()
+            .unwrap()
+            .iter()
+            .any(|r| r["req"] == "retry_egress")
+    );
+}
+
+#[test]
+fn timed_out_catalog_retries_read_only_on_the_same_connection() {
+    let (Profile::Local { socket }, server) = fixture(1, "slow", false) else {
+        unreachable!()
+    };
+    let options = sdk::ConnectOptions {
+        request_timeout: Some(Duration::from_millis(150)),
+        ensure_runtime: false,
+        ..Default::default()
+    };
+    let stream = sdk::UnixTransport::connect(&socket).unwrap();
+    let client = JcodeClient::connect_with(Box::new(stream), options).unwrap();
+    let mut worker = Worker::new(client, 1, Arc::new(AtomicU64::new(1)), true, false);
+    let (tx, rx) = mpsc::sync_channel(1);
+    let (updates, snapshots) = mpsc::channel();
+    let background =
+        thread::spawn(move || worker.run(rx, &|v| updates.send((Instant::now(), v)).unwrap()));
+    let mut timeout = None;
+    loop {
+        let (published, view) = snapshots.recv_timeout(Duration::from_secs(3)).unwrap();
+        if view.error.is_some() {
+            timeout = Some(published);
+        }
+        if !view.catalog.is_empty() {
+            assert!(view.error.is_none());
+            assert!(published.duration_since(timeout.unwrap()) >= Duration::from_millis(400));
+            break;
+        }
+    }
+    drop(tx);
+    background.join().unwrap();
+    let trace = server.join().unwrap();
+    assert_eq!(
+        trace
+            .iter()
+            .map(|r| r["req"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["hello", "list_sessions", "list_sessions"]
+    );
+}

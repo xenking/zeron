@@ -1,0 +1,474 @@
+use super::*;
+use jcode_build_support::runtime_generation as generation;
+use sdk::{ConnectOptions, Transport};
+use std::io::{self, BufRead, BufReader, Read, Write};
+
+#[derive(Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Profile {
+    /// Only the program's default Mac route may discover a bundle bridge.
+    #[serde(skip)]
+    ThisMac {
+        socket: PathBuf,
+    },
+    Local {
+        socket: PathBuf,
+    },
+    #[serde(skip)]
+    Private {
+        socket: PathBuf,
+        device: u64,
+        inode: u64,
+    },
+    Iroh {
+        target: String,
+        #[serde(default)]
+        relay_urls: Vec<String>,
+    },
+    Paired {
+        origin: String,
+        token: String,
+    },
+}
+
+impl Profile {
+    pub fn local() -> Self {
+        Self::ThisMac {
+            socket: sdk::api_socket_path(),
+        }
+    }
+
+    pub fn is_local(&self) -> bool {
+        matches!(
+            self,
+            Self::ThisMac { .. } | Self::Local { .. } | Self::Private { .. }
+        )
+    }
+
+    pub(super) fn dial(&self) -> Result<JcodeClient> {
+        let mut options = ConnectOptions {
+            client_name: format!("astra-zgx/{}", env!("CARGO_PKG_VERSION")),
+            ensure_runtime: false,
+            request_timeout: Some(Duration::from_secs(15)),
+            ..ConnectOptions::default()
+        };
+        let client = match self {
+            Self::ThisMac { socket } | Self::Local { socket } => {
+                let bundle = if matches!(self, Self::ThisMac { .. }) && can_discover(socket) {
+                    Some(bundle_endpoint(
+                        socket,
+                        Path::new("/Applications/Jcode.app/Contents/MacOS/jcode"),
+                    )?)
+                } else {
+                    None
+                };
+                let socket = bundle.as_ref().map_or(socket, |(path, _)| path);
+                let identity = owned_socket(socket)?;
+                if let Some((_, target)) = &bundle {
+                    // SDK verifies the OS peer PID, required capabilities and bridge identity.
+                    sdk::bundle_bridge::verify_bundle_bridge(
+                        socket,
+                        target,
+                        Duration::from_secs(2),
+                    )
+                    .map_err(reason)?;
+                    if owned_socket(socket)? != identity {
+                        return Err("Harness socket changed".into());
+                    }
+                }
+                options.socket_path = Some(socket.clone());
+                let stream = sdk::UnixTransport::connect(socket).map_err(reason)?;
+                let c = JcodeClient::connect_with(Box::new(Versioned(stream)), options)
+                    .map_err(reason)?;
+                if owned_socket(socket)? != identity {
+                    return Err("Harness socket changed".into());
+                }
+                if let Some((_, target)) = &bundle {
+                    // The SDK probe uses its own connection. Validate the actual Hello too.
+                    if !matches!(
+                        generation::assess_serving_target(target, c.runtime_identity.as_ref()),
+                        generation::GenerationVerdict::Ready(_)
+                    ) || !sdk::bundle_bridge::BUNDLE_BRIDGE_CAPABILITIES
+                        .iter()
+                        .all(|capability| c.supports(capability))
+                    {
+                        return Err("Jcode Desktop bridge identity or capabilities changed".into());
+                    }
+                }
+                Ok(c)
+            }
+            Self::Private {
+                socket,
+                device,
+                inode,
+            } => {
+                let identity = (*device, *inode);
+                if owned_socket(socket)? != identity {
+                    return Err("Native socket changed".into());
+                }
+                let c = JcodeClient::connect_to_daemon(socket, options).map_err(reason)?;
+                if owned_socket(socket)? != identity {
+                    return Err("Native socket changed".into());
+                }
+                Ok(c)
+            }
+            Self::Iroh { target, relay_urls } => {
+                options.socket_path = Some(PathBuf::new());
+                let home = sdk::user_jcode_home();
+                let policy = RelayPolicy::read(&home.join("config.toml"), relay_urls)?;
+                let connection = policy.connect(target, &home)?;
+                let stream = sdk::IrohTransport::open(connection).map_err(reason)?;
+                JcodeClient::connect_with(Box::new(Versioned(stream)), options)
+            }
+            Self::Paired { origin, token } => {
+                let debug = std::env::var("ASTRA_DEBUG_LOOPBACK").as_deref() == Ok("1");
+                if !paired_origin(origin, debug) || token.trim().is_empty() {
+                    return Err("Expected a paired HTTPS origin and its credential".into());
+                }
+                JcodeClient::connect_paired_harness(origin, token, options)
+            }
+        }
+        .map_err(reason)?;
+        let frame = client.request(ApiRequest::Ping).map_err(reason)?;
+        if frame.v != api::API_VERSION_MAJOR || !matches!(frame.event, ApiEvent::Pong) {
+            return Err("Expected a Harness v1 pong".into());
+        }
+        Ok(client)
+    }
+}
+
+fn paired_origin(origin: &str, debug: bool) -> bool {
+    let Ok(parsed) = url::Url::parse(origin) else {
+        return false;
+    };
+    let loopback = match parsed.host() {
+        Some(url::Host::Ipv4(addr)) => addr.is_loopback(),
+        Some(url::Host::Ipv6(addr)) => addr.is_loopback(),
+        _ => false,
+    };
+    parsed.host().is_some()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && parsed.path() == "/"
+        && (parsed.scheme() == "https" || (debug && parsed.scheme() == "http" && loopback))
+}
+
+fn can_discover(socket: &Path) -> bool {
+    cfg!(target_os = "macos")
+        && socket == sdk::api_socket_path()
+        && ["JCODE_HOME", "JCODE_API_SOCKET", "JCODE_SOCKET", "JCODE_RUNTIME_DIR", "XDG_RUNTIME_DIR"]
+            .iter().all(|key| std::env::var_os(key).is_none())
+        // Never bypass a stale socket, a dangling symlink or a permission failure.
+        && socket.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+fn bundle_endpoint(
+    base: &Path,
+    companion: &Path,
+) -> Result<(PathBuf, generation::ImmutableTarget)> {
+    // Keep this revision aligned with jcode-sdk. Pin by file identity without
+    // executing another app, searching PATH or enumerating local sockets.
+    let mut target = generation::pin_path(companion)
+        .map_err(|_| "No local Harness socket or installed Jcode Desktop companion")?;
+    if target.binary_path != companion {
+        return Err("Unexpected Jcode Desktop companion path".into());
+    }
+    target.git_hash = Some("e8f1d4c4436a2ee5a9d5822a08016c7c74eba261".into());
+    let socket = sdk::bundle_bridge::bundle_bridge_socket(base, &target);
+    Ok((socket, target))
+}
+
+// The pinned SDK negotiates v1 but drops hello_ok.version from its public result.
+struct Versioned<T>(T);
+
+impl<T: Transport> Transport for Versioned<T> {
+    fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        self.0.shutdown_handle()
+    }
+
+    fn split(self: Box<Self>) -> sdk::Result<(Box<dyn BufRead + Send>, Box<dyn Write + Send>)> {
+        let (reader, writer) = Box::new(self.0).split()?;
+        Ok((
+            Box::new(BufReader::new(HelloReader {
+                reader,
+                first: None,
+            })),
+            writer,
+        ))
+    }
+}
+
+struct HelloReader<R> {
+    reader: R,
+    first: Option<io::Cursor<Vec<u8>>>,
+}
+
+impl<R: BufRead> Read for HelloReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.first.is_none() {
+            let mut line = Vec::new();
+            self.reader
+                .by_ref()
+                .take(1024 * 1024)
+                .read_until(b'\n', &mut line)?;
+            let hello: api::ServerFrame = serde_json::from_slice(&line)?;
+            if hello.v != api::API_VERSION_MAJOR
+                || !line.ends_with(b"\n")
+                || !matches!(
+                    hello.event,
+                    ApiEvent::HelloOk {
+                        version: api::API_VERSION_MAJOR,
+                        ..
+                    } | ApiEvent::Error { .. }
+                )
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Incompatible Harness hello",
+                ));
+            }
+            self.first = Some(io::Cursor::new(line));
+        }
+        if let Some(first) = &mut self.first {
+            let count = first.read(out)?;
+            if count > 0 {
+                return Ok(count);
+            }
+        }
+        self.reader.read(out)
+    }
+}
+
+fn owned_socket(path: &Path) -> Result<(u64, u64)> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    if !path.is_absolute() {
+        return Err("An absolute Harness socket is required".into());
+    }
+    let meta =
+        std::fs::symlink_metadata(path).map_err(|e| format!("Harness socket unavailable: {e}"))?;
+    if !meta.file_type().is_socket() || meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err("Expected an owned Harness socket".into());
+    }
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Settings {
+    iroh: Network,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Network {
+    relay_urls: Vec<String>,
+    relay_only: bool,
+}
+
+struct RelayPolicy {
+    relays: Vec<iroh::RelayUrl>,
+    relay_only: bool,
+}
+
+impl RelayPolicy {
+    fn read(path: &Path, overrides: &[String]) -> Result<Self> {
+        let settings: Settings = match std::fs::read_to_string(path) {
+            Ok(text) => toml::from_str(&text)
+                .map_err(|_| "Invalid Jcode config.toml. Check the Iroh settings.")?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
+            Err(_) => return Err("Cannot read Jcode relay policy".into()),
+        };
+        Self::parse(settings.iroh, overrides)
+    }
+
+    fn parse(config: Network, overrides: &[String]) -> Result<Self> {
+        let urls = if overrides.is_empty() {
+            &config.relay_urls
+        } else {
+            overrides
+        };
+        let mut relays = Vec::new();
+        for raw in urls {
+            let url = url::Url::parse(raw).map_err(|_| "Invalid Iroh relay URL")?;
+            if url.scheme() != "https"
+                || !url.has_host()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.fragment().is_some()
+                || url.query().is_some()
+            {
+                return Err(
+                    "Iroh relays must be HTTPS URLs without credentials, queries or fragments"
+                        .into(),
+                );
+            }
+            let relay = url
+                .as_str()
+                .parse::<iroh::RelayUrl>()
+                .map_err(|_| "Invalid Iroh relay URL")?;
+            if relays.contains(&relay) {
+                return Err("Duplicate Iroh relay URL".into());
+            }
+            relays.push(relay);
+        }
+        Ok(Self {
+            relays,
+            relay_only: config.relay_only,
+        })
+    }
+
+    fn address(&self, target: &str) -> Result<iroh::EndpointAddr> {
+        use iroh::{EndpointAddr, EndpointId};
+        use iroh_tickets::endpoint::EndpointTicket;
+        let mut address = target
+            .parse::<EndpointId>()
+            .map(EndpointAddr::new)
+            .or_else(|_| target.parse::<EndpointTicket>().map(EndpointAddr::from))
+            .map_err(|_| "Enter a Jcode endpoint ID or ticket")?;
+        if self.relay_only {
+            address.addrs.retain(|a| !a.is_ip());
+        }
+        if !self.relays.is_empty() {
+            address.addrs.retain(|a| !a.is_relay());
+            for url in &self.relays {
+                address = address.with_relay_url(url.clone());
+            }
+        }
+        Ok(address)
+    }
+
+    fn connect(self, target: &str, home: &Path) -> Result<sdk::IrohConnection> {
+        use iroh::{Endpoint, RelayMode, endpoint::presets};
+        let address = self.address(target)?;
+        let identity = sdk::IrohIdentity::load_or_create(home)
+            .map_err(|_| "Check the Jcode Iroh identity and file permissions")?;
+        // A private relay list must not publish the local endpoint to public discovery.
+        let mut builder = if self.relays.is_empty() {
+            Endpoint::builder(presets::N0)
+        } else {
+            Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom(self.relays))
+        };
+        if self.relay_only {
+            builder = builder.clear_ip_transports();
+        }
+        sdk::IrohConnection::dial(builder.secret_key(identity.into_secret_key()), address)
+            .map_err(reason)
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    use iroh_tickets::endpoint::EndpointTicket;
+
+    #[test]
+    fn automatic_route_is_internal_and_never_follows_a_custom_endpoint() {
+        let explicit = json!({"kind":"local", "socket":"/private/tmp/explicit-astra.sock"});
+        let profile = serde_json::from_value::<Profile>(explicit).unwrap();
+        assert!(matches!(profile, Profile::Local { .. }));
+        assert!(
+            serde_json::from_value::<Profile>(json!({
+                "kind":"this_mac", "socket":"/private/tmp/explicit-astra.sock"
+            }))
+            .is_err()
+        );
+        assert!(!can_discover(Path::new("relative.sock")));
+        assert!(Profile::local().is_local());
+    }
+
+    #[test]
+    fn pairing_is_restricted_before_any_credential_leaves_the_client() {
+        for origin in ["http://127.0.0.1:1234", "http://[::1]:8080"] {
+            assert!(!paired_origin(origin, false));
+            assert!(paired_origin(origin, true));
+        }
+        for origin in [
+            "http://100.64.0.1",
+            "http://10.0.0.1",
+            "http://localhost",
+            "http://127.0.0.1@host.example",
+            "https://example.invalid/path",
+            "https://peer.example?x=1",
+        ] {
+            assert!(!paired_origin(origin, true));
+        }
+        assert!(paired_origin("https://peer.example", false));
+    }
+
+    #[test]
+    #[ignore = "explicitly selected, already-running Mac bridge only"]
+    fn local_hello_and_ping_without_catalog() {
+        assert_eq!(std::env::var("ASTRA_VERIFY_HELLO").as_deref(), Ok("1"));
+        let client = Profile::local().dial().unwrap();
+        assert!(client.supports("sessions"));
+        assert!(
+            client
+                .runtime_identity
+                .as_ref()
+                .is_some_and(|r| r.git_hash == "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261")
+        );
+    }
+
+    #[test]
+    fn bundle_discovery_is_scoped_to_the_pinned_image() {
+        let executable = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let base = Path::new("/private/tmp/example/jcode-api.sock");
+        let (path, mut target) = bundle_endpoint(base, &executable).unwrap();
+        assert_eq!(path.parent(), base.parent());
+        assert_ne!(path, base);
+        assert_eq!(
+            path,
+            sdk::bundle_bridge::bundle_bridge_socket(base, &target)
+        );
+        target.git_hash = Some("0000000".into());
+        assert_ne!(
+            path,
+            sdk::bundle_bridge::bundle_bridge_socket(base, &target)
+        );
+        assert!(bundle_endpoint(base, Path::new("missing/companion")).is_err());
+    }
+
+    #[test]
+    fn policy_honors_relay_only_and_ignores_foreign_ticket_hints() {
+        let id = iroh::SecretKey::generate().public();
+        let address = iroh::EndpointAddr::new(id)
+            .with_ip_addr("127.0.0.1:4242".parse().unwrap())
+            .with_relay_url("https://foreign.example/".parse().unwrap());
+        let ticket = EndpointTicket::new(address).to_string();
+        let config: Settings = toml::from_str(
+            "[iroh]\nrelay_only = true\nrelay_urls = [\"https://relay.example/prefix\"]",
+        )
+        .unwrap();
+        let policy = RelayPolicy::parse(config.iroh, &[]).unwrap();
+        let selected = policy.address(&ticket).unwrap();
+        assert_eq!(selected.id, id);
+        assert_eq!(selected.ip_addrs().count(), 0);
+        assert_eq!(selected.relay_urls().count(), 1);
+        assert_eq!(
+            selected.relay_urls().next().unwrap().as_str(),
+            "https://relay.example/prefix/"
+        );
+        assert_eq!(selected, policy.address(&id.to_string()).unwrap());
+    }
+
+    #[test]
+    fn invalid_configuration_never_falls_back_to_public_relays() {
+        for urls in [
+            vec!["http://example.invalid"],
+            vec!["https://peer.example", "https://peer.example/"],
+            vec!["https://test@peer.example/"],
+        ] {
+            let urls: Vec<_> = urls.iter().map(|s| s.to_string()).collect();
+            assert!(RelayPolicy::parse(Network::default(), &urls).is_err());
+        }
+        let settings: Settings = toml::from_str("").unwrap();
+        assert!(
+            RelayPolicy::parse(settings.iroh, &[])
+                .unwrap()
+                .relays
+                .is_empty()
+        );
+    }
+}

@@ -1,0 +1,43 @@
+[package]
+name = "astra"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+beta = []
+
+[dependencies]
+zgx = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa" }
+zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", features = ["mimalloc"] }
+zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", features = ["i18n", "scene3d"] }
+jcode-build-support = { git = "https://github.com/xenking/jcode", rev = "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261" }
+jcode-sdk = { git = "https://github.com/xenking/jcode", rev = "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261", default-features = false, features = ["iroh", "local-bridge"] }
+jcode-desktop-openrig = { path = "vendor/jcode-desktop-openrig" }
+anyhow = "1"
+base64 = "0.22"
+cpal = "=0.17.3"
+hound = "3.5"
+ignore = "0.4"
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
+iroh-tickets = "=1.0.0"
+toml = "0.8"
+libc = "0.2"
+mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
+portable-pty = "0.9"
+resvg = { version = "0.46", default-features = false, features = ["text"] }
+rfd = { version = "0.15", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+ureq = { version = "2", features = ["json"] }
+url = "2"
+usvg = { version = "0.46", default-features = false, features = ["text", "system-fonts"] }
+uuid = { version = "1", features = ["v4"] }
+vt100 = "0.16"
+rustix = { version = "1", features = ["fs", "process"] }
+png = "0.18"
+[dev-dependencies]
+zgx-gpu = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", default-features = false }
