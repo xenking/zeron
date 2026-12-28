@@ -27,10 +27,12 @@ Do not use upstream installation instructions for this branch.
 
 Tests use disposable profiles and synthetic loopback peers. Set
 `ASTRA_TEST_RENDER` to an existing directory for Metal captures.
-The ignored real-server test creates a session in a disposable, running
-Jcode environment with a local test provider. Never point it at a working
-profile. The separate Hello test reads the local bridge identity and pings
-it without requesting its session list.
+The opt-in tests create sessions, edit queued prompts and answer requests
+in disposable environments. Never point them at a working profile.
+The separate Hello test reads the local bridge identity and pings it
+without requesting its session list. The Iroh integration test requires
+a dedicated local relay and disposable certificate. Only the test build
+can trust that certificate, and only in its marked test directory.
 
 ## Connect
 
@@ -56,6 +58,27 @@ A managed seat opens in read-only mode. Answer its OpenRig requests in Inbox.
 | Message navigation and bookmark | ⌥⌘↑, ⌥⌘↓ and ⌥⌘B |
 | History and recorded patches | Jcode → Turn results and diffs |
 | Hide inspector | ⌘. |
+
+## Using the inspectors
+
+* **Connections** lets you copy unsent text and its pasted blocks to an
+  empty draft on another host. The original stays in place. The project,
+  file attachments, model and skill choices belong to the original host.
+* **Turn results and diffs** shows collapsed tool calls, individual Code
+  Mode steps, task output and recorded changes. Jcode may supply only a
+  tail of the output. Memory contents are hidden until explicitly revealed.
+  Switching away from that chat restores the hidden view.
+* **Side questions** creates a child on the selected Jcode server. Open
+  the parent again and choose Continue topic to reuse the existing child.
+* The composer offers one-shot and pinned skills. The Tools inspector
+  reads local MCP configuration and cached schema data. Explicit refresh
+  and resource requests may start the configured server. Review its
+  command and the resource before enabling it or attaching bytes.
+* Dictation submits audio for transcription to the selected host and
+  leaves the text in a preview. Changing the transcription backend on
+  this Mac writes the shared Jcode setting after confirmation.
+* A session in use by another owner can show saved history while waiting.
+  Closing the tab stops retries. Failed handshakes never switch hosts.
 
 ## Private profiles
 
@@ -98,6 +121,8 @@ A paired profile requires HTTPS. For local development only,
 This is a test build. Check the selected host and session before a write.
 Remote Git, remote PTY and remote file replacement are unavailable. Local
 file replacement checks the loaded version and preserves mode bits. It
-does not transfer extended attributes or ACLs. Some Jcode request types,
-grant controls and model workflows need further integration. There is no
-automatic cutover. Quit this app and use the previous client to return.
+does not transfer extended attributes or ACLs. Capabilities and the
+effective account, limits and model come from the running server.
+Model availability, microphone permissions and provider transcription
+need verification on the intended setup. There is no automatic cutover.
+Quit this app and use the previous client to return.
