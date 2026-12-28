@@ -1,4 +1,4 @@
-name: Astra
+name: Zeron Jcode
 on: [push, pull_request]
 permissions:
   contents: read

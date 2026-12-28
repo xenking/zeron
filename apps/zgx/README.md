@@ -1,3 +1,5 @@
+> **Zeron Jcode macOS fork** · [Build, test and connect](astra/README.md). This branch uses the native Zeron interface with Jcode Server and OpenRig. The upstream documentation below describes the original product.
+
 # Zeron in zgx
 
 Zeron's desktop app, built on [zgx](https://zgx.zeron.sh). The interface is

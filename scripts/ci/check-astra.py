@@ -35,6 +35,12 @@ transport = app / "src/harness/transport.rs"
 check(pin in transport.read_text() and "ensure_runtime: false" in transport.read_text(),
       transport, "Expected the matching, attach-only bridge")
 ui = list((zgx / "ui").glob("astra*.luau"))
+ui += list((zgx / "ui/screens").glob("*/jcode.luau"))
+ui += [zgx / "ui/app.luau", zgx / "ui/screens/chat/markers.luau"]
+entry = app / "src/main.rs"
+check('root.join("app.luau")' in entry.read_text(), entry, "Unexpected UI entry point")
+check('require("@app/screens/shell")' in (zgx / "ui/app.luau").read_text(),
+      zgx / "ui/app.luau", "Expected the native Zeron shell")
 paths = ui + [p for p in app.rglob("*") if p.is_file() and "target" not in p.parts]
 paths += [scripts / "package-zgx-macos.sh"]
 private = re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+/|/private/var/folders/|BEGIN (?:OPENSSH |RSA )?PRIVATE KEY|gh[pousr]_[a-zA-Z0-9]{30,}")
@@ -55,4 +61,4 @@ for path in paths:
                       for c in production), path, "Review non-English product copy")
 if failures:
     sys.exit("\n".join(failures))
-print(f"Astra contracts passed for {len(paths)} files and Jcode {pin[:12]}")
+print(f"Zeron Jcode contracts passed for {len(paths)} files and Jcode {pin[:12]}")

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../../apps/zgx"
-reason="Astra uses native macOS APIs and synthetic local peers"
+reason="Zeron Jcode uses native macOS APIs and synthetic local peers"
 case "${1:-}" in
   rust)
     justrust check --local="$reason" --locked --all-targets

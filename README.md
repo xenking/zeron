@@ -1,3 +1,5 @@
+> **Zeron Jcode macOS fork** · [Build, test and connect](apps/zgx/astra/README.md). This branch uses the native Zeron interface with Jcode Server and OpenRig. The upstream documentation below describes the original product.
+
 # Zeron
 
 Control your coding agents (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Oh My Pi, Antigravity, Muse Code, fx) locally by default, with optional multi-device sync.
