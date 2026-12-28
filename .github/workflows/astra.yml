@@ -1,0 +1,17 @@
+name: Astra
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  client:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/ci/check-astra.py
+      - run: cargo install justrust --locked
+      - run: scripts/ci/test-zgx.sh rust
+      - run: scripts/ci/test-zgx.sh tests
+      - run: scripts/ci/test-zgx.sh ui

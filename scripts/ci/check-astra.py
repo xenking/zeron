@@ -1,0 +1,58 @@
+"""Check the public native client, including the runtime SDK pin."""
+from pathlib import Path
+import re
+import sys
+import tomllib
+import unicodedata
+
+root = Path(__file__).resolve().parents[2]
+zgx = root / "apps/zgx"
+app = zgx / "astra"
+scripts = root / "scripts"
+pin = "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+failures = []
+
+
+def check(ok, path, what):
+    if not ok:
+        failures.append(f"{path.relative_to(root)}: {what}")
+
+
+manifest = app / "Cargo.toml"
+deps = tomllib.loads(manifest.read_text())["dependencies"]
+for crate in ("jcode-sdk", "jcode-build-support"):
+    info = deps[crate]
+    check(info.get("rev") == pin and info.get("git") == "https://github.com/xenking/jcode",
+          manifest, "Review the Jcode revision and bridge identity together")
+check("iroh" in deps["jcode-sdk"]["features"], manifest, "Missing peer transport")
+lock = zgx / "Cargo.lock"
+packages = tomllib.loads(lock.read_text())["package"]
+check(any(p["name"] == "jcode-sdk" and p["source"].endswith("#" + pin) for p in packages),
+      lock, "Incorrect SDK pin")
+check(not any(p["name"].startswith(("zeron-", "sentry")) for p in packages),
+      lock, "Unexpected runtime dependency")
+transport = app / "src/harness/transport.rs"
+check(pin in transport.read_text() and "ensure_runtime: false" in transport.read_text(),
+      transport, "Expected the matching, attach-only bridge")
+ui = list((zgx / "ui").glob("astra*.luau"))
+paths = ui + [p for p in app.rglob("*") if p.is_file() and "target" not in p.parts]
+paths += [scripts / "package-zgx-macos.sh"]
+private = re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+/|/private/var/folders/|BEGIN (?:OPENSSH |RSA )?PRIVATE KEY|gh[pousr]_[a-zA-Z0-9]{30,}")
+upstream = re.compile(r"(?:https?|wss?)://(?:[\w.-]+\.)?zeron\.sh\b|zeron-engine|ensure_runtime:\s*true|\.ensure_runtime\(")
+for path in paths:
+    check(not path.is_symlink(), path, "Symlink in the client tree")
+    source = path.read_text()
+    check(not private.search(source), path, "Check for a private path or credential")
+    if path.name == "package-zgx-macos.sh":
+        continue
+    check(not upstream.search(source), path, "Unexpected upstream service or engine")
+    if path.name.endswith("_fixture.luau") or "tests" in path.parts or path.name == "tests.rs":
+        continue
+    if path in ui or (app / "src" in path.parents and path.suffix == ".rs"):
+        # Test data and protocol payloads may contain any Unicode.
+        production = source.split("#[cfg(test)]\nmod tests {")[0]
+        check(not any(c.isalpha() and not c.isascii() and "LATIN" not in unicodedata.name(c, "")
+                      for c in production), path, "Review non-English product copy")
+if failures:
+    sys.exit("\n".join(failures))
+print(f"Astra contracts passed for {len(paths)} files and Jcode {pin[:12]}")
