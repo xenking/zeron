@@ -26,23 +26,31 @@ pub fn install(host: &ScriptHost, cache: Option<PathBuf>) {
     host.async_action("mermaid.render", move |arg| {
         let cache = cache.clone();
         async move {
-        let request = Request::from_value(&arg)?;
-        let drawn = off_thread(move || match cache {
-            Some(dir) => draw_cached(&request, &dir),
-            None => {
-                let palette = Palette::from_request(&request);
-                let svg = render(&request.source, &palette)?;
-                let picture = draw(&svg, &palette)?;
-                Ok(Drawn { svg: picture.svg, plate_svg: picture.plate_svg, plate: PathBuf::new(), w: picture.w, h: picture.h })
-            }
-        }).await.ok_or("Diagram could not be rendered")??;
-        Ok(Value::record([
-            ("svg", Value::from(drawn.svg.as_str())),
-            ("plate_svg", Value::from(drawn.plate_svg.as_str())),
-            ("plate", Value::from(drawn.plate.to_string_lossy().as_ref())),
-            ("w", Value::from(drawn.w as f64)),
-            ("h", Value::from(drawn.h as f64)),
-        ]))
+            let request = Request::from_value(&arg)?;
+            let drawn = off_thread(move || match cache {
+                Some(dir) => draw_cached(&request, &dir),
+                None => {
+                    let palette = Palette::from_request(&request);
+                    let svg = render(&request.source, &palette)?;
+                    let picture = draw(&svg, &palette)?;
+                    Ok(Drawn {
+                        svg: picture.svg,
+                        plate_svg: picture.plate_svg,
+                        plate: PathBuf::new(),
+                        w: picture.w,
+                        h: picture.h,
+                    })
+                }
+            })
+            .await
+            .ok_or("Diagram could not be rendered")??;
+            Ok(Value::record([
+                ("svg", Value::from(drawn.svg.as_str())),
+                ("plate_svg", Value::from(drawn.plate_svg.as_str())),
+                ("plate", Value::from(drawn.plate.to_string_lossy().as_ref())),
+                ("w", Value::from(drawn.w as f64)),
+                ("h", Value::from(drawn.h as f64)),
+            ]))
         }
     });
 }
@@ -53,9 +61,13 @@ pub fn cache_dir() -> PathBuf {
     let cache = if cfg!(target_os = "macos") {
         home.map(|h| h.join("Library/Caches"))
     } else {
-        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| home.map(|h| h.join(".cache")))
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.map(|h| h.join(".cache")))
     };
-    cache.unwrap_or_else(std::env::temp_dir).join("zeron-zgx/mermaid")
+    cache
+        .unwrap_or_else(std::env::temp_dir)
+        .join("zeron-zgx/mermaid")
 }
 
 async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
@@ -75,10 +87,18 @@ impl Rgba {
 
     fn parse(text: &str) -> Option<Rgba> {
         let hex = text.trim().strip_prefix('#')?;
-        let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok().map(|b| b as f32 / 255.);
+        let byte = |i: usize| {
+            u8::from_str_radix(hex.get(i..i + 2)?, 16)
+                .ok()
+                .map(|b| b as f32 / 255.)
+        };
         match hex.len() {
             3 => {
-                let n = |i: usize| u8::from_str_radix(hex.get(i..i + 1)?, 16).ok().map(|b| (b * 17) as f32 / 255.);
+                let n = |i: usize| {
+                    u8::from_str_radix(hex.get(i..i + 1)?, 16)
+                        .ok()
+                        .map(|b| (b * 17) as f32 / 255.)
+                };
                 Some(Rgba([n(0)?, n(1)?, n(2)?, 1.]))
             }
             6 => Some(Rgba([byte(0)?, byte(2)?, byte(4)?, 1.])),
@@ -99,7 +119,12 @@ impl Rgba {
 
     fn hex(self) -> String {
         let b = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
-        format!("#{:02x}{:02x}{:02x}", b(self.0[0]), b(self.0[1]), b(self.0[2]))
+        format!(
+            "#{:02x}{:02x}{:02x}",
+            b(self.0[0]),
+            b(self.0[1]),
+            b(self.0[2])
+        )
     }
 }
 
@@ -120,14 +145,21 @@ pub struct Request {
 
 impl Request {
     fn from_value(arg: &Value) -> Result<Request, String> {
-        let text = |v: Option<&Value>| match v { Some(Value::Str(s)) => s.to_string(), _ => String::new() };
+        let text = |v: Option<&Value>| match v {
+            Some(Value::Str(s)) => s.to_string(),
+            _ => String::new(),
+        };
         let source = text(arg.field("source"));
         let dark = arg.field("dark").is_some_and(Value::truthy);
         let colors = arg.field("colors");
         let color = |name: &str, fallback: Rgba| {
             Rgba::parse(&text(colors.and_then(|c| c.field(name)))).unwrap_or(fallback)
         };
-        let (ink, ground) = if dark { (Rgba::WHITE, Rgba::BLACK) } else { (Rgba::BLACK, Rgba::WHITE) };
+        let (ink, ground) = if dark {
+            (Rgba::WHITE, Rgba::BLACK)
+        } else {
+            (Rgba::BLACK, Rgba::WHITE)
+        };
         let text_color = color("text", ink.opacity(0.92));
         Ok(Request {
             dark,
@@ -150,9 +182,22 @@ impl Request {
         hash.update(self.source.as_bytes());
         hash.update(format!(
             "\0{}\0{}\0{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
-            self.dark, self.font, self.background, self.code, self.text, self.secondary, self.tertiary, self.border, self.strong, self.accent
+            self.dark,
+            self.font,
+            self.background,
+            self.code,
+            self.text,
+            self.secondary,
+            self.tertiary,
+            self.border,
+            self.strong,
+            self.accent
         ));
-        hash.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect()
+        hash.finalize()
+            .iter()
+            .take(16)
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 }
 
@@ -175,9 +220,15 @@ pub struct Palette {
 
 impl Palette {
     pub fn from_request(r: &Request) -> Palette {
-        let ground = r.background.over(if r.dark { Rgba::BLACK } else { Rgba::WHITE });
+        let ground = r
+            .background
+            .over(if r.dark { Rgba::BLACK } else { Rgba::WHITE });
         let canvas = r.code.over(ground);
-        let node = if r.dark { r.text.opacity(0.06).over(canvas) } else { ground };
+        let node = if r.dark {
+            r.text.opacity(0.06).over(canvas)
+        } else {
+            ground
+        };
         Palette {
             dark: r.dark,
             font: font_family(&r.font),
@@ -209,10 +260,19 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
 
 fn font_family(theme: &str) -> String {
     let theme = theme.trim().trim_matches('"');
-    let fallbacks = "Helvetica Neue, Helvetica, Arial, Liberation Sans, DejaVu Sans, Noto Sans, sans-serif";
+    let fallbacks =
+        "Helvetica Neue, Helvetica, Arial, Liberation Sans, DejaVu Sans, Noto Sans, sans-serif";
     let installed = !theme.is_empty()
-        && fonts().faces().any(|face| face.families.iter().any(|(name, _)| name.eq_ignore_ascii_case(theme)));
-    if installed { format!("{theme}, {fallbacks}") } else { fallbacks.to_string() }
+        && fonts().faces().any(|face| {
+            face.families
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(theme))
+        });
+    if installed {
+        format!("{theme}, {fallbacks}")
+    } else {
+        fallbacks.to_string()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -231,7 +291,12 @@ fn failures() -> &'static Mutex<(HashMap<String, String>, VecDeque<String>)> {
 
 fn draw_cached(request: &Request, dir: &Path) -> Result<Drawn, String> {
     let key = request.key();
-    if let Some(why) = failures().lock().unwrap_or_else(|e| e.into_inner()).0.get(&key) {
+    if let Some(why) = failures()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .get(&key)
+    {
         return Err(why.clone());
     }
     let files = Files::of(dir, &key);
@@ -243,14 +308,25 @@ fn draw_cached(request: &Request, dir: &Path) -> Result<Drawn, String> {
         return Ok(drawn);
     }
     let palette = Palette::from_request(request);
-    let result = render(&request.source, &palette).and_then(|svg| draw(&svg, &palette)).and_then(|pictures| {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        write_atomic(&files.svg, pictures.svg.as_bytes())?;
-        write_atomic(&files.plate_svg, pictures.plate_svg.as_bytes())?;
-        write_png(&files.plate, &pictures.plate)?;
-        write_atomic(&files.size, format!("{} {}", pictures.w, pictures.h).as_bytes())?;
-        Ok(Drawn { svg: pictures.svg, plate_svg: pictures.plate_svg, plate: files.plate.clone(), w: pictures.w, h: pictures.h })
-    });
+    let result = render(&request.source, &palette)
+        .and_then(|svg| draw(&svg, &palette))
+        .and_then(|pictures| {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            write_atomic(&files.svg, pictures.svg.as_bytes())?;
+            write_atomic(&files.plate_svg, pictures.plate_svg.as_bytes())?;
+            write_png(&files.plate, &pictures.plate)?;
+            write_atomic(
+                &files.size,
+                format!("{} {}", pictures.w, pictures.h).as_bytes(),
+            )?;
+            Ok(Drawn {
+                svg: pictures.svg,
+                plate_svg: pictures.plate_svg,
+                plate: files.plate.clone(),
+                w: pictures.w,
+                h: pictures.h,
+            })
+        });
     match &result {
         Ok(_) => prune(dir),
         Err(why) => {
@@ -293,16 +369,31 @@ impl Files {
         }
         let svg = std::fs::read_to_string(&self.svg).ok()?;
         let plate_svg = std::fs::read_to_string(&self.plate_svg).ok()?;
-        Some(Drawn { svg, plate_svg, plate: self.plate.clone(), w, h })
+        Some(Drawn {
+            svg,
+            plate_svg,
+            plate: self.plate.clone(),
+            w,
+            h,
+        })
     }
 }
 
 fn prune(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut sizes: Vec<(std::time::SystemTime, PathBuf)> = entries
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "size"))
-        .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
+        .map(|e| {
+            (
+                e.metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH),
+                e.path(),
+            )
+        })
         .collect();
     if sizes.len() <= KEEP_FILES {
         return;
@@ -310,7 +401,12 @@ fn prune(dir: &Path) {
     sizes.sort();
     for (_, size) in &sizes[..sizes.len() - KEEP_FILES] {
         let key = size.with_extension("");
-        for path in [size.clone(), key.with_extension("svg"), key.with_extension("plate.svg"), key.with_extension("plate.png")] {
+        for path in [
+            size.clone(),
+            key.with_extension("svg"),
+            key.with_extension("plate.svg"),
+            key.with_extension("plate.png"),
+        ] {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -374,18 +470,37 @@ fn draw(svg: &str, palette: &Palette) -> Result<Pictures, String> {
     if plate_svg.len() > MAX_SVG_BYTES {
         return Err("Diagram output exceeds preview size limit".into());
     }
-    let density = DENSITY.min(MAX_SIDE / w.max(h)).min((MAX_PIXELS / (w * h)).sqrt());
+    let density = DENSITY
+        .min(MAX_SIDE / w.max(h))
+        .min((MAX_PIXELS / (w * h)).sqrt());
     if density < 0.5 {
         return Err("Diagram exceeds preview size limit".into());
     }
     let (pw, ph) = ((w * density).ceil() as u32, (h * density).ceil() as u32);
     let mut clear = tiny_skia::Pixmap::new(pw, ph).ok_or("Diagram exceeds preview size limit")?;
-    resvg::render(&tree, tiny_skia::Transform::from_scale(density, density), &mut clear.as_mut());
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(density, density),
+        &mut clear.as_mut(),
+    );
     let mut plate = tiny_skia::Pixmap::new(pw, ph).ok_or("Diagram exceeds preview size limit")?;
     let [r, g, b, a] = palette.plate.0;
     plate.fill(tiny_skia::Color::from_rgba(r, g, b, a).unwrap_or(tiny_skia::Color::BLACK));
-    plate.draw_pixmap(0, 0, clear.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
-    Ok(Pictures { svg: outlined, plate_svg, plate, w, h })
+    plate.draw_pixmap(
+        0,
+        0,
+        clear.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        tiny_skia::Transform::identity(),
+        None,
+    );
+    Ok(Pictures {
+        svg: outlined,
+        plate_svg,
+        plate,
+        w,
+        h,
+    })
 }
 
 fn layers_area(group: &usvg::Group) -> f32 {
@@ -399,7 +514,13 @@ fn layers_area(group: &usvg::Group) -> f32 {
         match node {
             usvg::Node::Group(child) => area += layers_area(child),
             usvg::Node::Path(path) => {
-                for paint in [path.fill().map(|f| f.paint()), path.stroke().map(|s| s.paint())].into_iter().flatten() {
+                for paint in [
+                    path.fill().map(|f| f.paint()),
+                    path.stroke().map(|s| s.paint()),
+                ]
+                .into_iter()
+                .flatten()
+                {
                     if let usvg::Paint::Pattern(pattern) = paint {
                         area += pattern.rect().width() * pattern.rect().height();
                     }
@@ -415,7 +536,10 @@ fn layers_area(group: &usvg::Group) -> f32 {
 
 fn on_plate(svg: &str, w: f32, h: f32, fill: &str) -> String {
     let ground = format!("<rect x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\" fill=\"{fill}\"/>");
-    match svg.find("<svg").and_then(|at| svg[at..].find('>').map(|end| at + end + 1)) {
+    match svg
+        .find("<svg")
+        .and_then(|at| svg[at..].find('>').map(|end| at + end + 1))
+    {
         Some(at) => format!("{}{ground}{}", &svg[..at], &svg[at..]),
         None => svg.to_string(),
     }
@@ -427,13 +551,20 @@ pub fn render(source: &str, palette: &Palette) -> Result<String, String> {
     }
     if source.len() > MAX_SOURCE_BYTES
         || source.lines().count() > 256
-        || source.split(|c: char| c.is_whitespace() || matches!(c, ';' | '>' | '{' | '}')).count() > 2048
+        || source
+            .split(|c: char| c.is_whitespace() || matches!(c, ';' | '>' | '{' | '}'))
+            .count()
+            > 2048
     {
         return Err("Diagram exceeds preview complexity limit".into());
     }
     std::panic::catch_unwind(|| {
         let mut options = mermaid_rs_renderer::RenderOptions::default();
-        options.theme = if palette.dark { mermaid_rs_renderer::Theme::dark() } else { mermaid_rs_renderer::Theme::modern() };
+        options.theme = if palette.dark {
+            mermaid_rs_renderer::Theme::dark()
+        } else {
+            mermaid_rs_renderer::Theme::modern()
+        };
         options.layout.node_spacing = 36.0;
         options.layout.rank_spacing = 40.0;
         options.layout.node_padding_x = 18.0;
@@ -462,7 +593,8 @@ pub fn render(source: &str, palette: &Palette) -> Result<String, String> {
         if diagram_keyword(source) == Some("gantt") {
             theme.primary_border_color = palette.accent_line.clone();
         }
-        let svg = mermaid_rs_renderer::render_with_options(source, options).map_err(|e| short(&e.to_string()))?;
+        let svg = mermaid_rs_renderer::render_with_options(source, options)
+            .map_err(|e| short(&e.to_string()))?;
         let svg = restyle(svg, palette);
         if svg.len() > 2 * 1024 * 1024 {
             return Err("Diagram output exceeds preview size limit".into());
@@ -473,16 +605,30 @@ pub fn render(source: &str, palette: &Palette) -> Result<String, String> {
 }
 
 fn short(error: &str) -> String {
-    let line = error.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("Diagram could not be rendered");
-    if line.chars().count() > 160 { format!("{}…", line.chars().take(159).collect::<String>()) } else { line.to_string() }
+    let line = error
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("Diagram could not be rendered");
+    if line.chars().count() > 160 {
+        format!("{}…", line.chars().take(159).collect::<String>())
+    } else {
+        line.to_string()
+    }
 }
 
 fn diagram_keyword(source: &str) -> Option<&str> {
-    let mut lines = source.lines().map(str::trim).filter(|line| !line.is_empty()).peekable();
+    let mut lines = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .peekable();
     if lines.next_if_eq(&"---").is_some() {
         lines.by_ref().find(|line| *line == "---");
     }
-    lines.find(|line| !line.starts_with("%%")).and_then(|line| line.split_whitespace().next())
+    lines
+        .find(|line| !line.starts_with("%%"))
+        .and_then(|line| line.split_whitespace().next())
 }
 
 fn restyle(svg: String, palette: &Palette) -> String {
@@ -503,7 +649,11 @@ fn restyle(svg: String, palette: &Palette) -> String {
         if tag.starts_with("<polygon ") && is_default_diamond(tag, palette) {
             out.push_str(
                 &tag.replacen(&node_fill, &format!(" fill=\"{}\"", palette.accent_wash), 1)
-                    .replacen(&border_stroke, &format!(" stroke=\"{}\"", palette.accent_line), 1),
+                    .replacen(
+                        &border_stroke,
+                        &format!(" stroke=\"{}\"", palette.accent_line),
+                        1,
+                    ),
             );
         } else if tag.starts_with("<rect ") {
             let mut tag = tag.replacen(" rx=\"3\" ry=\"3\" ", " rx=\"8\" ry=\"8\" ", 1);
@@ -512,7 +662,11 @@ fn restyle(svg: String, palette: &Palette) -> String {
             }
             out.push_str(&tag);
         } else if tag.starts_with("<line ") {
-            out.push_str(&tag.replacen(" stroke=\"#E2E8F0\"", &format!(" stroke=\"{}\"", palette.grid), 1));
+            out.push_str(&tag.replacen(
+                " stroke=\"#E2E8F0\"",
+                &format!(" stroke=\"{}\"", palette.grid),
+                1,
+            ));
         } else {
             out.push_str(tag);
         }
@@ -550,7 +704,8 @@ fn is_canvas(tag: &str, palette: &Palette) -> bool {
 fn is_default_diamond(tag: &str, palette: &Palette) -> bool {
     let attrs = attributes(tag);
     let get = |key: &str| attrs.iter().find(|(name, _)| *name == key).map(|(_, v)| *v);
-    if get("fill") != Some(palette.node.as_str()) || get("stroke") != Some(palette.border.as_str()) {
+    if get("fill") != Some(palette.node.as_str()) || get("stroke") != Some(palette.border.as_str())
+    {
         return false;
     }
     let Some(points) = get("points") else {
@@ -579,20 +734,32 @@ mod tests {
     use super::*;
 
     const FLOWCHART: &str = "flowchart TD\n  A[Start] --> B{Ready?}\n  B -->|yes| C[Ship it]\n  B -->|no| D[Fix]\n  D --> B";
-    const SEQUENCE: &str =
-        "sequenceDiagram\n  participant U as User\n  participant Z as Zeron\n  U->>Z: Ask\n  Z-->>U: Answer\n  Note over U,Z: Both ways";
+    const SEQUENCE: &str = "sequenceDiagram\n  participant U as User\n  participant Z as Zeron\n  U->>Z: Ask\n  Z-->>U: Answer\n  Note over U,Z: Both ways";
 
     fn request(source: &str, dark: bool) -> Request {
         let colors = if dark {
-            [("background", "#0b0b0dcc"), ("code", "#ededef0a"), ("text", "#ededefff"), ("accent", "#9277b0ff")]
+            [
+                ("background", "#0b0b0dcc"),
+                ("code", "#ededef0a"),
+                ("text", "#ededefff"),
+                ("accent", "#9277b0ff"),
+            ]
         } else {
-            [("background", "#f5f5f7b8"), ("code", "#1d1d1f0a"), ("text", "#1d1d1fff"), ("accent", "#6e56cfff")]
+            [
+                ("background", "#f5f5f7b8"),
+                ("code", "#1d1d1f0a"),
+                ("text", "#1d1d1fff"),
+                ("accent", "#6e56cfff"),
+            ]
         };
         Request::from_value(&Value::record([
             ("source", Value::from(source)),
             ("dark", Value::from(dark)),
             ("font", Value::from("Geist")),
-            ("colors", Value::record(colors.map(|(k, v)| (k, Value::from(v))))),
+            (
+                "colors",
+                Value::record(colors.map(|(k, v)| (k, Value::from(v)))),
+            ),
         ]))
         .unwrap()
     }
@@ -607,7 +774,12 @@ mod tests {
     fn flowcharts_and_sequences_draw_in_both_appearances() {
         let dir = scratch("draw");
         for dark in [false, true] {
-            for source in [FLOWCHART, SEQUENCE, "flowchart LR\n A[Пример] --> B[Ответ]", "sequenceDiagram\n Alice->>Bob: Пример"] {
+            for source in [
+                FLOWCHART,
+                SEQUENCE,
+                "flowchart LR\n A[Пример] --> B[Ответ]",
+                "sequenceDiagram\n Alice->>Bob: Пример",
+            ] {
                 let drawn = draw_cached(&request(source, dark), &dir).unwrap();
                 assert!(drawn.w > 50. && drawn.h > 50., "{drawn:?}");
                 assert!(!drawn.svg.contains("<text") && drawn.svg.contains("<path"));
@@ -617,10 +789,16 @@ mod tests {
                 assert_eq!(pixels[3], 0, "the corner is clear");
                 let inked = pixels.chunks_exact(4).filter(|p| p[3] > 200).count();
                 assert!(inked > 4000, "{inked} inked pixels");
-                let on_plate = zgx_gpu::assets::decode_svg(drawn.plate_svg.as_bytes(), pw, ph).unwrap();
+                let on_plate =
+                    zgx_gpu::assets::decode_svg(drawn.plate_svg.as_bytes(), pw, ph).unwrap();
                 let inside = ((4 * pw + 4) * 4 + 3) as usize;
-                assert_eq!(on_plate.pixels()[inside], 255, "the plate's vectors are opaque");
-                let plate = zgx_gpu::assets::decode_image(&std::fs::read(&drawn.plate).unwrap()).unwrap();
+                assert_eq!(
+                    on_plate.pixels()[inside],
+                    255,
+                    "the plate's vectors are opaque"
+                );
+                let plate =
+                    zgx_gpu::assets::decode_image(&std::fs::read(&drawn.plate).unwrap()).unwrap();
                 assert_eq!(plate.pixels()[3], 255, "the plate is opaque");
                 assert_eq!(draw_cached(&request(source, dark), &dir).unwrap(), drawn);
             }
@@ -637,23 +815,49 @@ mod tests {
         {
             let mut encoder = png::Encoder::new(&mut png, 2, 2);
             encoder.set_color(png::ColorType::Rgba);
-            encoder.write_header().unwrap().write_image_data(&[255, 0, 0, 255].repeat(4)).unwrap();
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[255, 0, 0, 255].repeat(4))
+                .unwrap();
         }
         std::fs::write(&file, &png).unwrap();
         let palette = Palette::from_request(&request(FLOWCHART, true));
-        for href in [format!("file://{}", file.display()), file.display().to_string(), "file:///etc/hostname".into(), {
-            use base64::Engine;
-            format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png))
-        }] {
+        for href in [
+            format!("file://{}", file.display()),
+            file.display().to_string(),
+            "file:///etc/hostname".into(),
+            {
+                use base64::Engine;
+                format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(&png)
+                )
+            },
+        ] {
             let svg = format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="40"><image href="{href}" xlink:href="{href}" width="40" height="40"/><rect x="1" y="1" width="4" height="4" fill="#00ff00"/></svg>"##
             );
             let drawn = draw(&svg, &palette).unwrap();
-            assert!(!drawn.svg.contains("<image") && !drawn.svg.contains("secret") && !drawn.svg.contains("base64"), "{href}: {}", drawn.svg);
-            let red = drawn.plate.pixels().iter().filter(|p| p.red() > 200 && p.green() < 50).count();
+            assert!(
+                !drawn.svg.contains("<image")
+                    && !drawn.svg.contains("secret")
+                    && !drawn.svg.contains("base64"),
+                "{href}: {}",
+                drawn.svg
+            );
+            let red = drawn
+                .plate
+                .pixels()
+                .iter()
+                .filter(|p| p.red() > 200 && p.green() < 50)
+                .count();
             assert_eq!(red, 0, "{href}");
         }
-        let source = format!("flowchart TD\n  A[\"<img src='file://{}'>\"] --> B[\"<image href='file:///etc/hostname'/>\"]", file.display());
+        let source = format!(
+            "flowchart TD\n  A[\"<img src='file://{}'>\"] --> B[\"<image href='file:///etc/hostname'/>\"]",
+            file.display()
+        );
         if let Ok(svg) = render(&source, &palette) {
             let drawn = draw(&svg, &palette).unwrap();
             assert!(!drawn.svg.contains("<image") && !drawn.plate_svg.contains("<image"));
@@ -665,19 +869,37 @@ mod tests {
     fn layers_past_the_budget_are_refused() {
         let palette = Palette::from_request(&request(FLOWCHART, true));
         let nest = |attr: &str, n: usize| {
-            format!("<g {attr}>").repeat(n) + "<rect width='3000' height='2000' fill='red'/>" + &"</g>".repeat(n)
+            format!("<g {attr}>").repeat(n)
+                + "<rect width='3000' height='2000' fill='red'/>"
+                + &"</g>".repeat(n)
         };
         let blur = "<filter id='f'><feGaussianBlur stdDeviation='50'/></filter>";
-        for body in [nest("opacity='.9'", 300), format!("{blur}{}", nest("filter='url(#f)'", 60))] {
-            let source = format!("flowchart TD\n  A[\"{}\"]\n  style A fill:#fff\"/>{body}<rect x=\"0", "w".repeat(420));
+        for body in [
+            nest("opacity='.9'", 300),
+            format!("{blur}{}", nest("filter='url(#f)'", 60)),
+        ] {
+            let source = format!(
+                "flowchart TD\n  A[\"{}\"]\n  style A fill:#fff\"/>{body}<rect x=\"0",
+                "w".repeat(420)
+            );
             let svg = render(&source, &palette).unwrap();
-            assert_eq!(draw(&svg, &palette).err().as_deref(), Some("Diagram exceeds preview complexity limit"));
+            assert_eq!(
+                draw(&svg, &palette).err().as_deref(),
+                Some("Diagram exceeds preview complexity limit")
+            );
         }
-        let doc = |body: String| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">{body}</svg>"##);
+        let doc = |body: String| {
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">{body}</svg>"##
+            )
+        };
         let tiles = "<pattern id='p' width='3000' height='3000' patternUnits='userSpaceOnUse'><rect width='9' height='9'/></pattern>".to_string()
             + &"<rect width='400' height='400' fill='url(#p)'/>".repeat(4);
         assert!(draw(&doc(tiles), &palette).is_err());
-        let masked = format!("<mask id='m'>{}</mask><rect width='400' height='400' mask='url(#m)'/>", nest("opacity='.9'", 10));
+        let masked = format!(
+            "<mask id='m'>{}</mask><rect width='400' height='400' mask='url(#m)'/>",
+            nest("opacity='.9'", 10)
+        );
         assert!(draw(&doc(masked), &palette).is_err());
         assert!(draw(&doc(nest("opacity='.9'", 1)), &palette).is_ok());
     }
@@ -704,11 +926,18 @@ mod tests {
 
     #[test]
     fn colours_compose_over_the_ground() {
-        assert_eq!(Rgba::parse("#ffffff80").unwrap().over(Rgba::BLACK).hex(), "#808080");
+        assert_eq!(
+            Rgba::parse("#ffffff80").unwrap().over(Rgba::BLACK).hex(),
+            "#808080"
+        );
         assert_eq!(Rgba::parse("#abc").unwrap().hex(), "#aabbcc");
         assert!(Rgba::parse("red").is_none());
         let palette = Palette::from_request(&request(FLOWCHART, false));
-        let svg = render("flowchart TD\nA[Start] --> B{Ready?}\nB --> C[End]", &palette).unwrap();
+        let svg = render(
+            "flowchart TD\nA[Start] --> B{Ready?}\nB --> C[End]",
+            &palette,
+        )
+        .unwrap();
         assert!(!svg.contains(&format!("fill=\"{}\"/>", palette.canvas)));
         assert!(svg.contains(" rx=\"8\" ry=\"8\" "));
     }
@@ -716,7 +945,10 @@ mod tests {
     #[test]
     fn diagram_keyword_skips_front_matter_and_comments() {
         assert_eq!(diagram_keyword("gantt\n  title X"), Some("gantt"));
-        assert_eq!(diagram_keyword("---\ntitle: Plan\n---\n%% note\n\n gantt"), Some("gantt"));
+        assert_eq!(
+            diagram_keyword("---\ntitle: Plan\n---\n%% note\n\n gantt"),
+            Some("gantt")
+        );
         assert_eq!(diagram_keyword("  \n%% only"), None);
     }
 }
