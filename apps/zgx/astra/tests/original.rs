@@ -51,6 +51,9 @@ fn mount(entry: &Path, storage: &Path) -> TestApp {
 
 fn capture(app: &TestApp, file: &Path) {
     let mut gpu = zgx_gpu::GpuRenderer::new(WIDTH, HEIGHT).unwrap();
+    // This scene was mounted before Metal could measure the window's text.
+    gpu.install_text(&mut app.ui.scene.borrow_mut());
+    app.ui.refresh_text_geometry();
     app.frames(60);
     assert_eq!(app.error(), None);
     app.ui.scene.borrow_mut().flush();

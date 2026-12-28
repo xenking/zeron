@@ -260,6 +260,9 @@ pub(crate) fn capture(app: &mut TestApp, name: &str, width: u32, height: u32) {
         return;
     };
     let mut gpu = zgx_gpu::GpuRenderer::new(width, height).unwrap();
+    // This scene was mounted before Metal could measure the window's text.
+    gpu.install_text(&mut app.ui.scene.borrow_mut());
+    app.ui.refresh_text_geometry();
     app.frames(6);
     app.ui.scene.borrow_mut().flush();
     gpu.render(
