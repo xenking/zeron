@@ -113,6 +113,9 @@ impl Page {
                         let owner = executor(&self.routes, id, seat.jcode_endpoint.as_deref())
                             .unwrap_or(id);
                         self.managed.insert((owner.to_owned(), native.clone()));
+                        if host.queue_host_id() == "local" && seat.jcode_endpoint.is_none() {
+                            self.local_managed.insert(native.clone());
+                        }
                     }
                 }
             }
@@ -449,7 +452,7 @@ impl Page {
         }
     }
 
-    fn section(&mut self, snapshot: &Snapshot, name: &str) {
+    pub(super) fn section(&mut self, snapshot: &Snapshot, name: &str) {
         let Some(section) = snapshot
             .sections
             .iter()
@@ -471,10 +474,11 @@ impl Page {
                                 "scope" | "visibility" | "application" | "override"
                             ))
                 })
-                .map(|(k, v)| format!("{k} {v}"))
+                // A sensitive account field must not hide independent cost or usage facts.
+                .map(|(k, v)| format!("{k} {}", safe(v)))
                 .collect();
-            if let Some(meter) = &row.meter {
-                fields.push(meter.label.clone());
+            if !limited && let Some(meter) = &row.meter {
+                fields.push(safe(&meter.label));
             }
             self.add(
                 row.depth,

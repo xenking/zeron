@@ -1,16 +1,50 @@
 use super::*;
 use sdk::{AskAnswer, AskResponse, RoutingGateChoice as Choice, RoutingGateOption as Offer};
+use std::collections::BTreeMap;
+
+#[path = "decision_forms.rs"]
+mod forms;
+#[cfg(test)]
+#[path = "decision_tests.rs"]
+pub(super) mod tests;
+
+pub(super) struct Ask {
+    request_id: String,
+    tool: String,
+    revision: Option<u64>,
+    human: bool,
+    body: Option<Box<jcode_applet_types::View>>,
+    images: Vec<forms::Image>,
+}
 
 pub(super) enum Card {
-    Ask {
-        request_id: String,
-        revision: Option<u64>,
-        human: bool,
-    },
+    Ask(Ask),
     Gate {
         gate_id: String,
         options: Vec<Choice>,
     },
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Vote {
+    pub stamp: String,
+    id: String,
+    revision: u64,
+    choice: Option<String>,
+    #[serde(default)]
+    comment: String,
+    answers: Option<Vec<AskAnswer>>,
+    fields: Option<BTreeMap<String, Value>>,
+    #[serde(default)]
+    decline: bool,
+    #[serde(default)]
+    confirm_computer: bool,
+}
+
+enum Reply {
+    Ask(String, AskResponse),
+    Gate(String, Choice),
 }
 
 fn routes(options: Vec<Offer>) -> (Vec<String>, Vec<Choice>) {
@@ -22,15 +56,22 @@ fn routes(options: Vec<Offer>) -> (Vec<String>, Vec<Choice>) {
                 detail,
                 target,
             } => {
+                let price = if target.as_ref().is_some_and(|t| t.paid) {
+                    " · paid"
+                } else {
+                    ""
+                };
                 choices.push((
-                    format!("Switch to {account} · {detail}"),
-                    Choice::Switch { account },
+                    format!("Switch to {account} · {detail}{price}"),
+                    Choice::Switch {
+                        account: account.clone(),
+                    },
                 ));
                 if let Some(target) = target {
                     for route in target.model_choices {
                         choices.push((
                             format!(
-                                "{} · {} · {}{}",
+                                "{account} · {} · {} · {}{}",
                                 route.provider,
                                 route.model,
                                 route.api_method,
@@ -44,11 +85,20 @@ fn routes(options: Vec<Offer>) -> (Vec<String>, Vec<Choice>) {
                 }
             }
             Offer::CompactSwitch {
-                account, detail, ..
-            } => choices.push((
-                format!("Compact and switch to {account} · {detail}"),
-                Choice::CompactSwitch { account },
-            )),
+                account,
+                detail,
+                target,
+            } => {
+                let price = if target.is_some_and(|t| t.paid) {
+                    " · paid"
+                } else {
+                    ""
+                };
+                choices.push((
+                    format!("Compact and switch to {account} · {detail}{price}"),
+                    Choice::CompactSwitch { account },
+                ));
+            }
             Offer::RedeemReset {
                 account,
                 expires_at,
@@ -65,6 +115,7 @@ fn routes(options: Vec<Offer>) -> (Vec<String>, Vec<Choice>) {
             )),
         }
     }
+    choices.push(("Cancel this turn".into(), Choice::Cancel));
     choices
         .into_iter()
         .enumerate()
@@ -72,38 +123,100 @@ fn routes(options: Vec<Offer>) -> (Vec<String>, Vec<Choice>) {
         .unzip()
 }
 
-fn validate(questions: &[sdk::AskQuestion], answers: &[AskAnswer]) -> Result {
-    if questions.is_empty() || answers.len() != questions.len() {
-        return Err("Answer each question in order".into());
+// This is intentionally independent of prose in the model's output.
+pub(super) fn settlement(record: &Value) -> String {
+    let mut lines = Vec::new();
+    let response = &record["response"];
+    if let Some(reason) = record["withdrawal_reason"].as_str() {
+        lines.push(format!("Withdrawn · {reason}"));
+    } else if response["answers"].is_null() && response["fields"].is_null() {
+        lines.push("Declined".into());
+    } else {
+        lines.push("Answered".into());
     }
-    for (question, answer) in questions.iter().zip(answers) {
-        if (!question.multi_select && answer.selected.len() > 1)
-            || (answer.other.is_some() && !question.allow_other)
-            || !answer.other_images.is_empty()
-            || !answer.comment_images.is_empty()
-            || answer
-                .comments
-                .keys()
-                .any(|key| !answer.selected.contains(key))
-            || answer.selected.iter().any(|label| {
-                question
-                    .options
-                    .iter()
-                    .filter(|option| option.label == *label)
-                    .count()
-                    != 1
-            })
+    if let Some(by) = record["answered_by"].as_str() {
+        lines[0].push_str(&format!(" · {by}"));
+    }
+    for (i, q) in record["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        if let Some(question) = q["question"].as_str() {
+            lines.push(question.into());
+        }
+        let a = &response["answers"][i];
+        for label in a["selected"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
         {
-            return Err("Answer is not in the current offer".into());
+            lines.push(match a["comments"][label].as_str() {
+                Some(note) => format!("{label} · {note}"),
+                None => label.to_string(),
+            });
+        }
+        if let Some(text) = a["other"].as_str() {
+            lines.push(text.into());
         }
     }
-    Ok(())
+    for (k, v) in response["fields"].as_object().into_iter().flatten() {
+        lines.push(format!(
+            "{k} · {}",
+            v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+        ));
+    }
+    lines.join("\n")
+}
+
+fn typed_choices(question: &sdk::AskQuestion) -> bool {
+    question.approval.as_ref().is_some_and(|a| {
+        !a.choices.is_empty()
+            && a.choices.len() == question.options.len()
+            && a.choices
+                .iter()
+                .zip(&question.options)
+                .all(|(choice, opt)| choice.label() == opt.label)
+            && a.choices.iter().collect::<HashSet<_>>().len() == a.choices.len()
+            && !question.allow_other
+            && !question.multi_select
+    })
 }
 
 impl Worker {
     fn drop_card(&mut self, id: &str) {
         self.session.cards.remove(id);
         self.view.decisions.retain(|c| c.id != id);
+    }
+
+    fn close_card(&mut self, id: &str) {
+        self.drop_card(id);
+        self.session.settled.insert(id.to_owned());
+    }
+
+    pub(super) fn settle_call(&mut self, tool: &str, record: Value) {
+        let ids: Vec<_> = self
+            .session
+            .cards
+            .iter()
+            .filter_map(|(id, card)| match card {
+                Card::Ask(ask) if !tool.is_empty() && ask.tool == tool => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        for id in ids {
+            self.close_card(&id);
+        }
+        let message = settlement(&record);
+        self.view.decision_notice = Some(message.clone());
+        if let Some(row) = self.view.rows.iter_mut().find(|r| {
+            r.detail["tool"]["id"].as_str() == Some(tool) || r.id == format!("tool:{tool}")
+        }) {
+            row.detail["ask"] = record;
+            row.text = message;
+        }
     }
 
     pub(super) fn decision(&mut self, event: ApiEvent) {
@@ -114,22 +227,31 @@ impl Worker {
             ApiEvent::AskRequest {
                 session_id,
                 request_id,
+                tool_call_id,
                 requester_label,
                 questions,
                 kind,
                 revision,
                 body,
-                ..
+                opened_by,
             } if session_id == session => {
                 let id = format!("ask:{request_id}");
-                if self
-                    .view
-                    .decisions
-                    .iter()
-                    .any(|c| c.id == id && c.revision > revision.unwrap_or_default())
+                let rev = revision.unwrap_or_default();
+                if request_id.is_empty()
+                    || self.session.settled.contains(&id)
+                    || self
+                        .session
+                        .decision_revisions
+                        .get(&id)
+                        .is_some_and(|previous| *previous >= rev)
                 {
                     return;
                 }
+                let name = json!(kind).as_str().unwrap_or("question").to_owned();
+                let computer = name == "computer_use";
+                let typed = questions.len() == 1 && typed_choices(&questions[0]);
+                let groupable =
+                    typed && matches!(name.as_str(), "mcp_approval" | "worker_mcp_approval");
                 let choices = if questions.len() == 1 {
                     questions[0]
                         .options
@@ -142,41 +264,84 @@ impl Worker {
                 let mut title = questions
                     .iter()
                     .map(|q| {
-                        if let Some(approval) = &q.approval {
-                            format!(
-                                "{}\n{} · {} {}",
-                                q.question, approval.server, approval.tool, approval.arguments
-                            )
+                        if let Some(a) = &q.approval {
+                            format!("{}\n{} · {}\n{}", q.question, a.server, a.tool, a.arguments)
                         } else {
                             q.question.clone()
                         }
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
-                let blocked = kind.is_owner_approval()
-                    || json!(kind) == "computer_use"
-                    || body.is_some()
-                    || questions.is_empty();
+                let mut blocked = self.view.read_only
+                    || self.private
+                    || kind.is_owner_approval()
+                    || (computer
+                        && (!self.local
+                            || !typed
+                            || !questions[0].approval.as_ref().is_some_and(|a| {
+                                a.choices.len() == 3
+                                    && a.choices.iter().all(|c| {
+                                        matches!(
+                                            c,
+                                            sdk::ApprovalChoice::NotNow
+                                                | sdk::ApprovalChoice::Deny
+                                                | sdk::ApprovalChoice::AllowForSession
+                                        )
+                                    })
+                            })))
+                    || (matches!(name.as_str(), "mcp_approval" | "worker_mcp_approval") && !typed)
+                    || (kind.is_question() && questions.iter().any(|q| q.approval.is_some()));
+                let mut fields = Vec::new();
+                if let Some(body) = body.as_ref() {
+                    match forms::project(body) {
+                        Ok((text, controls)) => {
+                            if !text.is_empty() {
+                                if !title.is_empty() {
+                                    title.push('\n');
+                                }
+                                title.push_str(&text);
+                            }
+                            fields = controls;
+                        }
+                        Err(e) => {
+                            blocked = true;
+                            title.push_str(&format!("\n{e}"));
+                        }
+                    }
+                }
+                blocked |= (questions.is_empty() && fields.is_empty())
+                    || (kind.is_human_approval()
+                        && (questions.len() != 1
+                            || fields.iter().any(|f| f["id"] != "approval_note")));
                 if blocked {
                     title.push_str("\nAnswer in the authorized Jcode client.");
                 }
+                let requester = requester_label.or_else(|| opened_by.map(|o| o.client));
                 let decision = Decision {
                     id,
-                    kind: json!(kind).as_str().unwrap_or("ask").into(),
+                    kind: name,
                     title,
-                    revision: revision.unwrap_or_default(),
+                    revision: rev,
                     choices,
-                    blocked: self.view.read_only || blocked,
-                    requester: requester_label,
+                    blocked,
+                    requester,
                     questions,
+                    owner: session_id,
+                    stamp: Uuid::new_v4().to_string(),
+                    fields,
+                    images: Vec::new(),
+                    groupable,
                 };
                 (
                     decision,
-                    Card::Ask {
+                    Card::Ask(Ask {
                         request_id,
+                        tool: tool_call_id,
                         revision,
                         human: kind.is_human_approval(),
-                    },
+                        body,
+                        images: Vec::new(),
+                    }),
                 )
             }
             ApiEvent::RoutingGate {
@@ -184,31 +349,56 @@ impl Worker {
                 gate_id,
                 reason,
                 options,
+                limit,
                 wait,
-                ..
             } if session_id == session => {
                 let id = format!("gate:{gate_id}");
+                if gate_id.is_empty() || self.session.settled.contains(&id) {
+                    return;
+                }
                 let revision = self
-                    .view
-                    .decisions
-                    .iter()
-                    .find(|c| c.id == id)
-                    .map_or(1, |c| c.revision.saturating_add(1));
+                    .session
+                    .decision_revisions
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1);
                 let (choices, options) = routes(options);
-                let title = if let Some(wait) = wait {
-                    format!("{reason} · next check {}", wait.recheck_at)
-                } else {
-                    reason
-                };
+                let mut title = reason;
+                if let Some(l) = limit {
+                    title.push_str(&format!("\n{} · {} · {}", l.account, l.provider, l.model));
+                    if let Some(window) = l.window {
+                        title.push_str(&format!(" · {window}"));
+                    }
+                    if let Some(used) = l.used_percent {
+                        title.push_str(&format!(" · {used}% used"));
+                    }
+                    if let Some(max) = l.threshold_percent {
+                        title.push_str(&format!(" · {max}% threshold"));
+                    }
+                }
+                if let Some(wait) = wait {
+                    title.push_str(&format!(
+                        "\nWaiting · next check {} · reset {}",
+                        wait.recheck_at, wait.resets_at
+                    ));
+                }
                 let decision = Decision {
                     id,
                     kind: "routing".into(),
                     title,
                     revision,
                     choices,
-                    blocked: self.view.read_only || !self.client.supports(sdk::ROUTING_CAPABILITY),
+                    blocked: self.view.read_only
+                        || self.private
+                        || !self.client.supports(sdk::ROUTING_CAPABILITY),
                     requester: None,
                     questions: Vec::new(),
+                    owner: session_id,
+                    stamp: Uuid::new_v4().to_string(),
+                    fields: Vec::new(),
+                    images: Vec::new(),
+                    groupable: false,
                 };
                 (decision, Card::Gate { gate_id, options })
             }
@@ -217,41 +407,67 @@ impl Worker {
                 request_id,
                 closure,
             } if session_id == session => {
-                self.drop_card(&format!("ask:{request_id}"));
-                let closure = json!(closure);
-                self.view.status = closure["reason"]
+                self.close_card(&format!("ask:{request_id}"));
+                let c = json!(closure);
+                let message = c["reason"]
                     .as_str()
-                    .map(str::to_owned)
+                    .map(|r| format!("Withdrawn · {r}"))
                     .unwrap_or_else(|| {
                         format!(
                             "Answered by {}",
-                            closure["by"].as_str().unwrap_or("another client")
+                            c["by"].as_str().unwrap_or("another client")
                         )
                     });
+                self.view.decision_notice = Some(message.clone());
+                self.view.status = message;
                 return;
             }
             ApiEvent::ClientAskResolved {
                 session_id,
                 request_id,
+                resolution,
                 ..
             } if session_id == session => {
-                self.drop_card(&format!("ask:{request_id}"));
+                self.close_card(&format!("ask:{request_id}"));
+                let outcome = json!(resolution);
+                self.view.decision_notice = Some(match outcome["outcome"].as_str() {
+                    Some("answered") => settlement(&outcome["record"]),
+                    Some("withdrawn") => format!(
+                        "Withdrawn · {}",
+                        outcome["reason"].as_str().unwrap_or_default()
+                    ),
+                    _ => "Session closed".into(),
+                });
+                self.session.refresh = true;
+                return;
+            }
+            ApiEvent::AskSettled {
+                session_id,
+                tool_call_id,
+                record,
+            } if session_id == session => {
+                self.settle_call(&tool_call_id, json!(record));
                 return;
             }
             ApiEvent::RoutingGateClosed {
                 session_id,
                 gate_id,
             } if session_id == session => {
-                self.drop_card(&format!("gate:{gate_id}"));
+                self.close_card(&format!("gate:{gate_id}"));
                 return;
             }
             _ => return,
         };
         self.drop_card(&decision.id);
+        self.session
+            .decision_revisions
+            .insert(decision.id.clone(), decision.revision);
         self.session.cards.insert(decision.id.clone(), card);
         self.view.decisions.push(decision);
     }
 
+    // Kept for native callers submitting ordinary legacy questions. Privileged
+    // decisions always require the opaque stamp issued to this attachment.
     pub(super) fn answer(
         &mut self,
         id: String,
@@ -259,78 +475,169 @@ impl Worker {
         selection: Option<(String, String)>,
         form: Option<Vec<AskAnswer>>,
     ) -> Result {
-        let session = self.id()?.to_owned();
-        let Some(offer) = self
+        let offer = self
             .view
             .decisions
-            .iter_mut()
-            .find(|c| c.id == id && c.revision == revision && !c.blocked)
-        else {
-            return Err("This decision is stale or requires an authorized client".into());
+            .iter()
+            .find(|d| d.id == id && d.kind == "question" && d.fields.is_empty())
+            .ok_or("Review the active decision first")?;
+        let mut vote = Vote {
+            id,
+            revision,
+            stamp: offer.stamp.clone(),
+            decline: selection.is_none() && form.is_none(),
+            answers: form,
+            ..Default::default()
         };
-        let card = self.session.cards.get(&id).ok_or("Decision expired")?;
-        let result = match card {
+        if let Some((choice, comment)) = selection {
+            vote.choice = Some(choice);
+            vote.comment = comment;
+        }
+        self.decide(vec![vote])
+    }
+
+    fn prepare(&self, vote: Vote, grouped: bool) -> Result<(String, Reply)> {
+        let offer = self
+            .view
+            .decisions
+            .iter()
+            .find(|c| {
+                c.id == vote.id
+                    && c.stamp == vote.stamp
+                    && c.revision == vote.revision
+                    && !c.blocked
+                    && Some(&c.owner) == self.view.session_id.as_ref()
+            })
+            .ok_or("This decision has changed. Review the current request.")?;
+        if (grouped && !offer.groupable)
+            || (offer.kind == "computer_use" && !self.local)
+            || self.view.read_only
+            || self.private
+        {
+            return Err("This approval is not available on this connection".into());
+        }
+        let card = self
+            .session
+            .cards
+            .get(&offer.id)
+            .ok_or("Decision expired")?;
+        let reply = match card {
             Card::Gate { gate_id, options } => {
-                let (choice, _) = selection.ok_or("Select an offered route")?;
+                let choice = vote.choice.ok_or("Select an offered route")?;
                 let idx = offer
                     .choices
                     .iter()
                     .position(|c| *c == choice)
                     .ok_or("Route not offered")?;
-                self.client
-                    .answer_routing_gate(&session, gate_id, options[idx].clone())
+                Reply::Gate(gate_id.clone(), options[idx].clone())
             }
-            Card::Ask {
-                request_id,
-                revision,
-                human,
-            } => {
-                let mut response = AskResponse {
-                    revision: *revision,
-                    ..AskResponse::default()
-                };
-                response.answers = match selection {
-                    Some((choice, comment)) => {
-                        let mut answer = AskAnswer {
-                            selected: vec![choice.clone()],
-                            ..AskAnswer::default()
-                        };
-                        if !comment.is_empty() {
-                            if *human {
-                                response.fields =
-                                    Some([("approval_note".into(), json!(comment))].into());
-                            } else {
-                                answer.comments.insert(choice, comment);
-                            }
-                        }
-                        Some(vec![answer])
-                    }
-                    None => form,
-                };
-                if let Some(answers) = &response.answers {
-                    validate(&offer.questions, answers)?;
-                }
-                self.client.respond_to_ask(&session, request_id, response)
+            Card::Ask(ask) => {
+                Reply::Ask(ask.request_id.clone(), forms::response(offer, ask, vote)?)
             }
         };
-        match result {
-            Ok(()) => {
-                self.drop_card(&id);
-                self.view.status = "Answer delivered".into();
-                Ok(())
+        Ok((offer.id.clone(), reply))
+    }
+
+    pub(super) fn decide(&mut self, votes: Vec<Vote>) -> Result {
+        if votes.is_empty() || votes.len() > 64 {
+            return Err("Choose up to 64 pending approvals".into());
+        }
+        let grouped = votes.len() > 1;
+        let mut seen = HashSet::new();
+        let mut prepared = Vec::new();
+        for vote in votes {
+            if !seen.insert(vote.id.clone()) {
+                return Err("Repeated decision".into());
             }
-            Err(error) => {
-                if matches!(
-                    error.kind,
-                    sdk::ErrorKind::AskNotPending
-                        | sdk::ErrorKind::Harness(api::ErrorCode::AskRevisionChanged)
-                ) {
-                    self.drop_card(&id);
-                } else {
-                    offer.blocked = true;
+            let stamp = vote.stamp.clone();
+            let (id, reply) = self.prepare(vote, grouped)?;
+            prepared.push((id, stamp, reply));
+        }
+        let session = self.id()?.to_owned();
+        for (id, stamp, reply) in prepared {
+            self.active()?;
+            // A preceding reply can settle other pending questions. Consume
+            // those events before considering the next member of the group.
+            for _ in 0..256 {
+                let Some(event) = self
+                    .events
+                    .as_ref()
+                    .and_then(|events| events.next_timeout(Duration::ZERO))
+                else {
+                    break;
+                };
+                self.event(event);
+            }
+            if !self
+                .view
+                .decisions
+                .iter()
+                .any(|d| d.id == id && d.stamp == stamp && d.owner == session && !d.blocked)
+            {
+                return Err("A request changed. Review remaining decisions.".into());
+            }
+            self.active()?;
+            let (result, message, wait) = match reply {
+                Reply::Gate(gate, choice) => {
+                    let wait = matches!(choice, Choice::Wait);
+                    let notice = if wait {
+                        "Waiting for reset"
+                    } else if matches!(choice, Choice::Cancel) {
+                        "Turn cancelled"
+                    } else {
+                        "Route submitted"
+                    };
+                    (
+                        self.client.answer_routing_gate(&session, &gate, choice),
+                        notice,
+                        wait,
+                    )
                 }
-                Err(reason(error))
+                Reply::Ask(request, response) => {
+                    let notice = if response.is_declined() {
+                        "Declined"
+                    } else {
+                        "Answer delivered"
+                    };
+                    (
+                        self.client.respond_to_ask(&session, &request, response),
+                        notice,
+                        false,
+                    )
+                }
+            };
+            match result {
+                Ok(()) => {
+                    if wait {
+                        self.drop_card(&id);
+                    } else {
+                        self.close_card(&id);
+                    }
+                    self.view.decision_notice = Some(message.into());
+                    self.view.status = message.into();
+                }
+                Err(error) => {
+                    match error.kind {
+                        sdk::ErrorKind::AskNotPending => self.close_card(&id),
+                        sdk::ErrorKind::Harness(api::ErrorCode::AskRevisionChanged) => {
+                            self.drop_card(&id)
+                        }
+                        sdk::ErrorKind::Harness(
+                            api::ErrorCode::AskFieldInvalid | api::ErrorCode::InvalidRequest,
+                        ) => {}
+                        _ => {
+                            if let Some(d) = self.view.decisions.iter_mut().find(|c| c.id == id) {
+                                d.blocked = true;
+                                d.title.push_str(
+                                    "\nDelivery unconfirmed or denied. Reconnect before retrying.",
+                                );
+                            }
+                        }
+                    }
+                    return Err(reason(error));
+                }
             }
         }
+        Ok(())
     }
 }

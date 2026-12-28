@@ -21,6 +21,7 @@ local DropOverlay = require("@ds/drop_overlay")
 local Dock = require("@app/screens/chat/dock")
 local control = require("@ds/control")
 local Glass = require("@ds/glass")
+local jcode = ui.shared("jcode", false):peek()
 
 export type Props = {
 	files: State<boolean>,
@@ -210,7 +211,7 @@ return function(props: Props): Node
 	})
 	local chat_store = require("@app/screens/chat/store")
 	ui.effect(function()
-		local key = if grouped() then `lane.split-{splits.focused:get()}` else "page"
+		local key = if grouped() and not jcode then `lane.split-{splits.focused:get()}` else "page"
 		if chat_shared.at_foot:peek() ~= key then
 			chat_shared.at_foot:set(key)
 		end
@@ -994,6 +995,7 @@ return function(props: Props): Node
 	end)
 	local watched: { [string]: boolean } = {}
 	ui.effect(function()
+		if jcode then return end
 		local want: { [string]: boolean } = {}
 		if grouped() then
 			for _, id in members:get() do
@@ -1077,6 +1079,27 @@ return function(props: Props): Node
 		local function focused(): boolean
 			return splits.focused:get() == id
 		end
+		-- The Jcode adapter owns one active attachment. Keep the original split
+		-- cards, tabs and composer but never start an upstream lane watcher or
+		-- display another attachment's transcript in an inactive card.
+		local function attached(): boolean
+			local state = ui.shared("astra", {} :: any):get()
+			return focused() and state.j.online and state.j.session_id == id
+		end
+		local function jcode_pane(): Node
+			local chat = splits.chat(id)
+			return ui.show(attached, function(): Node
+				return boundary.screen(boundary.named("shell.boundary.screen.session_page"), "@app/screens/chat", function(page): Node
+					return page.Session()
+				end)
+			end, function(): Node
+				return ui.column {
+					w_full = true, h_full = true, items = "center", justify = "center", gap = "$space.2", px = "$space.4",
+					ds.Text { function() return chat:get().title end, style = "body", wrap = true },
+					ds.Button { "Open chat", size = "sm", tone = "secondary", on_click = function() splits.focus(id) end },
+				}
+			end)
+		end
 		local hovered = ui.use_state(false)
 		local near = ui.use_state(false)
 		local card_ref = ui.ref()
@@ -1115,6 +1138,7 @@ return function(props: Props): Node
 				hovered:set(inside)
 			end,
 			on_file_hover = function(inside: boolean)
+				if jcode and not attached() then return end
 				if focused() then
 					files_zone.on_file_hover(inside)
 				else
@@ -1122,6 +1146,7 @@ return function(props: Props): Node
 				end
 			end,
 			on_file_drop = function(files: { any })
+				if jcode and not attached() then return end
 				if focused() then
 					files_zone.on_file_drop(files)
 				else
@@ -1132,6 +1157,7 @@ return function(props: Props): Node
 			end,
 			drop_when = files_zone.drop_when,
 			on_drag_over = function(payload: any, e: any)
+				if jcode and not attached() then return end
 				if focused() then
 					files_zone.on_drag_over(payload, e)
 				else
@@ -1146,6 +1172,7 @@ return function(props: Props): Node
 				end
 			end,
 			on_drop = function(payload: any, e: any)
+				if jcode and not attached() then return end
 				if focused() then
 					files_zone.on_drop(payload, e)
 				else
@@ -1182,7 +1209,7 @@ return function(props: Props): Node
 					right = 0,
 					top = 0,
 					bottom = 0,
-					LaneTab.Tab {
+					if jcode then jcode_pane() else LaneTab.Tab {
 						tab = {
 							id = lane_slot,
 							kind = "side_chat",

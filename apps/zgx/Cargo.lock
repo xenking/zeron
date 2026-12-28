@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "astra"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -310,6 +310,8 @@ dependencies = [
  "ignore",
  "iroh",
  "iroh-tickets",
+ "jcode-applet-types",
+ "jcode-base",
  "jcode-build-support",
  "jcode-desktop-openrig",
  "jcode-sdk",
@@ -317,6 +319,7 @@ dependencies = [
  "mermaid-rs-renderer",
  "png 0.18.1",
  "portable-pty",
+ "pulldown-cmark 0.12.2",
  "resvg",
  "rfd 0.15.4",
  "rustix 1.1.6",
@@ -324,7 +327,9 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
  "toml",
+ "toml_edit 0.22.27",
  "ureq",
  "url",
  "usvg",
@@ -358,6 +363,18 @@ dependencies = [
  "event-listener-strategy",
  "futures-core",
  "pin-project-lite",
+]
+
+[[package]]
+name = "async-compression"
+version = "0.4.56"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "022ce9f20484ed9d4edb3cbaaac943594d0f7b655399bd3c263e2ee19f8012cf"
+dependencies = [
+ "compression-codecs",
+ "compression-core",
+ "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]
@@ -556,6 +573,58 @@ dependencies = [
  "cmake",
  "dunce",
  "pkg-config",
+]
+
+[[package]]
+name = "azure_core"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e41cbd819986ba41904c207d8ffc4106f8f8352a548d773e9554906379bb2fb"
+dependencies = [
+ "async-lock",
+ "async-trait",
+ "azure_core_macros",
+ "bytes",
+ "futures",
+ "pin-project",
+ "rustc_version",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "typespec",
+ "typespec_client_core",
+]
+
+[[package]]
+name = "azure_core_macros"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9b52dba6a345f3ad2d42ff8d0d63df9d0994cfa29657bf18ffdbf149f78a4f5"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "tracing",
+]
+
+[[package]]
+name = "azure_identity"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32edf96b356ca7c51d7590c4925cc36efc3947a5da4468e8e0b25c56ecbb3de5"
+dependencies = [
+ "async-lock",
+ "async-trait",
+ "azure_core",
+ "futures",
+ "pin-project",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
@@ -835,7 +904,7 @@ dependencies = [
  "find-msvc-tools",
  "jobserver",
  "libc",
- "shlex",
+ "shlex 2.0.1",
 ]
 
 [[package]]
@@ -943,6 +1012,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
 name = "combine"
 version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -951,6 +1026,23 @@ dependencies = [
  "bytes",
  "memchr",
 ]
+
+[[package]]
+name = "compression-codecs"
+version = "0.4.51"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8dde1fa129667fe35041b341a520283f2315fb3022d11fd5b36a38344f0e38d"
+dependencies = [
+ "compression-core",
+ "flate2",
+ "memchr",
+]
+
+[[package]]
+name = "compression-core"
+version = "0.4.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ebdda89edc534bf8d5dd2857562633b6495557e5846552ade994b99ed13c36a"
 
 [[package]]
 name = "concurrent-queue"
@@ -1339,6 +1431,9 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "derive_more"
@@ -1531,6 +1626,12 @@ name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+
+[[package]]
+name = "dyn-clone"
+version = "1.0.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "ed25519"
@@ -2099,6 +2200,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "getopts"
+version = "0.2.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfe4fbac503b8d1f88e6676011885f34b7174f46e59956bba534ba83abded4df"
+dependencies = [
+ "unicode-width",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2154,6 +2264,7 @@ version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
 dependencies = [
+ "color_quant",
  "weezl",
 ]
 
@@ -2166,6 +2277,23 @@ dependencies = [
  "khronos_api",
  "log",
  "xml-rs",
+]
+
+[[package]]
+name = "global-hotkey"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9247516746aa8e53411a0db9b62b0e24efbcf6a76e0ba73e5a91b512ddabed7"
+dependencies = [
+ "crossbeam-channel",
+ "keyboard-types",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "once_cell",
+ "thiserror 2.0.21",
+ "windows-sys 0.59.0",
+ "x11rb",
+ "xkeysym",
 ]
 
 [[package]]
@@ -2749,6 +2877,8 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
  "image-webp",
  "moxcms",
  "num-traits",
@@ -3042,11 +3172,116 @@ dependencies = [
 ]
 
 [[package]]
+name = "jcode-auth-types"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "jcode-azure-auth"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "anyhow",
+ "azure_core",
+ "azure_identity",
+]
+
+[[package]]
 name = "jcode-background-types"
 version = "0.1.0"
 source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "jcode-base"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "aho-corasick",
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "dirs",
+ "flate2",
+ "futures",
+ "global-hotkey",
+ "hex",
+ "image",
+ "jcode-agent-runtime",
+ "jcode-applet-types",
+ "jcode-auth-types",
+ "jcode-azure-auth",
+ "jcode-background-types",
+ "jcode-batch-types",
+ "jcode-build-meta",
+ "jcode-compaction-core",
+ "jcode-config-types",
+ "jcode-core",
+ "jcode-env",
+ "jcode-gateway-types",
+ "jcode-import-core",
+ "jcode-logging",
+ "jcode-memory-types",
+ "jcode-message-types",
+ "jcode-plan",
+ "jcode-protocol",
+ "jcode-provider-antigravity",
+ "jcode-provider-bedrock",
+ "jcode-provider-copilot",
+ "jcode-provider-core",
+ "jcode-provider-env",
+ "jcode-provider-gemini",
+ "jcode-provider-metadata",
+ "jcode-provider-openai",
+ "jcode-provider-openrouter",
+ "jcode-render-core",
+ "jcode-routing-meters",
+ "jcode-routing-policy",
+ "jcode-selfdev-types",
+ "jcode-session-types",
+ "jcode-side-panel-types",
+ "jcode-storage",
+ "jcode-sys",
+ "jcode-task-types",
+ "jcode-telemetry-core",
+ "jcode-terminal-image",
+ "jcode-terminal-launch",
+ "jcode-todo-policy",
+ "jcode-tool-core",
+ "jcode-tool-types",
+ "jcode-transport",
+ "jcode-usage-types",
+ "libc",
+ "memchr",
+ "open",
+ "proctitle",
+ "pulldown-cmark 0.12.2",
+ "rand 0.9.5",
+ "regex",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "shlex 1.3.0",
+ "similar",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "toml",
+ "toml_edit 0.20.7",
+ "url",
+ "urlencoding",
+ "uuid",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3083,6 +3318,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "jcode-compaction-core"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "base64 0.22.1",
+ "fontdue",
+ "jcode-message-types",
+ "png 0.17.16",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3188,6 +3436,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "jcode-import-core"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "chrono",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "jcode-logging"
 version = "0.1.0"
 source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
@@ -3198,6 +3458,17 @@ dependencies = [
  "jcode-storage",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "jcode-memory-types"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "chrono",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3239,6 +3510,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "jcode-provider-antigravity"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "chrono",
+ "jcode-env",
+ "jcode-provider-gemini",
+ "jcode-schema-dialect",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "jcode-provider-bedrock"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "jcode-core",
+ "jcode-env",
+ "jcode-logging",
+ "jcode-message-types",
+ "jcode-provider-core",
+ "jcode-provider-env",
+ "jcode-storage",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+]
+
+[[package]]
+name = "jcode-provider-copilot"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "jcode-message-types",
+ "jcode-schema-dialect",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "jcode-provider-core"
 version = "0.1.0"
 source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
@@ -3269,11 +3587,98 @@ dependencies = [
 ]
 
 [[package]]
+name = "jcode-provider-env"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "anyhow",
+ "jcode-core",
+ "jcode-env",
+ "jcode-logging",
+ "jcode-provider-metadata",
+ "jcode-storage",
+]
+
+[[package]]
+name = "jcode-provider-gemini"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "anyhow",
+ "jcode-env",
+ "jcode-message-types",
+ "jcode-schema-dialect",
+ "jcode-tool-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "jcode-provider-metadata"
 version = "0.1.0"
 source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
 dependencies = [
  "url",
+]
+
+[[package]]
+name = "jcode-provider-openai"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bytes",
+ "futures",
+ "jcode-core",
+ "jcode-logging",
+ "jcode-message-types",
+ "jcode-provider-core",
+ "pulldown-cmark 0.12.2",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "jcode-provider-openrouter"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "futures",
+ "jcode-core",
+ "jcode-env",
+ "jcode-logging",
+ "jcode-message-types",
+ "jcode-schema-dialect",
+ "jcode-storage",
+ "jcode-tool-types",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "jcode-render-core"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "pulldown-cmark 0.12.2",
+ "serde",
+ "unicode-width",
+]
+
+[[package]]
+name = "jcode-routing-meters"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "chrono",
+ "jcode-routing-policy",
+ "rusqlite",
 ]
 
 [[package]]
@@ -3402,6 +3807,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "jcode-telemetry-core"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "anyhow",
+ "jcode-provider-core",
+ "serde_json",
+]
+
+[[package]]
+name = "jcode-terminal-image"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "base64 0.22.1",
+ "jcode-env",
+]
+
+[[package]]
+name = "jcode-terminal-launch"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "anyhow",
+ "jcode-env",
+]
+
+[[package]]
 name = "jcode-todo-policy"
 version = "0.1.0"
 source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
@@ -3412,6 +3845,20 @@ dependencies = [
  "jcode-task-types",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "jcode-tool-core"
+version = "0.1.0"
+source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "jcode-agent-runtime",
+ "jcode-message-types",
+ "jcode-tool-types",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -3914,6 +4361,16 @@ name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
+
+[[package]]
+name = "mime_guess"
+version = "2.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
+dependencies = [
+ "mime",
+ "unicase",
+]
 
 [[package]]
 name = "miniz_oxide"
@@ -5318,6 +5775,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "proctitle"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "924cd8a0de90723d63fed19c5035ea129913a0bc998b37686a67f1eaf6a2aab5"
+dependencies = [
+ "lazy_static",
+ "libc",
+ "winapi",
+]
+
+[[package]]
 name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5335,6 +5803,19 @@ dependencies = [
 
 [[package]]
 name = "pulldown-cmark"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f86ba2052aebccc42cbbb3ed234b8b13ce76f75c3551a303cb2bcffcff12bb14"
+dependencies = [
+ "bitflags 2.13.2",
+ "getopts",
+ "memchr",
+ "pulldown-cmark-escape",
+ "unicase",
+]
+
+[[package]]
+name = "pulldown-cmark"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "278e9268c93b9e498a2da46c34d90ba93a3255eb99009646398f34bc73ab36eb"
@@ -5343,6 +5824,12 @@ dependencies = [
  "memchr",
  "unicase",
 ]
+
+[[package]]
+name = "pulldown-cmark-escape"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 
 [[package]]
 name = "pxfm"
@@ -5400,6 +5887,7 @@ version = "0.11.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
 dependencies = [
+ "aws-lc-rs",
  "bytes",
  "getrandom 0.4.3",
  "lru-slab",
@@ -5709,6 +6197,7 @@ dependencies = [
  "js-sys",
  "log",
  "mime",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "quinn",
@@ -5754,6 +6243,7 @@ dependencies = [
  "log",
  "percent-encoding",
  "pin-project-lite",
+ "quinn",
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
@@ -6331,6 +6821,12 @@ checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
 
 [[package]]
 name = "shlex"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
+
+[[package]]
+name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
@@ -6375,6 +6871,12 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "similar"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
 
 [[package]]
 name = "simple-dns"
@@ -7045,6 +7547,17 @@ dependencies = [
 
 [[package]]
 name = "toml_edit"
+version = "0.20.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "70f427fce4d84c72b5b732388bf4a9f4531b53f74e2887e3ecb2481f68f66d81"
+dependencies = [
+ "indexmap",
+ "toml_datetime 0.6.11",
+ "winnow 0.5.40",
+]
+
+[[package]]
+name = "toml_edit"
 version = "0.22.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a"
@@ -7105,12 +7618,17 @@ version = "0.6.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
 dependencies = [
+ "async-compression",
  "bitflags 2.13.2",
  "bytes",
+ "futures-core",
  "futures-util",
  "http",
  "http-body",
+ "http-body-util",
  "pin-project-lite",
+ "tokio",
+ "tokio-util",
  "tower",
  "tower-layer",
  "tower-service",
@@ -7231,6 +7749,57 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "typespec"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "753a2fe021e407d4fc9ee6f4f0a33403cc306d5c54c4e4ebe1b8cbde0ca052b9"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
+name = "typespec_client_core"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0373af0f9d4f580b3a1a9d9639cedaabe015ed262b35bfbe13941bfb14fe1ea6"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "dyn-clone",
+ "futures",
+ "pin-project",
+ "rand 0.10.3",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tracing",
+ "typespec",
+ "typespec_macros",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "typespec_macros"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c608f4427943f8adb211abc95c87672b1b98847152783507d54e3246e502f60"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "rustc_version",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "ucd-trie"
@@ -7390,6 +7959,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "urlencoding"
+version = "2.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
+
+[[package]]
 name = "usvg"
 version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7437,6 +8012,7 @@ dependencies = [
  "getrandom 0.4.3",
  "js-sys",
  "serde_core",
+ "sha1_smol",
  "wasm-bindgen",
 ]
 
@@ -8492,6 +9068,15 @@ dependencies = [
 
 [[package]]
 name = "winnow"
+version = "0.5.40"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f593a95398737aeed53e489c785df13f3618e41dbcd6718c6addbf1395aa6876"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "winnow"
 version = "0.7.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
@@ -9121,7 +9706,7 @@ dependencies = [
  "icu_plurals",
  "libc",
  "memchr",
- "pulldown-cmark",
+ "pulldown-cmark 0.13.5",
  "rustc-hash 2.1.3",
  "serde",
  "serde_json",

@@ -284,12 +284,15 @@ fn next_id() -> String {
     format!("r{}", SEQUENCE.fetch_add(1, Ordering::Relaxed))
 }
 
+type Inventory = (BTreeSet<(String, String)>, BTreeSet<String>);
+
 #[derive(Default)]
 struct Page {
     routes: Arc<[Executor]>,
     rows: Vec<Row>,
     actions: BTreeMap<String, Operation>,
     managed: BTreeSet<(String, String)>,
+    local_managed: BTreeSet<String>,
 }
 
 #[derive(Default, Clone)]
@@ -374,9 +377,10 @@ pub struct Rig {
     routes: Arc<[Executor]>,
     base: Option<String>,
     checked: BTreeSet<String>,
-    lookup: BTreeMap<String, Receiver<BTreeSet<(String, String)>>>,
+    lookup: BTreeMap<String, Receiver<Inventory>>,
     view: View,
     managed: BTreeSet<(String, String)>,
+    local_managed: BTreeSet<String>,
     actions: BTreeMap<String, Operation>,
     prompt: Option<Operation>,
     detail: Detail,
@@ -422,6 +426,7 @@ impl Rig {
             lookup: BTreeMap::new(),
             view: View::default(),
             managed: BTreeSet::new(),
+            local_managed: BTreeSet::new(),
             actions: BTreeMap::new(),
             prompt: None,
             detail: Detail::List,
@@ -459,6 +464,12 @@ impl Rig {
         &self.managed
     }
 
+    /// A local connection may lose its identity if Core goes offline on reconnect.
+    /// This list can deny a write, never authorize a route or bind a seat.
+    pub fn was_managed_locally(&self, native: &str) -> bool {
+        self.local_managed.contains(native)
+    }
+
     /// Resolve each newly connected Jcode host once, without starting a panel subscription.
     pub fn watch_host(&mut self, id: &str) {
         let Some(base) = self.base.clone() else {
@@ -488,7 +499,7 @@ impl Rig {
                     ..Default::default()
                 };
                 page.identify(&fleet);
-                let _ = tx.send(page.managed);
+                let _ = tx.send((page.managed, page.local_managed));
             }
         });
     }
@@ -629,9 +640,10 @@ impl Rig {
     }
 
     fn replace(&mut self, mut page: Page) -> bool {
-        let count = self.managed.len();
+        let count = self.managed.len() + self.local_managed.len();
         self.managed.append(&mut page.managed);
-        let mut changed = count != self.managed.len();
+        self.local_managed.append(&mut page.local_managed);
+        let mut changed = count != self.managed.len() + self.local_managed.len();
         if self
             .prompt
             .as_ref()
@@ -666,17 +678,19 @@ impl Rig {
     }
 
     pub fn poll(&mut self) -> bool {
-        let count = self.managed.len();
+        let count = self.managed.len() + self.local_managed.len();
         let pending = self.lookup.len();
         self.lookup.retain(|_, rx| match rx.try_recv() {
-            Ok(pairs) => {
+            Ok((pairs, local)) => {
                 self.managed.extend(pairs);
+                self.local_managed.extend(local);
                 false
             }
             Err(mpsc::TryRecvError::Empty) => true,
             Err(mpsc::TryRecvError::Disconnected) => false,
         });
-        let mut changed = count != self.managed.len() || pending != self.lookup.len();
+        let mut changed =
+            count != self.managed.len() + self.local_managed.len() || pending != self.lookup.len();
         if let Some(job) = &self.job {
             let reply = match job.rx.try_recv() {
                 Ok(reply) => reply,

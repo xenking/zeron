@@ -7,6 +7,12 @@ impl Worker {
         if (self.view.read_only || self.private) && !command.read_only() {
             return Err("This session is read-only".into());
         }
+        if (self.view.read_only || self.private)
+            && (matches!(&command, Models)
+                || matches!(&command, Details { panel } if matches!(panel.as_str(), "usage" | "routing" | "cache")))
+        {
+            return Err("Account information requires a writable attachment".into());
+        }
         match command {
             Refresh => {
                 if !self.private {
@@ -14,7 +20,7 @@ impl Worker {
                 }
                 if self.view.session_id.is_some() {
                     self.history(false)?;
-                    if self.client.supports("queued_prompts") {
+                    if self.session.resume.is_none() && self.client.supports("queued_prompts") {
                         self.sync_queue()?;
                     }
                 }
@@ -56,6 +62,8 @@ impl Worker {
                             archived_at_ms: None,
                             updated_at_ms: Some(hit.timestamp_ms),
                             parent_id: None,
+                            spawn_grant: Value::Null,
+                            swarm_status: None,
                             worker: None,
                             snippet: None,
                             message_id: None,
@@ -65,6 +73,64 @@ impl Worker {
                     found.push(row);
                 }
                 self.view.catalog = found;
+            }
+            TaskOutput { task_id } => {
+                self.supports(api::BACKGROUND_TASKS_CAPABILITY)?;
+                let owner = self.id()?.to_owned();
+                if let Some(wanted) = &task_id
+                    && !self.view.background["tasks"]
+                        .as_array()
+                        .is_some_and(|tasks| {
+                            tasks.iter().any(|t| t["task_id"].as_str() == Some(wanted))
+                        })
+                {
+                    return Err("Choose a task on this session.".into());
+                }
+                self.session.output_task = None;
+                if self.view.background.is_object() {
+                    self.view.background["output"] = Value::Null;
+                }
+                let reply = self
+                    .client
+                    .request(ApiRequest::WatchBackgroundTasks {
+                        session_id: owner.clone(),
+                        task_id: task_id.clone(),
+                    })
+                    .map_err(reason)?;
+                self.active()?;
+                match reply.event {
+                    ApiEvent::BackgroundTasks {
+                        session_id,
+                        snapshot,
+                    } if session_id == owner => {
+                        if snapshot
+                            .output
+                            .as_ref()
+                            .is_some_and(|o| Some(&o.task_id) != task_id.as_ref())
+                        {
+                            return Err("Mismatched task output.".into());
+                        }
+                        self.session.output_task = task_id;
+                        self.view.background = json!(snapshot);
+                    }
+                    ApiEvent::Error { message, .. } => return Err(message),
+                    _ => return Err("Expected the task list for this session.".into()),
+                }
+            }
+            ForkTopic => {
+                let parent = self.id()?.to_owned();
+                let topic = self.client.fork_side_question(&parent).map_err(reason)?;
+                self.active()?;
+                if topic.parent_session_id != parent
+                    || topic.session_id == parent
+                    || topic.session_id.trim().is_empty()
+                {
+                    return Err("Jcode returned an invalid side topic".into());
+                }
+                self.view
+                    .topics
+                    .retain(|t| t.session_id != topic.session_id);
+                self.view.topics.insert(0, topic);
             }
             Earlier => self.history(true)?,
             Clean { enabled } => {
@@ -78,20 +144,40 @@ impl Worker {
                     return Err(error);
                 }
             }
-            Send { text } => self.submit(text, "send", None, Vec::new(), None)?,
+            Send { text } => self.submit(text, "send", None, Vec::new(), None, false, vec![])?,
             New { working_dir, text } => {
                 if self.view.session_id.is_some() {
                     return Err("Open a new draft first".into());
                 }
-                self.submit(text, "send", None, Vec::new(), Some(working_dir))?;
+                self.submit(
+                    text,
+                    "send",
+                    None,
+                    Vec::new(),
+                    Some(working_dir),
+                    false,
+                    vec![],
+                )?;
             }
             Compose {
                 text,
                 mode,
                 skill,
+                pinned,
                 files,
+                pastes,
                 working_dir,
-            } => self.submit(text, &mode, skill, files, working_dir)?,
+            } => self.submit(text, &mode, skill, files, working_dir, pinned, pastes)?,
+            Decide { votes } => self.decide(votes)?,
+            AnswerImage {
+                stamp,
+                question,
+                label,
+                path,
+            } => {
+                self.answer_image(&stamp, question, label, &path)?;
+            }
+            RemoveAnswerImage { stamp, image } => self.remove_answer_image(&stamp, &image)?,
             Answer {
                 id,
                 revision,
@@ -142,9 +228,24 @@ impl Worker {
             | Interrupt { .. }
             | Reorder { .. }
             | RetryQueue { .. } => self.mutate_queue(command)?,
-            Models => self.models()?,
+            Models => {
+                self.models()?;
+                self.view.routing = Value::Null;
+                if self.client.supports(sdk::ROUTING_CAPABILITY)
+                    && self.view.routes.iter().any(|r| r.account.is_some())
+                {
+                    self.view.routing = json!(self.client.routing_view().map_err(reason)?);
+                }
+            }
             SetModel { model } => {
-                if !self.view.models.contains(&model) {
+                if !self.view.models.contains(&model)
+                    || (self.view.routes.iter().any(|r| r.model == model)
+                        && !self
+                            .view
+                            .routes
+                            .iter()
+                            .any(|r| r.model == model && r.available))
+                {
                     return Err("Choose a model listed by this session".into());
                 }
                 if self.view.session_id.is_none() {
@@ -180,6 +281,23 @@ impl Worker {
                         r.available
                             && self.view.model.as_ref() == Some(&r.model)
                             && self.view.provider.as_ref() == Some(&r.provider)
+                            && r.account.as_ref().is_none_or(|account| {
+                                self.view.account.as_ref().is_some_and(|label| {
+                                    account == label
+                                        || *account == format!("{}:{label}", r.provider)
+                                }) || (self.view.account.is_none()
+                                    && self
+                                        .view
+                                        .routes
+                                        .iter()
+                                        .filter(|other| {
+                                            other.available
+                                                && other.model == r.model
+                                                && other.provider == r.provider
+                                        })
+                                        .count()
+                                        == 1)
+                            })
                             && r.reasoning_efforts
                                 .as_ref()
                                 .is_some_and(|list| list.contains(&effort))
@@ -193,11 +311,10 @@ impl Worker {
                 self.view.effort = Some(effort);
             }
             Speed { mode } => {
-                if !self
-                    .view
-                    .speed_options
-                    .iter()
-                    .any(|s| s.mode == mode && s.availability == api::SpeedAvailability::Available)
+                if self.view.pending_model.is_some()
+                    || !self.view.speed_options.iter().any(|s| {
+                        s.mode == mode && s.availability == api::SpeedAvailability::Available
+                    })
                 {
                     return Err("Speed unavailable for this account".into());
                 }
@@ -205,12 +322,33 @@ impl Worker {
                 self.view.speed = Some(self.client.set_speed_mode(mode).map_err(reason)?);
             }
             Route { account } => {
+                if let Some(label) = account.as_deref()
+                    && !self
+                        .view
+                        .routes
+                        .iter()
+                        .any(|r| r.available && r.account.as_deref() == Some(label))
+                {
+                    return Err("Choose an available account offered by this server".into());
+                }
                 self.view.status = self
                     .client
                     .routing_intent(self.id()?, sdk::RoutingIntentAction::Pin { account })
                     .map_err(reason)?;
             }
             Details { panel } => self.details(&panel)?,
+            SkillCatalog { cwd } => self.skill_catalog(cwd.as_deref())?,
+            PinSkill { name, enabled } => self.pin_skill(name, enabled)?,
+            CancelPin { name } => self.cancel_pin(&name)?,
+            Suggestion { id, action } => self.suggestion(id, &action)?,
+            Mcp {
+                action,
+                server,
+                revision,
+                uri,
+            } => {
+                self.mcp_action(&action, server, revision, uri)?;
+            }
             Compact => self.view.status = self.client.compact(self.id()?).map_err(reason)?,
             Threshold { tokens } => {
                 self.supports(api::CONTEXT_BREAKDOWN_CAPABILITY)?;
@@ -238,38 +376,86 @@ impl Worker {
                     .map_err(reason)?
                     .event
                 {
-                    ApiEvent::ShakeTools { result, .. } => json!(result),
+                    ApiEvent::ShakeTools { session_id, result }
+                        if Some(&session_id) == self.view.session_id.as_ref() =>
+                    {
+                        json!(result)
+                    }
                     ApiEvent::Error { message, .. } => return Err(message),
                     _ => return Err("Unexpected cleanup response".into()),
                 };
             }
-            Transcribe { wav } => {
-                self.supports(api::TRANSCRIBE_CAPABILITY)?;
-                self.view.transcript = None;
-                self.view.transcript =
-                    Some(self.client.transcribe_audio(wav, None).map_err(reason)?);
+            Transcribe { wav } => self.transcribe(wav)?,
+            VoiceSettings { backend, expected } => {
+                if self.private || !self.local || self.view.read_only {
+                    return Err("Voice settings belong to the owning machine.".into());
+                }
+                self.view.voice = Some(crate::voice::settings(backend, expected)?);
             }
-            DismissTranscript => self.view.transcript = None,
-            ExtendWorker { calls, seconds } => {
-                self.supports("worker_budget_v1")?;
-                if !self.local || (calls == 0 && seconds == 0) {
-                    return Err("Only the local owner can extend a worker budget".into());
-                }
-                let mut args = vec!["extend".into()];
-                if calls > 0 {
-                    args.push(format!("tool_calls={calls}"));
-                }
-                if seconds > 0 {
-                    args.push(format!("runtime_secs={seconds}"));
-                }
-                self.view.status = self
-                    .client
-                    .runtime_command(self.id()?, sdk::RuntimeCommand::WorkerBudget, args)
-                    .map_err(reason)?
-                    .message;
+            DismissTranscript => {
+                self.view.transcript = None;
+            }
+            SetGrant {
+                target,
+                version,
+                values,
+            } => self.set_grant(&target, &version, values)?,
+            WorkerBudget { target } => self.worker_budget(&target, None)?,
+            ExtendWorker {
+                target,
+                calls,
+                seconds,
+                requests,
+            } => {
+                self.worker_budget(&target, Some((calls, seconds, requests)))?;
             }
         }
         Ok(())
+    }
+
+    fn transcribe(&mut self, wav: Vec<u8>) -> Result {
+        self.supports(api::TRANSCRIBE_CAPABILITY)?;
+        if self.view.transcript.is_some() || self.session.voice.is_some() {
+            return Err("Review or discard the previous recording before starting another.".into());
+        }
+        let client = self.client.clone();
+        let current = self.current.clone();
+        let generation = self.view.generation;
+        let (tx, rx) = mpsc::sync_channel(1);
+        // The SDK can wait up to ten minutes. Keep draining session events,
+        // including approval requests, while this particular binding waits.
+        thread::Builder::new()
+            .name("astra-transcribe".into())
+            .spawn(move || {
+                if current.load(Ordering::Acquire) == generation {
+                    let _ = tx.send(client.transcribe_audio(wav, None).map_err(reason));
+                }
+            })
+            .map_err(|_| "Could not start transcription")?;
+        self.view.transcribing = true;
+        self.session.voice = Some(rx);
+        Ok(())
+    }
+
+    pub(super) fn poll_dictation(&mut self) -> bool {
+        let Some(rx) = &self.session.voice else {
+            return false;
+        };
+        match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(_) => self.view.error = Some("Transcription interrupted".into()),
+            Ok(Err(message)) => self.view.error = Some(message),
+            Ok(Ok(text)) if text.trim().is_empty() => {
+                self.view.error = Some("No speech recognized.".into());
+            }
+            Ok(Ok(text)) => {
+                self.view.transcript_id += 1;
+                self.view.transcript = Some(text);
+            }
+        }
+        self.view.transcribing = false;
+        self.session.voice = None;
+        true
     }
 
     fn models(&mut self) -> Result {
@@ -306,9 +492,96 @@ impl Worker {
         Ok(())
     }
 
+    fn cache_report(&self) -> Result<Value> {
+        use std::collections::{BTreeMap, BTreeSet};
+        let root = self.id()?;
+        if root.is_empty() || self.private || self.view.read_only {
+            return Err("Open a writable session to inspect usage".into());
+        }
+        let mut known = BTreeSet::from([root.to_owned()]);
+        let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (parent, id) in self
+            .view
+            .catalog
+            .iter()
+            .map(|s| (s.parent_id.as_deref(), s.id.as_str()))
+            .chain(
+                self.view
+                    .workers
+                    .iter()
+                    .map(|w| (w.parent_session_id.as_deref(), w.session_id.as_str())),
+            )
+        {
+            if let Some(parent) = parent
+                && !id.is_empty()
+            {
+                children.entry(parent).or_default().push(id);
+            }
+        }
+        let mut queue = vec![root];
+        while let Some(id) = queue.pop() {
+            for &child in children.remove(id).unwrap_or_default().iter() {
+                if known.insert(child.to_owned()) {
+                    queue.push(child);
+                }
+            }
+        }
+        // Empty means every session in the daemon, so never use a default query.
+        let stats = self
+            .client
+            .usage_stats(sdk::UsageStatsQuery {
+                session_ids: known.iter().cloned().collect(),
+                group_by_session: true,
+                ..Default::default()
+            })
+            .map_err(reason)?;
+        if stats
+            .by_session
+            .iter()
+            .any(|s| !known.contains(&s.session_id))
+        {
+            return Err("Unexpected session in usage report".into());
+        }
+        let mut groups = BTreeMap::<String, sdk::UsageTotals>::new();
+        for m in &stats.by_model {
+            let src = &m.totals;
+            let sums = groups.entry(m.provider.clone()).or_default();
+            sums.requests = sums.requests.saturating_add(src.requests);
+            sums.priced_requests = sums.priced_requests.saturating_add(src.priced_requests);
+            sums.estimated_cost_requests = sums
+                .estimated_cost_requests
+                .saturating_add(src.estimated_cost_requests);
+            sums.input_tokens = sums.input_tokens.saturating_add(src.input_tokens);
+            sums.output_tokens = sums.output_tokens.saturating_add(src.output_tokens);
+            sums.cache_read_tokens = sums.cache_read_tokens.saturating_add(src.cache_read_tokens);
+            sums.cache_write_tokens = sums
+                .cache_write_tokens
+                .saturating_add(src.cache_write_tokens);
+            sums.cache_write_reported_requests = sums
+                .cache_write_reported_requests
+                .saturating_add(src.cache_write_reported_requests);
+            if let Some(cost) = src.cost_micros {
+                sums.cost_micros = Some(sums.cost_micros.unwrap_or_default().saturating_add(cost));
+            }
+        }
+        for sums in groups.values_mut() {
+            let denominator = sums.cache_read_tokens.saturating_add(sums.input_tokens);
+            if denominator != 0 {
+                sums.cache_hit_ratio = Some(sums.cache_read_tokens as f64 / denominator as f64);
+            }
+        }
+        let mut result = json!(stats);
+        result["by_provider"] = json!(groups);
+        Ok(result)
+    }
+
     fn details(&mut self, panel: &str) -> Result {
         use sdk::RuntimeCommand;
         self.view.details = Value::Null;
+        if panel == "swarm" && self.client.supports("todo_state") && self.view.session_id.is_some()
+        {
+            self.refresh_todos()?;
+        }
         self.view.details = match panel {
             "context" if self.client.supports(api::CONTEXT_BREAKDOWN_CAPABILITY) => {
                 let frame = self
@@ -335,32 +608,41 @@ impl Worker {
             }
             "todos" => {
                 self.supports("todo_state")?;
-                json!(self.client.todo_state(self.id()?).map_err(reason)?)
+                self.refresh_todos()?;
+                self.view.todos.clone()
             }
-            "routing" => json!(self.client.routing_view().map_err(reason)?),
-            "topics" => json!(
-                self.client
-                    .list_side_questions(self.id()?)
-                    .map_err(reason)?
-            ),
-            "skills" if self.client.supports(api::DRAFT_SKILLS_CAPABILITY) => {
-                self.view.skills = self
-                    .client
-                    .list_draft_skills(self.view.working_dir.as_deref())
-                    .map_err(reason)?;
+            "routing" => {
+                self.view.routing = json!(self.client.routing_view().map_err(reason)?);
+                self.view.routing.clone()
+            }
+            "topics" => {
+                let parent = self.id()?.to_owned();
+                let topics = self.client.list_side_questions(&parent).map_err(reason)?;
+                self.active()?;
+                self.view.topics = topics
+                    .into_iter()
+                    .filter(|t| {
+                        t.parent_session_id == parent
+                            && t.session_id != parent
+                            && !t.session_id.trim().is_empty()
+                    })
+                    .collect();
+                json!(self.view.topics)
+            }
+            "skills" | "mode" => {
+                self.skill_catalog(None)?;
                 json!(self.view.skills)
             }
             "tools" => {
                 self.supports("session_tools")?;
                 json!(self.client.list_tools(self.id()?).map_err(reason)?)
             }
-            "context" | "skills" | "usage" | "cache" | "mode" | "swarm" => {
+            "cache" if self.client.supports(sdk::USAGE_STATS_CAPABILITY) => self.cache_report()?,
+            "context" | "usage" | "cache" | "swarm" => {
                 self.supports("runtime_commands")?;
                 let command = match panel {
                     "context" => RuntimeCommand::Context,
-                    "skills" => RuntimeCommand::Skills,
                     "usage" => RuntimeCommand::Usage,
-                    "mode" => RuntimeCommand::Mode,
                     "swarm" => RuntimeCommand::Swarm,
                     _ => RuntimeCommand::Cache,
                 };
@@ -368,12 +650,10 @@ impl Worker {
                     .client
                     .runtime_command(self.id()?, command, vec![])
                     .map_err(reason)?;
-                if panel == "skills" {
-                    self.view.skills = result.data["skills"]
-                        .as_array()
-                        .or_else(|| result.data.as_array())
-                        .cloned()
-                        .unwrap_or_default();
+                if result.command != command
+                    || Some(&result.session_id) != self.view.session_id.as_ref()
+                {
+                    return Err("Mismatched runtime command reply".into());
                 }
                 json!(result)
             }

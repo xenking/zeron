@@ -11,9 +11,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use jcode_sdk::{
     ApiEvent, ApiRequest, ConnectOptions, JcodeClient, Transport,
-    api::{API_VERSION_MAJOR, ClientFrame, DirectoryEntry, ServerFrame, read_frame, write_frame},
+    api::{
+        API_VERSION_MAJOR, ClientFrame, DirectoryEntry, FileReferenceKind, FileReferencePreview,
+        FileReferenceResolution, ServerFrame, read_frame, write_frame,
+    },
 };
 use tempfile::tempdir;
 
@@ -138,10 +142,21 @@ fn changed_deleted_linked_and_read_only_documents_remain_intact() {
     assert_eq!(fs::read_to_string(locked).unwrap(), "read-only");
 }
 
+fn png_data(red: u8) -> Vec<u8> {
+    let mut data = Vec::new();
+    let mut encoder = png::Encoder::new(&mut data, 1, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[red, 0, 0, 255]).unwrap();
+    writer.finish().unwrap();
+    data
+}
+
 #[test]
 fn image_preview_is_bound_to_session_and_never_editable() {
     let root = tempdir().unwrap();
-    fs::write(root.path().join("sample.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    fs::write(root.path().join("sample.png"), png_data(30)).unwrap();
     let mut panel = owner(root.path());
     ok(&mut panel, "open", "sample.png");
     assert!(panel.view.image.starts_with("data:image/png;base64,"));
@@ -233,6 +248,56 @@ fn git_literal_actions_staged_untracked_rename_and_immutable_turn_base() {
 }
 
 #[test]
+fn two_checkouts_keep_same_relative_paths_index_diffs_and_ptys_isolated() {
+    let left = tempdir().unwrap();
+    let right = tempdir().unwrap();
+    let workspaces = [
+        ("left", left.path(), "first checkout"),
+        ("right", right.path(), "second checkout"),
+    ];
+    for (name, root, marker) in workspaces {
+        git(root, &["init", "-b", name]);
+        fs::write(root.join("value"), "base\n").unwrap();
+        git(root, &["add", "--", "value"]);
+        git(root, &["commit", "-m", name]);
+        fs::write(root.join("value"), format!("{marker}\n")).unwrap();
+    }
+    let mut panel = Workspace::default();
+    for (name, root, marker) in workspaces {
+        panel.bind(name, "same-id", root.to_str().unwrap(), true, None, &[]);
+        assert!(panel.view.terminal.is_empty() && !panel.view.terminal_open);
+        assert!(panel.view.head.is_empty() && panel.view.diff.is_empty());
+        assert!(panel.view.path.is_empty() && panel.view.text.is_empty());
+        ok(&mut panel, "open", "value");
+        assert_eq!(panel.view.text.trim(), marker);
+        ok(&mut panel, "git", "");
+        assert_eq!(panel.view.branch, name);
+        assert_eq!(panel.view.head, git(root, &["rev-parse", "HEAD"]));
+        ok(&mut panel, "diff", "value");
+        assert!(panel.view.diff.contains(&format!("+{marker}")));
+        if name == "left" {
+            ok(&mut panel, "stage", "value");
+        }
+        assert_eq!(
+            git(left.path(), &["diff", "--cached", "--name-only"]),
+            "value"
+        );
+        assert!(git(right.path(), &["diff", "--cached", "--name-only"]).is_empty());
+        ok(&mut panel, "terminal", "");
+        ok(&mut panel, "input", "/bin/cat value");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !panel.view.terminal.contains(marker) {
+            panel.poll();
+            assert!(Instant::now() < deadline, "{}", panel.view.terminal);
+            thread::sleep(Duration::from_millis(10));
+        }
+        if name == "right" {
+            assert!(!panel.view.terminal.contains("first checkout"));
+        }
+    }
+}
+
+#[test]
 fn owner_pty_runs_in_checkout_and_closes_with_binding() {
     let root = tempdir().unwrap();
     fs::write(root.path().join("value"), "fixture-pty-42\n").unwrap();
@@ -288,6 +353,10 @@ impl Transport for Pair {
 }
 
 fn sdk_peer() -> JcodeClient {
+    sdk_source("remote")
+}
+
+fn sdk_source(label: &'static str) -> JcodeClient {
     let (client, mut server) = UnixStream::pair().unwrap();
     thread::spawn(move || {
         let mut reader = BufReader::new(server.try_clone().unwrap());
@@ -297,12 +366,53 @@ fn sdk_peer() -> JcodeClient {
                     runtime_identity: None,
                     version: API_VERSION_MAJOR,
                     server: "fixture".into(),
-                    capabilities: vec!["session_files".into()],
+                    capabilities: vec!["session_files".into(), "file_references".into()],
                 },
+                ApiRequest::FindFiles { session_id, .. } => ApiEvent::Files {
+                    session_id,
+                    paths: vec![format!("{label}.rs")],
+                },
+                ApiRequest::ResolveFileReferences {
+                    session_id,
+                    references,
+                } => ApiEvent::FileReferences {
+                    session_id,
+                    resolutions: references
+                        .into_iter()
+                        .map(|path| FileReferenceResolution::Found {
+                            kind: if path.ends_with(".png") {
+                                FileReferenceKind::Image
+                            } else {
+                                FileReferenceKind::Text
+                            },
+                            path,
+                            line: None,
+                        })
+                        .collect(),
+                },
+                ApiRequest::OpenFileReference { session_id, path } => {
+                    ApiEvent::FileReferenceOpened {
+                        session_id: if path.ends_with("wrong") {
+                            "other".into()
+                        } else {
+                            session_id
+                        },
+                        preview: if path.ends_with(".png") {
+                            FileReferencePreview::Image {
+                                media_type: "image/png".into(),
+                                data: STANDARD.encode(png_data(label.as_bytes()[0])),
+                            }
+                        } else {
+                            FileReferencePreview::Text {
+                                content: label.into(),
+                            }
+                        },
+                    }
+                }
                 ApiRequest::ListDirectory { session_id, .. } => ApiEvent::DirectoryEntries {
                     session_id,
                     entries: vec![DirectoryEntry {
-                        path: "remote.txt".into(),
+                        path: format!("{label}.txt"),
                         is_dir: false,
                     }],
                     truncated: false,
@@ -341,6 +451,46 @@ fn sdk_peer() -> JcodeClient {
         },
     )
     .unwrap()
+}
+
+#[test]
+fn same_absolute_path_two_sdk_hosts_keep_text_image_and_search_scoped() {
+    let dir = tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    fs::write(dir.path().join("README.md"), "local text").unwrap();
+    fs::write(dir.path().join("same.png"), png_data(255)).unwrap();
+    let mut panel = Workspace::default();
+    for host in ["first", "second"] {
+        panel.bind(
+            host,
+            "same-id",
+            cwd,
+            false,
+            Some(sdk_source(host)),
+            &["session_files".into(), "file_references".into()],
+        );
+        assert!(panel.view.image.is_empty() && panel.view.files.is_empty());
+        ok(&mut panel, "files", "");
+        assert_eq!(panel.view.files[0].path, format!("{host}.txt"));
+        ok(&mut panel, "files", ".rs");
+        assert_eq!(panel.view.files[0].path, format!("{host}.rs"));
+        ok(&mut panel, "open", &format!("{cwd}/README.md"));
+        assert_eq!(panel.view.text, host);
+        assert!(!panel.view.editable);
+        ok(&mut panel, "open", &format!("{cwd}/same.png"));
+        let image = STANDARD.encode(png_data(host.as_bytes()[0]));
+        assert_eq!(panel.view.image, format!("data:image/png;base64,{image}"));
+        assert!(panel.view.text.is_empty() && !panel.view.editable);
+        act(&mut panel, "reveal", "same.png");
+        assert!(!panel.view.error.is_empty());
+        act(&mut panel, "open", "wrong");
+        assert!(!panel.view.error.is_empty());
+        assert_ne!(panel.view.text, host);
+    }
+    panel.bind("guest", "same-id", cwd, false, None, &[]);
+    assert!(panel.view.image.is_empty() && panel.view.files.is_empty());
+    act(&mut panel, "open", &format!("{cwd}/README.md"));
+    assert!(!panel.view.error.is_empty() && panel.view.text.is_empty());
 }
 
 #[test]

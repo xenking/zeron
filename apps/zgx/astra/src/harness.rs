@@ -16,9 +16,19 @@ use std::{
 };
 use uuid::Uuid;
 
+mod approvals;
 mod commands;
 mod decisions;
 mod input;
+pub(crate) mod pastes;
+#[cfg(test)]
+mod peer_tests;
+#[cfg(test)]
+mod replay_tests;
+mod resume;
+#[cfg(test)]
+mod routing_tests;
+mod skills;
 #[cfg(test)]
 mod tests;
 mod transcript;
@@ -35,6 +45,10 @@ pub enum Command {
         query: String,
     },
     Earlier,
+    ForkTopic,
+    TaskOutput {
+        task_id: Option<String>,
+    },
     Clean {
         enabled: bool,
     },
@@ -51,8 +65,26 @@ pub enum Command {
         mode: String,
         skill: Option<String>,
         #[serde(default)]
+        pinned: bool,
+        #[serde(default)]
         files: Vec<PathBuf>,
+        #[serde(default)]
+        pastes: Vec<pastes::Paste>,
         working_dir: Option<String>,
+    },
+    Decide {
+        votes: Vec<decisions::Vote>,
+    },
+    #[serde(skip)]
+    AnswerImage {
+        stamp: String,
+        question: usize,
+        label: Option<String>,
+        path: PathBuf,
+    },
+    RemoveAnswerImage {
+        stamp: String,
+        image: String,
     },
     Answer {
         id: String,
@@ -116,6 +148,26 @@ pub enum Command {
     Details {
         panel: String,
     },
+    SkillCatalog {
+        cwd: Option<String>,
+    },
+    PinSkill {
+        name: String,
+        enabled: bool,
+    },
+    CancelPin {
+        name: String,
+    },
+    Suggestion {
+        id: Option<String>,
+        action: String,
+    },
+    Mcp {
+        action: String,
+        server: Option<String>,
+        revision: Option<String>,
+        uri: Option<String>,
+    },
     Compact,
     Threshold {
         tokens: Option<usize>,
@@ -126,10 +178,25 @@ pub enum Command {
     Transcribe {
         wav: Vec<u8>,
     },
+    VoiceSettings {
+        backend: Option<String>,
+        expected: Option<String>,
+    },
     DismissTranscript,
+    SetGrant {
+        target: String,
+        version: String,
+        values: [String; 6],
+    },
+    WorkerBudget {
+        target: String,
+    },
     ExtendWorker {
+        target: String,
         calls: u32,
         seconds: u32,
+        #[serde(default)]
+        requests: u32,
     },
 }
 
@@ -143,6 +210,8 @@ pub struct Session {
     pub title: String,
     pub status: String,
     pub parent_id: Option<String>,
+    pub spawn_grant: Value,
+    pub swarm_status: Option<String>,
     pub working_dir: Option<String>,
     pub saved: bool,
     pub archived: bool,
@@ -163,6 +232,8 @@ impl From<sdk::SessionInfo> for Session {
             id: s.session_id,
             status: s.status,
             parent_id: s.parent_session_id,
+            spawn_grant: json!(s.spawn_grant),
+            swarm_status: s.swarm_status,
             working_dir: s.working_dir,
             saved: s.saved,
             archived: s.archived,
@@ -211,10 +282,16 @@ pub struct Decision {
     pub blocked: bool,
     pub requester: Option<String>,
     pub questions: Vec<sdk::AskQuestion>,
+    pub owner: String,
+    pub stamp: String,
+    pub fields: Vec<Value>,
+    pub images: Vec<Value>,
+    pub groupable: bool,
 }
 
 #[derive(Clone, Serialize)]
 pub struct Queued {
+    pub pastes: Vec<pastes::Paste>,
     pub id: String,
     pub text: String,
     pub mode: String,
@@ -242,6 +319,12 @@ pub struct View {
     pub clean: bool,
     pub earlier: bool,
     pub decisions: Vec<Decision>,
+    pub decision_notice: Option<String>,
+    pub local_owner: bool,
+    pub swarm_version: String,
+    pub worker_budget: Value,
+    pub worker_notice: Option<String>,
+    pub todos: Value,
     pub workers: Vec<sdk::SwarmMemberInfo>,
     pub background: Value,
     pub queue: Vec<Queued>,
@@ -256,6 +339,8 @@ pub struct View {
     pub pending_model: Option<String>,
     pub provider: Option<String>,
     pub account: Option<String>,
+    pub routing: Value,
+    pub route_decision: Value,
     pub effort: Option<String>,
     pub speed: Option<api::SpeedMode>,
     pub speed_options: Vec<api::SpeedOption>,
@@ -264,8 +349,13 @@ pub struct View {
     pub models: Vec<String>,
     pub routes: Vec<sdk::ModelRouteInfo>,
     pub skills: Vec<Value>,
+    pub skill_context: skills::Context,
     pub details: Value,
+    pub topics: Vec<sdk::SideQuestionTopic>,
     pub transcript: Option<String>,
+    pub transcript_id: u64,
+    pub transcribing: bool,
+    pub voice: Option<crate::voice::Settings>,
 }
 
 enum Action {
@@ -563,13 +653,20 @@ struct Worker {
 
 #[derive(Default)]
 struct State {
+    output_task: Option<String>,
+    resume: Option<resume::Retry>,
     before: Option<String>,
     cursor_history: HashSet<String>,
     next_row: u64,
     legacy_message: Option<String>,
     cards: HashMap<String, decisions::Card>,
+    settled: HashSet<String>,
+    decision_revisions: HashMap<String, u64>,
     swarm_version: u64,
     prompts: Vec<api::QueuedPrompt>,
+    retired_prompts: HashSet<String>,
+    skills: skills::Pending,
+    voice: Option<Receiver<Result<String>>>,
     sending: Option<input::Sending>,
     rollout: Option<String>,
     refresh: bool,
@@ -651,6 +748,8 @@ impl Worker {
                 dirty = true;
             }
             dirty |= self.check_ack();
+            dirty |= self.poll_skills();
+            dirty |= self.poll_dictation();
             if dirty {
                 publish(self.view.clone());
                 dirty = false;
@@ -658,6 +757,19 @@ impl Worker {
             let (generation, action) = match rx.recv_timeout(Duration::from_millis(25)) {
                 Ok(action) => action,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if self
+                        .session
+                        .resume
+                        .as_ref()
+                        .is_some_and(|r| Instant::now() >= r.due)
+                        && self.active().is_ok()
+                    {
+                        let retry = self.session.resume.take().unwrap();
+                        self.view.error = self
+                            .try_attach(&retry.id, retry.read_only, retry.attempt)
+                            .err();
+                        dirty = true;
+                    }
                     if let Some((due, attempt)) = self.catalog_retry
                         && Instant::now() >= due
                     {
@@ -753,7 +865,7 @@ impl Worker {
             } => {
                 self.view.catalog = sessions
                     .into_iter()
-                    .take(CATALOG_LIMIT as usize)
+                    // The server may append missing ancestors to the limited page.
                     .map(|s| {
                         let mut row = Session::from(s);
                         row.worker = workers.remove(&row.id);
@@ -768,12 +880,12 @@ impl Worker {
     }
 
     fn detach(&mut self, generation: u64) -> Result {
-        self.events = None;
+        let attached = self.events.take().is_some();
         self.session = State::default();
         let old = self.view.session_id.take();
         self.view.clear_session(generation);
         self.view.read_only = self.private;
-        if let Some(id) = old {
+        if attached && let Some(id) = old {
             self.client.detach_session(&id).map_err(reason)?;
         }
         Ok(())
@@ -785,20 +897,41 @@ impl Worker {
         if host.is_some() && host != self.client.openrig_self_host_id() {
             return Err("Harness host mismatch".into());
         }
+        self.try_attach(id, read_only, 0)
+    }
+
+    fn try_attach(&mut self, id: &str, read_only: bool, attempt: usize) -> Result {
+        self.active()?;
         let stream = self.client.events(Some(id));
-        let (session, pending) = self
-            .client
-            .attach_session_with_pending_asks(id)
-            .map_err(reason)?;
+        let (session, pending) = match self.client.attach_session_with_pending_asks(id) {
+            Ok(attached) => attached,
+            Err(e) if resume::owner_conflict(&e, id) => {
+                return self.wait_for_owner(id, read_only, attempt);
+            }
+            Err(e) => {
+                self.view.clear_session(self.view.generation);
+                self.view.read_only = self.private;
+                return Err(reason(e));
+            }
+        };
         if session.session_id != id {
             let _ = self.client.detach_session(&session.session_id);
             return Err("Server attached the wrong session".into());
         }
+        self.view.clear_session(self.view.generation);
+        self.session = State::default();
         self.bound(session, read_only || self.private, stream);
         self.active()?;
-        self.history(false)?;
-        if self.client.supports("queued_prompts") {
-            self.sync_queue()?;
+        self.load_attached_modes();
+        if let Err(e) = self.history(false).and_then(|_| {
+            if self.client.supports("queued_prompts") {
+                self.sync_queue()?;
+            }
+            Ok(())
+        }) {
+            // A partial snapshot must never unlock the composer.
+            let _ = self.detach(self.view.generation);
+            return Err(e);
         }
         if let Some(ids) = pending {
             self.view.status = if ids.is_empty() {
@@ -813,7 +946,9 @@ impl Worker {
     fn bound(&mut self, session: sdk::SessionInfo, read_only: bool, stream: EventStream) {
         self.view.session_id = Some(session.session_id.clone());
         self.view.working_dir = session.working_dir.clone();
+        self.view.skill_context.local_mcp = self.local && !self.private && !read_only;
         self.view.read_only = read_only;
+        self.view.local_owner = self.local && !self.private && !read_only;
         self.view.clean =
             self.client.supports("clean_history_v1") && self.client.supports("bounded_history_v1");
         self.set_status(session.status.clone());
@@ -858,5 +993,13 @@ impl Worker {
 }
 
 fn reason(error: sdk::Error) -> String {
-    error.to_string()
+    match error.kind {
+        sdk::ErrorKind::Paired(sdk::PairedFailure::Revoked) => {
+            "Access revoked. Pair this device again before connecting.".into()
+        }
+        sdk::ErrorKind::Paired(sdk::PairedFailure::AtCapacity) => {
+            "Host at capacity. Try again later.".into()
+        }
+        _ => error.to_string(),
+    }
 }

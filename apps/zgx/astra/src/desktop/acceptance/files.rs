@@ -2,6 +2,31 @@
 use super::*;
 use std::{fs, io::Write};
 
+fn fixture_git(root: &std::path::Path, args: &[&str]) -> String {
+    let result = Process::new("/usr/bin/git")
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", "/bin:/usr/bin")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap().trim().to_string()
+}
+
 fn gesture(ui: &mut Window, id: &str, key: &str) {
     // TestApp has no native macOS menu. Verify the registered accelerator and
     // invoke its real menu action, just as the window does after resolving it.
@@ -93,6 +118,14 @@ fn native_files_and_terminal_use_the_attached_checkout() {
     let original = "fn main() {\n    println!(\"Ready\");\n}\n";
     source.write_all(original.as_bytes()).unwrap();
     source.flush().unwrap();
+    assert!(!root.join(".git").exists());
+    fixture_git(&root, &["init", "-b", "workspace-fixture"]);
+    fixture_git(&root, &["add", "--", "README.md", "workspace.rs"]);
+    fixture_git(
+        &root,
+        &["commit", "-m", "Disposable checkout for panel tests"],
+    );
+    let head = fixture_git(&root, &["rev-parse", "HEAD"]);
 
     gesture(&mut ui, "shell.toggle_files_tab", "cmd+e");
     ui.settle(|d| {
@@ -117,6 +150,50 @@ fn native_files_and_terminal_use_the_attached_checkout() {
     assert_eq!(fs::read_to_string(source.path()).unwrap(), edited);
     ui.capture("08-files");
 
+    gesture(&mut ui, "shell.toggle_files_tab", "cmd+e");
+    assert!(ui.app.host.run_command("changes"));
+    ui.settle(|d| {
+        let w = &d.tab().workspace.view;
+        !w.busy && w.head == head && w.branch == "workspace-fixture" && w.changes.len() == 1
+    });
+    ui.app.frames(12);
+    ui.app.click(r#"role:button "Compare workspace.rs""#);
+    ui.settle(|d| {
+        let w = &d.tab().workspace.view;
+        !w.busy && w.basis.contains("working tree") && w.diff.contains("Workspace ready")
+    });
+    assert!(fixture_git(&root, &["diff", "--cached", "--name-only"]).is_empty());
+    ui.app.click(r#"role:button "Stage""#);
+    ui.settle(|d| {
+        let w = &d.tab().workspace.view;
+        !w.busy
+            && w.changes
+                .iter()
+                .any(|r| r.path == "workspace.rs" && r.staged && !r.unstaged)
+    });
+    assert_eq!(
+        fixture_git(&root, &["diff", "--cached", "--name-only"]),
+        "workspace.rs"
+    );
+    ui.app.frames(12);
+    ui.app.click(r#"role:button "Compare workspace.rs""#);
+    ui.settle(|d| {
+        let w = &d.tab().workspace.view;
+        !w.busy && w.basis.contains(&head) && w.diff.contains("Workspace ready")
+    });
+    ui.capture("10-git");
+    ui.app.click(r#"role:button "Unstage""#);
+    ui.settle(|d| {
+        let w = &d.tab().workspace.view;
+        !w.busy
+            && w.changes
+                .iter()
+                .any(|r| r.path == "workspace.rs" && r.unstaged && !r.staged)
+    });
+    assert!(fixture_git(&root, &["diff", "--cached", "--name-only"]).is_empty());
+    assert_eq!(fs::read_to_string(source.path()).unwrap(), edited);
+    assert!(ui.app.host.run_command("dismiss"));
+    ui.app.frames(12);
     gesture(&mut ui, "shell.toggle_terminal", "cmd+j");
     assert!(!ui.desk.borrow().tab().workspace.view.terminal_open);
     ui.app.click(r#"role:button "Start terminal""#);

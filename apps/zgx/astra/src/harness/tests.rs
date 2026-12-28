@@ -42,6 +42,13 @@ fn fixture(
                     json!({"ev":"sessions","sessions":[session,{"session_id":"worker","parent_session_id":"same","status":"idle"}]})
                 }
                 "attach_session" => {
+                    if host == "held" && !trace.iter().any(|r| r["req"] == "attach_session") {
+                        trace.push(request);
+                        let rejection = json!({"v":1, "reply_to":id, "ev":"error", "code":"unknown_session",
+                            "message":"Failed to restore session: Session same still has a runtime owner"});
+                        writeln!(stream, "{rejection}").unwrap();
+                        continue;
+                    }
                     if host == "egress" {
                         for event in [
                             json!({"v":1,"ev":"connection_phase","session_id":"same","phase":"waiting for egress proxy 'test': timed out"}),
@@ -132,6 +139,61 @@ fn open(
     });
     assert_eq!(h.view.rows[0].text, host);
     (h, server)
+}
+
+#[test]
+fn owner_conflict_reads_saved_messages_and_close_cancels_resume() {
+    let (profile, server) = fixture(1, "held", false);
+    let mut h = Harness::default();
+    h.connect(profile);
+    until(&mut h, |v| !v.catalog.is_empty());
+    h.open("same", false).unwrap();
+    until(&mut h, |v| v.read_only && !v.rows.is_empty());
+    assert_eq!(h.view.rows[0].text, "held");
+    assert!(h.dispatch(Command::Cancel).is_err());
+    h.close();
+    until(&mut h, |v| v.status == "Connected");
+    thread::sleep(Duration::from_millis(1100));
+    h.disconnect();
+    let requests = server.join().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r["req"] == "attach_session")
+            .count(),
+        1
+    );
+    assert!(!requests.iter().any(|r| r["req"] == "detach_session"));
+}
+
+#[test]
+fn owner_retry_reuses_client_and_reconciles_history_before_write() {
+    let (profile, server) = fixture(1, "held", false);
+    let mut h = Harness::default();
+    h.connect(profile);
+    until(&mut h, |v| !v.catalog.is_empty());
+    h.open("same", false).unwrap();
+    until(&mut h, |v| v.read_only && !v.rows.is_empty());
+    until(&mut h, |v| !v.read_only && v.queue.len() == 1);
+    assert_eq!(h.view.rows.len(), 1);
+    assert_eq!(h.view.decisions.len(), 2);
+    h.disconnect();
+    let requests = server.join().unwrap();
+    assert_eq!(requests.iter().filter(|r| r["req"] == "hello").count(), 1);
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r["req"] == "attach_session")
+            .count(),
+        2
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r["req"] == "detach_session")
+            .count(),
+        1
+    );
 }
 
 #[test]

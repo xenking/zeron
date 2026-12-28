@@ -73,8 +73,42 @@ local function project(s)
         table.insert(chats,c)
     end
     if v.online then
-        for _,row in ipairs(v.catalog) do chat(row) end
-        if v.session_id then chat({id=v.session_id}) end
+        local by_id,ordered={},{}
+        local function remember(source)
+            local id=source.id
+            if not id or id=="" then return end
+            if not by_id[id] then
+                by_id[id]=table.clone(source)
+                table.insert(ordered,by_id[id])
+            end
+            return by_id[id]
+        end
+        for _,row in ipairs(v.catalog) do remember(row) end
+        if not s.managed then
+            for _,w in ipairs(v.workers or {}) do
+                local r=remember({id=w.session_id,title=w.agent_label,working_dir=w.working_dir})
+                if r then
+                    r.parent_id=w.parent_session_id or r.parent_id
+                    r.status=w.status
+                end
+            end
+        end
+        remember({id=v.session_id,working_dir=v.working_dir})
+        for _,r in ipairs(ordered) do
+            if r.parent_id then
+                if r.parent_id=="" or r.parent_id==r.id then r.parent_id=nil
+                else remember({id=r.parent_id}) end
+            end
+        end
+        for _,r in ipairs(ordered) do
+            local cursor,visited=r,{}
+            while cursor and cursor.parent_id do
+                if visited[cursor.id] then r.parent_id=nil break end
+                visited[cursor.id]=true
+                cursor=by_id[cursor.parent_id]
+            end
+            chat(r)
+        end
         add(s.draft.cwd)
     end
     sessions.now:set({state="ready",here=device,devices={{id=device,name=s.name,platform="macos",here=true,online=v.online}},
@@ -132,6 +166,11 @@ function M.install()
         if name=="OpenRig" and not sectionRequested and state:peek().rig.section=="" then fire("rig",{action="show",value="Fleet"}) end
         sectionRequested=false
         if name=="Models" then cmd("models") end
+        local snapshot=state:peek()
+        if (name=="Swarm" or name=="Results") and snapshot.j.session_id and not snapshot.managed and
+            not snapshot.j.read_only and table.find(snapshot.j.capabilities or {}, "background_tasks_v1") then
+            cmd("task_output")
+        end
         if table.find({"Context","Skills","Tools","Routing","Usage","Cache","Todos","Topics","Swarm","Mode"},name) then
             cmd("details",{panel=string.lower(name)})
         end
@@ -150,6 +189,7 @@ function M.install()
         if id then open(id) end
     end)
     command("park","Swap draft with parked text",nil,function()fire("park")end)
+    command("topics","Side questions",nil,function()show("Topics")end)
     command("results","Turn results and diffs",nil,function()show("Results")end)
     command("queue","Jcode queue",nil,function()show("Queue")end)
     command("decision","Pending Jcode requests",nil,function()show("Decision")end)

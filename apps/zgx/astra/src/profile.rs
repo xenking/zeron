@@ -48,6 +48,8 @@ impl Host {
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Draft {
+    pub pastes: Vec<crate::harness::pastes::Paste>,
+    pub parked_pastes: Vec<crate::harness::pastes::Paste>,
     pub text: String,
     pub files: Vec<PathBuf>,
     pub cwd: String,
@@ -186,8 +188,14 @@ impl Store {
         }
     }
     pub fn save(&self, key: &str, draft: &Draft) -> Result<()> {
+        self.replace(key, |tmp| {
+            serde_json::to_writer(tmp, draft)?;
+            Ok(())
+        })
+    }
+    fn replace(&self, key: &str, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.0)?;
-        serde_json::to_writer(&mut tmp, draft)?;
+        write(tmp.as_file_mut())?;
         tmp.flush()?;
         tmp.as_file().sync_all()?;
         tmp.persist(self.file(key))?;
@@ -228,8 +236,7 @@ fn trusted_directory(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A seat ID can select an operator-written registration, never a server-supplied path.
-pub fn seat_route(home: &Path, id: &str) -> Result<Option<Profile>> {
+fn registration(home: &Path, id: &str) -> Result<Option<PathBuf>> {
     if !id.starts_with("session_")
         || id.len() > 200
         || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -244,8 +251,23 @@ pub fn seat_route(home: &Path, id: &str) -> Result<Option<Profile>> {
             result?;
         }
     }
+    Ok(Some(file))
+}
+
+/// A broken, stale or unreadable registration must not fall back to a writable
+/// session on the default local daemon. Remote session IDs belong to their host.
+pub fn reserved_local_id(home: &Path, profile: &Profile, id: &str) -> bool {
+    matches!(profile, Profile::ThisMac { .. } | Profile::Local { .. })
+        && !matches!(registration(home, id), Ok(None))
+}
+
+/// A seat ID can select an operator-written registration, never a server-supplied path.
+pub fn seat_route(home: &Path, id: &str) -> Result<Option<Profile>> {
+    let Some(file) = registration(home, id)? else {
+        return Ok(None);
+    };
     trusted_directory(home)?;
-    trusted_directory(&registry)?;
+    trusted_directory(file.parent().context("Missing registration directory")?)?;
     let file = open_private(&file)?;
     ensure!(file.metadata()?.len() <= 4096, "Oversized registration");
     let route: Registration = serde_json::from_reader(file.take(4097))?;
@@ -275,6 +297,61 @@ pub fn seat_route(home: &Path, id: &str) -> Result<Option<Profile>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registered_id_is_reserved_even_if_broken_and_never_applies_to_a_peer() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path();
+        let registry = home.join("openrig-desktop-routes");
+        fs::create_dir(&registry)?;
+        let id = "session_1";
+        let local = Profile::Local {
+            socket: home.join("test.sock"),
+        };
+        let remote = Profile::Iroh {
+            target: "test".into(),
+            relay_urls: vec![],
+        };
+        assert!(!reserved_local_id(home, &local, id));
+        fs::write(registry.join("session_1.json"), "invalid")?;
+        assert!(reserved_local_id(home, &local, id));
+        assert!(seat_route(home, id).is_err());
+        assert!(!reserved_local_id(home, &local, "session_2"));
+        assert!(!reserved_local_id(home, &remote, id));
+        std::os::unix::fs::symlink("missing", registry.join("session_2.json"))?;
+        assert!(reserved_local_id(home, &local, "session_2"));
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_write_keeps_the_old_draft_and_insecure_settings_are_refused() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path().join("profile"))?;
+        let old = Draft {
+            text: "unsent 🦀".into(),
+            ..Draft::default()
+        };
+        store.save("owner", &old)?;
+        assert!(
+            store
+                .replace("owner", |partial| {
+                    partial.write_all(b"{\"text\":")?;
+                    Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into())
+                })
+                .is_err()
+        );
+        assert_eq!(store.load("owner")?.text, old.text);
+        assert_eq!(fs::read_dir(&store.0)?.count(), 1);
+        let path = store.0.join("profiles.json");
+        fs::write(&path, "{}")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        assert!(store.settings().is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        assert_eq!(store.settings()?.hosts.len(), 1);
+        fs::rename(&path, store.0.join("real"))?;
+        std::os::unix::fs::symlink("real", &path)?;
+        assert!(store.settings().is_err());
+        Ok(())
+    }
     #[test]
     fn drafts_are_private_and_separated_by_host() -> Result<()> {
         let dir = tempfile::tempdir()?;

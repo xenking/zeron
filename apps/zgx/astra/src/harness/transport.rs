@@ -353,6 +353,10 @@ impl RelayPolicy {
         if self.relay_only {
             builder = builder.clear_ip_transports();
         }
+        #[cfg(test)]
+        if let Some(roots) = super::peer_tests::loopback_roots(home) {
+            builder = builder.ca_tls_config(roots);
+        }
         sdk::IrohConnection::dial(builder.secret_key(identity.into_secret_key()), address)
             .map_err(reason)
     }

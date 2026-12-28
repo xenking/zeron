@@ -183,7 +183,11 @@ M.Diagram = ui.component(function(props: Props): Node
 	local function open()
 		local d = drawn()
 		if d then
-			Lightbox.open({ { src = d.plate, path = d.plate, svg = d.plate_svg, name = locale.s("ds.mermaid.name") } }, 1, group)
+			Lightbox.open({ {
+				src = d.plate, path = if d.plate ~= "" then d.plate else nil,
+				w = d.w, h = d.h, svg = d.plate_svg, name = locale.s("ds.mermaid.name"),
+				diagram_source = if d.plate == "" then text else nil,
+			} }, 1, group)
 		end
 	end
 	local function thumb(p: { [any]: any }): { [any]: any }

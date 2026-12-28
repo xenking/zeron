@@ -162,6 +162,15 @@ impl ModelChoice {
         match reply["applied"].as_str() {
             Some("now") => Ok("Core confirmed the running model and saved setting."),
             Some("next_launch") => Ok("Saved for next launch. The running model may differ."),
+            // Some daemons acknowledge only the stored setting. Verify it again,
+            // without inferring the runtime model or retrying the write.
+            None if reply.get("applied").is_none() && reply["changed"].is_boolean() => {
+                let saved = model_choice(&self.target, &self.node)?.saved;
+                if saved.as_deref() != Some(model) {
+                    return Err("Could not verify the saved model.".into());
+                }
+                Ok("Verified the saved model. Check the running model separately.")
+            }
             _ => Err("Core did not report when this setting takes effect.".into()),
         }
     }

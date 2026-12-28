@@ -17,7 +17,7 @@ impl Worker {
         });
     }
 
-    fn saved(&mut self, message: sdk::HistoryMessage) -> Row {
+    pub(super) fn saved(&mut self, message: sdk::HistoryMessage) -> Row {
         let role = message
             .author
             .as_ref()
@@ -25,21 +25,35 @@ impl Worker {
             .unwrap_or_else(|| {
                 sdk::transcript::history_role(&message.role, &message.content).to_string()
             });
-        let mut text = message.content;
+        let pasted = message
+            .attachments
+            .iter()
+            .filter_map(|a| match a {
+                api::StoredAttachment::PastedText {
+                    text,
+                    anchor: Some(anchor),
+                } => Some(pastes::Paste {
+                    anchor: *anchor,
+                    text: text.clone(),
+                }),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut text = pastes::expand(&message.content, &pasted);
         for attachment in &message.attachments {
             match attachment {
                 api::StoredAttachment::File { name, .. } => text.push_str(&format!("\n[{name}]")),
                 api::StoredAttachment::PastedText {
-                    text: paste,
-                    anchor: Some(n),
-                } => {
-                    text = text.replacen(&format!("[#paste {n}]"), paste, 1);
-                }
+                    anchor: Some(_), ..
+                } => (),
                 api::StoredAttachment::PastedText { text: paste, .. } => text.push_str(paste),
                 _ => {}
             }
         }
         let mut detail = json!({});
+        if !pasted.is_empty() {
+            detail["pastes"] = json!(pasted);
+        }
         if let Some(tool) = message.tool {
             detail["tool"] = json!(tool);
             text = format!(
@@ -52,7 +66,13 @@ impl Worker {
             detail["stats"] = json!(stats);
         }
         if let Some(ask) = message.ask {
-            detail["ask"] = json!(ask);
+            let record = json!(ask);
+            text = decisions::settlement(&record);
+            detail["ask"] = record;
+        }
+        if let Some(ask) = detail["tool"].get("ask").cloned().filter(|v| !v.is_null()) {
+            text = decisions::settlement(&ask);
+            detail["ask"] = ask;
         }
         if let Some(memory) = message.memory {
             detail["memory"] = json!(memory);
@@ -102,17 +122,26 @@ impl Worker {
             if earlier {
                 return Err("This bridge does not support history pages".into());
             }
-            let snapshot = self
-                .events
-                .as_ref()
-                .ok_or("Missing event stream")?
-                .history_snapshot(&self.client, &id)
-                .map_err(reason)?;
-            preceding = snapshot.preceding;
-            (snapshot.messages, None)
+            if self.session.resume.is_some() {
+                (self.client.get_history(&id).map_err(reason)?, None)
+            } else {
+                let snapshot = self
+                    .events
+                    .as_ref()
+                    .ok_or("Missing event stream")?
+                    .history_snapshot(&self.client, &id)
+                    .map_err(reason)?;
+                preceding = snapshot.preceding;
+                (snapshot.messages, None)
+            }
         };
         self.active()?;
-        let mut rows: Vec<Row> = messages.into_iter().map(|m| self.saved(m)).collect();
+        let mut unique = HashSet::new();
+        let mut rows: Vec<Row> = messages
+            .into_iter()
+            .map(|m| self.saved(m))
+            .filter(|r| unique.insert(r.id.clone()))
+            .collect();
         if earlier {
             let known: HashSet<&str> = self.view.rows.iter().map(|r| r.id.as_str()).collect();
             rows.retain(|r| !known.contains(r.id.as_str()));
@@ -122,7 +151,12 @@ impl Worker {
             for event in preceding {
                 self.event(event);
             }
-            let mut live: Vec<Row> = self.view.rows.drain(..).filter(|r| r.live).collect();
+            let mut live: Vec<Row> = self
+                .view
+                .rows
+                .drain(..)
+                .filter(|r| r.live && !unique.contains(&r.id))
+                .collect();
             let overlap = (1..=rows.len().min(live.len()))
                 .rev()
                 .find(|&n| {
@@ -206,8 +240,15 @@ impl Worker {
         match state {
             Queued => self.view.pending_model = model,
             Applied => {
-                if model.is_some() {
+                if model.is_some() && model != self.view.model {
+                    // Do not attach the previous route's max effort or speed to
+                    // the newly applied model while waiting for ModelInfo.
                     self.view.model = model;
+                    self.view.effort = None;
+                    self.view.speed = None;
+                    self.view.speed_options.clear();
+                    self.view.account = None;
+                    self.view.provider = None;
                 }
                 self.view.pending_model = None;
             }
@@ -224,6 +265,9 @@ impl Worker {
             return;
         };
         match event {
+            SkillAdvice { session_id, advice } if session_id == id => {
+                self.view.skill_context.advice = advice;
+            }
             TextDelta {
                 session_id,
                 message_id,
@@ -235,6 +279,22 @@ impl Worker {
                 text,
             } if session_id == id => self.stream(message_id, text, true),
             TextDone { session_id, .. } if session_id == id => self.session.legacy_message = None,
+            MemoryInjected {
+                session_id,
+                content,
+                memory,
+                ..
+            } if session_id == id => {
+                let row_id = self.row_id();
+                self.view.rows.push(Row {
+                    id: row_id,
+                    role: "memory".into(),
+                    text: content,
+                    detail: json!({"memory":memory}),
+                    live: true,
+                    ..Row::default()
+                });
+            }
             ToolStart {
                 session_id,
                 call_id,
@@ -267,7 +327,12 @@ impl Worker {
                 session_id,
                 call_id,
                 delta,
-            } if session_id == id && !self.view.clean => self.tool(call_id).text.push_str(&delta),
+            } if session_id == id && !self.view.clean => {
+                let row = self.tool(call_id);
+                if row.detail["complete"] != true {
+                    row.text.push_str(&delta);
+                }
+            }
             ToolReceipts {
                 session_id,
                 call_id,
@@ -287,6 +352,17 @@ impl Worker {
             ToolDone {
                 session_id,
                 call_id,
+                ask: Some(record),
+                ..
+            } if session_id == id => {
+                if !self.view.clean {
+                    self.tool(call_id.clone()).detail["name"] = json!("ask");
+                }
+                self.settle_call(&call_id, json!(record));
+            }
+            ToolDone {
+                session_id,
+                call_id,
                 name,
                 output,
                 error,
@@ -295,13 +371,28 @@ impl Worker {
                 ask,
             } if session_id == id && !self.view.clean => {
                 let row = self.tool(call_id);
+                if row.detail["complete"] == true {
+                    return;
+                }
+                row.detail["complete"] = json!(true);
+                row.detail["name"] = json!(name);
                 let prefix = row
                     .text
                     .strip_prefix(&format!("{name}…"))
                     .unwrap_or(&row.text);
-                row.text = format!("{name}\n{prefix}{output}");
+                let body = if output.is_empty() {
+                    prefix.to_owned()
+                } else if output.starts_with(prefix) {
+                    output
+                } else {
+                    format!("{prefix}{output}")
+                };
+                row.text = format!("{name}\n{body}");
                 if let Some(error) = error {
-                    row.text.push_str(&format!("\nError: {error}"));
+                    row.detail["failed"] = json!(true);
+                    if !row.text.contains(&error) {
+                        row.text.push_str(&format!("\nError: {error}"));
+                    }
                 }
                 row.detail["receipts"] = json!(codemode);
                 row.detail["memory"] = json!(memory);
@@ -417,7 +508,11 @@ impl Worker {
                 self.view.model = model;
                 self.view.provider = provider;
                 self.view.effort = reasoning_effort;
-                self.view.account = account_label;
+                self.view.account = if self.private || self.view.read_only {
+                    None
+                } else {
+                    account_label
+                };
             }
             ModelSwitch {
                 session_id,
@@ -433,20 +528,46 @@ impl Worker {
             RoutingDecision {
                 session_id,
                 account,
-                ..
-            } if session_id == id => self.view.account = Some(account),
+                reason,
+                warnings,
+                pending,
+            } if session_id == id && !self.private && !self.view.read_only => {
+                self.view.route_decision = json!({"account":account, "reason":reason, "warnings":warnings, "pending":pending});
+            }
+            SpeedModeChanged {
+                session_id,
+                speed_mode,
+                speed_options,
+            } if session_id == id => {
+                self.view.speed = Some(speed_mode);
+                self.view.speed_options = speed_options;
+            }
             SwarmStatus {
                 session_id,
                 updated_at_unix_ms,
                 members,
             } if session_id == id && updated_at_unix_ms >= self.session.swarm_version => {
                 self.session.swarm_version = updated_at_unix_ms;
+                if self.view.workers != members {
+                    self.view.swarm_version = Uuid::new_v4().to_string();
+                }
                 self.view.workers = members;
             }
             BackgroundTasks {
                 session_id,
                 snapshot,
-            } if session_id == id => self.view.background = json!(snapshot),
+            } if session_id == id => {
+                let mut snapshot = snapshot;
+                if self.view.read_only
+                    || snapshot
+                        .output
+                        .as_ref()
+                        .is_some_and(|o| self.session.output_task.as_ref() != Some(&o.task_id))
+                {
+                    snapshot.output = None;
+                }
+                self.view.background = json!(snapshot);
+            }
             _ => self.decision(event),
         }
     }

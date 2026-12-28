@@ -125,6 +125,18 @@ fn snapshot_accounts_for_all_desktop_sections_and_absent_values() {
     assert_eq!(panel::safe(&"ø".repeat(5000)).chars().count(), 4097);
 }
 
+#[test]
+fn account_metadata_does_not_hide_distinct_estimates_and_reported_charges() {
+    let mut page = Page::default();
+    page.section(&Snapshot::fixture(), "Cost");
+    let row = page.rows.iter().find(|r| r.label == "dev-pi@r").unwrap();
+    assert!(row.detail.contains("model-priced estimate"));
+    assert!(row.detail.contains("OpenRouter charge"));
+    assert!(row.detail.contains("3 charged"));
+    assert!(!row.detail.contains("credential env"));
+    assert!(row.detail.contains("[sensitive field withheld]"));
+}
+
 #[derive(Default)]
 struct Peer {
     gets: AtomicUsize,
@@ -231,6 +243,7 @@ impl Peer {
                     json!({"ok":true,"seat":{"nodeId":"operator"},"to":"test","applied":"next_launch"})
                 }
                 9 => json!({"ok":true,"seat":{"nodeId":"operator"},"to":"test","applied":"now"}),
+                13 => json!({"ok":true,"seat":{"nodeId":"operator"},"to":"test","changed":true}),
                 10 => json!({"entry":{"outboxId":"message-1"},"effect":"Retired"}),
                 11 => json!({"unknown":true,"delivered":false}),
                 12 => {
@@ -370,6 +383,8 @@ fn synthetic_core_checks_action_identity_refresh_failure_and_single_delivery() {
         rig.managed()
             .contains(&("host1".into(), "session_1".into()))
     );
+    assert!(rig.was_managed_locally("session_1"));
+    assert!(!rig.was_managed_locally("unrelated"));
     for _ in 0..2 {
         rig.show("Fleet");
         settle(&mut rig);
@@ -516,6 +531,7 @@ fn synthetic_core_checks_action_identity_refresh_failure_and_single_delivery() {
         (1, "Revision refused"),
         (8, "next launch"),
         (9, "running model"),
+        (13, "Could not verify the saved model"),
     ] {
         state.mode.store(mode, Ordering::SeqCst);
         click(&mut rig, "Set model");
@@ -527,6 +543,7 @@ fn synthetic_core_checks_action_identity_refresh_failure_and_single_delivery() {
         assert_eq!(body["model"], "test");
         assert!(body.get("operator").is_none());
     }
+    let before_held = state.writes.lock().unwrap().len();
     state.mode.store(10, Ordering::SeqCst);
     rig.show("Inbox");
     settle(&mut rig);
@@ -539,7 +556,7 @@ fn synthetic_core_checks_action_identity_refresh_failure_and_single_delivery() {
     click(&mut rig, "Retire held message");
     let intent = rig.view.prompt.as_ref().unwrap().id.clone();
     rig.confirm(&intent, "   ");
-    assert_eq!(state.writes.lock().unwrap().len(), 9);
+    assert_eq!(state.writes.lock().unwrap().len(), before_held);
     decide(&mut rig);
     assert_eq!(
         state.writes.lock().unwrap().last().unwrap().0,
@@ -553,7 +570,7 @@ fn synthetic_core_checks_action_identity_refresh_failure_and_single_delivery() {
     let request = rig.view.prompt.as_ref().unwrap().id.clone();
     rig.confirm(&request, "");
     let deadline = Instant::now() + Duration::from_secs(3);
-    while state.writes.lock().unwrap().len() == 10 {
+    while state.writes.lock().unwrap().len() == before_held + 1 {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(2));
     }
@@ -561,7 +578,7 @@ fn synthetic_core_checks_action_identity_refresh_failure_and_single_delivery() {
     rig.show("Inbox");
     rig.confirm(&request, "");
     settle(&mut rig);
-    assert_eq!(state.writes.lock().unwrap().len(), 11);
+    assert_eq!(state.writes.lock().unwrap().len(), before_held + 2);
     assert!(
         rig.view
             .rows

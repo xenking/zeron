@@ -101,6 +101,9 @@ export type Props = {
 	branches: ({ Dropdown.Item } | State<{ Dropdown.Item }> | () -> { Dropdown.Item })?,
 	branches_empty: ((query: string) -> Dropdown.Empty)?,
 	branch_fixed: (() -> Fixed?)?,
+	project_id: string?,
+	project_actions: { Dropdown.Action }?,
+	on_project_open: (() -> ())?,
 	on_reach: ((reach: string) -> ())?,
 	reach: State<string?>?,
 	reach_default: (() -> string?)?,
@@ -121,7 +124,7 @@ export type Props = {
 	on_open_cargo: ((id: string) -> ())?,
 	atoms: State<{ ComposerAtoms.AtomEntry }>?,
 	cargo_chip: ((item: cargo.Item) -> ComposerAtoms.ChipSpec?)?,
-	on_paste_text: ((text: string) -> boolean)?,
+	on_paste_text: ((text: string, editor: any) -> boolean)?,
 	on_paste_image: (() -> boolean)?,
 	on_files: ((files: { any }) -> ())?,
 	dropping: State<boolean>?,
@@ -1910,7 +1913,7 @@ return ui.component(function(props: Props): Node
 						return true
 					end
 					if e.text and props.on_paste_text then
-						return props.on_paste_text(e.text)
+						return props.on_paste_text(e.text, field:peek())
 					end
 					if e.text == nil and props.on_paste_image then
 						return props.on_paste_image()
@@ -2126,6 +2129,7 @@ return ui.component(function(props: Props): Node
 			end
 			local function chip(menu: Dropdown.Menu, label: Message | () -> string, place: Place): Node
 				return ui.button {
+					id = props.project_id,
 					label = label :: any,
 					h = CHIP_H,
 					px = "$zeron.space.tight",
@@ -2186,6 +2190,8 @@ return ui.component(function(props: Props): Node
 					end,
 					width = 280,
 					corridor = static_corridor,
+					on_open = props.on_project_open,
+					actions = props.project_actions,
 					head = fixed_work_in(static_corridor, fixed, props.on_reach),
 					trigger = function(menu: Dropdown.Menu): Node
 						return chip(menu, function(): string

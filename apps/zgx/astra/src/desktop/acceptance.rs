@@ -41,9 +41,12 @@ struct Window {
 }
 impl Window {
     fn new(desk: Desktop) -> Self {
+        Self::make(desk, false)
+    }
+    fn make(desk: Desktop, clipboard: bool) -> Self {
         let desk = Rc::new(RefCell::new(desk));
-        let service = desk.clone();
-        let app = TestApp::new(|rt| {
+        let service = Rc::downgrade(&desk);
+        let load = |rt: &zgx::reactive::Runtime| {
             let host = ScriptHost::new(
                 rt,
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/app.luau"),
@@ -52,12 +55,16 @@ impl Window {
             host.shared("window", "main");
             host.shared("jcode", true);
             crate::shell_services(&host);
+            crate::mermaid::install(&host, None);
             host.window_size(rt.signal((1320., 846.)));
             host.shared(
                 "astra",
                 Lua::from_json(&desk.borrow().state().to_string()).unwrap(),
             );
             host.action("astra", move |v| {
+                let Some(service) = service.upgrade() else {
+                    return;
+                };
                 let mut d = service.borrow_mut();
                 if let Err(err) = d.act(serde_json::from_str(&v.to_json()).unwrap()) {
                     d.notice = err;
@@ -65,7 +72,12 @@ impl Window {
                 }
             });
             host
-        });
+        };
+        let app = if clipboard {
+            TestApp::with_desktop(load)
+        } else {
+            TestApp::new(load)
+        };
         app.ui.scene.borrow_mut().resize(1320., 846.);
         app.frames(8);
         Self { app, desk }
@@ -350,3 +362,8 @@ fn native_shell_home() {
     assert!(ui.app.tree().contains("Connect"), "{}", ui.app.tree());
 }
 mod files;
+
+mod content;
+mod continuity;
+mod queue_live;
+mod rig_live;

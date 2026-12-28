@@ -173,7 +173,7 @@ local Panel = ui.component(function(props)
 			key = function(p) return p.id end, w_full = true,
 		}),
 		ui.scroll {
-			grow = 1, min_h = 0, w_full = true,
+			id = "astra-rig-scroll", grow = 1, min_h = 0, w_full = true,
 			ui.column {
 				w_full = true, pr = 6, gap = 2,
 				ui.each(rows, render, { key = function(item) return item.key end, w_full = true }),

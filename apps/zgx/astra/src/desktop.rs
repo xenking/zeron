@@ -15,10 +15,13 @@ use std::{
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Value as Lua};
 
+mod citations;
+mod display;
 mod search;
 use search::Search;
 
 struct Tab {
+    reveal_memory: bool,
     host: Host,
     target: Option<String>,
     managed: bool,
@@ -43,6 +46,15 @@ impl Tab {
     fn token(&self) -> String {
         format!("{}-{}", self.id, self.harness.view.generation)
     }
+    fn check_direct_route(&self, rig: &Rig, id: &str) -> Result<(), String> {
+        if self.host.profile.is_local()
+            && (profile::reserved_local_id(&jcode_sdk::user_jcode_home(), &self.host.profile, id)
+                || (self.harness.view.host_id.is_none() && rig.was_managed_locally(id)))
+        {
+            return Err("This session needs a verified connection through OpenRig Fleet.".into());
+        }
+        Ok(())
+    }
     fn save(&mut self, store: &Store) -> Result<(), String> {
         if self.edited.is_some() {
             store
@@ -53,6 +65,7 @@ impl Tab {
         Ok(())
     }
     fn end_connection(&mut self) {
+        self.reveal_memory = false;
         // Only the old worker could acknowledge this write. Keep the durable
         // uncertain flag, text and attachments until the user checks history.
         self.sending = None;
@@ -95,6 +108,15 @@ impl Tab {
                 self.end_connection();
                 return Err("Host identity changed. Check the selected profile.".into());
             }
+        }
+        if !self.managed
+            && self.bound.is_none()
+            && let Some(id) = self.target.as_deref().or(view.session_id.as_deref())
+            && let Err(error) = self.check_direct_route(rig, id)
+        {
+            self.harness.disconnect();
+            self.end_connection();
+            return Err(error);
         }
         if self.pending {
             return self.attach();
@@ -152,9 +174,17 @@ impl Tab {
         {
             if self.sending.take().as_deref() == Some(&self.draft.text) {
                 self.draft.text.clear();
+                self.draft.pastes.clear();
                 let finished = std::mem::take(&mut self.draft.files);
-                if !self.draft.pinned {
+                if !self.draft.pinned
+                    || self
+                        .draft
+                        .skill
+                        .as_ref()
+                        .is_some_and(|name| view.skill_context.pinned.contains(name))
+                {
                     self.draft.skill = None;
+                    self.draft.pinned = false;
                 }
                 self.draft.uncertain = false;
                 self.edited = Some(Instant::now());
@@ -214,6 +244,11 @@ impl Desktop {
         &self.tabs[self.active]
     }
     fn focus(&mut self, idx: usize) {
+        if idx != self.active {
+            for tab in &mut self.tabs {
+                tab.reveal_memory = false;
+            }
+        }
         self.recording = None;
         self.active = idx;
         self.search.clear();
@@ -253,6 +288,7 @@ impl Desktop {
         }
         self.next += 1;
         let mut tab = Tab {
+            reveal_memory: false,
             host,
             target,
             managed,
@@ -364,6 +400,9 @@ impl Desktop {
             if t.managed || !v.online || t.host.key() != key {
                 continue;
             }
+            for topic in &v.topics {
+                parents.insert(topic.session_id.as_str(), topic.parent_session_id.as_str());
+            }
             for s in &v.catalog {
                 if let Some(p) = s.parent_id.as_deref() {
                     parents.insert(s.id.as_str(), p);
@@ -385,6 +424,89 @@ impl Desktop {
         }
         Some(current.into())
     }
+    // A root can display a child's card, but never adopts its connection.
+    // Compare both the route and the live host identity, never a worker label.
+    fn decision_visible(&self, source: &Tab) -> bool {
+        let tab = self.tab();
+        let a = &tab.harness.view;
+        let b = &source.harness.view;
+        if tab.managed
+            || source.managed
+            || !a.online
+            || !b.online
+            || a.read_only
+            || b.read_only
+            || tab.host.key() != source.host.key()
+            || a.host_id != b.host_id
+            || a.session_id.is_none()
+            || b.session_id.is_none()
+            || a.session_id != tab.target
+            || b.session_id != source.target
+        {
+            return false;
+        }
+        tab.id == source.id || self.root(source) == a.session_id
+    }
+
+    fn decision_action(&mut self, arg: &Value) -> Result<(), String> {
+        let index = self
+            .tabs
+            .iter()
+            .position(|source| {
+                arg["source"].as_str() == Some(source.token().as_str())
+                    && self.decision_visible(source)
+            })
+            .ok_or("The original decision connection is no longer available")?;
+        let source = &mut self.tabs[index];
+        let view = &source.harness.view;
+        if let Some(id) = &view.session_id {
+            source.check_direct_route(&self.rig, id)?;
+        }
+        if view
+            .host_id
+            .as_deref()
+            .is_some_and(|host| self.rig.is_checking(host))
+        {
+            return Err("Checking managed session ownership. Try again shortly.".into());
+        }
+        let live = |stamp: &str| {
+            view.decisions.iter().any(|d| {
+                d.stamp == stamp && !d.blocked && Some(&d.owner) == view.session_id.as_ref()
+            })
+        };
+        let cmd = if arg["kind"] == "answer_image" {
+            let stamp = arg["stamp"]
+                .as_str()
+                .filter(|v| live(v))
+                .ok_or("Question changed")?;
+            let question = arg["question"].as_u64().ok_or("Select a question")? as usize;
+            let label = arg["label"].as_str().map(str::to_owned);
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                .pick_file()
+            else {
+                return Ok(());
+            };
+            Command::AnswerImage {
+                stamp: stamp.into(),
+                question,
+                label,
+                path,
+            }
+        } else {
+            let command: Command =
+                serde_json::from_value(arg.clone()).map_err(|_| "Invalid decision")?;
+            match &command {
+                Command::Decide { votes }
+                    if !votes.is_empty() && votes.iter().all(|v| live(&v.stamp)) => {}
+                Command::RemoveAnswerImage { stamp, .. } if live(stamp) => {}
+                _ => return Err("Review the current question on its original host".into()),
+            }
+            command
+        };
+        source.harness.dispatch(cmd)
+    }
+
     pub(crate) fn state(&self) -> Value {
         let tab = self.tab();
         let mut catalog = &tab.harness.view.catalog;
@@ -422,6 +544,36 @@ impl Desktop {
             .collect::<Vec<_>>();
         let root = self.root(tab).filter(|id| Some(id) != tab.target.as_ref());
         let mut harness = serde_json::to_value(&tab.harness.view).expect("serializable harness");
+        harness["local_voice_settings"] = json!(
+            matches!(tab.host.profile, Profile::ThisMac { .. })
+                && tab.harness.view.online
+                && !tab.managed
+                && !tab.harness.view.read_only
+        );
+        display::project(&mut harness, tab.reveal_memory);
+        if self.decision_visible(tab) {
+            let mut visible = Vec::new();
+            for source in std::iter::once(tab).chain(self.tabs.iter().filter(|t| t.id != tab.id)) {
+                if source.harness.view.decisions.is_empty() || !self.decision_visible(source) {
+                    continue;
+                }
+                for d in &source.harness.view.decisions {
+                    let mut card = json!(d);
+                    card["source"] = json!(source.token());
+                    card["issue"] = json!(source.harness.view.error);
+                    card["can_attach"] = json!(
+                        source
+                            .harness
+                            .view
+                            .capabilities
+                            .iter()
+                            .any(|c| c == "ask_response_images")
+                    );
+                    visible.push(card);
+                }
+            }
+            harness["decisions"] = Value::Array(visible);
+        }
         if tab.managed
             && tab.harness.view.online
             && !matches!(tab.host.profile, Profile::Private { .. })
@@ -430,7 +582,8 @@ impl Desktop {
         }
         json!({"workspace_tokens":workspace_tokens,"root":root,"search":self.search.view(),"bookmark_key":tab.key(),"token":tab.token(),"id":tab.id,"name":tab.host.name,"tabs":tabs,
             "hosts":self.hosts.iter().map(|h|&h.name).collect::<Vec<_>>(),"j":harness,
-            "can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":tab.draft,"rig":self.rig.view(),"workspace":tab.workspace.view,
+            "new_draft":tab.target.is_none() && tab.harness.view.session_id.is_none(),
+            "reveal_memory":tab.reveal_memory,"can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":tab.draft,"rig":self.rig.view(),"workspace":tab.workspace.view,
             "notice":self.notice,"recording":self.recording.is_some(),"jump":self.jump})
     }
     fn act(&mut self, event: Value) -> Result<(), String> {
@@ -438,6 +591,11 @@ impl Desktop {
             return Err("View changed. Please try again.".into());
         }
         let op = event["op"].as_str().ok_or("Unknown action")?;
+        if op == "decision" {
+            self.notice.clear();
+            self.dirty = true;
+            return self.decision_action(&event["arg"]);
+        }
         let arg = &event["arg"];
         let text = |key: &str| arg[key].as_str().unwrap_or_default();
         let num = |key: &str| arg[key].as_u64().unwrap_or(0);
@@ -452,6 +610,7 @@ impl Desktop {
                 "draft"
                     | "folder"
                     | "attach"
+                    | "attach_skill"
                     | "remove_file"
                     | "undo_file"
                     | "park"
@@ -464,7 +623,10 @@ impl Desktop {
             return Err("Managed chat is read-only here.".into());
         }
         if tab.target.is_some()
-            && matches!(op, "send" | "workspace" | "command" | "voice")
+            && matches!(
+                op,
+                "send" | "workspace" | "command" | "voice" | "attach_skill"
+            )
             && tab
                 .harness
                 .view
@@ -474,7 +636,24 @@ impl Desktop {
         {
             return Err("Checking managed session ownership. Try again shortly.".into());
         }
-        if tab.draft.uncertain && matches!(op, "attach" | "remove_file" | "undo_file" | "park") {
+        if !tab.managed
+            && matches!(
+                op,
+                "send" | "workspace" | "command" | "voice" | "attach_skill"
+            )
+            && let Some(id) = tab
+                .target
+                .as_deref()
+                .or(tab.harness.view.session_id.as_deref())
+        {
+            tab.check_direct_route(&self.rig, id)?;
+        }
+        if tab.draft.uncertain
+            && matches!(
+                op,
+                "attach" | "attach_skill" | "remove_file" | "undo_file" | "park"
+            )
+        {
             return Err("Review delivery before changing attachments.".into());
         }
         match op {
@@ -493,7 +672,37 @@ impl Desktop {
                     .get((num("index") as usize).wrapping_sub(1))
                     .ok_or("No such profile")?
                     .clone();
+                let copy = arg["copy_text"] == true;
+                if copy
+                    && (tab.target.is_some()
+                        || tab.managed
+                        || tab.harness.view.read_only
+                        || tab.draft.uncertain
+                        || tab.draft.text.is_empty()
+                        || tab.host.key() == h.key())
+                {
+                    return Err("Choose an unsent personal draft and a different host.".into());
+                }
+                let copied = copy.then(|| (tab.draft.text.clone(), tab.draft.pastes.clone()));
                 self.select(h, None, false, true)?;
+                if let Some((text, pastes)) = copied {
+                    let target = &mut self.tabs[self.active];
+                    if !target.draft.text.is_empty()
+                        || !target.draft.files.is_empty()
+                        || target.draft.uncertain
+                        || target.draft.skill.is_some()
+                    {
+                        return Err(
+                            "This host already has a draft. The source draft is unchanged.".into(),
+                        );
+                    }
+                    target.draft.text = text;
+                    target.draft.pastes = pastes;
+                    target.draft.mode = "send".into();
+                    target.draft.pinned = false;
+                    target.edited = Some(Instant::now());
+                    target.save(&self.store)?;
+                }
             }
             "iroh" => {
                 let target = text("target").trim();
@@ -569,6 +778,7 @@ impl Desktop {
                 if id.is_empty() || !self.search.contains(t.id, id) {
                     return Err("Search changed".into());
                 }
+                t.check_direct_route(&self.rig, id)?;
                 let managed = t
                     .harness
                     .view
@@ -586,15 +796,49 @@ impl Desktop {
                 if matches!(host.profile, Profile::Private { .. }) {
                     return Err("Return to your main host to open other sessions.".into());
                 }
+                if op == "open" {
+                    tab.check_direct_route(&self.rig, id)?;
+                }
                 let managed = tab
                     .harness
                     .view
                     .host_id
                     .as_ref()
                     .is_some_and(|h| self.rig.managed().contains(&(h.clone(), id.to_owned())));
+                let folder = if op == "new" && arg["choose_folder"] == true {
+                    if tab.managed || tab.harness.view.read_only || !host.profile.is_local() {
+                        return Err("Choose a project on the session's own host.".into());
+                    }
+                    let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+                        return Ok(());
+                    };
+                    Some(dir.display().to_string())
+                } else {
+                    None
+                };
                 self.select(host, (op == "open").then(|| id.to_owned()), managed, true)?;
+                if let Some(folder) = folder {
+                    let draft = &mut self.tabs[self.active];
+                    draft.draft.cwd = folder;
+                    draft.edited = Some(Instant::now());
+                }
+            }
+            "memory_visibility" => {
+                tab.reveal_memory =
+                    tab.harness.view.online && arg["visible"].as_bool() == Some(true);
             }
             "draft" => {
+                if let Some(pastes) = arg.get("pastes") {
+                    let selected = if pastes.as_object().is_some_and(|v| v.is_empty()) {
+                        vec![]
+                    } else {
+                        serde_json::from_value(pastes.clone()).map_err(|_| "Check pasted text")?
+                    };
+                    if selected != tab.draft.pastes {
+                        self.dirty = true;
+                        tab.draft.pastes = selected;
+                    }
+                }
                 tab.draft.text = text("text").into();
                 tab.draft.cwd = text("cwd").into();
                 tab.draft.mode = text("mode").into();
@@ -623,6 +867,45 @@ impl Desktop {
                     }
                 }
             }
+            "attach_skill" => {
+                let preview = tab
+                    .harness
+                    .view
+                    .skill_context
+                    .preview
+                    .as_ref()
+                    .filter(|p| {
+                        tab.host.profile.is_local()
+                            && tab.harness.view.online
+                            && p.receipt == text("receipt")
+                            && p.uri == text("uri")
+                            && p.server == text("server")
+                    })
+                    .ok_or("Review the current MCP skill before attaching it.")?;
+                // Stage the verified bytes the owner saw, never a path or response
+                // supplied by the UI. Normal attachment limits and undo apply.
+                use std::os::unix::fs::PermissionsExt;
+                let temp = tempfile::Builder::new()
+                    .permissions(std::fs::Permissions::from_mode(0o700))
+                    .tempdir()
+                    .map_err(|_| "Cannot stage skill")?;
+                let input = temp.path().join("SKILL.md");
+                std::fs::write(&input, preview.text.as_bytes())
+                    .map_err(|_| "Cannot stage skill")?;
+                let staged = self
+                    .store
+                    .stage(&input, &tab.draft.files)
+                    .map_err(|_| "Cannot attach. Check attachment size and storage.")?;
+                tab.draft.files.push(staged);
+                tab.edited = Some(Instant::now());
+                tab.harness.view.skill_context.preview = None;
+                tab.harness.dispatch(Command::Mcp {
+                    action: "discard".into(),
+                    server: None,
+                    revision: None,
+                    uri: None,
+                })?;
+            }
             "remove_file" => {
                 if let Some(i) = tab
                     .draft
@@ -647,6 +930,7 @@ impl Desktop {
                 }
             }
             "park" => {
+                std::mem::swap(&mut tab.draft.pastes, &mut tab.draft.parked_pastes);
                 std::mem::swap(&mut tab.draft.text, &mut tab.draft.parked);
                 tab.edited = Some(Instant::now());
             }
@@ -672,7 +956,9 @@ impl Desktop {
                 let command = Command::Compose {
                     text: tab.draft.text.clone(),
                     files: tab.draft.files.clone(),
+                    pastes: tab.draft.pastes.clone(),
                     skill: tab.draft.skill.clone(),
+                    pinned: tab.draft.pinned,
                     mode: if tab.draft.mode.is_empty() {
                         "send".into()
                     } else {
@@ -705,8 +991,21 @@ impl Desktop {
                 tab.edited = Some(Instant::now());
             }
             "voice" => match text("action") {
+                "settings"
+                    if matches!(tab.host.profile, Profile::ThisMac { .. })
+                        && self.recording.is_none()
+                        && !tab.harness.view.transcribing =>
+                {
+                    tab.harness.dispatch(Command::VoiceSettings {
+                        backend: arg["backend"].as_str().map(str::to_owned),
+                        expected: arg["expected"].as_str().map(str::to_owned),
+                    })?;
+                }
                 "record"
                     if tab.harness.view.online
+                        && self.recording.is_none()
+                        && !tab.harness.view.transcribing
+                        && tab.harness.view.transcript.is_none()
                         && tab
                             .harness
                             .view
@@ -731,12 +1030,37 @@ impl Desktop {
             "command" => {
                 let command: Command = serde_json::from_value(arg.clone())
                     .map_err(|_| "Unsupported Jcode operation")?;
+                // Native inspectors send Details. Resolve a draft catalog on
+                // the active host in the same project as the slash picker.
+                let command = match command {
+                    Command::Details { panel }
+                        if matches!(panel.as_str(), "skills" | "mode")
+                            && tab.harness.view.session_id.is_none() =>
+                    {
+                        Command::SkillCatalog {
+                            cwd: Some(tab.draft.cwd.clone()),
+                        }
+                    }
+                    other => other,
+                };
+                if matches!(
+                    command,
+                    Command::Answer { .. }
+                        | Command::Form { .. }
+                        | Command::Decline { .. }
+                        | Command::Decide { .. }
+                        | Command::AnswerImage { .. }
+                        | Command::RemoveAnswerImage { .. }
+                ) {
+                    return Err("Use the active decision card".into());
+                }
                 if matches!(
                     command,
                     Command::Compose { .. }
                         | Command::Send { .. }
                         | Command::New { .. }
                         | Command::Transcribe { .. }
+                        | Command::VoiceSettings { .. }
                 ) {
                     return Err("Use the composer".into());
                 }
@@ -873,6 +1197,86 @@ mod acceptance;
 #[cfg(test)]
 mod guard_tests {
     use super::*;
+
+    #[test]
+    fn root_decision_projection_keeps_the_child_connection_and_rejects_stale_or_foreign_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let local = desk.hosts[0].clone();
+        let other = Host {
+            profile: Profile::Local {
+                socket: tmp.path().join("other"),
+            },
+            name: "Other".into(),
+            self_host_id: None,
+        };
+        for (host, id, stamp) in [
+            (local.clone(), "root", ""),
+            (local, "child", "current"),
+            (other, "child", "foreign"),
+        ] {
+            desk.select(host, Some(id.into()), false, false).unwrap();
+            let view = &mut desk.tabs.last_mut().unwrap().harness.view;
+            view.online = true;
+            view.session_id = Some(id.into());
+            if id == "child" {
+                view.workers = serde_json::from_value(json!([
+                    {"session_id":"child","parent_session_id":"lead","status":"waiting"},
+                    {"session_id":"lead","parent_session_id":"root","status":"running"}
+                ]))
+                .unwrap();
+                view.decisions.push(crate::harness::Decision {
+                    id: "ask:same".into(),
+                    stamp: stamp.into(),
+                    owner: id.into(),
+                    kind: "question".into(),
+                    title: "Choose".into(),
+                    requester: None,
+                    revision: 4,
+                    choices: vec!["A".into()],
+                    blocked: false,
+                    questions: vec![],
+                    fields: vec![],
+                    images: vec![],
+                    groupable: false,
+                });
+            }
+        }
+        desk.focus(1);
+        let visible = desk.state();
+        assert_eq!(visible["j"]["decisions"].as_array().unwrap().len(), 1);
+        let card = &visible["j"]["decisions"][0];
+        assert_eq!(card["owner"], "child");
+        assert_eq!(card["source"], desk.tabs[2].token());
+        assert_eq!(card["stamp"], "current");
+        let mut payload = json!({"kind":"decide","source":desk.tabs[3].token(),
+            "votes":[{"stamp":"foreign","id":"ask:same","revision":4,"choice":"A"}]});
+        assert!(
+            desk.decision_action(&payload)
+                .unwrap_err()
+                .contains("original")
+        );
+        payload["source"] = card["source"].clone();
+        assert!(
+            desk.decision_action(&payload)
+                .unwrap_err()
+                .contains("current")
+        );
+        payload["votes"][0]["stamp"] = card["stamp"].clone();
+        desk.tabs[2].harness.view.generation += 1;
+        assert!(
+            desk.decision_action(&payload)
+                .unwrap_err()
+                .contains("original")
+        );
+        desk.tabs[2].managed = true;
+        assert!(
+            desk.state()["j"]["decisions"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn lost_ack_can_be_reviewed_after_reconnect_without_replaying_the_draft() {

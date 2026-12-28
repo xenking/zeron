@@ -110,10 +110,14 @@ impl Worker {
         }
     }
 
-    pub(super) fn queue(&mut self, prompts: Vec<QueuedPrompt>) {
+    pub(super) fn queue(&mut self, mut prompts: Vec<QueuedPrompt>) {
+        // A snapshot may have been in flight when a delivery or removal was
+        // confirmed. Client IDs are single-use within this attachment.
+        prompts.retain(|p| !self.session.retired_prompts.contains(&p.client_id));
         self.view.queue = prompts
             .iter()
             .map(|p| Queued {
+                pastes: pastes::extract(&p.attachments),
                 id: p.client_id.clone(),
                 text: p.content.clone(),
                 mode: match p.mode {
@@ -139,6 +143,7 @@ impl Worker {
     }
 
     pub(super) fn delivered(&mut self, ids: &[String]) {
+        self.session.retired_prompts.extend(ids.iter().cloned());
         if self
             .view
             .unconfirmed_id
@@ -198,7 +203,17 @@ impl Worker {
         skill: Option<String>,
         files: Vec<PathBuf>,
         cwd: Option<String>,
+        pinned: bool,
+        pastes: Vec<pastes::Paste>,
     ) -> Result {
+        if self.view.skill_context.has_pending() {
+            return Err("Wait for Jcode to confirm the mode change before sending.".into());
+        }
+        let (skill, pin) = if pinned && self.client.supports("runtime_commands") {
+            (None, skill)
+        } else {
+            (skill, None)
+        };
         if self.view.rollout.is_some() {
             return Err("A checkpoint is holding this session".into());
         }
@@ -226,11 +241,12 @@ impl Worker {
                 self.supports("queued_prompt_active_skill")?;
             }
         }
+        let pasted = pastes::to_wire(&text, pastes)?;
         let mut prompt = QueuedPrompt {
             client_id: key(),
             content: text,
             images: Vec::new(),
-            attachments: Vec::new(),
+            attachments: pasted,
             mode: if immediate {
                 QueuedPromptMode::AfterYield
             } else {
@@ -274,13 +290,19 @@ impl Worker {
             }
         }
         self.active()?;
+        if let Some(name) = pin {
+            self.pin_skill(name, true)?;
+            if self.view.skill_context.has_pending() {
+                return Err("Mode pending. Send again after Jcode confirms the change.".into());
+            }
+        }
         if !immediate {
             return self.enqueue(prompt);
         }
         let session_id = self.id()?.to_owned();
         self.session.sending = Some(Sending {
             started: Instant::now(),
-            text: prompt.content.clone(),
+            text: pastes::expand(&prompt.content, &pastes::extract(&prompt.attachments)),
             queued: None,
         });
         self.view.delivery = "Awaiting acceptance".into();
@@ -364,6 +386,7 @@ impl Worker {
             Edit { id, text } => {
                 self.supports("queued_prompt_mutations_v1")?;
                 let p = known(&id)?;
+                let attachments = pastes::edited(&text, &p.attachments)?;
                 let outcome = self
                     .client
                     .edit_queued_prompt_with_attachments(
@@ -372,7 +395,7 @@ impl Worker {
                         &id,
                         text,
                         p.images.clone(),
-                        p.attachments.clone(),
+                        attachments,
                     )
                     .map_err(reason)?;
                 self.view.status = format!("Edit: {outcome:?}");

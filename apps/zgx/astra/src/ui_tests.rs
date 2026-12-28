@@ -240,3 +240,6 @@ fn native_markers_follow_message_ids_across_page_and_profile_changes() {
     assert!(!selected.get().to_json().contains("/stale"));
     assert_eq!(earlier.get(), 3);
 }
+
+mod layout;
+mod skills;

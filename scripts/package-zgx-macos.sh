@@ -7,7 +7,7 @@ if [[ -z "${ASTRA_BIN:-}" ]]; then
   justrust build --local="macOS bundle with native ZGX and CoreAudio" --release --locked
 fi
 bin="${ASTRA_BIN:-$PWD/target/release/astra}"
-[[ -x "$bin" && "$("$bin" --version)" == "Zeron Jcode 0.1.0" ]] || { echo "Expected the Zeron Jcode executable" >&2; exit 1; }
+[[ -x "$bin" && "$("$bin" --version)" == "Zeron Jcode 0.2.0" ]] || { echo "Expected the Zeron Jcode executable" >&2; exit 1; }
 out="${ASTRA_OUT:-$root/target/astra}"
 mkdir -p "$out"
 dir="$(mktemp -d "$out/build.XXXXXXXX")"
@@ -30,8 +30,8 @@ cat > "$contents/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>Zeron Jcode</string>
 <key>CFBundleName</key><string>Zeron Jcode</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Record a draft for transcription by your selected Jcode host.</string>
