@@ -88,9 +88,11 @@ impl Page {
 
     fn offer(&mut self, row: &mut Row, label: &str, operation: Operation) {
         let id = next_id();
+        let is_link = matches!(operation, Operation::Open(_) | Operation::Conversation(_));
         self.actions.insert(id.clone(), operation);
         row.actions.push(Button {
             id,
+            is_link,
             label: safe(label),
         });
     }

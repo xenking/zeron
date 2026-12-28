@@ -26,6 +26,6 @@ local function fire(name, item)
 end
 return ui.column {
   w_full=true,h_full=true,
-  ds.Text { function() return result:get() end },
-  rig(state,fire,panel),
+  ds.Text { function() return if panel:get() == "" then "Closed" else result:get() end },
+  ui.show(function() return panel:get() ~= "" end, function() return rig(state,fire,panel) end),
 }

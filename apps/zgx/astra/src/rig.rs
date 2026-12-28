@@ -45,6 +45,7 @@ pub struct Row {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct Button {
     pub id: String,
+    pub is_link: bool,
     pub label: String,
 }
 

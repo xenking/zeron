@@ -19,14 +19,19 @@ mod tests {
             assert!(app.tree().contains("Open Jcode"), "{}", app.tree());
             for (id, expected) in [
                 ("action-open", "click/open"),
+                ("section", "Inbox"),
                 ("inbox", "Address the next question"),
                 ("action-offer", "Review decision"),
                 ("cancel", "cancel/confirm"),
                 ("action-offer", "Review decision"),
                 ("confirm", "confirm/confirm"),
-                ("close", "show/"),
+                ("close", "Closed"),
             ] {
-                app.click(&format!("#astra-rig-{id}"));
+                match id {
+                    "section" => app.click(r#"role:button "OpenRig section""#),
+                    "inbox" => app.click("#select-option-2"),
+                    _ => app.click(&format!("#astra-rig-{id}")),
+                };
                 app.frames(6);
                 assert_eq!(app.error(), None);
                 assert!(
