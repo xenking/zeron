@@ -384,3 +384,44 @@ fn timed_out_catalog_retries_read_only_on_the_same_connection() {
         ["hello", "list_sessions", "list_sessions"]
     );
 }
+
+#[test]
+fn attach_can_finish_before_sender_publishes_generation() {
+    let (profile, server) = fixture(1, "fast", false);
+    let mut h = Harness::default();
+    h.connect(profile);
+    until(&mut h, |v| v.catalog.len() == 2);
+    let generation = h.view.generation + 1;
+    // Model a descheduled sender immediately after a successful try_send.
+    // The worker must be able to fetch history before the UI thread resumes.
+    h.binding
+        .as_ref()
+        .unwrap()
+        .actions
+        .try_send((
+            generation,
+            Action::Open {
+                id: "same".into(),
+                host: Some("fast".into()),
+                read_only: false,
+            },
+        ))
+        .unwrap();
+    h.view.clear_session(generation);
+    until(&mut h, |v| !v.rows.is_empty() || v.error.is_some());
+    assert_eq!(h.view.error, None);
+    assert_eq!(h.view.rows[0].text, "fast");
+    assert_eq!(
+        h.binding.as_ref().unwrap().current.load(Ordering::Acquire),
+        generation
+    );
+    h.disconnect();
+    let trace = server.join().unwrap();
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|r| r["req"] == "attach_session")
+            .count(),
+        1
+    );
+}

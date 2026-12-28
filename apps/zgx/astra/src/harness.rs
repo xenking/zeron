@@ -673,7 +673,10 @@ impl Worker {
             };
             // Every explicit action supersedes a pending background list, including search.
             self.catalog_retry = None;
-            if generation < self.current.load(Ordering::Acquire) {
+            // try_send can wake this worker before the UI thread publishes
+            // the accepted generation. Claim it here too, without allowing
+            // an older queued action to undo a disconnect or newer binding.
+            if generation < self.current.fetch_max(generation, Ordering::AcqRel) {
                 continue;
             }
             self.view.error = None;
