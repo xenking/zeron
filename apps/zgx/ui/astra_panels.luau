@@ -368,7 +368,6 @@ function M.view(c)
                 Context=function()return context(c)end,Results=function()return results(c)end,
                 Swarm=function()return swarm(c)end,Skills=function()return skills(c)end,
                 Queue=function()
-                    local stop=ui.use_state("")
                     return column(ui.show(function()return c.j().rollout~=nil end,function()
                         return card(line(function()return c.j().rollout or ""end),
                             c.button("Cancel wait",function()c.cmd("cancel_rollout")end))
@@ -379,6 +378,9 @@ function M.view(c)
                                 c.button("Remove from queue",function()c.cmd("remove",{id=c.j().unconfirmed_id})end)))
                     end),
                     ui.show(function()return c.j().running and c.has("force_stop_turn_v1") and not c.state:get().managed end,function()
+                        -- Scope confirmation to this running turn. Disposing the
+                        -- running branch clears it even when the host is reused.
+                        local stop=ui.use_state("")
                         return row(c.button("Force stop…",function()stop:set(c.state:peek().token)end,"danger"),
                             ui.show(function()return stop:get()==c.state:get().token end,function()
                                 return row(c.button("Cancel",function()stop:set("")end),

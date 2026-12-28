@@ -35,11 +35,16 @@ fn window_connect_chat_panels_and_shortcuts() {
     state["j"]["session_id"] = json!("session_1");
     state["j"]["status"] = json!("Running");
     state["j"]["pending_model"] = json!("next-model");
+    state["j"]["running"] = json!(true);
     state["j"]["rollout"] = json!("Waiting for a slot");
     state["j"]["retry_ready"] = json!(true);
     state["j"]["unconfirmed_id"] = json!("prompt-1");
     state["j"]["earlier"] = json!(true);
-    state["j"]["capabilities"] = json!(["bounded_history_v1", "clean_history_v1"]);
+    state["j"]["capabilities"] = json!([
+        "bounded_history_v1",
+        "clean_history_v1",
+        "force_stop_turn_v1"
+    ]);
     state["j"]["details"] = json!({"total_tokens":1000,
         "categories":[{"kind":"conversation","tokens":800},{"kind":"system_prompt","tokens":100}],
         "conversation":{"total_tokens":800,"parts":[{"kind":"user","tokens":790}]},
@@ -85,6 +90,18 @@ fn window_connect_chat_panels_and_shortcuts() {
             assert!(app.tree().contains("Cancel switch"));
         }
         if action == "queue" {
+            assert!(app.tree().contains("Force stop…"));
+            app.click(r#"role:button "Force stop…""#);
+            app.frames(3);
+            assert!(app.tree().contains("Confirm force stop"));
+            for running in [false, true] {
+                state["j"]["running"] = json!(running);
+                app.host
+                    .shared("astra", Value::Nil)
+                    .set(Value::from_json(&state.to_string()).unwrap());
+                app.frames(4);
+                assert!(!app.tree().contains("Confirm force stop"));
+            }
             assert!(app.tree().contains("Retry same ID") && app.tree().contains("Cancel wait"));
         }
         if action == "results" {
