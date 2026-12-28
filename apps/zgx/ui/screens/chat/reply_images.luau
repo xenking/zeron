@@ -21,6 +21,7 @@ local PICTURES = ui.state("reply_images", {} :: { [string]: Picture })
 local LOADS = 4
 local BACKOFF = { 3000, 10000, 30000, 90000 }
 local running = 0
+local generation = 0
 local waiting: { () -> () } = {}
 
 M.read = function(target: { chat: string, device: string? }, path: string): any
@@ -133,9 +134,11 @@ local function provider(session: () -> Session?, read: Read, path_of: (src: stri
 				put(key, still)
 			end
 			local target = { chat = s.id, device = s.device }
+			local owner = generation
 			table.insert(waiting, function()
 				running += 1
 				local function done(picture: Picture)
+					if generation ~= owner then return end
 					running -= 1
 					if picture.state == "failed" then
 						tries += 1
@@ -183,6 +186,7 @@ function M.for_attachments(session: () -> Session?, read: Read?): Pictures
 end
 
 function M.forget()
+	generation += 1
 	PICTURES:set({})
 	running = 0
 	waiting = {}

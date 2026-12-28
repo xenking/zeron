@@ -247,6 +247,23 @@ fn isolated_core_fleet_inbox_and_panels() {
     }
     assert!(ui.app.host.run_command("close"));
     ui.settle(|d| d.tabs.len() == 1 && d.tab().target.is_none());
+    // A window close must not retire either Core's seats or duplicate them.
+    let before = [posts(&alpha), posts(&beta)];
+    drop(ui);
+    let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    desk.rig = Rig::new(a["base"].as_str().unwrap()).unwrap();
+    desk.hosts[0].profile = Profile::Local {
+        socket: alpha.join("runtime/verified.sock"),
+    };
+    desk.tabs[0].host = desk.hosts[0].clone();
+    let mut ui = Window::new(desk);
+    ui.app.click("#connect");
+    ui.settle(|d| d.tab().harness.view.online);
+    show(&mut ui, "Fleet");
+    assert_eq!(buttons(&ui, "Open Jcode").len(), 4);
+    assert_eq!([posts(&alpha), posts(&beta)], before);
+    assert!(ui.app.host.run_command("dismiss"));
+    ui.settle(|d| d.rig.view().section.is_empty());
     iroh::verify(&mut ui, &alpha, &beta);
     verify_inbox(&mut ui, &alpha, &beta);
     for section in [
@@ -507,4 +524,84 @@ fn verify_revocation(ui: &mut Window, alpha: &Path) {
             .contains("Fleet")
     );
     assert_eq!(ui.desk.borrow().tabs.len(), 1);
+}
+
+#[test]
+fn openrig_inspector_filter_navigation_and_cleanup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_core, base) = peer("rig_fixture.py", &[]);
+    let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    d.rig = Rig::new(&base).unwrap();
+    let mut ui = Window::new(d);
+    show(&mut ui, "Fleet");
+    ui.app.frames(36);
+    ui.app
+        .drag(r#"role:slider "Resize files""#, "#astra-rig-close");
+    ui.app.frames(48);
+    let inspector = ui.app.bounds("#jcode-inspector");
+    assert!(inspector.width <= 390., "{inspector:?}");
+    let close = ui.app.bounds("#astra-rig-close");
+    assert!(close.x + close.width <= inspector.x + inspector.width);
+    assert!(!ui.app.tree().contains("#astra-rig-fleet"));
+    assert!(!ui.app.tree().contains("#astra-rig-inbox"));
+    ui.app.click("#astra-rig-filter");
+    ui.app.frames(8);
+    ui.app
+        .ui
+        .dispatch(zgx::input::InputEvent::Text("operator.agent".into()));
+    ui.app.frames(6);
+    let tree = ui.app.tree();
+    assert!(tree.contains("Test Mac") && tree.contains("kernel"));
+    assert!(tree.contains("Open Jcode"));
+    ui.capture("rig-filter");
+    ui.app
+        .ui
+        .dispatch(zgx::input::InputEvent::Text(" missing".into()));
+    ui.app.frames(6);
+    assert!(ui.app.tree().contains("No matches"), "{}", ui.app.tree());
+    ui.app.click("#astra-rig-filter");
+    ui.app.frames(6);
+    assert!(ui.app.tree().contains("Open Jcode"));
+    ui.app.click("#astra-rig-refresh");
+    ui.settle(|d| !d.rig.view().busy && !d.rig.view().rows.is_empty());
+
+    ui.app.click(r#"role:button "OpenRig section""#);
+    ui.app.frames(12);
+    ui.capture("rig-sections");
+    ui.app.click("#select-option-2");
+    ui.settle(|d| d.rig.view().section == "Inbox" && !d.rig.view().busy);
+    ui.capture("rig-inbox-narrow");
+    let d = ui.desk.borrow();
+    for (name, is_link) in [
+        ("Open Jcode", true),
+        ("Conversation", true),
+        ("Smoke test", false),
+        ("Full suite", false),
+    ] {
+        let action = d
+            .rig
+            .view()
+            .rows
+            .iter()
+            .flat_map(|r| &r.actions)
+            .find(|a| a.label == name)
+            .unwrap();
+        assert_eq!(action.is_link, is_link);
+        let rect = ui.app.bounds(&format!("#astra-rig-action-{}", action.id));
+        let frame = ui.app.bounds("#astra-rig-scroll");
+        assert!(rect.x >= frame.x && rect.x + rect.width <= frame.x + frame.width);
+    }
+    drop(d);
+    ui.action("Smoke test");
+    ui.settle(|d| d.rig.view().prompt.is_some());
+    assert!(!ui.app.tree().contains("#astra-rig-action-"));
+    ui.app.click("#astra-rig-close");
+    ui.settle(|d| d.rig.view().section.is_empty() && d.rig.view().prompt.is_none());
+    assert!(!ui.app.tree().contains("#astra-rig-scroll"));
+    let stats: Value = ureq::get(&format!("{base}/_stats"))
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(stats["post"], 0);
 }

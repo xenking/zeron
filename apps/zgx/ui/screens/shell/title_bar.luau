@@ -6,7 +6,7 @@ local fit = require("@app/screens/shell/fit")
 local boundary = require("@app/screens/shell/boundary")
 local locale = require("@ds/locale")
 
-local actions_width = ui.state("shell_titlebar_actions_w", 0)
+local actions_width = ui.shared("shell_titlebar_actions_w", 0)
 
 export type Props = {
 	collapsed: State<boolean>,

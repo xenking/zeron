@@ -43,13 +43,29 @@ return function(open: (target: string) -> (), session: () -> any?): (target: str
 			return Links.file { path = path }
 		end
 		local here = s ~= nil and (s.device == nil or s.device == sessions.now:peek().here)
+		local device = if s then s.device else nil
+		local attached = if ui.shared("jcode", false):peek() then ui.shared("astra", {} :: any) else nil
+		if attached then
+			local state = attached:peek()
+			local w = state.workspace
+			if not s or not w or not w.can_browse or not state.j.online or state.managed
+				or w.session ~= s.id or state.j.session_id ~= s.id or w.cwd ~= cwd then
+				return Links.file { path = path }
+			end
+			-- A Jcode attachment has its own token, even if two hosts report
+			-- the same absolute path and the same session identifier.
+			device = state.token
+			here = w.local_owner == true
+		end
 		return Links.file {
 			open = function()
+				if attached and attached:peek().token ~= device then return end
 				open(target)
 			end,
 			reveal = if here and s and cwd
 				then function()
-					files.reveal({ chat = s.id, device = s.device, root = cwd }, path):after(function() end, function()
+					if attached and attached:peek().token ~= device then return end
+					files.reveal({ chat = s.id, device = device, root = cwd }, path):after(function() end, function()
 						ds.toast.show { title = ui.t("files.workspace.not_revealed", { name = base_name(path), platform = ds.Locale.platform() }), tone = "danger" }
 					end)
 				end

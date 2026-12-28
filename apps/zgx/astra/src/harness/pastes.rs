@@ -110,7 +110,7 @@ mod tests {
         use crate::profile::{Draft, Store};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("draft");
-        let saved = Draft {
+        let mut saved = Draft {
             text: "before [#paste 4] between [#paste 9] end".into(),
             pastes: vec![
                 Paste {
@@ -126,7 +126,7 @@ mod tests {
         };
         Store::open(path.clone())
             .unwrap()
-            .save("one", &saved)
+            .save("one", &mut saved)
             .unwrap();
         let draft = Store::open(path).unwrap().load("one").unwrap();
         let wire = to_wire(&draft.text, draft.pastes.clone()).unwrap();

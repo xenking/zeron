@@ -3,12 +3,13 @@
 This fork runs Zeron's desktop interface against an existing Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
 and renders the standard shell, tab strip, sidebar, composer and work panels.
-OpenRig, Jcode details and Git use inspectors inside that window.
+OpenRig, Jcode details and Git share the resizable work panel with Files.
+Open a section from the menu or with ⌘K. Closing it returns to the previous workspace.
 The internal Rust workspace member and bridge key are called `astra`.
 
 ## Build and run
 
-Use an Apple silicon Mac with Xcode command line tools, current stable Rust,
+Use an Apple silicon Mac with Xcode (including actool), current stable Rust,
 justrust and Python 3.11 or later. Run from the repository root.
 
 ```sh
@@ -57,9 +58,10 @@ A managed seat opens in read-only mode. Answer its OpenRig requests in Inbox.
 | Terminal | ⌘J, then Start terminal in an owned local checkout |
 | Message navigation and bookmark | ⌥⌘↑, ⌥⌘↓ and ⌥⌘B |
 | History and recorded patches | Jcode → Turn results and diffs |
-| Hide inspector | ⌘. |
+| Hide the current panel | ⌘. |
+| Voice and Jcode preferences | ⌘, |
 
-## Using the inspectors
+## Working in chat
 
 * **Connections** lets you copy unsent text and its pasted blocks to an
   empty draft on another host. The original stays in place. The project,
@@ -70,13 +72,16 @@ A managed seat opens in read-only mode. Answer its OpenRig requests in Inbox.
   Switching away from that chat restores the hidden view.
 * **Side questions** creates a child on the selected Jcode server. Open
   the parent again and choose Continue topic to reuse the existing child.
-* The composer offers one-shot and pinned skills. The Tools inspector
+* The composer offers one-shot and pinned skills. The Tools panel
   reads local MCP configuration and cached schema data. Explicit refresh
   and resource requests may start the configured server. Review its
   command and the resource before enabling it or attaching bytes.
-* Dictation submits audio for transcription to the selected host and
-  leaves the text in a preview. Changing the transcription backend on
-  this Mac writes the shared Jcode setting after confirmation.
+* Click the microphone again to finish recording. Review the transcript
+  inside the composer and choose Insert or discard it. Inserting text
+  leaves the draft unsent. **Settings → Voice** changes the shared Jcode
+  service on this Mac after confirmation.
+* After a bridge restart the client reconnects to the selected host.
+  An uncertain send still needs review. Reconnecting never resends it.
 * A session in use by another owner can show saved history while waiting.
   Closing the tab stops retries. Failed handshakes never switch hosts.
 

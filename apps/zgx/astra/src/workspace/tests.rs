@@ -562,3 +562,188 @@ fn chat_turn_uses_only_recorded_tool_results_and_not_neighboring_turns() {
     assert!(panel.view.diff.is_empty());
     assert!(panel.view.error.contains("no longer loaded"));
 }
+
+#[test]
+fn native_transcript_links_open_session_text_and_png_without_local_fallback() {
+    use serde_json::json;
+    use std::{cell::RefCell, path::PathBuf, rc::Rc};
+    use zgx_script::{ScriptHost, Value as Lua, testing::TestApp};
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    fs::write(tmp.path().join("source.rs"), "local-only-text").unwrap();
+    fs::write(tmp.path().join("sample.png"), png_data(255)).unwrap();
+    let mut state = crate::desktop::Desktop::new(
+        crate::profile::Store::open(tmp.path().join("profile")).unwrap(),
+    )
+    .unwrap()
+    .state();
+    let panel = Rc::new(RefCell::new(Workspace::default()));
+    let service = Rc::clone(&panel);
+    let reveals = Rc::new(RefCell::new(Vec::new()));
+    let recorder = reveals.clone();
+    let mut app = TestApp::new(|rt| {
+        let host = ScriptHost::new(
+            rt,
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/app.luau"),
+        );
+        host.shared("window", "main");
+        host.shared("platform", "macos");
+        host.shared("jcode", true);
+        crate::shell_services(&host);
+        host.shared("astra", Lua::from_json(&state.to_string()).unwrap());
+        host.action("astra", move |v| {
+            let ev: serde_json::Value = serde_json::from_str(&v.to_json()).unwrap();
+            if ev["op"] == "workspace" {
+                let mut ws = service.borrow_mut();
+                assert_eq!(ev["token"], ws.view.host);
+                let action = ev["arg"]["action"].as_str().unwrap();
+                // Stop at the platform boundary. Never launch Finder in this test.
+                if action == "reveal" {
+                    assert!(ws.view.local_owner);
+                    recorder.borrow_mut().push((
+                        ws.view.host.clone(),
+                        ev["arg"]["value"].as_str().unwrap().to_owned(),
+                    ));
+                    ws.view.notice = "Revealed in Finder".into();
+                    return;
+                }
+                assert!(
+                    matches!(action, "files" | "toggle" | "open")
+                        || (action == "save" && ws.view.local_owner)
+                );
+                ws.dispatch(action, ev["arg"]["value"].as_str().unwrap_or(""));
+            }
+        });
+        host.window_size(rt.signal((1320., 846.)));
+        host
+    });
+    app.ui.scene.borrow_mut().resize(1320., 846.);
+    app.frames(10);
+    let update = |app: &TestApp, s: &mut serde_json::Value| {
+        s["workspace"] = json!(panel.borrow().view);
+        app.host
+            .shared("astra", Lua::Nil)
+            .set(Lua::from_json(&s.to_string()).unwrap());
+        app.frames(8);
+        assert_eq!(app.error(), None);
+    };
+    state["j"]["online"] = json!(true);
+    state["j"]["session_id"] = json!("same");
+    state["j"]["catalog"] =
+        json!([{"id":"same","title":"Review links","working_dir":root,"status":"idle"}]);
+    state["j"]["working_dir"] = json!(root);
+    state["j"]["status"] = json!("Idle");
+    for host in ["first", "second"] {
+        panel.borrow_mut().bind(
+            host,
+            "same",
+            root,
+            false,
+            Some(sdk_source(host)),
+            &["session_files".into(), "file_references".into()],
+        );
+        state["name"] = json!(host);
+        state["token"] = json!(host);
+        state["workspace_tokens"] = json!([host]);
+        state["j"]["rows"] = json!([{"id":host,"role":"assistant","text":format!("Check [the source]({root}/source.rs#L1) and [the image](sample.png).")}]);
+        update(&app, &mut state);
+        app.frames(36);
+        for (link, name) in [("the source", "source.rs"), ("the image", "sample.png")] {
+            let selector = format!(r#"role:link "{link}""#);
+            assert!(app.find(&selector).is_some(), "{selector}");
+            let node = app.find(&selector).unwrap();
+            let bounds = app.ui.scene.borrow().hit_bounds(node);
+            zgx_script::driver::right_click_at(&mut app.ui, zgx_script::driver::middle(bounds));
+            app.frames(18);
+            assert!(
+                app.find(r#"role:menuitem "Open""#).is_some(),
+                "{}",
+                app.tree()
+            );
+            assert!(app.find(r#"role:menuitem "Reveal in Finder""#).is_none());
+            app.keys("Escape");
+            app.frames(25);
+            app.click(&selector);
+            for i in 0..90 {
+                panel.borrow_mut().poll();
+                update(&app, &mut state);
+                if i >= 10 && panel.borrow().view.path.ends_with(name) && !panel.borrow().view.busy
+                {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(4));
+            }
+            app.frames(26);
+            let ws = panel.borrow();
+            assert!(
+                ws.view.path.ends_with(name),
+                "{host} expected {name}, got {} ({})",
+                ws.view.path,
+                ws.view.error
+            );
+            assert!(app.find("#file-viewer").is_some());
+            assert!(!ws.view.editable && !app.tree().contains("local-only-text"));
+            if name.ends_with(".png") {
+                let encoded = STANDARD.encode(png_data(host.as_bytes()[0]));
+                assert_eq!(ws.view.image, format!("data:image/png;base64,{encoded}"));
+                assert!(app.tree().contains("Image sample.png"), "{}", app.tree());
+                assert!(!app.tree().contains("Image unavailable"));
+            } else {
+                assert_eq!(ws.view.text, host);
+                assert!(app.find("#code-viewer").is_some(), "{}", app.tree());
+                assert_eq!(app.text("#code-viewer"), host);
+            }
+        }
+    }
+    assert!(reveals.borrow().is_empty());
+    panel
+        .borrow_mut()
+        .bind("local", "same", root, true, None, &[]);
+    state["token"] = json!("local");
+    state["name"] = json!("local");
+    state["workspace_tokens"] = json!(["local"]);
+    state["j"]["rows"] =
+        json!([{"id":"local","role":"assistant","text":"Inspect [the source](source.rs)."}]);
+    update(&app, &mut state);
+    app.frames(36);
+    let node = app.find(r#"role:link "the source""#).unwrap();
+    let bounds = app.ui.scene.borrow().hit_bounds(node);
+    zgx_script::driver::right_click_at(&mut app.ui, zgx_script::driver::middle(bounds));
+    app.frames(18);
+    let reveal = r#"role:menuitem "Reveal in Finder""#;
+    assert!(app.find(reveal).is_some(), "{}", app.tree());
+    app.click(reveal);
+    for _ in 0..12 {
+        panel.borrow_mut().poll();
+        update(&app, &mut state);
+        thread::sleep(Duration::from_millis(4));
+    }
+    assert_eq!(
+        reveals.borrow().as_slice(),
+        &[("local".to_owned(), "source.rs".to_owned())]
+    );
+    app.click(r#"role:link "the source""#);
+    for _ in 0..24 {
+        panel.borrow_mut().poll();
+        update(&app, &mut state);
+        thread::sleep(Duration::from_millis(4));
+    }
+    assert!(panel.borrow().view.editable);
+    app.fill("#code-editor", "// ");
+    // Publish fresh host snapshots between keystrokes, without refocusing
+    // the editor. The caret must stay in place and the file remain untouched.
+    for ch in "Café ☕".chars() {
+        app.ui
+            .dispatch(zgx::input::InputEvent::Text(ch.to_string()));
+        update(&app, &mut state);
+    }
+    let read = || fs::read_to_string(tmp.path().join("source.rs")).unwrap();
+    assert_eq!(read(), "local-only-text");
+    app.keys("cmd+s");
+    for _ in 0..24 {
+        panel.borrow_mut().poll();
+        update(&app, &mut state);
+        thread::sleep(Duration::from_millis(4));
+    }
+    assert_eq!(read(), "// Café ☕");
+}

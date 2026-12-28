@@ -38,10 +38,10 @@ check(pin in transport.read_text() and "ensure_runtime: false" in transport.read
       transport, "Expected the matching, attach-only bridge")
 ui = list((zgx / "ui").glob("astra*.luau"))
 ui += list((zgx / "ui/screens").glob("*/jcode.luau"))
-ui += [zgx / "ui/app.luau", zgx / "ui/ds/composer.luau", zgx / "ui/screens/shell/page.luau",
+ui += [zgx / "ui/screens/settings/jcode.luau", zgx / "ui/app.luau", zgx / "ui/ds/composer.luau", zgx / "ui/screens/shell/page.luau",
        zgx / "ui/ds/lightbox.luau", zgx / "ui/ds/mermaid.luau"]
 ui += [zgx / f"ui/screens/chat/{module}.luau"
-       for module in ("markers", "pastes", "skills", "approvals", "dictation", "routes", "results")]
+       for module in ("markers", "pastes", "skills", "approvals", "dictation", "voice_preview", "routes", "results")]
 entry = app / "src/main.rs"
 check('root.join("app.luau")' in entry.read_text(), entry, "Unexpected UI entry point")
 check('require("@app/screens/shell")' in (zgx / "ui/app.luau").read_text(),

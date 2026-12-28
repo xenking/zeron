@@ -46,7 +46,8 @@ local function serving(j,account)
 end
 local function summary(j)
     local route=j.route_decision or {}
-    local result={j.model or "No model selected","Serving · "..(j.account or j.provider or "Unknown")}
+    local result={j.model or "Choose a model"}
+    if j.account or j.provider then table.insert(result,"Serving · "..(j.account or j.provider)) end
     if route.account then table.insert(result,"Next · "..route.account.." · "..(route.reason or "")) end
     if route.pending then table.insert(result,"Pending account · "..route.pending) end
     for _,warning in ipairs(route.warnings or {}) do table.insert(result,warning) end
@@ -251,7 +252,7 @@ end
 function M.cache(c,formatted)
     local function report()
         local d=c.j().details or {}
-        if not d.total then return formatted(d,0) end
+        if not d.total then return d.message or (if d.data then formatted(d.data,0) else "No cache usage reported yet.") end
         local lines={"Session and workers",cacheTotals(d.total)}
         for _,r in ipairs(d.by_session or {}) do
             table.insert(lines,"\n"..r.session_id)

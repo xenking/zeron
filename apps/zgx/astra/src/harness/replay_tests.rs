@@ -56,6 +56,7 @@ fn exercise(test: impl FnOnce(&mut Worker)) -> Vec<Value> {
                 "hello" => {
                     json!({"ev":"hello_ok","version":1,"server":"synthetic","capabilities":["bounded_history_v1","clean_history_v1","history_row_ids","background_tasks_v1"]})
                 }
+                "cancel_rollout" => json!({"ev":"ok"}),
                 "get_history_page" => page(&req),
                 "watch_background_tasks" => {
                     json!({"ev":"background_tasks","session_id":"s","snapshot":{
@@ -107,7 +108,12 @@ fn long_clean_full_history_overlaps_unicode_and_authors_survive_stream_replay() 
             assert_eq!(last.text, "Привет 😃一");
             assert_eq!(w.view.rows[266].role, "Agent child");
             assert!(w.view.decisions.is_empty());
-            w.command(Command::Clean { enabled: false }).unwrap();
+            w.command(Command::Clean {
+                enabled: false,
+                anchor: Some("s:28".into()),
+            })
+            .unwrap();
+            assert!(w.view.rows.iter().any(|row| row.id == "s:28"));
             while w.view.earlier {
                 w.command(Command::Earlier).unwrap();
             }
@@ -156,7 +162,9 @@ fn completed_tools_ignore_late_chunks_and_task_output_checks_scope() {
             json!({"ev":"tool_output_delta","session_id":"s","call_id":"c","delta":"late"}),
         );
         assert_eq!(w.view.rows.len(), 1);
-        assert_eq!(w.view.rows[0].text, "exec\nsample\nError: exit 7");
+        // A repeated suffix is real data. The name and error belong to metadata.
+        assert_eq!(w.view.rows[0].text, "samplesample");
+        assert_eq!(w.view.rows[0].detail["error"], "exit 7");
         w.command(Command::TaskOutput { task_id: None }).unwrap();
         let output = || Command::TaskOutput {
             task_id: Some("t".into()),
@@ -197,4 +205,359 @@ fn late_queue_snapshot_does_not_resurrect_a_delivered_or_removed_id() {
         );
         assert_eq!(w.view.queue[0].id, "new");
     });
+}
+
+#[test]
+fn rollout_release_is_scoped_and_never_cancels_the_turn_or_sends_a_prompt() {
+    let trace = exercise(|worker| {
+        worker.view.running = true;
+        let hold = |session: &str, cancellable: bool| {
+            json!({
+                "ev":"rollout_admission","session_id":session,
+                "hold":{"phase":"checkpointing","rollout_id":"r2","cancellable":cancellable,
+                        "blockers":[],"deadline_unix_ms":2_000_000_000_000_u64}
+            })
+        };
+        let cancel = |id: &str| Command::CancelRollout { id: id.to_owned() };
+        event(worker, hold("other", true));
+        assert!(worker.view.rollout.is_none());
+        event(worker, hold("s", false));
+        assert!(worker.command(cancel("r2")).is_err());
+        assert!(
+            worker
+                .command(Command::Send {
+                    text: "keep this draft".into()
+                })
+                .unwrap_err()
+                .contains("checkpoint")
+        );
+        event(worker, hold("s", true));
+        assert!(worker.command(cancel("r1")).is_err());
+        worker.command(cancel("r2")).unwrap();
+        assert!(worker.command(cancel("r2")).is_err());
+        assert!(worker.view.rollout.is_some() && worker.view.running);
+        event(
+            worker,
+            json!({"ev":"rollout_admission","session_id":"s","hold":null}),
+        );
+        assert!(worker.view.rollout.is_none() && worker.view.running);
+    });
+    assert_eq!(trace.len(), 2);
+    assert_eq!(trace[1]["req"], "cancel_rollout");
+    assert_eq!(trace[1]["session_id"], "s");
+    assert_eq!(trace[1]["rollout_id"], "r2");
+}
+
+#[test]
+fn tool_results_preserve_exact_wire_bytes_and_only_successful_file_receipts() {
+    exercise(|w| {
+        let sample = "a".repeat(8191) + "🦀\n\t repeated 🦀\n";
+        let saved = |w: &mut Worker, name: &str, error: bool| {
+            let wire = json!({"role":"tool", "id":"s:1","content":sample,
+                "tool":{"id":"c","name":name,"duration_ms":42,"is_error":error}});
+            w.saved(serde_json::from_value(wire).unwrap())
+        };
+        let stored = saved(w, "exec", true);
+        assert_eq!(stored.text, sample);
+        assert_eq!(stored.detail["tool"]["is_error"], true);
+        assert_eq!(
+            saved(w, "edit", false).file_receipt(),
+            format!("edit\n{sample}")
+        );
+        assert!(saved(w, "write", true).file_receipt().is_empty());
+        assert!(stored.file_receipt().is_empty());
+
+        for ev in [
+            json!({"ev":"tool_start","name":"exec"}),
+            json!({"ev":"tool_input_delta","delta":"{\"command\":"}),
+            json!({"ev":"tool_input_delta","delta":"\"build\"}"}),
+            json!({"ev":"tool_exec","name":"exec"}),
+            json!({"ev":"tool_output_delta","delta":&sample[..8191]}),
+            json!({"ev":"tool_done","name":"exec","output":&sample[8191..],"error":"failed"}),
+            json!({"ev":"tool_start","name":"late"}),
+            json!({"ev":"tool_input_delta","delta":"late"}),
+            json!({"ev":"tool_token_usage","argument_tokens":2,"result_tokens":100}),
+        ] {
+            let mut ev = ev;
+            ev["session_id"] = json!("s");
+            ev["call_id"] = json!("c");
+            event(w, ev);
+        }
+        let row = &w.view.rows[0];
+        assert_eq!(row.text, sample);
+        assert_eq!(row.detail["name"], "exec");
+        assert_eq!(row.detail["input"], r#"{"command":"build"}"#);
+        assert_eq!(row.detail["tokens"]["result"], 100);
+        assert!(row.detail["observed_ms"].as_u64().is_some());
+        assert!(row.file_receipt().is_empty());
+    });
+}
+
+/// A real SDK connection and a synthetic server with independently controlled
+/// request replies, snapshots and persisted delivery receipts.
+#[derive(Default)]
+struct QueuePeer {
+    sends: Vec<Value>,
+    snapshots: usize,
+    queue: Vec<Value>,
+    receipt: Option<String>,
+    lose_reply: bool,
+    ordinary: usize,
+}
+type QueueLink = Arc<Mutex<QueuePeer>>;
+
+fn queue_worker(root: &Path, link: &QueueLink, host: &str) -> Worker {
+    let path = root.join(Uuid::new_v4().to_string());
+    let socket = UnixListener::bind(&path).unwrap();
+    let peer = link.clone();
+    thread::spawn(move || {
+        let (mut stream, _) = socket.accept().unwrap();
+        let mut held = None;
+        for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+            let Ok(line) = line else { break };
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let mut p = peer.lock().unwrap();
+            let mut reply = match req["req"].as_str().unwrap() {
+                "hello" => {
+                    json!({"ev":"hello_ok","version":1,"server":"fixture","capabilities":["sessions","streaming","queued_prompts","queued_prompt_mutations_v1","history_row_ids","bounded_history_v1"]})
+                }
+                "attach_session" => {
+                    json!({"ev":"attached","session":{"session_id":"s","title":"Synthetic","status":"idle","working_dir":"/project"}})
+                }
+                "get_queued_prompts" => {
+                    p.snapshots += 1;
+                    json!({"ev":"queued_prompts","session_id":"s","prompts":p.queue})
+                }
+                "get_history_page" => {
+                    let fragments = p.receipt.iter().map(|id| {
+                        let row = format!("s:queued:{}:123:0:0", json!([id]));
+                        let wire = json!({"message":{"role":"user","id":row,"content":"message"},"images":[]}).to_string();
+                        json!({"index":0, "start":0, "total":wire.len(), "text":wire})
+                    }).collect::<Vec<_>>();
+                    json!({"ev":"history_page","session_id":"s","fragments":fragments})
+                }
+                "queue_prompt" => {
+                    p.sends.push(req.clone());
+                    if p.lose_reply {
+                        held = Some(req["id"].clone());
+                        continue;
+                    }
+                    json!({"ev":"ok"})
+                }
+                "remove_queued_prompt" => {
+                    json!({"ev":"queued_prompt_removed","session_id":"s","prompt_id":req["prompt_id"],"outcome":"removed"})
+                }
+                "send_message" => {
+                    p.ordinary += 1;
+                    continue;
+                }
+                other => panic!("unexpected {other}"),
+            };
+            reply["v"] = json!(1);
+            reply["reply_to"] = req["id"].clone();
+            if writeln!(stream, "{reply}").is_err() {
+                break;
+            }
+            if req["req"] == "remove_queued_prompt"
+                && let Some(id) = held.take()
+            {
+                let prompt = replayed(req["prompt_id"].as_str().unwrap());
+                let late = json!({"ev":"queued_prompts","session_id":"s","v":1,"prompts":[prompt]});
+                writeln!(stream, "{}", json!({"ev":"ok","v":1,"reply_to":id})).unwrap();
+                writeln!(stream, "{late}").unwrap();
+            }
+        }
+    });
+    let client = JcodeClient::connect_with(
+        Box::new(sdk::UnixTransport::connect(&path).unwrap()),
+        sdk::ConnectOptions {
+            ensure_runtime: false,
+            request_timeout: Some(Duration::from_millis(300)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut worker = Worker::new(client, 1, Arc::new(AtomicU64::new(1)), true, false);
+    worker.queue_markers = Some(input::QueueMarkers {
+        root: root.join("profile"),
+        host: host.into(),
+    });
+    worker.attach(1, "s", None, false).unwrap();
+    worker
+}
+
+fn submit_pending(w: &mut Worker) -> String {
+    w.command(Command::Compose {
+        text: "message".into(),
+        mode: "after_yield".into(),
+        skill: None,
+        pinned: false,
+        files: vec![],
+        pastes: vec![],
+        working_dir: None,
+    })
+    .unwrap();
+    w.view.unconfirmed_id.clone().unwrap()
+}
+
+fn settle_ack(w: &mut Worker, ready: impl Fn(&Worker) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !ready(w) {
+        w.check_ack();
+        assert!(
+            Instant::now() < deadline,
+            "{} {:?}",
+            w.view.delivery,
+            w.view.error
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn replayed(id: &str) -> Value {
+    json!({"client_id":id,"content":"message","mode":"after_yield"})
+}
+
+#[test]
+fn lost_queue_ack_requires_explicit_retry_at_fifteen_seconds_with_identical_id() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let link = QueueLink::default();
+    link.lock().unwrap().lose_reply = true;
+    let mut w = queue_worker(tmp.path(), &link, "first");
+    let id = submit_pending(&mut w);
+    let retry = || Command::RetryQueue { id: id.clone() };
+    settle_ack(&mut w, |w| w.view.delivery == "Unconfirmed");
+    let started = w.session.sending.as_ref().unwrap().started;
+    w.check_ack_at(started + Duration::from_millis(14999));
+    assert!(!w.view.retry_ready && w.command(retry()).is_err());
+    w.check_ack_at(started + Duration::from_secs(15));
+    assert!(w.view.retry_ready);
+    assert!(
+        w.command(Command::RetryQueue {
+            id: "different".into()
+        })
+        .is_err()
+    );
+    assert_eq!(link.lock().unwrap().sends.len(), 1);
+    link.lock().unwrap().lose_reply = false;
+    w.command(retry()).unwrap();
+    assert!(!w.view.retry_ready && w.command(retry()).is_err());
+    settle_ack(&mut w, |_| link.lock().unwrap().sends.len() == 2);
+    let peer = link.lock().unwrap();
+    assert!(
+        peer.sends.iter().all(|r| r["client_id"] == id
+            && r["content"] == "message"
+            && r["mode"] == "after_yield")
+    );
+    drop(peer);
+    event(
+        &mut w,
+        json!({"ev":"queued_prompts","session_id":"s","prompts":[replayed(&id),replayed(&id)]}),
+    );
+    assert_eq!(w.view.queue.len(), 1);
+    assert!(w.view.unconfirmed_id.is_none() && w.command(retry()).is_err());
+}
+
+#[test]
+fn transport_ok_alone_is_not_delivery_and_history_can_settle_a_lost_ack() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    for receipt in [true, false] {
+        let link = QueueLink::default();
+        let mut w = queue_worker(tmp.path(), &link, "first");
+        let id = submit_pending(&mut w);
+        settle_ack(&mut w, |_| link.lock().unwrap().snapshots >= 2);
+        assert_eq!(w.view.unconfirmed_id.as_ref(), Some(&id));
+        assert!(w.view.queue.is_empty());
+        let started = w.session.sending.as_ref().unwrap().started;
+        w.check_ack_at(started + Duration::from_secs(15));
+        if receipt {
+            link.lock().unwrap().receipt = Some(id.clone());
+        } else {
+            link.lock().unwrap().queue = vec![replayed(&id)];
+        }
+        w.command(Command::RetryQueue { id: id.clone() }).unwrap();
+        assert_eq!(link.lock().unwrap().sends.len(), 1);
+        assert!(w.view.unconfirmed_id.is_none() && !w.view.retry_ready);
+        assert_eq!(
+            w.view.delivery,
+            if receipt { "Delivered" } else { "Queued" }
+        );
+        if receipt {
+            assert_eq!(w.view.rows.len(), 1);
+            event(
+                &mut w,
+                json!({"ev":"queued_prompts","session_id":"s","prompts":[replayed(&id)]}),
+            );
+            assert!(w.view.queue.is_empty());
+        }
+    }
+}
+
+#[test]
+fn explicit_removal_survives_late_snapshot_and_new_sdk_connection_without_saving_messages() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let profile = tmp.path().join("profile");
+    std::fs::create_dir(&profile).unwrap();
+    let link = QueueLink::default();
+    link.lock().unwrap().lose_reply = true;
+    let mut w = queue_worker(tmp.path(), &link, "first");
+    let id = submit_pending(&mut w);
+    settle_ack(&mut w, |_| !link.lock().unwrap().sends.is_empty());
+    assert!(!w.view.retry_ready);
+    assert_eq!(profile.read_dir().unwrap().count(), 0);
+    w.command(Command::Remove { id: id.clone() }).unwrap();
+    assert_eq!(w.view.delivery, "Removed");
+    let mut markers = profile.read_dir().unwrap();
+    let marker = markers.next().unwrap().unwrap();
+    assert_eq!(marker.metadata().unwrap().len(), 0);
+    assert!(!marker.file_name().to_str().unwrap().contains(&id));
+    assert!(markers.next().is_none());
+    let late = w
+        .events
+        .as_ref()
+        .unwrap()
+        .next_timeout(Duration::from_secs(2))
+        .unwrap();
+    w.event(late);
+    w.check_ack();
+    assert_eq!(w.view.delivery, "Removed");
+    assert!(w.view.queue.is_empty());
+    let stale = || json!({"ev":"queued_prompts","session_id":"s","prompts":[replayed(&id)]});
+    event(&mut w, stale());
+    assert!(w.view.queue.is_empty() && w.view.unconfirmed_id.is_none());
+    drop(w);
+    link.lock().unwrap().queue = vec![replayed(&id)];
+    let mut restarted = queue_worker(tmp.path(), &link, "first");
+    assert!(restarted.view.queue.is_empty());
+    event(&mut restarted, stale());
+    assert!(restarted.view.queue.is_empty());
+    assert!(
+        restarted
+            .command(Command::RetryQueue { id: id.clone() })
+            .is_err()
+    );
+    let other = queue_worker(tmp.path(), &link, "second");
+    assert_eq!(other.view.queue[0].id, id);
+    assert_eq!(link.lock().unwrap().sends.len(), 1);
+}
+
+#[test]
+fn ordinary_sends_cannot_use_the_queue_retry_path() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let link = QueueLink::default();
+    let mut w = queue_worker(tmp.path(), &link, "first");
+    w.command(Command::Send {
+        text: "once".into(),
+    })
+    .unwrap();
+    settle_ack(&mut w, |_| link.lock().unwrap().ordinary == 1);
+    let started = w.session.sending.as_ref().unwrap().started;
+    w.check_ack_at(started + Duration::from_secs(20));
+    assert_eq!(w.view.delivery, "Unconfirmed");
+    assert!(
+        w.command(Command::RetryQueue { id: "other".into() })
+            .is_err()
+    );
+    assert_eq!(link.lock().unwrap().ordinary, 1);
+    assert!(link.lock().unwrap().sends.is_empty());
 }

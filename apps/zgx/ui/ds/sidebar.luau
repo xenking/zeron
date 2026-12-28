@@ -38,6 +38,7 @@ end
 export type Session = {
 	id: string,
 	title: string,
+	summary: string?,
 	status: status.Kind?,
 	time: (number | string)?,
 	agent: Mark.Name?,
@@ -852,7 +853,9 @@ return ui.component(function(props: Props): Node
 	end
 	local function detail(s: Session, by: Organize): string
 		local p = project_of(s.id)
-		return SessionRow.detail(if p then p.name else nil, s.device, s.branch, by, details.location:get(), details.branch:get())
+		local where = SessionRow.detail(if p then p.name else nil, s.device, s.branch, by, details.location:get(), details.branch:get())
+		if not s.summary then return where end
+		return if where == "" then s.summary else `{s.summary} · {where}`
 	end
 	local function session_h(s: Session, by: Organize): number
 		if compact:get() or detail(s, by) == "" then
@@ -3345,7 +3348,7 @@ return ui.component(function(props: Props): Node
 					local sess = it.s :: Session
 					local stored = ix.archived[sess.id]
 					local proj = ix.project_of[sess.id] or (if stored and stored.project then ix.by_project[stored.project] else nil)
-					local det = SessionRow.detail(if proj then proj.name else nil, sess.device, sess.branch, it.by :: Organize, show_loc, show_br)
+					local det = sess.summary or SessionRow.detail(if proj then proj.name else nil, sess.device, sess.branch, it.by :: Organize, show_loc, show_br)
 					out[i] = (if det == "" then SLOT else TALL) + gap_after
 				elseif it.kind == "gap" then
 					out[i] = 0

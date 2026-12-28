@@ -26,8 +26,11 @@ local sent_pictures = ReplyImages.for_attachments(function(): any
 	if not s or s.state == "missing" then
 		return nil
 	end
+	if jcode then return { id = s.id, device = s.picture_owner } end
 	return { id = s.id, device = s.device, cwd = s.cwd, here = sessions.here:get() }
-end)
+end, if jcode then function(target, src)
+	return ui.call("astra.history_image", { token = target.device, session = target.chat, src = src })
+end else nil)
 
 export type Id = string | () -> string? | State<string?> | nil
 
@@ -223,6 +226,7 @@ local function Session(id: Id?): Node
 					min_h = 0,
 					relative = true,
 					T.Transcript {
+						on_wheel = if jcode then require("@app/screens/chat/markers").wheel else nil,
 						ref = list,
 						measure = function(): number
 							return prefs.conversation_width:get() + 24

@@ -494,12 +494,13 @@ local function jcode_items(): { Item }
 	command("new", locale.s("shell.palette.new_chat"), function() inspector:set("") route.new_chat() end, "cmd+n")
 	command("sidebar", locale.s("shell.palette.toggle_sidebar"), fit.toggle_sidebar, "cmd+b")
 	command("files", "Toggle files panel", function() inspector:set("") fit.toggle_panel() end, "cmd+r")
+	command("voice", "Voice settings", function() route.settings("voice") end)
 	command("hosts", "Connections", function() show("Hosts") end, "cmd+shift+h")
 	for _, section in { "Fleet", "Inbox", "Needs" } do
 		local name = section
 		command(name, "OpenRig " .. name, function() show(name) end)
 	end
-	for _, section in { "Models", "Queue", "Decision", "Tools", "Skills", "Context", "Swarm", "Usage", "Routing", "Results", "Terminal", "Git" } do
+	for _, section in { "Models", "Queue", "Decision", "Tools", "Skills", "Context", "Swarm", "Usage", "Routing", "Cache", "Todos", "Topics", "Results", "Terminal", "Git" } do
 		local name = section
 		command(name, name, function() show(name) end)
 	end

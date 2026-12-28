@@ -163,6 +163,7 @@ export type Props = {
 	on_deny: (() -> ())?,
 	can_always: (boolean | () -> boolean)?,
 
+	draft_preview: Node?,
 	notice: State<Notice?>?,
 	on_notice_action: (() -> ())?,
 	on_dismiss_notice: (() -> ())?,
@@ -1862,7 +1863,7 @@ return ui.component(function(props: Props): Node
 				on_drop = if props.atoms then on_chip_drop else nil,
 				label = locale.t("ds.composer.message"),
 				placeholder = placeholder,
-				placeholder_color = "$text.tertiary",
+				placeholder_color = function() return if disabled() then "$text.primary" else "$text.tertiary" end,
 				read_only = disabled,
 				absolute = true,
 				left = 0,
@@ -2376,7 +2377,7 @@ return ui.component(function(props: Props): Node
 		w_full = true,
 		relative = true,
 		opacity = function(): number
-			return if disabled() then (ui.theme.get("zeron.disabled") :: number?) or 0.4 else 1
+			return if disabled() then math.max(0.65, (ui.theme.get("zeron.disabled") :: number?) or 0.4) else 1
 		end,
 		ui.presence(function(): string?
 			return if footer_on_tray and footer_on_tray() then "tray" else nil
@@ -2433,7 +2434,7 @@ return ui.component(function(props: Props): Node
 					return if material.see_through() then "$zeron.composer.rest" else "$zeron.composer.shadow"
 				end,
 			},
-			ui.column { ref = deck_size, w_full = true, shrink = 0, trays },
+			ui.column { ref = deck_size, w_full = true, shrink = 0, trays, props.draft_preview },
 			ui.popover(m.popover(surface)),
 		},
 		ui.column { ref = footer_size, w_full = true, shrink = 0, footer },

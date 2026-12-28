@@ -101,6 +101,7 @@ local function resume(instance)
 	if #s.j.rows ~= #rows or not rows[1] or not s.j.rows[1] or s.j.rows[1].id ~= rows[1].id then return end
 	if rows[1].id == request.head and s.j.earlier then return end
 	instance.pending = nil
+	if request.keep_position then return end
 	for i, row in ipairs(rows) do
 		if row.id ~= request.head then continue end
 		if i < 2 then return end
@@ -154,6 +155,22 @@ end
 local function preview(text)
 	local cut = utf8.offset(text, 181)
 	return if cut then string.sub(text, 1, cut - 1) .. "…" else text
+end
+
+-- Only a scroll gesture should prefetch. Layout changes, restored positions
+-- and bookmark jumps also move the scroll offset.
+function M.wheel(e)
+	local instance = active
+	local s = current()
+	if not instance or instance.pending or not s or not s.j.earlier or (e.dy or 0) >= 0 then return false end
+	ui.after(0, function()
+		if active ~= instance or instance.pending or shared.offset:peek() > 240 then return end
+		local now = current()
+		if not now or now.token ~= s.token or now.bookmark_key ~= s.bookmark_key then return end
+		earlier(instance, now, store.messages:peek(), false, 1)
+		if instance.pending then instance.pending.keep_position = true end
+	end)
+	return false
 end
 
 function M.rail(which, list, foot)

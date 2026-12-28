@@ -7,9 +7,20 @@ local M = {}
 M.rail = false
 
 M.collapsed = ui.persist("shell_collapsed", false)
-M.panels = ui.state("shell_panel_open", {} :: { [string]: boolean })
+local desktop = if ui.shared("jcode", false):peek() then ui.shared("astra", {} :: any) else nil
+M.panels = if desktop then ui.persist("jcode.panel_open", {} :: { [string]: boolean })
+	else ui.state("shell_panel_open", {} :: { [string]: boolean })
 M.expanded_panels = ui.state("shell_panel_expanded", {} :: { [string]: boolean })
 local function owner(c: any): string?
+	-- Persist only the open flag for this host/session, never file buffers,
+	-- transcripts, task forms or arbitrary inspector selections.
+	if desktop then
+		local s = desktop:get()
+		if not s.j or not s.j.online or not s.bookmark_key then return nil end
+		if c.name == "session" and s.j.session_id == c.session then return s.bookmark_key end
+		if c.name == "home" and not s.j.session_id then return s.bookmark_key end
+		return nil
+	end
 	if c.name == "plugin" and c.plugin and c.page then
 		return `page:{c.plugin}/{c.page}`
 	end
@@ -29,7 +40,11 @@ local function sharing(id: string, peek: boolean?): { string }
 	end
 	return { id }
 end
+-- Integration tools share the same resizable slot as Files. An explicit
+-- file action returns to the file tabs. Closing a tool restores their state.
+local inspector = if desktop then ui.shared("astra.panel", "") else nil
 M.files = ui.computed(function(): boolean
+	if inspector and inspector:get() ~= "" then return true end
 	local id = session()
 	if id == nil then
 		return false
@@ -43,6 +58,10 @@ M.files = ui.computed(function(): boolean
 	return false
 end)
 function M.set_files(on: boolean)
+	if inspector and inspector:peek() ~= "" then
+		inspector:set("")
+		if not on then return end
+	end
 	local id = owner(route.chat:peek())
 	if not id then
 		return

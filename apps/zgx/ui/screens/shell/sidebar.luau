@@ -31,7 +31,7 @@ export type Props = {
 }
 
 local shared = {
-	compact = ui.persist("shell_sidebar_compact", true),
+	compact = ui.persist("shell_sidebar_compact", not jcode),
 	organize = ui.persist("shell_sidebar_organize", { "project", "device" } :: any),
 	organize_order = ui.persist("shell_sidebar_organize_order", { "project", "device" }),
 	sort = ui.persist("shell_sidebar_sort", "updated"),
@@ -273,6 +273,39 @@ ui.effect(function()
 	end
 end)
 
+-- Reuse the native row's second line and its compact view preference. The
+-- session state remains visible even when project and device are group headers.
+local function needs_reply(status: string?): boolean
+	return status == "waiting" or status == "approval" or status == "input"
+end
+local waiting_only = ui.state("jcode_waiting_only", false)
+local waiting_count = ui.computed(function(): number
+	if not jcode then return 0 end
+	local total = 0
+	local asked = asks:get()
+	local project = only_project()
+	for _, c in sessions.now:get().chats do
+		if (not project or project == c.project) and needs_reply(ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status) then
+			total += 1
+		end
+	end
+	return total
+end)
+local function waiting_button(): Node
+	ui.effect(function()
+		if waiting_count:get() == 0 and waiting_only:peek() then waiting_only:set(false) end
+	end)
+	return ui.show(function() return waiting_count:get() > 0 end, function()
+		return ds.Button {
+			function(): string
+				return if waiting_only:get() then "Show all sessions" else `Waiting for you · {waiting_count:get()}`
+			end,
+			id = "jcode-waiting", w_full = true, size = "sm", tone = "ghost",
+			on_click = function() waiting_only:toggle() end,
+		}
+	end)
+end
+
 local made_rows: { [string]: { [string]: any } } = {}
 local function kept(row: { [string]: any }): { [string]: any }
 	local was = made_rows[row.id]
@@ -376,6 +409,7 @@ local shelf = ui.computed(function(): { any }
 		table.insert(out, {
 			id = c.id,
 			title = c.title,
+			summary = if jcode then "Archived" else nil,
 			time = listed_time(c.updated),
 			created = c.created,
 			agent = c.agent,
@@ -440,6 +474,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 		local group = (c.project and by[c.project]) or loose
 		local status = ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status
+		if jcode and waiting_only:get() and not needs_reply(status) then continue end
 		local act = activity.on:get()
 		if act and c.woke and (status == nil or status == "done") then
 			status = "woke"
@@ -452,6 +487,8 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		table.insert(group.sessions, kept({
 			id = c.id,
 			title = c.title,
+			summary = if not jcode then nil elseif needs_reply(status) then "Awaiting reply"
+				elseif status == "working" then "Working" else "Idle",
 			status = status :: any,
 			time = if on_shelf == "asleep" and c.sleep_until then activity.wakes_in(c.sleep_until) else listed_time(c.updated),
 			shelf = on_shelf,
@@ -1527,11 +1564,12 @@ M.Sidebar = ui.component(function(props: Props): Node
 		menu_many = menu_of,
 		project_menu = project_menu,
 		narrowed = function(): boolean
-			return narrow:get() ~= nil
+			return narrow:get() ~= nil or (jcode and waiting_only:get())
 		end,
 		notice = if props.island
 			then nil
-			else ui.column { w_full = true, gap = "$zeron.list.gap", project_filter(), filter_notice() },
+			else ui.column { w_full = true, gap = "$zeron.list.gap",
+				if jcode then waiting_button() else nil, project_filter(), filter_notice() },
 		tip = if props.island then nil else foot_notes(),
 		offset = if props.island then nil else shared.offset,
 		folded = if props.island then nil else shared.folded,

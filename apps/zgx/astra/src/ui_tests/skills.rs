@@ -167,12 +167,15 @@ fn changing_voice_provider_requires_confirmation_and_discard_preserves_draft() {
     state["j"]["local_voice_settings"] = json!(true);
     state["j"]["voice"] = json!({"backend":"auto","superwhisper":true,"bridge":false});
     apply(&mut app, &state);
-    show(&mut app, "Voice");
-    assert!(
-        app.tree()
-            .contains("SuperWhisper · installed · local bridge not found")
-    );
-    app.click("#voice-soniox");
+    assert!(app.host.run_command("voice"));
+    app.frames(24);
+    assert_eq!(app.error(), None);
+    assert!(app.tree().contains("Bridge not found"), "{}", app.tree());
+    capture(&mut app, "15-voice-settings", 1320, 840);
+    app.click(r#"role:button "Transcription service""#);
+    app.frames(10);
+    assert!(app.tree().contains("Soniox"), "{}", app.tree());
+    app.click(r#"~"Soniox""#);
     app.frames(6);
     assert!(!events.borrow().iter().any(|e| e["op"] == "voice"));
     app.click("#voice-save");
@@ -180,6 +183,8 @@ fn changing_voice_provider_requires_confirmation_and_discard_preserves_draft() {
     assert!(events.borrow().iter().any(|e| e["op"] == "voice"
         && e["arg"]["backend"] == "soniox"
         && e["arg"]["expected"] == "auto"));
+    app.keys("Escape");
+    app.frames(18);
     state["j"]["transcript_id"] = json!(1);
     state["j"]["transcript"] = json!("Do not append this");
     apply(&mut app, &state);
@@ -202,6 +207,57 @@ fn changing_voice_provider_requires_confirmation_and_discard_preserves_draft() {
 }
 
 #[test]
+fn dictation_blocks_enter_and_queue_shortcut_only_in_its_own_tab() {
+    let (mut app, mut state, events) = fixture(1320.);
+    state["j"]["running"] = json!(true);
+    state["j"]["queue"] = json!([{"id":"first","text":"A","mode":"queue"}]);
+    let mut other = state.clone();
+    // The same session ID can exist on two different machines.
+    other["token"] = json!("skill-b");
+    other["j"]["queue"][0]["id"] = json!("second");
+    for phase in ["recording", "transcribing", "preview"] {
+        state["recording"] = json!(phase == "recording");
+        state["j"]["transcribing"] = json!(phase == "transcribing");
+        state["j"]["transcript"] = if phase == "preview" {
+            json!("Spoken")
+        } else {
+            Json::Null
+        };
+        state["draft"]["text"] = json!("Keep this draft");
+        apply(&mut app, &state);
+        app.fill("#draft", "Keep this draft");
+        events.borrow_mut().clear();
+        app.keys("Enter");
+        app.keys("cmd+Enter");
+        app.frames(8);
+        assert!(app.tree().contains("Keep this draft"), "{phase}");
+        app.fill("#draft", "");
+        app.keys("cmd+Enter");
+        app.frames(8);
+        assert!(
+            events
+                .borrow()
+                .iter()
+                .all(|e| e["op"] != "send" && e["arg"]["kind"] != "interrupt"),
+            "{phase}"
+        );
+    }
+    apply(&mut app, &other);
+    app.click("#draft");
+    app.keys("cmd+Enter");
+    app.frames(8);
+    let actions = events.borrow();
+    let interrupts = actions
+        .iter()
+        .filter(|e| e["arg"]["kind"] == "interrupt")
+        .collect::<Vec<_>>();
+    assert_eq!(interrupts.len(), 1, "{actions:?}");
+    assert_eq!(interrupts[0]["token"], "skill-b");
+    assert_eq!(interrupts[0]["arg"]["id"], "second");
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn native_disclosure_keeps_the_full_dictation_draft_and_position_per_tab() {
     let (mut app, mut state, events) = fixture(1320.);
     let text = "Long recorded sentence. ".repeat(160) + "last word";
@@ -209,7 +265,7 @@ fn native_disclosure_keeps_the_full_dictation_draft_and_position_per_tab() {
     state["j"]["transcript"] = json!(text);
     state["j"]["transcript_id"] = json!(7);
     apply(&mut app, &state);
-    show(&mut app, "Voice");
+    assert!(!app.tree().contains("Dictation ready"));
     app.scroll("#voice-preview", 460.);
     app.frames(12);
     let position = app.host.shared("astra.voice.offset.skill-a.7", Value::Nil);
@@ -239,4 +295,44 @@ fn native_disclosure_keeps_the_full_dictation_draft_and_position_per_tab() {
     );
     assert!(!events.borrow().iter().any(|e| e["op"] == "send"));
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn dictation_is_inline_and_never_opens_or_shrinks_the_chat() {
+    for width in [832, 1320] {
+        let (mut app, mut state, events) = fixture(width as f32);
+        state["j"]["session_id"] = Json::Null;
+        state["j"]["catalog"] = json!([]);
+        state["j"]["skill_context"]["pinned"] = json!([]);
+        state["j"]["transcript_id"] = json!(2);
+        state["j"]["transcript"] = json!("Check the release notes before publishing.");
+        state["draft"]["cwd"] = json!("/tmp/Workspace");
+        apply(&mut app, &state);
+        app.frames(40);
+        assert_eq!(
+            app.host.shared("astra.panel", Value::Nil).get().to_json(),
+            "\"\""
+        );
+        let tree = app.tree();
+        for duplicate in [
+            "Dictation ready",
+            "Check local voice settings",
+            "Alerts",
+            "Cache",
+            "SuperWhisper",
+        ] {
+            assert!(!tree.contains(duplicate), "{tree}");
+        }
+        assert!(tree.contains("Check the release notes"), "{tree}");
+        capture(&mut app, &format!("14-dictation-{width}"), width, 840);
+        app.click("#voice-append");
+        app.frames(12);
+        assert!(
+            events
+                .borrow()
+                .iter()
+                .any(|e| e["op"] == "draft" && e["arg"]["text"] == state["j"]["transcript"])
+        );
+        assert!(events.borrow().iter().all(|e| e["op"] != "send"));
+    }
 }

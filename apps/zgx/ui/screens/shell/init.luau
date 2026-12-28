@@ -443,7 +443,6 @@ return function(): Node
 				boundary.screen(boundary.named("shell.boundary.screen.page"), "@app/screens/shell/page", function(Page): Node
 					return Page { files = files, width = window_w, away = in_settings, settings = settings_view }
                 end, { pass = true }),
-                if ui.shared("jcode",false):peek() then require("@app/screens/shell/jcode").inspector() else nil,
 			},
 			if view.rail
 				then ui.div {

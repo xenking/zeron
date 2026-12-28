@@ -22,6 +22,10 @@ local Dock = require("@app/screens/chat/dock")
 local control = require("@ds/control")
 local Glass = require("@ds/glass")
 local jcode = ui.shared("jcode", false):peek()
+local action_width = ui.shared("shell_titlebar_actions_w", 0)
+local function right_controls(): number
+	return math.max(24, action_width:get()) + 8 + ds.TitleBar.actions_right()
+end
 
 export type Props = {
 	files: State<boolean>,
@@ -841,6 +845,10 @@ return function(props: Props): Node
 		end
 		return math.min(INSET, if panel_seen:get() then open_w:get() else 0)
 	end)
+	local inspector = if jcode then ui.shared("astra.panel", "") else nil
+	local function inspecting(): boolean
+		return inspector ~= nil and inspector:get() ~= ""
+	end
 	local beside = ui.column {
 		id = "shell-files",
 		hook = "shell.files",
@@ -859,13 +867,13 @@ return function(props: Props): Node
 			w_full = true,
 			h_full = true,
 			hidden = function(): boolean
-				return not shown:get() and not panel_seen:get()
+				return inspecting() or (not shown:get() and not panel_seen:get())
 			end,
 			if boundary.load("@app/screens/panel")
 				then boundary.screen(boundary.named("shell.boundary.screen.panel"), "@app/screens/panel", function(panel): Node
 					return panel.Panel {
 						visible = function(): boolean
-							return shown:get()
+							return shown:get() and not inspecting()
 						end,
 						project = route.project,
 						session = route.session,
@@ -894,6 +902,7 @@ return function(props: Props): Node
 					end),
 				},
 		},
+		if jcode then require("@app/screens/shell/jcode").inspector(inner_w) else nil,
 	}
 	panel_open = function(): boolean
 		return shown:get()
@@ -1575,7 +1584,7 @@ return function(props: Props): Node
 				return past + button + 8
 			end,
 			right = function(): number
-				local toggle = 34 + 8 - 10 + ds.TitleBar.actions_right()
+				local toggle = right_controls()
 				local right = if shown:get() then toggle + EXPAND + 8 else toggle
 				local button = updates.width()
 				return if button > 0 then right + button + 8 else right
@@ -1584,7 +1593,7 @@ return function(props: Props): Node
 		ui.show(updates.shown, ui.div {
 			absolute = true,
 			right = function(): number
-				local toggle = 24 + 8 + ds.TitleBar.actions_right()
+				local toggle = right_controls()
 				return ui.raw(if shown:get() then toggle + EXPAND + 8 else toggle, "off the panel toggle")
 			end,
 			top = function(): number
@@ -1598,7 +1607,7 @@ return function(props: Props): Node
 		end, ui.div {
 			absolute = true,
 			right = function(): number
-				return ui.raw(24 + 8 + ds.TitleBar.actions_right(), "off the panel toggle")
+				return ui.raw(right_controls(), "off the panel toggle")
 			end,
 			top = function(): number
 				return ds.TitleBar.middle() - EXPAND / 2

@@ -9,16 +9,16 @@ local function note(text)
     return ds.Text { text, style="caption", tone="secondary", wrap=true, selectable=true, w_full=true }
 end
 local function column(...)
-    return ui.column { w_full=true, gap=7, ... }
+    return ui.column { w_full=true, gap="$space.2", ... }
 end
 local function row(...)
-    return ui.row { w_full=true, gap=4, flex_wrap=true, items="center", ... }
+    return ui.row { w_full=true, gap="$space.1", flex_wrap=true, items="center", ... }
 end
 local function card(...)
-    return ui.column { p=10, w_full=true, gap=8, rounded=8, bg="$background", ... }
+    return ui.column { p="$space.3", w_full=true, gap="$space.2", rounded="$radius.md", bg="$surface.overlay", ... }
 end
 local function each(get,build,key)
-    return ui.each(ui.computed(get),build,{key=key,gap=8,w_full=true})
+    return ui.each(ui.computed(get),build,{key=key,gap="$space.2",w_full=true})
 end
 local function field(value,label,autofocus,input_id)
     return ds.TextField {value=value,placeholder=label,autofocus=autofocus,input_id=input_id,w_full=true}
@@ -46,17 +46,88 @@ local function actions(c,d)
     return invoke,submit
 end
 
-local function voice(c,text)
-    return row(c.button(function()return if c.state:get().recording then "Finish recording" else "Record comment" end,
-        function()c.fire("voice",{action=if c.state:peek().recording then "finish" else "record"})end),
-        ui.show(function()return c.state:get().recording end,
-            c.button("Cancel recording",function()c.fire("voice",{action="cancel"})end)),
-        ui.show(function()return c.j().transcript~=nil end,
-            c.button("Use dictation for comment",function()
-                local s=c.j().transcript or ""
-                if s~="" then text:append(if text:peek()=="" then s else " "..s) end
-                c.cmd("dismiss_transcript")
-            end)))
+-- Only explicit comment recording or selection claims a clip. The shared
+-- destination has no transcript or question text, and is never persisted.
+local VoicePreview = require("@app/screens/chat/voice_preview")
+local destinations = ui.shared("astra.voice.comments", {})
+local function destination(s)
+    local t=destinations:get()[s.token]
+    if not t or not s.j then return nil end
+    if s.j.transcript and t.clip~=s.j.transcript_id then return nil end
+    return t
+end
+
+local function commentField(c,d,text,label,slot)
+    local token=c.state:peek().token
+    local id=d.stamp.."-"..slot
+    local function matches()
+        local s=c.state:get()
+        if token~=s.token or c.panel:get()~="Decision" then return false end
+        for _,item in ipairs(s.j.decisions or {}) do
+            if item.stamp==d.stamp and item.source==d.source and not item.blocked then return true end
+        end
+        return false
+    end
+    local function supported()
+        local s=c.state:get()
+        return matches() and not s.managed and s.j.online and not s.j.read_only and c.has("transcribe_v1")
+    end
+    local function active()
+        local t=destination(c.state:get())
+        return t~=nil and t.stamp==d.stamp and t.source==d.source and t.slot==slot and supported()
+    end
+    local function assign(clip)
+        local targets=table.clone(destinations:peek())
+        targets[token]=if clip then {source=d.source,stamp=d.stamp,slot=slot,clip=clip} else nil
+        destinations:set(targets)
+    end
+    local function record()
+        local s=c.state:peek()
+        if not supported() or s.recording or s.j.transcribing or s.j.transcript then return end
+        assign((s.j.transcript_id or 0)+1)
+        c.fire("voice",{action="record"})
+    end
+    local function cancel()
+        if not active() or not c.state:peek().recording then return end
+        c.fire("voice",{action="cancel"})
+        assign(nil)
+    end
+    ui.on_cleanup(function()
+        local s=c.state:peek()
+        local t=destinations:peek()[token]
+        if token==s.token and t and t.stamp==d.stamp and t.slot==slot and s.recording then
+            c.fire("voice",{action="cancel"})
+            assign(nil)
+        end
+    end)
+    return column(
+        ui.row {w_full=true,gap="$space.1",items="center",
+            ui.column {grow=1,basis=0,min_w=0,field(text,label,false,"comment-"..id)},
+            ui.show(function()
+                local s=c.state:get()
+                return supported() and not s.recording and not s.j.transcribing and not s.j.transcript
+            end,function()
+                return ds.IconButton {id="record-"..id,icon="microphone",label="Record comment",
+                    tooltip="Record comment",tone="quiet",size="sm",on_click=record}
+            end),
+        },
+        ui.show(function()return active() and c.state:get().recording end,function()
+            return row(c.button("Finish recording",function()
+                if active() and c.state:peek().recording then c.fire("voice",{action="finish"}) end
+            end,"secondary","finish-"..id),c.button("Cancel recording",cancel,"ghost","cancel-"..id))
+        end),
+        ui.show(function()
+            local s=c.state:get()
+            return supported() and s.j.transcript~=nil and destination(s)==nil
+        end,function()
+            return c.button("Review dictation here",function()
+                local s=c.state:peek()
+                if supported() and s.j.transcript and not destination(s) then assign(s.j.transcript_id) end
+            end,"ghost","select-"..id)
+        end),
+        ui.show(active,function()
+            return VoicePreview {state=c.state,text=text,command=c.cmd,active=active}
+        end))
 end
 
 local function imageButton(c,d,invoke,i,label)
@@ -75,15 +146,55 @@ local function imageList(c,d,invoke,now)
     end,function(image)return image.id end)
 end
 
-local function widget(c,f,values,nodes,focus,stamp)
+-- Only editable question inputs may cross an attachment change. Keep them
+-- private to this window. An answer, attachment or permission is never replayed.
+local drafts={}
+local desktop=ui.shared("astra",{})
+ui.effect(function()
+    local s=desktop:get()
+    if not next(drafts) or not s.j then return end
+    local pending={}
+    for _,d in ipairs(s.j.decisions or {}) do
+        if d.kind=="question" and not d.blocked then pending[d.stamp]=true end
+    end
+    -- Even a closed panel must forget a settled or withdrawn request. A
+    -- fresh attachment can publish its session before pending asks arrive.
+    local now=os.time()
+    for key,draft in pairs(drafts) do
+        if draft.token==s.token and s.j.online and s.j.session_id then
+            if pending[draft.stamp] then draft.seen=now else drafts[key]=nil end
+        elseif now-draft.seen>3600 then
+            drafts[key]=nil
+        end
+    end
+end)
+local function questionDraft(c,d)
+    local s=c.state:peek()
+    if d.kind~="question" or s.managed or s.j.read_only or not s.j.online then return nil end
+    local key=ui.json.encode({s.id,d.owner,d.id})
+    local shape=ui.json.encode({s.bookmark_key,s.j.host_id or "",s.j.session_id,
+        d.revision,d.title,d.questions,d.choices,d.fields})
+    local old=drafts[key]
+    local inputs=if old and old.shape==shape then old.inputs else {}
+    drafts[key]={shape=shape,inputs=inputs,stamp=d.stamp,token=s.token,seen=os.time()}
+    return inputs
+end
+
+local function inputState(inputs,key,initial)
+    local state=ui.use_state(if inputs and inputs[key]~=nil then inputs[key] else initial)
+    if inputs then ui.effect(function()inputs[key]=state:get()end) end
+    return state
+end
+
+local function widget(c,f,values,nodes,focus,stamp,inputs)
     local name=f.label..(if f.required then " *" else "")
     if f.kind=="toggle" then
-        local checked=ui.use_state(f.initial==true)
+        local checked=inputState(inputs,f.id,f.initial==true)
         table.insert(nodes,row(ds.Switch {label=name,value=checked},ds.Text {name,wrap=true,grow=1}))
         values[f.id]=function()return checked:peek()end
     elseif f.kind=="choice" or f.kind=="multiple" then
         local multiple=f.kind=="multiple"
-        local selected=ui.use_state(if multiple then f.initial or {} elseif f.initial then {f.initial} else {})
+        local selected=inputState(inputs,f.id,if multiple then f.initial or {} elseif f.initial then {f.initial} else {})
         table.insert(nodes,title(name))
         for _,opt in ipairs(f.options) do
             table.insert(nodes,c.button(function()
@@ -95,7 +206,7 @@ local function widget(c,f,values,nodes,focus,stamp)
             return if #list==0 then nil elseif multiple then list else list[1]
         end
     else
-        local text=ui.use_state(if f.initial~=nil then tostring(f.initial) else "")
+        local text=inputState(inputs,f.id,if f.initial~=nil then tostring(f.initial) else "")
         table.insert(nodes,title(name))
         if f.kind=="multiline" then
             table.insert(nodes,ds.TextArea {value=text,placeholder=f.label,rows=3,max_rows=10,w_full=true,
@@ -112,15 +223,16 @@ local function widget(c,f,values,nodes,focus,stamp)
     end
 end
 
-local function positional(c,d,invoke,answers,nodes)
+local function positional(c,d,invoke,answers,nodes,inputs)
     for i,q in ipairs(d.questions) do
-        local selected=ui.use_state({})
-        local other=ui.use_state("")
+        local selected=inputState(inputs,"selected-"..i,{})
+        local other=inputState(inputs,"other-"..i,"")
         local comments={}
-        table.insert(nodes,title((q.header or "Question "..i).." · "..q.question))
-        for _,option in ipairs(q.options) do
+        if #d.questions>1 or q.header then table.insert(nodes,note(q.header or "Question "..i)) end
+        table.insert(nodes,title(q.question))
+        for k,option in ipairs(q.options) do
             local label=option.label
-            local comment=ui.use_state("")
+            local comment=inputState(inputs,i.."-"..k,"")
             comments[label]=comment
             table.insert(nodes,c.button(function()
                 return (if table.find(selected:get(),label) then "✓ " else "")..label
@@ -130,7 +242,7 @@ local function positional(c,d,invoke,answers,nodes)
             end,"secondary"))
             if option.description then table.insert(nodes,note(option.description)) end
             table.insert(nodes,ui.show(function()return table.find(selected:get(),label)~=nil end,function()
-                return column(field(comment,"Comment on "..label),imageButton(c,d,invoke,i,label))
+                return column(commentField(c,d,comment,"Comment on "..label,i.."-"..k),imageButton(c,d,invoke,i,label))
             end))
         end
         if q.allow_other then
@@ -156,8 +268,8 @@ local function positional(c,d,invoke,answers,nodes)
     end
 end
 
-local function direct(c,d,invoke,submit,first)
-    local comment=ui.use_state("")
+local function direct(c,d,invoke,submit,first,inputs)
+    local comment=inputState(inputs,"comment","")
     local confirming=ui.use_state("")
     local refs,options={},{}
     for i,choice in ipairs(d.choices) do
@@ -181,7 +293,7 @@ local function direct(c,d,invoke,submit,first)
             ref=ref,tone="secondary",size="sm",w_full=true,on_click=pick,on_key=navigate,
             on_mount=if first and i==1 then function(el)el:focus()end else nil})
         if d.kind=="routing" then
-            table.insert(options,note(choice))
+            if #choice>40 then table.insert(options,note(choice)) end
         elseif d.questions[1] then
             local opt=d.questions[1].options[i]
             if opt and opt.description then table.insert(options,note(opt.description)) end
@@ -190,8 +302,8 @@ local function direct(c,d,invoke,submit,first)
         end
     end
     return column(
-        if d.kind~="routing" then column(field(comment,"Comment"),voice(c,comment)) else nil,
         column(table.unpack(options)),
+        if d.kind~="routing" then commentField(c,d,comment,"Add a comment","direct") else nil,
         ui.show(function()return confirming:get()~="" end,function()
             return card(title(function()return "Confirm · "..confirming:get()end),
                 note("Applies only to the Mac and session shown above."),
@@ -207,24 +319,57 @@ end
 local Decision=ui.component(function(p)
     local c,d,now=p.c,p.d,p.now
     local invoke,submit=actions(c,d)
-    local prefix=(d.requester or "Jcode").." · "..string.gsub(d.kind,"_"," ")
-    local nodes={title(prefix),note(d.owner.." · revision "..d.revision)}
-    if d.title~="" then table.insert(nodes,note(d.title)) end
+    local names={question="Question",mcp_approval="Tool request",worker_mcp_approval="Worker request",
+        routing="Choose a route",computer_use="Computer access",hook_approval="Tool request",premium_spawn="Worker request"}
+    local function origin()
+        if d.requester and d.requester~="" then return d.requester end
+        local j=c.j()
+        for _,w in ipairs(j.workers or {}) do
+            if w.session_id==d.owner and w.agent_label then return w.agent_label end
+        end
+        for _,r in ipairs(j.catalog or {}) do
+            if r.id==d.owner and r.title then return r.title end
+        end
+        return if d.owner~=j.session_id then d.owner else c.state:get().name
+    end
+    local nodes={ui.row {w_full=true,items="center",gap="$space.2",
+        ds.Text {names[d.kind] or "Request",tone="secondary",style="caption",shrink=0},
+        ds.Text {origin,wrap=true,grow=1,min_w=0,style="caption",weight="$font.weight.semibold",
+            tooltip=d.owner.." · revision "..d.revision},
+    }}
+    local q=d.questions[1]
+    local simple=#d.choices>0 and (d.kind~="question" or (#d.fields==0 and q and not q.multi_select and not q.allow_other))
+    if d.title~="" then
+        local text=d.title
+        -- Multi-answer forms render each question beside its own inputs.
+        if d.kind=="question" and not simple and not d.blocked and #d.fields==0 and q then
+            local questions={}
+            for _,item in ipairs(d.questions) do table.insert(questions,item.question) end
+            local repeated=table.concat(questions,"\n")
+            if string.sub(text,1,#repeated)==repeated then
+                text=string.gsub(string.sub(text,#repeated+1),"^%s+","")
+            end
+        end
+        if text~="" then
+            local line,body=string.match(text,"^([^\n]+)\n(.+)$")
+            table.insert(nodes,title(line or text))
+            if body then table.insert(nodes,note(body)) end
+        end
+    end
     table.insert(nodes,ui.show(function()return now:get().issue~=nil and d.source~=c.state:get().token end,function()
         return note(function()return now:get().issue or "" end)
     end))
     if not d.blocked then
         local first=d.stamp==c.state:peek().j.decisions[1].stamp
-        local q=d.questions[1]
-        local simple=#d.choices>0 and (d.kind~="question" or (#d.fields==0 and q and not q.multi_select and not q.allow_other))
+        local inputs=questionDraft(c,d)
         if simple then
-            table.insert(nodes,direct(c,d,invoke,submit,first))
+            table.insert(nodes,direct(c,d,invoke,submit,first,inputs))
         else
             local values,answers={},{}
             if #d.fields>0 then
-                for i,f in ipairs(d.fields) do widget(c,f,values,nodes,first and i==1,d.stamp) end
+                for i,f in ipairs(d.fields) do widget(c,f,values,nodes,first and i==1,d.stamp,inputs) end
             else
-                positional(c,d,invoke,answers,nodes)
+                positional(c,d,invoke,answers,nodes,inputs)
             end
             table.insert(nodes,c.button("Submit answers",function()
                 local response={}

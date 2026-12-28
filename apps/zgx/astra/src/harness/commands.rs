@@ -133,14 +133,44 @@ impl Worker {
                 self.view.topics.insert(0, topic);
             }
             Earlier => self.history(true)?,
-            Clean { enabled } => {
+            Clean { enabled, anchor } => {
                 self.supports("bounded_history_v1")?;
                 if enabled {
                     self.supports("clean_history_v1")?;
                 }
+                // Publish the new projection only once it spans the row being read.
+                // Keep the current page if the bridge disconnects partway through.
+                let anchor = anchor.filter(|id| {
+                    self.view
+                        .rows
+                        .iter()
+                        .any(|r| &r.id == id && !r.live && (!enabled || r.role != "tool"))
+                });
                 let previous = mem::replace(&mut self.view.clean, enabled);
-                if let Err(error) = self.history(false) {
+                let rows = mem::take(&mut self.view.rows);
+                self.view
+                    .rows
+                    .extend(rows.iter().filter(|r| r.live).cloned());
+                let cursor = self.session.before.take();
+                let seen = mem::take(&mut self.session.cursor_history);
+                let result = self.history(false).and_then(|_| {
+                    if let Some(id) = anchor {
+                        // Bound a single toggle if an old ID vanished during compaction.
+                        for _ in 0..32 {
+                            if !self.view.earlier || self.view.rows.iter().any(|r| r.id == id) {
+                                break;
+                            }
+                            self.history(true)?;
+                        }
+                    }
+                    Ok(())
+                });
+                if let Err(error) = result {
                     self.view.clean = previous;
+                    self.view.rows = rows;
+                    self.view.earlier = cursor.is_some();
+                    self.session.before = cursor;
+                    self.session.cursor_history = seen;
                     return Err(error);
                 }
             }
@@ -202,15 +232,16 @@ impl Worker {
                 // An ACK only confirms the probe. The next server phase ends the wait.
                 self.client.retry_egress(self.id()?).map_err(reason)?;
             }
-            CancelRollout => {
-                let rollout = self
-                    .session
-                    .rollout
-                    .as_ref()
-                    .ok_or("No cancellable rollout")?;
+            CancelRollout { id } => {
+                if self.view.cancellable_rollout.as_ref() != Some(&id) {
+                    return Err("The update is no longer waiting for this session.".into());
+                }
                 self.client
-                    .cancel_rollout(self.id()?, rollout)
+                    .cancel_rollout(self.id()?, &id)
                     .map_err(reason)?;
+                // Waiting ends when the server releases the hold. An ACK
+                // only disables repeated clicks against the same checkpoint.
+                self.view.cancellable_rollout = None;
             }
             AcknowledgeUncertain => {
                 if self.session.sending.is_some() && !self.view.retry_ready {

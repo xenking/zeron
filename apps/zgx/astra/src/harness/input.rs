@@ -1,12 +1,54 @@
 use super::*;
 use api::{QueuedPrompt, QueuedPromptMode};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::{fs::File, io::Read};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{File, OpenOptions},
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
+};
+
+#[derive(Clone)]
+pub(super) struct QueueMarkers {
+    pub(super) root: PathBuf,
+    pub(super) host: String,
+}
+
+impl QueueMarkers {
+    fn marker(&self, session: &str, id: &str) -> PathBuf {
+        let mut hash = Sha256::new();
+        for field in [self.host.as_str(), session, id] {
+            hash.update((field.len() as u64).to_le_bytes());
+            hash.update(field.as_bytes());
+        }
+        self.root.join(format!("removed-{:x}", hash.finalize()))
+    }
+
+    fn contains(&self, session: &str, id: &str) -> bool {
+        self.marker(session, id).symlink_metadata().is_ok()
+    }
+
+    // Only explicit removals create an empty, opaque marker. Never write
+    // submitted text, attachments, history or even the original IDs.
+    fn remember(&self, session: &str, id: &str) -> Result {
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(self.marker(session, id))
+        {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(_) => Err("Removed, but could not save the local removal marker".into()),
+        }
+    }
+}
 
 pub(super) struct Sending {
-    started: Instant,
+    pub(super) started: Instant,
     text: String,
     queued: Option<QueuedPrompt>,
+    ack: Option<Receiver<sdk::Result<()>>>,
 }
 
 fn mode_named(mode: &str) -> Result<QueuedPromptMode> {
@@ -81,8 +123,39 @@ fn attach_files(prompt: &mut QueuedPrompt, files: Vec<PathBuf>) -> Result {
 
 impl Worker {
     pub(super) fn check_ack(&mut self) -> bool {
+        self.check_ack_at(Instant::now())
+    }
+
+    pub(super) fn check_ack_at(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        if let Some(sending) = &mut self.session.sending
+            && let Some(reply) = sending.ack.as_ref().and_then(|rx| rx.try_recv().ok())
+        {
+            sending.ack = None;
+            changed = true;
+            match reply {
+                Ok(()) => {
+                    // A transport reply isn't a delivery receipt. Settle only
+                    // from a matching queue entry or a stored message ID.
+                    if let Err(error) = self.sync_queue() {
+                        self.view.error = Some(error);
+                    }
+                }
+                Err(e) => {
+                    if matches!(e.kind, sdk::ErrorKind::Harness(_)) {
+                        self.view.delivery = "Rejected".into();
+                        self.session.sending = None;
+                        self.view.unconfirmed_id = None;
+                        self.view.retry_ready = false;
+                    } else {
+                        self.view.delivery = "Unconfirmed".into();
+                    }
+                    self.view.error = Some(reason(e));
+                }
+            }
+        }
         if let Some(sending) = &self.session.sending
-            && sending.started.elapsed() >= Duration::from_secs(15)
+            && now.saturating_duration_since(sending.started) >= Duration::from_secs(15)
             && !self.view.retry_ready
         {
             self.view.delivery = "Unconfirmed".into();
@@ -92,7 +165,7 @@ impl Worker {
             );
             return true;
         }
-        false
+        changed
     }
 
     pub(super) fn accepted(&mut self) {
@@ -113,7 +186,17 @@ impl Worker {
     pub(super) fn queue(&mut self, mut prompts: Vec<QueuedPrompt>) {
         // A snapshot may have been in flight when a delivery or removal was
         // confirmed. Client IDs are single-use within this attachment.
-        prompts.retain(|p| !self.session.retired_prompts.contains(&p.client_id));
+        let mut seen = HashSet::new();
+        let markers = self
+            .queue_markers
+            .as_ref()
+            .zip(self.view.session_id.as_deref());
+        prompts.retain(|p| {
+            !p.client_id.is_empty()
+                && seen.insert(p.client_id.clone())
+                && !self.session.retired_prompts.contains(&p.client_id)
+                && !markers.is_some_and(|(m, sid)| m.contains(sid, &p.client_id))
+        });
         self.view.queue = prompts
             .iter()
             .map(|p| Queued {
@@ -137,9 +220,25 @@ impl Worker {
             self.view.delivery = "Queued".into();
             self.view.unconfirmed_id = None;
             self.view.retry_ready = false;
+            self.view.error = None;
             self.session.sending = None;
         }
         self.session.prompts = prompts;
+    }
+
+    pub(super) fn queue_receipt(&mut self, row_id: &str) {
+        // History IDs are <session>:queued:<JSON array>:<timestamp>:<dup>:<row>.
+        // Only parse the stored ID, never prose or an ID from another session.
+        if let Some(session) = self.view.session_id.as_deref()
+            && let Some(receipt) = row_id
+                .strip_prefix(session)
+                .and_then(|s| s.strip_prefix(":queued:"))
+            && let Some(Ok(ids)) = serde_json::Deserializer::from_str(receipt)
+                .into_iter::<Vec<String>>()
+                .next()
+        {
+            self.delivered(&ids);
+        }
     }
 
     pub(super) fn delivered(&mut self, ids: &[String]) {
@@ -153,6 +252,7 @@ impl Worker {
             self.view.delivery = "Delivered".into();
             self.view.unconfirmed_id = None;
             self.view.retry_ready = false;
+            self.view.error = None;
             self.session.sending = None;
         }
         self.session.prompts.retain(|p| !ids.contains(&p.client_id));
@@ -161,39 +261,54 @@ impl Worker {
 
     pub(super) fn sync_queue(&mut self) -> Result {
         self.supports("queued_prompts")?;
-        let prompts = self.client.get_queued_prompts(self.id()?).map_err(reason)?;
+        let id = self.id()?.to_owned();
+        let result = self
+            .client
+            .request(ApiRequest::GetQueuedPrompts {
+                session_id: id.clone(),
+            })
+            .map_err(reason)?;
+        let ApiEvent::QueuedPrompts {
+            session_id,
+            prompts,
+        } = result.event
+        else {
+            return Err("Could not confirm the session queue".into());
+        };
+        if session_id != id {
+            return Err("Queue response belongs to another session".into());
+        }
         self.queue(prompts);
         Ok(())
     }
 
     fn enqueue(&mut self, prompt: QueuedPrompt) -> Result {
         let id = self.id()?.to_owned();
+        let client = self.client.clone();
+        let current = self.current.clone();
+        let generation = self.view.generation;
+        let request = prompt.clone();
+        let (tx, rx) = mpsc::channel();
+        // Keep the worker responsive to snapshots and explicit removal while
+        // this SDK request waits for a reply. A retry gets a fresh receiver.
+        thread::Builder::new()
+            .name("astra-queue-ack".into())
+            .spawn(move || {
+                if current.load(Ordering::Acquire) == generation && !client.is_closed() {
+                    let _ = tx.send(client.queue_prompt(&id, request));
+                }
+            })
+            .map_err(|e| e.to_string())?;
         self.view.delivery = "Submitting".into();
         self.view.unconfirmed_id = Some(prompt.client_id.clone());
         self.view.retry_ready = false;
         self.session.sending = Some(Sending {
             started: Instant::now(),
             text: String::new(),
-            queued: Some(prompt.clone()),
+            queued: Some(prompt),
+            ack: Some(rx),
         });
-        match self.client.queue_prompt(&id, prompt) {
-            Ok(()) => {
-                self.view.delivery = "Queued".into();
-                self.view.unconfirmed_id = None;
-                self.session.sending = None;
-                self.sync_queue()
-            }
-            Err(e) => {
-                if matches!(e.kind, sdk::ErrorKind::Harness(_)) {
-                    self.view.delivery = "Rejected".into();
-                    self.session.sending = None;
-                    self.view.unconfirmed_id = None;
-                } else {
-                    self.view.delivery = "Unconfirmed".into();
-                }
-                Err(reason(e))
-            }
-        }
+        Ok(())
     }
 
     pub(super) fn submit(
@@ -304,6 +419,7 @@ impl Worker {
             started: Instant::now(),
             text: pastes::expand(&prompt.content, &pastes::extract(&prompt.attachments)),
             queued: None,
+            ack: None,
         });
         self.view.delivery = "Awaiting acceptance".into();
         let result = if let Some(active_skill) = prompt.active_skill {
@@ -349,6 +465,12 @@ impl Worker {
                     return Err("Retry unavailable".into());
                 }
                 self.sync_queue()?;
+                if self.session.sending.is_some() && self.client.supports("history_row_ids") {
+                    self.history(false)?;
+                }
+                if self.session.sending.is_none() {
+                    return Ok(());
+                }
                 let prompt = self
                     .session
                     .sending
@@ -363,16 +485,40 @@ impl Worker {
                 if self.view.unconfirmed_id.as_ref() != Some(&id) {
                     known(&id)?;
                 }
-                let outcome = self
+                let response = self
                     .client
-                    .remove_queued_prompt(&session, &key(), &id)
+                    .request(ApiRequest::RemoveQueuedPrompt {
+                        session_id: session.clone(),
+                        client_id: key(),
+                        prompt_id: id.clone(),
+                    })
                     .map_err(reason)?;
+                let ApiEvent::QueuedPromptRemoved {
+                    session_id,
+                    prompt_id,
+                    outcome,
+                } = response.event
+                else {
+                    return Err("The server did not confirm queue removal".into());
+                };
+                if session_id != session || prompt_id != id {
+                    return Err("Removal response belongs to another session or prompt".into());
+                }
                 if matches!(
                     outcome,
                     api::QueuedPromptRemovalOutcome::Removed
                         | api::QueuedPromptRemovalOutcome::AlreadyDelivered
                 ) {
-                    self.delivered(&[id]);
+                    let unconfirmed = self.view.unconfirmed_id.as_ref() == Some(&id);
+                    self.delivered(std::slice::from_ref(&id));
+                    if outcome == api::QueuedPromptRemovalOutcome::Removed {
+                        if unconfirmed {
+                            self.view.delivery = "Removed".into();
+                        }
+                        if let Some(markers) = &self.queue_markers {
+                            markers.remember(&session, &id)?;
+                        }
+                    }
                 }
                 self.view.status = format!("Removal: {outcome:?}");
             }

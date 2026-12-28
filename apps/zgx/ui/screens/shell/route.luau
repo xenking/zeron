@@ -515,7 +515,7 @@ local function reopened(): string
 end
 
 function M.settings(page: string?)
-    if ui.shared("jcode",false):peek() and not table.find({"files","appearance","shortcuts","jcode"},page) then
+    if ui.shared("jcode",false):peek() and not table.find({"files","appearance","shortcuts","jcode","voice"},page) then
         page="appearance"
     end
 	local r = at()

@@ -162,6 +162,71 @@ fn responsive_long_names_keep_title_actions_and_composer_targets_separate_in_bot
 }
 
 #[test]
+fn native_sidebar_two_lines_search_waiting_filter_and_account_actions_are_separate() {
+    let Shell { mut app, actions } = shell(1320.);
+    let search = r#"#shell-sidebar >> role:button "Search""#;
+    let waiting = "#jcode-waiting";
+    let header = app.bounds(waiting);
+    let find = app.bounds(search);
+    let pending = app.bounds(WAITING);
+    let current = app.bounds(CURRENT);
+    let account = app.bounds("#connect");
+    let sidebar = app.bounds("#shell-sidebar");
+    assert!(
+        account.x + account.width <= sidebar.x + sidebar.width,
+        "{account:?} {sidebar:?}"
+    );
+    assert!(find.y + find.height <= header.y + 1. && header.y + header.height <= pending.y);
+    assert!(
+        pending.height >= 40.
+            && pending.height <= 48.
+            && pending.y + pending.height <= current.y + 1.
+    );
+    assert!(current.height == pending.height && current.y + current.height < account.y);
+    assert!(app.tree().contains("Waiting for you · 1"));
+    let detail = app.bounds(&format!(r#"{WAITING} >> ~"Awaiting reply""#));
+    assert!(
+        detail.y >= pending.y + pending.height / 2. - 2.
+            && detail.y + detail.height <= pending.y + pending.height + 1.,
+        "{detail:?} {pending:?}"
+    );
+    app.click(waiting);
+    app.frames(40);
+    assert!(app.find(WAITING).is_some() && app.find(CURRENT).is_none());
+    app.click(waiting);
+    app.frames(40);
+    assert!(app.find(CURRENT).is_some());
+    app.host
+        .set_state("shell_sidebar_compact", Value::Bool(true))
+        .unwrap();
+    app.frames(40);
+    assert!(app.bounds(WAITING).height <= 32.);
+    app.host
+        .set_state("shell_sidebar_compact", Value::Bool(false))
+        .unwrap();
+    app.frames(40);
+    assert_eq!(app.bounds(WAITING).height, pending.height);
+    app.click(search);
+    app.frames(24);
+    assert!(app.find("#shell-palette").is_some());
+    app.keys("Escape");
+    app.frames(45);
+    app.click("#connect");
+    app.frames(24);
+    assert_eq!(
+        app.host.shared("astra.panel", Value::Nil).get().to_json(),
+        r#""Hosts""#
+    );
+    assert!(
+        !actions
+            .borrow()
+            .iter()
+            .any(|e| matches!(e["op"].as_str(), Some("open" | "send" | "close")))
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn sidebar_waiting_first_and_archive_are_stable_across_grouping_and_hide() {
     let Shell { mut app, actions } = shell(1360.);
     app.host
@@ -457,4 +522,189 @@ fn model_picker_escape_and_command_palette_return_to_the_unsent_draft() {
             .any(|event| event["op"] == "send" || event["arg"]["kind"] == "set_model")
     );
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn connection_tools_reuse_zeron_panel_and_never_cover_inbox_or_erase_the_draft() {
+    for width in [832., 1320.] {
+        let Shell { mut app, actions } = shell(width);
+        let signal = app.host.shared("astra", Value::Nil);
+        let mut state: Json = serde_json::from_str(&signal.get().to_json()).unwrap();
+        state["name"] = json!("This Mac");
+        state["j"]["status"] = json!("Waiting for capacity");
+        state["j"]["revision"] = json!("revision-hidden-until-requested");
+        state["j"]["capabilities"] = json!(["internal-test-capability"]);
+        signal.set(Value::from_json(&state.to_string()).unwrap());
+        app.frames(22);
+        app.click("#connect");
+        app.frames(48);
+        assert_eq!(app.error(), None);
+        let tree = app.tree();
+        assert!(
+            tree.contains("Waiting for capacity") && !tree.contains("internal-test-capability"),
+            "{tree}"
+        );
+        let bounds = app.bounds("#jcode-inspector");
+        let pane = app.bounds("#shell-files");
+        assert!(
+            bounds.width > 200. && bounds.x >= pane.x - 2. && bounds.x + bounds.width <= width,
+            "{pane:?} {bounds:?}"
+        );
+        let expand = app.bounds("#panel-expand");
+        let fleet = app.bounds("#fleet");
+        let inbox = app.bounds("#inbox");
+        assert!(
+            expand.x + expand.width <= fleet.x && fleet.x + fleet.width <= inbox.x,
+            "{expand:?} {fleet:?} {inbox:?}"
+        );
+        capture(
+            &mut app,
+            &format!("17-connections-{}", width as u32),
+            width as u32,
+            HEIGHT as u32,
+        );
+        app.click("#host-details");
+        app.frames(10);
+        assert!(app.tree().contains("internal-test-capability"));
+        assert!(app.host.run_command("dismiss"));
+        app.frames(45);
+        assert!(app.find("#jcode-inspector").is_none());
+        assert_eq!(app.text("#draft"), "Keep this draft");
+        assert!(
+            !actions
+                .borrow()
+                .iter()
+                .any(|e| matches!(e["op"].as_str(), Some("send" | "close" | "iroh")))
+        );
+    }
+}
+
+#[test]
+fn delayed_earlier_page_preserves_the_visible_message_after_reversing_scroll() {
+    let Shell { mut app, actions } = shell(1320.);
+    let signal = app.host.shared("astra", Value::Nil);
+    let mut state: Json = serde_json::from_str(&signal.get().to_json()).unwrap();
+    let rows = |start| {
+        Json::Array(
+            (start..200)
+                .map(|n| {
+                    json!({
+                        "id":format!("row-{n}"), "role":if n%2==0 {"user"}else{"assistant"},
+                        "text":format!("Review item {n} in scope.")
+                    })
+                })
+                .collect(),
+        )
+    };
+    state["j"]["clean"] = json!(true);
+    state["j"]["rows"] = rows(100);
+    state["j"]["earlier"] = json!(true);
+    let count = || {
+        actions
+            .borrow()
+            .iter()
+            .filter(|e| e["arg"]["kind"] == "earlier")
+            .count()
+    };
+    signal.set(Value::from_json(&state.to_string()).unwrap());
+    app.frames(50);
+    assert_eq!(count(), 0);
+    app.scroll("#transcript", -450.);
+    app.frames(22);
+    app.scroll("#transcript", -24_000.);
+    app.frames(40);
+    let trace = |app: &TestApp| {
+        [
+            "chat.transcript.anchor",
+            "chat.transcript.offset",
+            "chat.transcript.session",
+        ]
+        .map(|key| app.host.shared(key, Value::Nil).get().to_json())
+    };
+    assert_eq!(count(), 1, "{:?}", trace(&app));
+    app.scroll("#transcript", 430.);
+    app.frames(35);
+    let row = r#"~"Review item 108 in scope.""#;
+    let before = app.bounds(row);
+    assert_eq!(count(), 1);
+    state["j"]["rows"] = rows(0);
+    state["j"]["earlier"] = json!(false);
+    signal.set(Value::from_json(&state.to_string()).unwrap());
+    app.frames(55);
+    assert!(app.find(row).is_some(), "{:?} {}", trace(&app), app.tree());
+    let after = app.bounds(row);
+    assert!(
+        (before.y - after.y).abs() < 3.,
+        "{before:?} {after:?} {:?}",
+        trace(&app)
+    );
+    assert_eq!(count(), 1);
+    // A mode toggle must include the visible row even if that row was
+    // fetched on a previous page, with the same draft still in the editor.
+    assert!(app.host.run_command("clean"));
+    app.frames(8);
+    let toggle = actions
+        .borrow()
+        .iter()
+        .find(|e| e["arg"]["kind"] == "clean")
+        .unwrap()
+        .clone();
+    assert!(
+        toggle["arg"]["anchor"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("row-")),
+        "{toggle:?} {:?}",
+        trace(&app)
+    );
+    assert_eq!(toggle["arg"]["enabled"], false);
+    state["j"]["clean"] = json!(false);
+    for idx in (0..100).step_by(4).rev() {
+        state["j"]["rows"].as_array_mut().unwrap().insert(
+            idx,
+            json!({"id":format!("extra-{idx}"),"role":"tool","text":"Hidden result"}),
+        );
+    }
+    signal.set(Value::from_json(&state.to_string()).unwrap());
+    app.frames(60);
+    assert!(app.find(row).is_some(), "{:?}", trace(&app));
+    assert!((before.y - app.bounds(row).y).abs() < 3.);
+    assert_eq!(app.text("#draft"), "Keep this draft");
+    assert!(!actions.borrow().iter().any(|e| e["op"] == "open"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn file_panel_is_restored_only_on_the_attached_host_and_without_message_text() {
+    let profile = tempfile::tempdir().unwrap();
+    for restart in [false, true] {
+        let Shell { mut app, .. } = shell_with_storage(1320., Some(profile.path()));
+        let signal = app.host.shared("astra", Value::Nil);
+        let mut state: Json = serde_json::from_str(&signal.get().to_json()).unwrap();
+        let select = |app: &mut TestApp, state: &mut Json, name: &str, online: bool| {
+            state["bookmark_key"] = json!(format!("{name}:current"));
+            state["j"]["online"] = json!(online);
+            signal.set(Value::from_json(&state.to_string()).unwrap());
+            app.frames(48);
+        };
+        select(&mut app, &mut state, "first", true);
+        if !restart {
+            assert!(app.host.run_command("shell.toggle_files"));
+            app.frames(48);
+        }
+        assert!(app.bounds("#shell-files").width > 150.);
+        select(&mut app, &mut state, "second", true);
+        assert!(app.bounds("#shell-files").width < 1.);
+        select(&mut app, &mut state, "first", false);
+        assert!(app.bounds("#shell-files").width < 1.);
+        select(&mut app, &mut state, "first", true);
+        assert!(app.bounds("#shell-files").width > 150.);
+        assert_eq!(app.error(), None);
+        app.host.save();
+    }
+    for entry in std::fs::read_dir(profile.path()).unwrap().flatten() {
+        if entry.path().is_file() {
+            let data = std::fs::read(entry.path()).unwrap();
+            assert!(!String::from_utf8_lossy(&data).contains("Review changes"));
+        }
+    }
 }

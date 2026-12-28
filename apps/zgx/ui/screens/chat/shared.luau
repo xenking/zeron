@@ -192,6 +192,7 @@ local function is_image(name: string): boolean
 	local ext = string.match(string.lower(name), "%.(%a+)$")
 	return ext == "png" or ext == "jpg" or ext == "jpeg" or ext == "webp"
 end
+M.is_image = is_image
 
 local function previewable_image(path: string?, size: number?): boolean
 	if type(size) == "number" and size > MAX_IMAGE_PREVIEW_BYTES then
@@ -479,7 +480,10 @@ function M.attach_files(files: { any }, key: string?): { any }
 end
 
 function M.drop_files(files: { any }, key: string?, target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?)
-	if jcode then return require("@app/screens/chat/jcode").attach() end
+	if jcode then
+		if key == nil then require("@app/screens/chat/jcode").attach_files(files) end
+		return
+	end
 	local added = M.attach_files(files, key)
 	if target or key == nil then
 		M.insert_cargo_chips(added, target)

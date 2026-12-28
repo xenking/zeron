@@ -21,6 +21,7 @@ mod terminal;
 mod tests;
 
 use files::{Document, FileRow};
+pub(crate) use files::{MAX_IMAGE, image_type};
 use git::{Change, Comparison, Status};
 use terminal::Terminal;
 

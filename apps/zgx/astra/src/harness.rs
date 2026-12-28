@@ -19,6 +19,7 @@ use uuid::Uuid;
 mod approvals;
 mod commands;
 mod decisions;
+mod history_images;
 mod input;
 pub(crate) mod pastes;
 #[cfg(test)]
@@ -51,6 +52,7 @@ pub enum Command {
     },
     Clean {
         enabled: bool,
+        anchor: Option<String>,
     },
     New {
         working_dir: String,
@@ -104,7 +106,9 @@ pub enum Command {
     },
     Cancel,
     Stop,
-    CancelRollout,
+    CancelRollout {
+        id: String,
+    },
     RetryEgress,
     RetryQueue {
         id: String,
@@ -265,6 +269,8 @@ pub struct Row {
     pub id: String,
     pub role: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) images: Vec<history_images::Image>,
     #[serde(skip_serializing_if = "Value::is_null")]
     pub detail: Value,
     pub timestamp_ms: Option<i64>,
@@ -334,6 +340,7 @@ pub struct View {
     #[serde(skip)]
     submission: u64,
     pub rollout: Option<String>,
+    pub cancellable_rollout: Option<String>,
     pub egress: Option<String>,
     pub model: Option<String>,
     pub pending_model: Option<String>,
@@ -380,6 +387,7 @@ pub struct Harness {
     pub view: View,
     binding: Option<Binding>,
     submitted: bool,
+    queue_markers: Option<input::QueueMarkers>,
 }
 
 impl Drop for Harness {
@@ -389,6 +397,15 @@ impl Drop for Harness {
 }
 
 impl Harness {
+    pub fn with_queue_markers(root: PathBuf, host: String) -> Self {
+        Self {
+            view: View::default(),
+            binding: None,
+            submitted: false,
+            queue_markers: Some(input::QueueMarkers { root, host }),
+        }
+    }
+
     pub fn connect(&mut self, profile: Profile) {
         self.connect_bound(profile, None, false);
     }
@@ -412,6 +429,7 @@ impl Harness {
             client: client.clone(),
         });
         let generation = self.view.generation;
+        let queue_markers = self.queue_markers.clone();
         if let Err(e) = thread::Builder::new()
             .name("astra-harness".into())
             .spawn(move || {
@@ -428,10 +446,12 @@ impl Harness {
                         if expected_host.is_some()
                             && expected_host.as_deref() != connection.openrig_self_host_id()
                         {
-                            publish(offline(
+                            let mut changed = offline(
                                 generation,
                                 "Harness host identity changed. Check the selected profile.".into(),
-                            ));
+                            );
+                            changed.status = "Host changed".into();
+                            publish(changed);
                             return;
                         }
                         if let Ok(mut slot) = client.lock() {
@@ -444,6 +464,7 @@ impl Harness {
                             profile.is_local(),
                             managed || matches!(profile, Profile::Private { .. }),
                         );
+                        worker.queue_markers = queue_markers;
                         worker.run(rx, &publish);
                         if let Ok(mut slot) = client.lock() {
                             *slot = None;
@@ -642,6 +663,7 @@ impl Command {
 
 struct Worker {
     client: JcodeClient,
+    queue_markers: Option<input::QueueMarkers>,
     view: View,
     current: Arc<AtomicU64>,
     local: bool,
@@ -668,7 +690,6 @@ struct State {
     skills: skills::Pending,
     voice: Option<Receiver<Result<String>>>,
     sending: Option<input::Sending>,
-    rollout: Option<String>,
     refresh: bool,
 }
 
@@ -697,6 +718,7 @@ impl Worker {
             current,
             local,
             private,
+            queue_markers: None,
             events: None,
             catalog_retry: None,
             session: State::default(),
@@ -716,10 +738,11 @@ impl Worker {
             if self.client.is_closed()
                 || pulse.elapsed() > Duration::from_secs(30) && self.client.ping().is_err()
             {
-                let mut view = offline(
-                    self.current.load(Ordering::Acquire),
-                    "Connection lost. Check access and reconnect to this host.".into(),
-                );
+                let failure = match self.client.disconnect_reason() {
+                    Some(e) if matches!(e.kind, sdk::ErrorKind::Paired(_)) => reason(e),
+                    _ => "Connection lost. Check access and reconnect to this host.".into(),
+                };
+                let mut view = offline(self.current.load(Ordering::Acquire), failure);
                 if self.session.sending.is_some() {
                     view.delivery = "Unconfirmed".into();
                 }

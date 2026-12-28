@@ -33,7 +33,7 @@ local function each(get,build,key)
     return ui.each(ui.computed(get),build,{key=key,gap=6,w_full=true})
 end
 local function card(...)
-    return ui.column {p=10,w_full=true,gap=6,rounded=8,bg="$background",...}
+    return ui.column {p="$space.3",w_full=true,gap="$space.2",rounded="$radius.lg",bg="$zeron.secondary.bg",...}
 end
 local function field(state,label,submit)
     return ds.TextField {value=state,placeholder=label,w_full=true,on_commit=submit}
@@ -43,29 +43,65 @@ function M.decisions(c)
     return approvals.decisions(c)
 end
 
+local function disclosure(label, id, content)
+    local expanded=ui.use_state(false)
+    return column(ui.button {id=id, label=label, h=32, w_full=true, items="center", direction="row",
+        gap="$space.2", cursor="pointer", rounded="$radius.md", hover={bg="$hover"},
+        on_click=function()expanded:toggle()end,
+        ds.Icon {name=function()return if expanded:get() then "alt-arrow-down" else "alt-arrow-right" end,size=14},
+        ds.Text {label,style="body",grow=1}},
+        ui.show(expanded,content))
+end
+
 local function hosts(c)
-    local target=ui.state("target","")
-    local relays=ui.state("relays","")
-    local id=ui.state("external","")
-    local function external() c.open(id:peek()) end
-    return column(title("Jcode hosts"),each(function()return c.state:get().hosts end,function(name,index)
-        return column(c.button(name,function()c.fire("host",{index=index})end,"secondary"),
-            ui.show(function()
-                local s=c.state:get()
-                return s.new_draft and s.name~=name and s.draft.text~="" and not s.draft.uncertain
-            end,function()
-                return c.button("Copy draft text here",function()c.fire("host",{index=index,copy_text=true})end)
-            end))
-    end),line(function()return c.state:get().name.." · "..(c.j().revision or c.j().status or "")end),
-    row(c.button("Reconnect",function()c.fire("connect")end,"secondary"),c.button("Disconnect",function()c.fire("disconnect")end)),
-    title("Project path on this host"),field(c.cwd,"Absolute path"),c.button("Browse on this Mac",function()c.fire("folder")end),
-    title("Open existing session"),field(id,"Session ID",external),c.button("Open session",external,"secondary"),
-    title("Iroh"),line("Use the Jcode device identity and pairing permissions. Leave relays blank for the Jcode default."),
-    field(target,"Endpoint ID or ticket"),field(relays,"HTTPS relay URLs separated by spaces"),
-    c.button("Connect with Iroh",function()
-        c.fire("iroh",{target=target:peek(),relays=relays:peek()}) target:set("")
-    end,"accent"),
-    title("Capabilities"),line(function()return table.concat(c.j().capabilities,", ")end))
+    local target,relays,id=ui.use_state(""),ui.use_state(""),ui.use_state("")
+    local function external()
+        if id:peek()~="" then c.open(id:peek()) end
+    end
+    return column(card(
+        title(function()return c.state:get().name end),
+        line(function()local j=c.j() return if j.status and j.status~="" then j.status elseif j.online then "Connected" else "Offline" end),
+        ui.show(function()return c.j().online end,function()
+            return row(c.button("Reconnect",function()c.fire("connect")end,"secondary"),
+                c.button("Disconnect",function()c.fire("disconnect")end))
+        end,function()
+            return row(c.button("Connect",function()c.fire("connect")end,"secondary"))
+        end)),
+        each(function()return c.state:get().hosts end,function(name,index)
+            return ui.show(function()return c.state:get().name~=name end,function()
+                return row(c.button(name,function()c.fire("host",{index=index})end,"secondary"),
+                    ui.show(function()
+                        local s=c.state:get()
+                        return s.new_draft and s.draft.text~="" and not s.draft.uncertain
+                    end,function()
+                        return c.button("Copy draft here",function()c.fire("host",{index=index,copy_text=true})end)
+                    end))
+            end)
+        end),
+        ui.show(function()return c.j().online and c.state:get().new_draft end,function()
+            return column(title("Project"),field(c.cwd,"Absolute path on this host"),
+                ui.show(function()return c.j().local_owner end,function()
+                    return row(c.button("Browse…",function()c.fire("folder")end))
+                end))
+        end),
+        ui.show(function()return c.j().online end,function()
+            return disclosure("Open a session by ID","session-by-id",function()
+                return column(field(id,"Session ID",external),row(c.button("Open session",external,"secondary")))
+            end)
+        end),
+        disclosure("Connect with Iroh","iroh-settings",function()
+            return column(field(target,"Endpoint ID or ticket"),field(relays,"Relay URLs (optional)"),
+                line("Uses your Jcode device and pairing permissions."),
+                row(c.button("Connect with Iroh",function()
+                    c.fire("iroh",{target=target:peek(),relays=relays:peek()}) target:set("")
+                end,"secondary")))
+        end),
+        ui.show(function()return c.j().online end,function()
+            return disclosure("Connection details","host-details",function()
+                return column(line(function()return c.j().revision or c.j().server or ""end),
+                    line(function()return table.concat(c.j().capabilities or {},", ")end))
+            end)
+        end))
 end
 
 local routes=require("@app/screens/chat/routes")
@@ -90,7 +126,9 @@ local QueueItem=ui.component(function(p)
         local n=i+(if up then -1 else 1)
         if ids[n] then ids[i],ids[n]=ids[n],ids[i] c.cmd("reorder",{ids=ids}) end
     end
-    return card(title(item.mode.." · "..item.attachments.." attachments"),line(item.skill or ""),
+    local label=({after_yield="After turn",steer="Steer",queue="Queued",send="Send"})[item.mode] or item.mode
+    return card(title(label..(if item.attachments>0 then " · "..item.attachments.." attached" else "")),
+        if item.skill then line(item.skill) else nil,
         ds.TextArea {value=body,rows=2,max_rows=6,w_full=true},
         Pastes.previews(c,body,function()return item.pastes end),
         row(c.button("Save",function()action("edit",{text=body:peek()})end,"secondary"),
@@ -115,31 +153,47 @@ local function topics(c)
         end,function()return line("Open a personal session on a server with side questions.")end))
 end
 local function results(c)
+    local function memory(row) return string.sub(row.role,1,7)=="Memory " end
+    local function anyMemory()
+        for _, row in ipairs(c.j().rows) do if memory(row) then return true end end
+        return false
+    end
+    local function clean() return c.has("clean_history_v1") and c.has("bounded_history_v1") end
     return column(
         Pastes.previews(c,c.text,function()return c.state:get().draft.pastes end),
-        c.button(function()return if c.state:get().reveal_memory then "Hide memory contents" else "Reveal memory in this chat" end,
-            function()c.fire("memory_visibility",{visible=not c.state:peek().reveal_memory})end),
-        row(
-        ui.show(function()return c.j().earlier end,function()
-            return c.button("Load earlier",function()c.cmd("earlier")end)
+        ui.show(anyMemory,function()
+            return c.button(function()return if c.state:get().reveal_memory then "Hide memory contents" else "Reveal memory in this chat" end,
+                function()c.fire("memory_visibility",{visible=not c.state:peek().reveal_memory})end)
         end),
-        ui.show(function()return c.has("clean_history_v1") and c.has("bounded_history_v1") end,function()
-            return c.button(function()return if c.j().clean then "Full history" else "Clean Chat" end,
-                function()c.cmd("clean",{enabled=not c.j().clean})end)
-        end)),Results.tasks(c),title("Turn results"),
+        ui.show(function()return c.j().earlier or clean() end,function()
+            return row(
+                ui.show(function()return c.j().earlier end,function()
+                    return c.button("Load earlier",function()c.cmd("earlier")end)
+                end),
+                ui.show(clean,function()
+                    return c.button(function()return if c.j().clean then "Full history" else "Clean Chat" end,
+                        function()c.cmd("clean",{enabled=not c.j().clean})end)
+                end))
+        end),
+        Results.tasks(c),
         each(function()
             local rows={}
             for _,r in ipairs(c.j().rows) do
-                if r.detail or r.role=="tool" or r.role=="assistant" then table.insert(rows,r) end
+                if r.role=="tool" or r.role=="assistant" or memory(r) or (r.detail or {}).ask then
+                    table.insert(rows,{key=c.state:get().token.."/"..r.role.."/"..r.id, row=r})
+                end
             end
             return rows
-        end,function(r,_,now)
-            return card(title(function()return now:get().role end),Results.detail(c,now,formatted),
-                c.button("Turn diff",function()
-                    c.show("Git")
-                    c.fire("workspace",{action="turn_diff",value=r.id})
-                end,"secondary"))
-        end,function(r)return c.state:get().token.."/"..r.id end))
+        end,function(item,_,current)
+            local r=item.row
+            local now=ui.computed(function()return current:get().row end)
+            local function turn()
+                c.show("Git")
+                c.fire("workspace",{action="turn_diff",value=r.id})
+            end
+            return card(if r.role~="tool" then title(function()return now:get().role end) else nil,
+                Results.detail(c,now,if r.role=="assistant" or r.role=="tool" then turn else nil))
+        end,function(item)return item.key end))
 end
 
 local colors={"#8B82D4","#398EAF","#46A17D","#CA954B","#D26C83","#5985D5","#BB74B4","#919399"}
@@ -224,12 +278,14 @@ local function context(c)
             if d.kind=="preview" and d.cache_at_risk then return "Applying cleanup may invalidate the prompt cache." end
             return ""
         end),
-        field(threshold,"Compaction threshold in tokens"),
+        disclosure("Compaction settings","context-advanced",function()
+            return column(field(threshold,"Compaction threshold in tokens"),
         c.button("Apply threshold",function()local n=tonumber(threshold:peek()) if n then c.cmd("threshold",{tokens=n}) end end),
         line(function()
             local d=c.j().details or {}
             if d.categories then return formatted({budget=d.meter,forecast=d.action_forecast,tools=d.on_demand_tools},0) end
             return formatted(d,0)
+        end))
         end))
 end
 
@@ -240,30 +296,33 @@ local function swarm(c)
 end
 
 function M.view(c)
-    local links={}
-    for _,v in ipairs({"Models","Context","Routing","Usage","Cache","Tools","Skills","Mode","Swarm","Todos","Topics","Results"}) do
-        table.insert(links,ui.div {shrink=0,min_w=74,c.button(v,function()c.show(v)end)})
-    end
     return ui.column {grow=1,basis=0,gap=8,min_h=0,w_full=true,
-        row(table.unpack(links)),
         ui.scroll {grow=1,basis=0,w_full=true,
             ui.switch(c.panel,{
                 Hosts=function()return hosts(c)end, Models=function()return models(c)end,
                 Routing=function()return routes.routing(c)end, Cache=function()return routes.cache(c,formatted)end,
                 Topics=function()return topics(c)end,
                 Context=function()return context(c)end,Results=function()return results(c)end,
-                Swarm=function()return swarm(c)end,Skills=function()return skills.panel(c)end,
+                Swarm=function()return swarm(c)end,Todos=function()return swarm(c)end,Skills=function()return skills.panel(c)end,
                 Mode=function()return skills.panel(c)end,Tools=function()return skills.tools(c)end,
-                Voice=function()return require("@app/screens/chat/dictation").preview(c)end,
                 Queue=function()
                     return column(ui.show(function()return c.j().rollout~=nil end,function()
                         return card(line(function()return c.j().rollout or ""end),
-                            c.button("Cancel wait",function()c.cmd("cancel_rollout")end))
+                            ui.show(function()return c.j().cancellable_rollout~=nil end,function()
+                                local id=c.j().cancellable_rollout
+                                return c.button("Cancel wait",function()c.cmd("cancel_rollout",{id=id})end)
+                            end))
                     end),
-                    ui.show(function()return c.j().retry_ready and c.j().unconfirmed_id~=nil end,function()
-                        return card(line("Delivery unknown. Check the session before retrying."),
-                            row(c.button("Retry same ID",function()c.cmd("retry_queue",{id=c.j().unconfirmed_id})end),
-                                c.button("Remove from queue",function()c.cmd("remove",{id=c.j().unconfirmed_id})end)))
+                    ui.show(function()return c.j().unconfirmed_id~=nil end,function()
+                        return card(line(function()
+                            return if c.j().retry_ready then "Delivery unknown. Check the session before retrying." else "Waiting for the server to confirm the queued message."
+                        end), row(
+                            ui.show(function()return c.j().retry_ready end,function()
+                                return c.button("Retry same ID",function()c.cmd("retry_queue",{id=c.j().unconfirmed_id})end)
+                            end),
+                            ui.show(function()return c.has("queued_prompt_mutations_v1") end,function()
+                                return c.button("Remove from queue",function()c.cmd("remove",{id=c.j().unconfirmed_id})end)
+                            end)))
                     end),
                     ui.show(function()return c.j().running and c.has("force_stop_turn_v1") and not c.state:get().managed end,function()
                         -- Scope confirmation to this running turn. Disposing the
@@ -280,14 +339,20 @@ function M.view(c)
                     end),
                     c.button(function()return if c.state:get().draft.parked~="" then "Swap parked text" else "Park draft text" end,
                         function()c.fire("park")end),
-                    c.button(function()return "Next message  ·  "..c.mode:get()end,function()
+                    c.button(function()return "Next message  ·  "..(({send="Send",queue="Queue",steer="Steer",after_yield="After turn"})[c.mode:get()] or "Send")end,function()
                         c.mode:set(({send="queue",queue="steer",steer="after_yield",after_yield="send"})[c.mode:peek()] or "send")
                     end,"secondary"),line(function()return if #c.j().queue==0 then "No queued messages" else "Server queue" end),
                         each(function()return c.j().queue end,function(item)return QueueItem {c=c,item=item}end,
                             function(r)return r.id..r.mode..tostring(r.editing)..r.text end))
                 end,
             },function()
-                return column(title(function()return c.panel:get()end),line(function()return formatted(c.j().details,0)end))
+                return column(line(function()
+                    local d=c.j().details or {}
+                    if d.message and d.message~="" then return d.message end
+                    if not c.j().session_id then return "Open a session to see usage." end
+                    return if d.data then formatted(d.data,0) else "No usage reported yet."
+                end))
+
             end)
         },
     }

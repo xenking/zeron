@@ -14,18 +14,9 @@ if ui.shared("jcode",false):peek() then
     native(require("@app/screens/settings/appearance"),"tuning")
     native(require("@app/screens/settings/files"),"folder")
     native(require("@app/screens/settings/shortcuts"),"keyboard")
-    settings.add {id="jcode",title="Jcode",icon="remote-server",group="Workspace",view=function()
-        local ds=require("@ds")
-        local actions=require("@app/screens/shell/jcode")
-        local entries={}
-        for _,item in ipairs({"Hosts","Routing","Usage","Models","Skills","Tools","Fleet","Inbox"}) do
-            table.insert(entries,ds.Button {item,tone="secondary",on_click=function()
-                route.leave_settings()
-                actions.show(item)
-            end})
-        end
-        return ui.column {gap="$space.2",p="$space.4",ds.Text {"Jcode and OpenRig",style="heading"},table.unpack(entries)}
-    end}
+    local services = require("@app/screens/settings/jcode")
+    settings.add {id="voice",title="Voice",icon="microphone",group="Personal",view=services.voice}
+    settings.add {id="jcode",title="Jcode",icon="remote-server",group="Workspace",before="archived",view=services.workspace}
     return {}
 end
 

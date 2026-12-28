@@ -830,6 +830,12 @@ mod tests {
         w.command(compose("send", Some("inspect"))).unwrap();
         w.accepted();
         w.command(compose("queue", Some("audit"))).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while w.view.queue.is_empty() {
+            w.check_ack();
+            assert!(Instant::now() < deadline, "{}", w.view.delivery);
+            thread::sleep(Duration::from_millis(2));
+        }
         assert_eq!(w.view.queue[0].skill.as_deref(), Some("audit"));
         w.set_status("idle".into());
         w.command(compose("send", None)).unwrap();

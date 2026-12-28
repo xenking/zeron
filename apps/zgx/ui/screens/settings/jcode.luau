@@ -1,0 +1,98 @@
+local ds = require("@ds")
+local route = require("@app/screens/shell/route")
+local state = ui.shared("astra", {})
+local M = {}
+
+local providers = {
+	{ value = "auto", label = "Automatic" },
+	{ value = "soniox", label = "Soniox" },
+	{ value = "nari", label = "Nari" },
+	{ value = "elevenlabs", label = "ElevenLabs" },
+	{ value = "subscription", label = "Jcode" },
+}
+
+local function provider(token)
+	local function update(backend, expected)
+		if state:peek().token ~= token then return end
+		ui.invoke("astra", { token = token, op = "voice", arg = {
+			action = "settings", backend = backend, expected = expected,
+		} })
+	end
+	if not state:peek().j.voice then update() end
+	return ui.presence(function()
+		local voice = state:get().j.voice
+		return if voice then voice.backend else nil
+	end, function(saved)
+		local selection = ui.state("voice_choice." .. token, saved)
+		selection:set(saved)
+		return ds.Settings.Group {
+			ds.Settings.Row {
+				label = "Transcription service",
+				description = "Shared by Jcode clients on this Mac.",
+				control = ds.Select { name = "Transcription service", value = selection, options = providers, w = 176 },
+			},
+			ui.show(function() return selection:get() ~= saved end, function()
+				return ds.Settings.Row {
+					label = "Change service?",
+					description = "This resets the voice model. Reconnect Jcode to apply the change.",
+					control = ui.row { gap = "$space.2",
+						ds.Button { "Cancel", size = "sm", tone = "ghost", on_click = function() selection:set(saved) end },
+						ds.Button { "Save", id = "voice-save", size = "sm",
+							on_click = function() update(selection:peek(), saved) end },
+					},
+				}
+			end),
+			ui.show(function() return (state:get().j.voice or {}).superwhisper == true end, function()
+				return ds.Settings.Row {
+					label = "SuperWhisper",
+					description = "Records independently of the microphone in chat.",
+					control = ds.Text { function() return if (state:get().j.voice or {}).bridge then "Bridge available" else "Bridge not found" end, tone = "secondary" },
+				}
+			end),
+		}
+	end)
+end
+
+function M.voice()
+	return ds.Settings.Page {
+		title = "Voice",
+		description = "Use the microphone in chat, then review the text before inserting it.",
+		ui.presence(function() return state:get().token end, function(token)
+			return ui.show(function() return state:get().j.local_voice_settings == true end,
+				function() return provider(token) end,
+				function() return ds.Settings.Group { ds.Settings.Row {
+					label = "Transcription service",
+					description = "Connect to Jcode on this Mac to change its voice settings.",
+				} } end)
+		end),
+		ui.show(function() return state:get().j.error ~= nil or state:get().notice ~= "" end, function()
+			return ds.Text { function() return state:get().j.error or state:get().notice end, tone = "danger", wrap = true }
+		end),
+	}
+end
+
+function M.workspace()
+	local function entry(label, target, description)
+		return ds.Settings.Row { label = label, description = description, on_click = function()
+			route.leave_settings()
+			require("@app/screens/shell/jcode").show(target)
+		end }
+	end
+	return ds.Settings.Page { title = "Jcode",
+		ds.Settings.Section { title = "Connection",
+			ds.Settings.Group {
+				entry("Hosts", "Hosts", "Choose a server or open a session by ID."),
+				entry("Accounts", "Routing", "Review the active account and connection limits."),
+				entry("Models", "Models", "Choose a model and reasoning effort."),
+			},
+		},
+		ds.Settings.Section { title = "Workspace",
+			ds.Settings.Group {
+				entry("Skills", "Skills"), entry("Tools and MCP", "Tools"),
+				entry("Usage", "Usage"), entry("Cache", "Cache"),
+			},
+		},
+	}
+end
+
+return M

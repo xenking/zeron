@@ -20,7 +20,7 @@ use super::{Binding, relative};
 
 const MAX_ROWS: usize = 500;
 const MAX_TEXT: usize = 1 << 20;
-const MAX_IMAGE: usize = 8 << 20;
+pub(crate) const MAX_IMAGE: usize = 8 << 20;
 
 #[derive(Serialize)]
 pub struct FileRow {
@@ -386,7 +386,7 @@ fn read_limited(file: File, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn image_type(data: &[u8]) -> Option<&'static str> {
+pub(crate) fn image_type(data: &[u8]) -> Option<&'static str> {
     if data.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if data.starts_with(b"\xff\xd8\xff") {

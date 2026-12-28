@@ -1,5 +1,35 @@
 use super::*;
 
+// Keep the workspace receipt envelope separate from the message and clipboard.
+// An arbitrary tool output beginning with "edit" is not a file operation.
+impl Row {
+    pub(crate) fn file_receipt(&self) -> String {
+        let tool = &self.detail["tool"];
+        let name = tool["name"]
+            .as_str()
+            .or_else(|| self.detail["name"].as_str());
+        if self.role == "tool"
+            && (!self.live || self.detail["complete"] == true)
+            && self.detail["failed"] != true
+            && tool["is_error"] != true
+            && let Some(name @ ("edit" | "write" | "apply_patch")) = name
+        {
+            format!("{name}\n{}", self.text)
+        } else {
+            String::new()
+        }
+    }
+}
+
+fn observed_ms() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis()
+        .try_into()
+        .ok()
+}
+
 impl Worker {
     fn row_id(&mut self) -> String {
         self.session.next_row += 1;
@@ -18,6 +48,11 @@ impl Worker {
     }
 
     pub(super) fn saved(&mut self, message: sdk::HistoryMessage) -> Row {
+        if message.role == "user"
+            && let Some(id) = &message.id
+        {
+            self.queue_receipt(id);
+        }
         let role = message
             .author
             .as_ref()
@@ -55,12 +90,9 @@ impl Worker {
             detail["pastes"] = json!(pasted);
         }
         if let Some(tool) = message.tool {
+            // HistoryMessage.content already contains the result, verbatim.
             detail["tool"] = json!(tool);
-            text = format!(
-                "{}{}\n{text}",
-                tool.name,
-                if tool.is_error { " failed" } else { "" }
-            );
+            text = message.content;
         }
         if let Some(stats) = message.response_stats {
             detail["stats"] = json!(stats);
@@ -79,6 +111,7 @@ impl Worker {
         }
         Row {
             id: message.id.unwrap_or_else(|| self.row_id()),
+            images: Vec::new(),
             role,
             text,
             timestamp_ms: message.timestamp_ms,
@@ -90,7 +123,7 @@ impl Worker {
     pub(super) fn history(&mut self, earlier: bool) -> Result {
         let id = self.id()?.to_owned();
         let mut preceding = Vec::new();
-        let (messages, before) = if self.client.supports("bounded_history_v1") {
+        let (messages, images, before) = if self.client.supports("bounded_history_v1") {
             let cursor = if earlier {
                 Some(
                     self.session
@@ -117,13 +150,15 @@ impl Worker {
                     return Err("Invalid repeated history cursor".into());
                 }
             }
-            (page.messages, page.before)
+            (page.messages, page.images, page.before)
         } else {
             if earlier {
                 return Err("This bridge does not support history pages".into());
             }
             if self.session.resume.is_some() {
-                (self.client.get_history(&id).map_err(reason)?, None)
+                let (messages, images) =
+                    self.client.get_history_with_images(&id).map_err(reason)?;
+                (messages, images, None)
             } else {
                 let snapshot = self
                     .events
@@ -132,14 +167,22 @@ impl Worker {
                     .history_snapshot(&self.client, &id)
                     .map_err(reason)?;
                 preceding = snapshot.preceding;
-                (snapshot.messages, None)
+                (snapshot.messages, snapshot.images, None)
             }
         };
         self.active()?;
+        // Image ordinals refer to the original page, before deduplication
+        // and before a user row may be relabelled as an agent or coordinator.
+        let images = history_images::by_row(&messages, images);
         let mut unique = HashSet::new();
         let mut rows: Vec<Row> = messages
             .into_iter()
-            .map(|m| self.saved(m))
+            .zip(images)
+            .map(|(m, images)| {
+                let mut row = self.saved(m);
+                row.images = images;
+                row
+            })
             .filter(|r| unique.insert(r.id.clone()))
             .collect();
         if earlier {
@@ -299,15 +342,26 @@ impl Worker {
                 session_id,
                 call_id,
                 name,
+            } if session_id == id && !self.view.clean => {
+                let row = self.tool(call_id);
+                if row.detail["complete"] != true {
+                    row.detail["name"] = json!(name);
+                    row.detail["complete"] = json!(false);
+                }
             }
-            | ToolExec {
+            ToolExec {
                 session_id,
                 call_id,
                 name,
             } if session_id == id && !self.view.clean => {
                 let row = self.tool(call_id);
-                row.text = format!("{name}…");
-                row.detail["name"] = json!(name);
+                if row.detail["complete"] != true {
+                    row.detail["name"] = json!(name);
+                    row.detail["complete"] = json!(false);
+                    if row.detail["exec_ms"].is_null() {
+                        row.detail["exec_ms"] = json!(observed_ms());
+                    }
+                }
             }
             ToolInputDelta {
                 session_id,
@@ -315,13 +369,12 @@ impl Worker {
                 delta,
             } if session_id == id && !self.view.clean => {
                 let row = self.tool(call_id);
-                let mut input = row.detail["input"]
-                    .take()
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                input.push_str(&delta);
-                row.detail["input"] = Value::String(input);
+                if row.detail["complete"] != true {
+                    match &mut row.detail["input"] {
+                        Value::String(input) => input.push_str(&delta),
+                        input => *input = Value::String(delta),
+                    }
+                }
             }
             ToolOutputDelta {
                 session_id,
@@ -356,7 +409,9 @@ impl Worker {
                 ..
             } if session_id == id => {
                 if !self.view.clean {
-                    self.tool(call_id.clone()).detail["name"] = json!("ask");
+                    let row = self.tool(call_id.clone());
+                    row.detail["name"] = json!("ask");
+                    row.detail["complete"] = json!(true);
                 }
                 self.settle_call(&call_id, json!(record));
             }
@@ -376,25 +431,22 @@ impl Worker {
                 }
                 row.detail["complete"] = json!(true);
                 row.detail["name"] = json!(name);
-                let prefix = row
-                    .text
-                    .strip_prefix(&format!("{name}…"))
-                    .unwrap_or(&row.text);
-                let body = if output.is_empty() {
-                    prefix.to_owned()
-                } else if output.starts_with(prefix) {
-                    output
-                } else {
-                    format!("{prefix}{output}")
-                };
-                row.text = format!("{name}\n{body}");
+                // Harness v1 sends zero or more prefix chunks and a final
+                // suffix. Repeated bytes at the seam belong to the output.
+                row.text.push_str(&output);
+                row.timestamp_ms = observed_ms();
+                if let (Some(start), Some(end)) = (row.detail["exec_ms"].as_i64(), row.timestamp_ms)
+                    && end >= start
+                {
+                    row.detail["observed_ms"] = json!(end - start);
+                }
                 if let Some(error) = error {
                     row.detail["failed"] = json!(true);
-                    if !row.text.contains(&error) {
-                        row.text.push_str(&format!("\nError: {error}"));
-                    }
+                    row.detail["error"] = json!(error);
                 }
-                row.detail["receipts"] = json!(codemode);
+                if let Some(receipt) = codemode {
+                    row.detail["receipts"] = json!(receipt);
+                }
                 row.detail["memory"] = json!(memory);
                 row.detail["ask"] = json!(ask);
             }
@@ -482,7 +534,8 @@ impl Worker {
             } if session_id == id => self.queue(prompts),
             RolloutAdmission { session_id, hold } if session_id == id => {
                 self.view.rollout = hold.as_ref().map(|h| h.message());
-                self.session.rollout = hold.filter(|h| h.cancellable).map(|h| h.rollout_id);
+                self.view.cancellable_rollout =
+                    hold.filter(|h| h.cancellable).map(|h| h.rollout_id);
             }
             ContextOccupancy {
                 session_id,

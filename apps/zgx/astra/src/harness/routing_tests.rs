@@ -510,7 +510,7 @@ mod native {
                 tree.contains("lookup") && tree.contains("Other") && tree.contains("+300 tokens"),
                 "{tree}"
             );
-            app.click(r#"role:button "Cache""#);
+            assert!(app.host.run_command("cache"));
             state["j"]["details"] = stats();
             publish(app, state);
             let tree = app.texts().join("\n");

@@ -56,6 +56,7 @@ export type Props = {
 	on_retry: ((id: string) -> ())?,
 	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
 	on_jump: (() -> ())?,
+	on_wheel: ((e: any) -> boolean)?,
 	on_jump_width: ((w: number?) -> ())?,
 	beside: (() -> number?)?,
 	keep: State<Anchor?>?,
@@ -2248,6 +2249,11 @@ local function Transcript(props: Props): Node
 	local function List(): Node
 		return ui.list {
 			id = "transcript",
+			on_wheel = if props.on_wheel then function(e)
+				-- Capture the visible ID before a projection change can replace the rows.
+				ui.after(0, remember)
+				return props.on_wheel(e)
+			end else nil,
 			ref = list,
 			label = locale.t("ds.transcript.conversation"),
 			data = messages,

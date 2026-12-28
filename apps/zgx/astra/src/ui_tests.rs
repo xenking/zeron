@@ -37,12 +37,14 @@ fn window_connect_chat_panels_and_shortcuts() {
     state["j"]["pending_model"] = json!("next-model");
     state["j"]["running"] = json!(true);
     state["j"]["rollout"] = json!("Waiting for a slot");
+    state["j"]["cancellable_rollout"] = json!("update-1");
     state["j"]["retry_ready"] = json!(true);
     state["j"]["unconfirmed_id"] = json!("prompt-1");
     state["j"]["earlier"] = json!(true);
     state["j"]["capabilities"] = json!([
         "bounded_history_v1",
         "clean_history_v1",
+        "queued_prompt_mutations_v1",
         "force_stop_turn_v1"
     ]);
     state["j"]["skills"] = json!([{"name":"plan","mode":true},{"name":"inspect"}]);
@@ -107,6 +109,15 @@ fn window_connect_chat_panels_and_shortcuts() {
             assert!(app.tree().contains("Cancel switch"));
         }
         if action == "queue" {
+            for ready in [false, true] {
+                state["j"]["retry_ready"] = json!(ready);
+                app.host
+                    .shared("astra", Value::Nil)
+                    .set(Value::from_json(&state.to_string()).unwrap());
+                app.frames(8);
+                assert!(app.find(r#"role:button "Remove from queue""#).is_some());
+                assert_eq!(app.find(r#"role:button "Retry same ID""#).is_some(), ready);
+            }
             assert!(app.tree().contains("Force stop…"));
             app.click(r#"role:button "Force stop…""#);
             app.frames(3);
@@ -243,3 +254,26 @@ fn native_markers_follow_message_ids_across_page_and_profile_changes() {
 
 mod layout;
 mod skills;
+
+pub(crate) fn capture(app: &mut TestApp, name: &str, width: u32, height: u32) {
+    let Some(dir) = std::env::var_os("ASTRA_TEST_RENDER") else {
+        return;
+    };
+    let mut gpu = zgx_gpu::GpuRenderer::new(width, height).unwrap();
+    app.frames(6);
+    app.ui.scene.borrow_mut().flush();
+    gpu.render(
+        &app.ui.scene.borrow(),
+        &[zgx::scene::Rect::new(0., 0., width as f32, height as f32)],
+    )
+    .unwrap();
+    let pixels = gpu.readback().unwrap();
+    let file = std::fs::File::create(PathBuf::from(dir).join(format!("{name}.png"))).unwrap();
+    let mut png = png::Encoder::new(file, width, height);
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    png.write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
+}

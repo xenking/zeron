@@ -1,6 +1,6 @@
 [package]
 name = "astra"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -44,5 +44,4 @@ uuid = { version = "1", features = ["v4"] }
 vt100 = "0.16"
 rustix = { version = "1", features = ["fs", "process"] }
 png = "0.18"
-[dev-dependencies]
 zgx-gpu = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", default-features = false }

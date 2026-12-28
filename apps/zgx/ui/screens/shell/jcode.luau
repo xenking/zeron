@@ -15,6 +15,12 @@ end
 local function cmd(kind, arg)
     local a = arg or {}
     a.kind = kind
+    if kind == "clean" then
+        local shared = require("@app/screens/chat/shared")
+        if shared.shown:peek() == state:peek().bookmark_key then
+            a.anchor = (shared.anchor:peek() or {}).id
+        end
+    end
     fire("command", a)
 end
 local sectionRequested=false
@@ -56,7 +62,7 @@ local function project(s)
         local updated=math.floor((row.updated_at_ms or row.archived_at_ms or 0)/1000)
         local status=string.lower(row.status or "")
         local waiting=(here and #v.decisions>0) or string.find(status,"wait",1,true)~=nil or status=="approval" or status=="input"
-        local busy=if here then v.running else table.find({"running","generating","processing","streaming","thinking"},row.status)~=nil
+        local busy=if here then v.running else table.find({"running","generating","processing","streaming","thinking"},status)~=nil
         local c={id=row.id, title=row.title or row.id,project=add(cwd),cwd=cwd,device=device,
             updated=updated,created=updated,agent="jcode",harness="jcode",harness_session=row.id,
             status=if waiting then "waiting" elseif busy then "working" else nil,
@@ -157,11 +163,11 @@ function M.install()
             decision=nextId
             if nextId then panel:set("Decision") elseif panel:peek()=="Decision" then panel:set("") end
         end
-        if s.j.error and not s.j.online and panel:peek()=="" then panel:set("Hosts") end
     end)
     ui.effect(function()
         local name=panel:get()
         if previous=="OpenRig" and name~="OpenRig" then fire("rig",{action="show",value=""}) end
+        if name~="" and previous=="" then require("@app/screens/shell/fit").panel_opened(false) end
         previous=name
         if name=="OpenRig" and not sectionRequested and state:peek().rig.section=="" then fire("rig",{action="show",value="Fleet"}) end
         sectionRequested=false
@@ -196,7 +202,9 @@ function M.install()
     command("hosts","Connections","cmd+shift+h",function()show("Hosts")end)
     command("fleet","Fleet","cmd+shift+f",function()show("Fleet")end)
     command("inbox","Inbox","cmd+shift+i",function()show("Inbox")end)
+    command("voice","Voice settings…",nil,function()route.settings("voice")end)
     command("models","Jcode models",nil,function()show("Models")end)
+    command("cache","Cache usage",nil,function()show("Cache")end)
     command("context","Context",nil,function()show("Context")end)
     command("workers","Workers",nil,function()show("Swarm")end)
     command("changes","Git changes",nil,function()show("Git")end)
@@ -210,12 +218,12 @@ function M.install()
 end
 function M.connection()
     return ui.row {w_full=true,h=30,shrink=0,pl="$space.2",pr="$space.1",gap="$zeron.space.tight",items="center",
-        rounded="$radius.lg",bg="$zeron.tone.accent.wash",color="$zeron.tone.accent.ink",
+        rounded="$radius.lg",bg=function()return if j().online then "$zeron.secondary.bg" else "$zeron.tone.accent.wash" end,color=function()return if j().online then "$text.secondary" else "$zeron.tone.accent.ink" end,
         ds.Icon {name="remote-server",size=13},
-        ui.button {id="connect",label="Connect to Jcode",grow=1,h_full=true,cursor="pointer",items="center",
+        ui.button {id="connect",label="Connect to Jcode",grow=1,min_w=0,h_full=true,cursor="pointer",items="center",
             on_click=function()if j().online then show("Hosts") else fire("connect")end end,
-            ui.text {function()local s=state:get() return if s.j.online then "Jcode · "..s.name elseif s.j.status=="Connecting" then "Connecting…" else "Connect to Jcode" end,
-              text_size="$font.size.xs",weight="$font.weight.medium",truncate=true}},
+            ui.text {function()local s=state:get() return if s.j.online then "Jcode · "..s.name elseif s.j.status=="Recovering" then "Reconnecting…" elseif s.j.status=="Connecting" then "Connecting…" else "Connect to Jcode" end,
+              text_size="$font.size.xs",weight="$font.weight.medium",grow=1,min_w=0,truncate=true}},
         ds.IconButton {icon="list",label="Choose host",size="sm",tone="quiet",on_click=function()show("Hosts")end}}
 end
 function M.controls(size)
@@ -223,15 +231,23 @@ function M.controls(size)
         ds.IconButton {id="fleet",icon="remote-server",label="OpenRig Fleet",tooltip="OpenRig Fleet",tone="bar",w=size,h=size,on_click=function()show("Fleet")end},
         ds.IconButton {id="inbox",icon="inbox",label="OpenRig Inbox",tooltip="OpenRig Inbox",tone="bar",w=size,h=size,on_click=function()show("Inbox")end}}
 end
-function M.inspector()
+local titles = { Hosts = "Connections", Topics = "Side questions", Decision = "Requests", Swarm = "Active work",
+    Mode = "Modes", Tools = "Tools and MCP", Results = "Turn results", Routing = "Accounts", Todos = "Tasks" }
+function M.inspector(width)
     local kit={state=state,j=j,cmd=cmd,fire=fire,show=show,button=button,panel=panel,
         skill=chat.skill,pinned=chat.pinned,text=chat.text,cwd=chat.cwd,mode=chat.mode,open=open,
         has=function(name)return table.find(j().capabilities or {},name)~=nil end}
     local function files()return workspace(state,fire,panel)end
-    return ui.show(function()return panel:get()~="" end,function()
-        return ui.column {shrink=0,w=430,h_full=true,pt=ui.raw(40,"window title bar inset"),pb="$space.2",px="$space.2",gap="$space.1",bg="$background",
+    return ui.show(function()return panel:get()~="" and route.current:get().name~="settings" end,function()
+        return ui.column {
+            id="jcode-inspector", absolute=true,top=0,bottom=0,right=0,w=width,
+            rounded="$zeron.inset.radius",border=1,border_color="$zeron.inset.edge",bg="$zeron.inset.bg",
+            px="$space.3",py="$space.2",gap="$space.2",overflow="hidden",
             ui.show(function()return panel:get()~="OpenRig" end,function()
-                return ui.row {items="center",ds.Text {function()return panel:get()end,style="heading",grow=1},button("Close  ⌘.",function()show("")end)}
+                return ui.row { w_full=true,items="center",pl="$space.1",
+                    ds.Text {function()return titles[panel:get()] or panel:get()end,style="body",weight="$font.weight.semibold",grow=1},
+                    ds.IconButton { icon="close",label="Close",tooltip="Close  ⌘.",tone="quiet",on_click=function()show("")end },
+                }
             end),
             ui.show(function()return state:get().notice~="" or (j().error~=nil and panel:get()~="OpenRig")end,function()
                 return ds.Text {function()return j().error or state:get().notice end,wrap=true,tone="danger"}

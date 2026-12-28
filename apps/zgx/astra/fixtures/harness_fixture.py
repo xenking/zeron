@@ -78,7 +78,8 @@ class Handler(socketserver.StreamRequestHandler):
                 self.send('hello_ok', tag, version=1, server='fixture/1',
                           capabilities=['sessions', 'streaming', 'queued_prompts', 'text_framing',
                                         'session_search', 'bounded_history_v1', 'clean_history_v1',
-                                        'history_row_ids', 'openrig_self_host_id=' + options.host])
+                                        'history_row_ids', 'openrig_self_host_id=' + options.host]
+                               + (['file_attachments_v1'] if options.attachments else []))
             elif request == 'ping':
                 self.send('pong', tag)
             elif request == 'list_sessions':
@@ -110,11 +111,25 @@ class Handler(socketserver.StreamRequestHandler):
                     self.send('history', tag, session_id=self.session, messages=messages)
                 else:
                     records = [json.dumps(dict(message=message, images=[])) for message in messages]
+                    if options.history_image:
+                        picture = dict(media_type='image/png', data='jcode-lazy:' + image_id,
+                                       label='Sketch.png', source=dict(kind='user_input'),
+                                       anchor=dict(kind='user_prompt', ordinal=0))
+                        records[2] = json.dumps(dict(message=messages[2], images=[picture]))
                     fragments = [dict(index=i, start=0, total=len(records[i]), text=records[i])
                                  for i in reversed(range(len(records)))]
                     self.send('history_page', tag, session_id=self.session, fragments=fragments, before=None)
+            elif request == 'get_session_image' and options.history_image and self.session and packet['image_id'] == image_id:
+                offset = packet['offset']
+                self.send('session_image', tag, session_id=self.session, image_id=image_id,
+                          media_type='image/png', offset=offset, total=len(options.history_image),
+                          data=options.history_image[offset:offset + 48])
+            elif request == 'queue_prompt' and options.attachments and self.session:
+                queue.append({k: packet[k] for k in (
+                    'client_id', 'content', 'mode', 'images', 'attachments') if k in packet})
+                self.send('ok', tag)
             elif request == 'get_queued_prompts':
-                self.send('queued_prompts', tag, session_id=self.session, prompts=[])
+                self.send('queued_prompts', tag, session_id=self.session, prompts=queue)
             elif request == 'detach_session':
                 self.session = None
                 self.send('ok', tag)
@@ -132,6 +147,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--socket', type=pathlib.Path, required=True)
     parser.add_argument('--host', default='fixture-host')
+    parser.add_argument('--attachments', action='store_true')
+    parser.add_argument('--history-image')
     parser.add_argument('--session', default='session_1')
     parser.add_argument('--finish-after', type=float, default=0)
     parser.add_argument('--label', default='')
@@ -140,6 +157,8 @@ if __name__ == '__main__':
     options = parser.parse_args()
     os.umask(0o077)
     counts = collections.Counter()
+    queue = []
+    image_id = 'img_' + 'a' * 32
     counters_lock = threading.Lock()
     with tempfile.TemporaryDirectory(prefix='astra-ui-') as directory:
         pathlib.Path(directory, 'README.md').write_text('# Workspace checks\n')

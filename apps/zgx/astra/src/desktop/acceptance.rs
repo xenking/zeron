@@ -55,6 +55,7 @@ impl Window {
             host.shared("window", "main");
             host.shared("jcode", true);
             crate::shell_services(&host);
+            install_history_images(&host, &desk);
             crate::mermaid::install(&host, None);
             host.window_size(rt.signal((1320., 846.)));
             host.shared(
@@ -66,7 +67,7 @@ impl Window {
                     return;
                 };
                 let mut d = service.borrow_mut();
-                if let Err(err) = d.act(serde_json::from_str(&v.to_json()).unwrap()) {
+                if let Err(err) = d.invoke(&v) {
                     d.notice = err;
                     d.dirty = true;
                 }
@@ -120,26 +121,7 @@ impl Window {
         self.app.click(&selector);
     }
     fn capture(&mut self, name: &str) {
-        let Some(dir) = std::env::var_os("ASTRA_TEST_RENDER") else {
-            return;
-        };
-        let mut gpu = zgx_gpu::GpuRenderer::new(1320, 846).unwrap();
-        self.app.frames(6);
-        self.app.ui.scene.borrow_mut().flush();
-        gpu.render(
-            &self.app.ui.scene.borrow(),
-            &[zgx::scene::Rect::new(0., 0., 1320., 846.)],
-        )
-        .unwrap();
-        let pixels = gpu.readback().unwrap();
-        let file = std::fs::File::create(PathBuf::from(dir).join(format!("{name}.png"))).unwrap();
-        let mut png = png::Encoder::new(file, 1320, 846);
-        png.set_color(png::ColorType::Rgba);
-        png.set_depth(png::BitDepth::Eight);
-        png.write_header()
-            .unwrap()
-            .write_image_data(&pixels)
-            .unwrap();
+        crate::ui_tests::capture(&mut self.app, name, 1320, 846);
     }
 }
 
@@ -180,6 +162,7 @@ fn fleet_existing_chat_inbox_decision_and_refresh() {
         assert_eq!(desk.tab().target.as_deref(), Some("session_1"));
         assert!(desk.tab().managed && desk.tab().harness.view.read_only);
     }
+    ui.app.frames(48);
     ui.capture("03-chat");
     assert!(ui.app.host.run_command("inbox"));
     let ready = |d: &Desktop| {
@@ -363,7 +346,10 @@ fn native_shell_home() {
 }
 mod files;
 
+mod attachments;
 mod content;
 mod continuity;
 mod queue_live;
 mod rig_live;
+
+mod recovery;

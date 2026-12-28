@@ -2,6 +2,8 @@
 -- session identifiers, submitted drafts, staged files and acknowledgement.
 local Pastes = require("@app/screens/chat/pastes")
 local Results = require("@app/screens/chat/results")
+local ReplyImages = require("@app/screens/chat/reply_images")
+local Lightbox = require("@ds/lightbox")
 local Routes = require("@app/screens/chat/routes")
 local Skills = require("@app/screens/chat/skills")
 local Quote = require("@ds/quote")
@@ -33,6 +35,7 @@ local function command(kind, arg)
 end
 
 function M.show(name)
+	if name == "Voice" then route.settings("voice") return end
 	panel:set(name)
 end
 
@@ -79,7 +82,12 @@ local function draft(s)
 	if not previous or previous.pinned ~= d.pinned then set(M.pinned, d.pinned == true) end
 	local staged = {}
 	for _, path in ipairs(d.files or {}) do
-		table.insert(staged, { id = path, kind = "file", name = string.match(path, "[^/]+$") or path })
+		local name = string.match(path, "[^/]+$") or path
+		local image = shared.is_image(name)
+		table.insert(staged, {
+			id = path, kind = if image then "image" else "file",
+			name = name, src = if image then path else nil,
+		})
 	end
 	local old = shared.cargo:peek()
 	local same = #old == #staged
@@ -121,6 +129,7 @@ local slash = {
 function M.send()
 	local s = desktop:peek()
 	if submitting or not editable(s) or not s.j.online then return false end
+	if s.recording or s.j.transcribing or s.j.transcript or s.j.rollout then return false end
 	local text = words()
 	local target = slash[string.match(text, "^%s*(/[%a]+)%s*$") or ""]
 	if target then
@@ -146,9 +155,16 @@ function M.scroll_key(id)
 	return s.bookmark_key
 end
 
+local picture_owner
 local function transcript(s)
 	local j = s.j
 	local id = j.session_id
+	local owner = if j.online and id then s.token else nil
+	if picture_owner and owner ~= picture_owner then
+		Lightbox.close()
+		ReplyImages.forget()
+	end
+	picture_owner = owner
 	local messages = {}
 	local session = nil
 	local live = { id = "", text = "" }
@@ -158,18 +174,32 @@ local function transcript(s)
 			if item.id == id then title = item.title break end
 		end
 		session = {
-			id = id, state = "ready", title = title, cwd = j.working_dir,
+			id = id, state = "ready", title = title, cwd = j.working_dir, picture_owner = owner,
 			harness = "jcode", running = j.running, model = j.model, model_label = j.model,
 			effort = j.effort, context_tokens = j.prompt_tokens, context_window = j.budget,
 		}
 		for i, row in ipairs(j.rows or {}) do
 			local role = string.lower(row.role)
 			local mine = role == "user" or role == "human"
-			local body = if role == "tool" then Results.summary(row) else row.text
-			if not mine and role ~= "assistant" then body = "**" .. row.role .. "**\n\n" .. body end
+			local body = if role == "tool" then Results.summary(row, (j.background or {}).tasks) else row.text
+			if not mine and role ~= "assistant" and role ~= "tool" then body = "**" .. row.role .. "**\n\n" .. body end
 			local streaming = j.running and i == #j.rows and role == "assistant"
 			if streaming then live = { id = row.id, text = body } end
+			local attachments, blocks
+			if row.images and #row.images > 0 then
+				local pictures = {}
+				for n, item in ipairs(row.images) do
+					pictures[n] = if mine then { kind = "image", name = item.name, src = item.src }
+						else { id = row.id .. "." .. n, name = item.name, path = item.src }
+				end
+				if mine then attachments = pictures
+				else
+					blocks = { { id = row.id, kind = "text", text = body },
+						{ id = row.id .. ".images", kind = "images", images = pictures } }
+				end
+			end
 			messages[i] = { id = row.id, role = if mine then "user" else "assistant", text = body,
+				attachments = attachments, blocks = blocks,
 				streaming = streaming, model = if streaming then j.model else nil }
 		end
 	end
@@ -259,6 +289,27 @@ function M.attach()
 	if editable(desktop:peek()) then fire("attach") end
 end
 
+function M.attach_files(files)
+	shared.dropping:set({})
+	if not editable(desktop:peek()) or submitting then return end
+	local paths = {}
+	for _, file in ipairs(files) do
+		if file.path then table.insert(paths, file.path) end
+	end
+	if #paths > 0 then fire("attach", { paths = paths }) end
+end
+
+local function paste_image()
+	if not editable(desktop:peek()) or submitting then return false end
+	local owner = token
+	ui.clipboard.read_image():after(function(image)
+		if image and token == owner and editable(desktop:peek()) and not submitting then
+			fire("attach", { image = image })
+		end
+	end)
+	return true
+end
+
 local skill_info = Skills.info
 
 local function context_trigger(disabled, side)
@@ -314,7 +365,7 @@ local function context_trigger(disabled, side)
 			end
 			table.insert(list, { value = "skills", label = "Browse skills…", icon = "magic-stick" })
 			table.insert(list, { value = "tools", label = "Tools & MCP", icon = "plug-circle" })
-			table.insert(list, { value = "voice", label = "Voice & preview", icon = "microphone" })
+			table.insert(list, { value = "voice", label = "Voice settings…", icon = "microphone" })
 			local seen = {}
 			for _, row in ipairs(skills()) do
 				local name, glyph, mode = skill_info(row)
@@ -354,9 +405,12 @@ local function notice()
 	local j = s.j
 	if not j then return nil end
 	if not j.online then
-		return { tone = "warning", text = j.error or "Connect to Jcode to start a chat", action = "Hosts" }
+		if s.notice and s.notice ~= "" then return { tone = "danger", text = s.notice } end
+		return if j.error and panel:get() ~= "Hosts" then { tone = "warning", text = j.error, action = "Hosts" } else nil
 	elseif not writable(s) then
-		return { tone = "info", text = "Managed session · Read only", action = "OpenRig" }
+		return nil
+	elseif j.rollout then
+		return { tone = "info", text = j.rollout, action = if j.cancellable_rollout then "Cancel wait" else nil, id = j.cancellable_rollout }
 	elseif s.draft.uncertain then
 		if j.delivery == "Submitting" or j.delivery == "Awaiting acceptance" then
 			return { tone = "info", text = j.delivery, spinner = true }
@@ -364,20 +418,12 @@ local function notice()
 		return { tone = "warning", text = "Review delivery in history before sending again", action = "Reviewed" }
 	elseif j.egress then
 		return { tone = "warning", text = j.egress, action = "Retry" }
-	elseif j.transcribing then
-		return { tone = "info", text = "Transcribing…", spinner = true }
-	elseif j.transcript then
-		return { tone = "info", text = "Dictation ready · " .. tostring(utf8.len(j.transcript) or #j.transcript) .. " characters", action = "Preview", dismissable = true }
 	elseif j.error or (s.notice and s.notice ~= "") then
 		return { tone = "danger", text = j.error or s.notice }
 	elseif #(Skills.context(j).pending or {}) > 0 then
 		return { tone = "info", text = "Mode pending · " .. Skills.context(j).pending[1].name .. " · After this turn", action = "Skills" }
 	elseif Skills.context(j).advice and Skills.context(j).advice.suggestion and not Skills.context(j).advice.muted then
 		return { tone = "info", text = "Jcode recommends " .. Skills.context(j).advice.suggestion.skill, action = "Skills" }
-	elseif s.can_undo then
-		return { tone = "info", text = "Attachment removed", action = "Undo" }
-	elseif not j.session_id and M.cwd:get() == "" then
-		return { tone = "info", text = "Choose a project on " .. s.name, action = "Browse" }
 	end
 	return nil
 end
@@ -407,6 +453,12 @@ function M.controls(session_id, model_open, slide)
 	local function allowed()
 		local s = desktop:peek()
 		return editable(s) and s.j.online and s.j.session_id == session_id:peek()
+	end
+	local function can_send()
+		local s = desktop:get()
+		return editable(s) and s.j.online and s.j.session_id == session_id:get() and not submitting
+			and not s.recording and not s.j.transcribing and not s.j.transcript and not s.j.rollout
+			and #(Skills.context(s.j).pending or {}) == 0
 	end
 	ui.effect(function()
 		local s = desktop:get()
@@ -524,15 +576,16 @@ function M.controls(session_id, model_open, slide)
 	local alerts = ui.computed(notice)
 	return {
 		editor_id = "draft", send_id = "send",
+		placeholder = ui.computed(function()
+			local s = desktop:get()
+			if not writable(s) then return if s.managed then "Managed session · Read only" else "Read only" end
+			return ui.t("chat.composer.placeholder"):get()
+		end),
 		disabled = function()
 			local s = desktop:get()
 			return not editable(s) or s.j.session_id ~= session_id:get()
 		end,
-		can_send = function()
-			local s = desktop:get()
-			return editable(s) and s.j.online and s.j.session_id == session_id:get() and not submitting
-				and #(Skills.context(s.j).pending or {}) == 0
-		end,
+		can_send = can_send,
 		running = ui.computed(function()
 			local s = desktop:get()
 			return writable(s) and s.j.running == true
@@ -630,13 +683,18 @@ function M.controls(session_id, model_open, slide)
         end,
         cargo = shared.cargo, on_attach = M.attach, context_trigger = context_trigger,
 		on_remove_cargo = function(id) if editable(desktop:peek()) then fire("remove_file", { path = id }) end end,
-		on_files = M.attach,
+		on_files = M.attach_files,
+		on_paste_image = paste_image,
 		dictating = ui.computed(function() return desktop:get().recording == true end),
+		draft_preview = require("@app/screens/chat/voice_preview") {
+			state = desktop, text = M.text, command = command, active = allowed, panel = panel,
+		},
 		on_dictate = function()
 			local s = desktop:peek()
-			if allowed() and (s.j.transcript or s.j.transcribing or not table.find(s.j.capabilities or {}, "transcribe_v1")) then M.show("Voice")
-			elseif allowed() then fire("voice", { action = if s.recording then "finish" else "record" })
-			else M.show("Hosts") end
+			if not allowed() then M.show("Hosts") return end
+			if s.j.transcript or s.j.transcribing then return end
+			if not table.find(s.j.capabilities or {}, "transcribe_v1") then M.show("Voice") return end
+			fire("voice", { action = if s.recording then "finish" else "record" })
 		end,
 		on_cancel_dictation = function() fire("voice", { action = "cancel" }) end,
 		queue = ui.computed(function()
@@ -644,7 +702,7 @@ function M.controls(session_id, model_open, slide)
 			return if writable(s) then s.j.queue or {} else {}
 		end),
 		on_queue_edit = function() M.show("Queue") end,
-		on_queue_send = function(id) if allowed() then command("interrupt", { id = id }) end end,
+		on_queue_send = function(id) if can_send() then command("interrupt", { id = id }) end end,
 		on_queue_remove = function(id) if allowed() then command("remove", { id = id }) end end,
 		on_queue_reorder = function(from, to)
 			if not allowed() then return end
@@ -655,20 +713,25 @@ function M.controls(session_id, model_open, slide)
 				command("reorder", { ids = ids })
 			end
 		end,
+		alerts = ui.computed(function()
+			local s = desktop:get()
+			if not s.can_undo or not editable(s) then return {} end
+			return { { id = "undo_file", tone = "info", title = "Attachment removed", action = "Undo" } }
+		end),
+		on_alert_action = function(id)
+			if id == "undo_file" and editable(desktop:peek()) then fire("undo_file") end
+		end,
 		notice = alerts,
 		on_notice_action = function()
 			local alert = alerts:peek()
 			local action = alert and alert.action
 			if action == "Hosts" or action == "OpenRig" then M.show(action)
-			elseif action == "Browse" then fire("folder")
+			elseif action == "Cancel wait" then command("cancel_rollout", { id = alert.id })
 			elseif action == "Reviewed" then fire("reviewed")
-			elseif action == "Undo" then fire("undo_file")
 			elseif action == "Retry" then command("retry_egress")
 			elseif action == "Skills" then M.show("Skills")
-			elseif action == "Preview" and allowed() then M.show("Voice")
 			end
 		end,
-		on_dismiss_notice = function() if desktop:peek().j.transcript then command("dismiss_transcript") end end,
 		draft_key = function() return desktop:get().token end,
 	}
 end

@@ -440,6 +440,91 @@ pub(in crate::harness) mod native {
     }
 
     #[test]
+    fn reconnect_restores_only_the_current_question_without_replaying_an_answer() {
+        window(|app, state, trace| {
+            let mut card = json!({"owner":"root","source":"1-3","stamp":"before","kind":"question",
+                "id":"ask:q","revision":2,"title":"Choose a target","blocked":false,"groupable":false,
+                "questions":[],"choices":[],"images":[],
+                "fields":[{"id":"target","label":"Target","kind":"text","required":true},
+                          {"id":"count","label":"Count","kind":"number","initial":1}]});
+            state["bookmark_key"] = json!("test-host:root");
+            state["j"]["host_id"] = json!("test-host");
+            state["token"] = card["source"].clone();
+            state["j"]["decisions"] = json!([card]);
+            publish(app, state);
+            app.fill("#decision-before-target", "Draft target");
+            app.fill("#decision-before-count", "42");
+            app.frames(3);
+            state["j"]["online"] = json!(false);
+            state["j"]["session_id"] = Value::Null;
+            state["j"]["decisions"] = json!([]);
+            publish(app, state);
+            assert!(!app.tree().contains("Draft target"));
+
+            card["stamp"] = json!("after");
+            card["source"] = json!("1-6");
+            state["token"] = card["source"].clone();
+            state["j"]["online"] = json!(true);
+            state["j"]["session_id"] = json!("root");
+            // The session snapshot can arrive before the pending ask event.
+            publish(app, state);
+            assert!(!app.tree().contains("Draft target"));
+            state["j"]["decisions"] = json!([card]);
+            publish(app, state);
+            assert!(app.tree().contains("Draft target"));
+            assert!(!trace.borrow().iter().any(|v| v["op"] == "decision"));
+            app.click("#submit-after");
+            app.frames(3);
+            let calls = trace.borrow();
+            let mut sent = calls.iter().filter(|v| v["op"] == "decision");
+            let request = sent.next().unwrap();
+            assert!(sent.next().is_none());
+            assert_eq!(request["token"], "1-6");
+            assert_eq!(request["arg"]["source"], "1-6");
+            let vote = &request["arg"]["votes"][0];
+            assert_eq!(vote["stamp"], "after");
+            assert_eq!(vote["fields"], json!({"target":"Draft target","count":42}));
+            drop(calls);
+
+            state["j"]["decisions"] = json!([]);
+            publish(app, state);
+            card["stamp"] = json!("reused");
+            state["j"]["decisions"] = json!([card]);
+            publish(app, state);
+            assert!(!app.tree().contains("Draft target"));
+            app.fill("#decision-reused-target", "Another draft");
+            app.frames(3);
+            card["revision"] = json!(3);
+            card["stamp"] = json!("revised");
+            state["j"]["decisions"] = json!([card]);
+            publish(app, state);
+            assert!(!app.tree().contains("Another draft"));
+
+            // Even a faulty peer reusing both ID and revision must not get
+            // another prompt's text, nor may another host with matching IDs.
+            app.fill("#decision-revised-target", "Private target");
+            app.frames(3);
+            card["stamp"] = json!("changed");
+            card["title"] = json!("A different question");
+            card["source"] = json!("1-7");
+            state["token"] = card["source"].clone();
+            state["j"]["decisions"] = json!([card]);
+            publish(app, state);
+            assert!(!app.tree().contains("Private target"));
+            app.fill("#decision-changed-target", "Host specific");
+            app.frames(3);
+            card["stamp"] = json!("other");
+            card["source"] = json!("1-8");
+            state["token"] = card["source"].clone();
+            state["j"]["host_id"] = json!("new-host");
+            state["j"]["decisions"] = json!([card]);
+            publish(app, state);
+            assert!(app.tree().contains("A different question"));
+            assert!(!app.tree().contains("Host specific"));
+        });
+    }
+
+    #[test]
     fn visible_child_form_preserves_input_until_ack_and_sends_to_child_only() {
         window(|app, state, trace| {
             let mut card = json!({"owner":"leaf","source":"leaf-3","stamp":"present","kind":"question",
@@ -604,3 +689,6 @@ pub(in crate::harness) mod native {
         });
     }
 }
+
+#[path = "decision_voice_tests.rs"]
+mod voice;

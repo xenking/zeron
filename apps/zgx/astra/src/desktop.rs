@@ -17,10 +17,12 @@ use zgx_script::{ScriptHost, Value as Lua};
 
 mod citations;
 mod display;
+mod recovery;
 mod search;
 use search::Search;
 
 struct Tab {
+    recovery: Option<recovery::Recovery>,
     reveal_memory: bool,
     host: Host,
     target: Option<String>,
@@ -58,8 +60,8 @@ impl Tab {
     fn save(&mut self, store: &Store) -> Result<(), String> {
         if self.edited.is_some() {
             store
-                .save(&self.key(), &self.draft)
-                .map_err(|_| "Draft not saved. Check your Zeron Jcode directory.")?;
+                .save(&self.key(), &mut self.draft)
+                .map_err(|e| format!("Draft not saved. {e}"))?;
             self.edited = None;
         }
         Ok(())
@@ -73,6 +75,7 @@ impl Tab {
         self.workspace.clear();
     }
     fn connect(&mut self) {
+        self.recovery = None;
         self.end_connection();
         self.pending = self.target.is_some();
         if self.host.self_host_id.is_some() || self.managed {
@@ -126,11 +129,15 @@ impl Tab {
                 let old = self.key();
                 self.target = Some(id.clone());
                 self.edited = Some(Instant::now());
+                let mut cleared = Draft {
+                    base: self.draft.base.take(),
+                    ..Draft::default()
+                };
                 store
-                    .save(&self.key(), &self.draft)
+                    .save(&self.key(), &mut self.draft)
                     .map_err(|_| "Cannot move draft to new session")?;
                 store
-                    .save(&old, &Draft::default())
+                    .save(&old, &mut cleared)
                     .map_err(|_| "Cannot clear new chat draft")?;
             }
             if !self.managed
@@ -169,7 +176,7 @@ impl Tab {
         if self.sending.is_some()
             && matches!(
                 view.delivery.as_str(),
-                "Accepted" | "Queued" | "Delivered" | "Idle" | "Stopped"
+                "Accepted" | "Queued" | "Delivered" | "Removed" | "Idle" | "Stopped"
             )
         {
             if self.sending.take().as_deref() == Some(&self.draft.text) {
@@ -202,6 +209,8 @@ impl Tab {
 
 pub(crate) struct Desktop {
     store: Store,
+    image_host: Option<ScriptHost>,
+    image_names: std::collections::HashSet<String>,
     search: Search,
     hosts: Vec<Host>,
     tabs: Vec<Tab>,
@@ -226,6 +235,8 @@ impl Desktop {
         .with_executors(settings.seat_routes)?;
         let mut app = Self {
             store,
+            image_host: None,
+            image_names: Default::default(),
             search: Search::default(),
             hosts: settings.hosts,
             tabs: vec![],
@@ -288,12 +299,13 @@ impl Desktop {
         }
         self.next += 1;
         let mut tab = Tab {
+            recovery: None,
             reveal_memory: false,
             host,
             target,
             managed,
             pending: false,
-            harness: Harness::default(),
+            harness: Harness::with_queue_markers(self.store.queue_markers(), key),
             workspace: Workspace::default(),
             draft: Draft::default(),
             edited: None,
@@ -356,7 +368,7 @@ impl Desktop {
             dirty = true;
         }
         for (i, tab) in self.tabs.iter_mut().enumerate() {
-            let changed = tab.harness.poll();
+            let changed = tab.poll_connection();
             if (changed || rig_changed)
                 && let Some(id) = &tab.harness.view.host_id
             {
@@ -384,6 +396,19 @@ impl Desktop {
                     dirty = true;
                 }
             }
+        }
+        if !self.image_names.is_empty()
+            && let Some(host) = &self.image_host
+        {
+            let active = self.tab().harness.view.online && !self.tab().managed;
+            let owner = format!("{}-", self.tab().token());
+            self.image_names.retain(|name| {
+                if active && name.starts_with(&owner) {
+                    return true;
+                }
+                host.image(name, None);
+                false
+            });
         }
         dirty | self.search.poll(&self.tabs)
     }
@@ -544,6 +569,17 @@ impl Desktop {
             .collect::<Vec<_>>();
         let root = self.root(tab).filter(|id| Some(id) != tab.target.as_ref());
         let mut harness = serde_json::to_value(&tab.harness.view).expect("serializable harness");
+        if tab.target.is_some()
+            && tab.target != tab.harness.view.session_id
+            && tab.harness.view.online
+        {
+            // A bridge Hello is not a reconciled session. Keep this tab offline
+            // until the worker has read both history and its pending queue.
+            harness["online"] = json!(false);
+            if harness["error"].is_null() {
+                harness["error"] = json!("Restoring session snapshot…");
+            }
+        }
         harness["local_voice_settings"] = json!(
             matches!(tab.host.profile, Profile::ThisMac { .. })
                 && tab.harness.view.online
@@ -586,7 +622,27 @@ impl Desktop {
             "reveal_memory":tab.reveal_memory,"can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":tab.draft,"rig":self.rig.view(),"workspace":tab.workspace.view,
             "notice":self.notice,"recording":self.recording.is_some(),"jump":self.jump})
     }
+    fn invoke(&mut self, payload: &Lua) -> Result<(), String> {
+        // Bitmap userdata is opaque to JSON. Keep it in memory for this action only.
+        let image = match payload.field("arg").and_then(|arg| arg.field("image")) {
+            Some(Lua::Image(image)) => Some(image.as_ref()),
+            Some(_) => return Err("Invalid clipboard image".into()),
+            None => None,
+        };
+        self.act_with_image(
+            serde_json::from_str(&payload.to_json()).unwrap_or_default(),
+            image,
+        )
+    }
+    #[cfg(test)]
     fn act(&mut self, event: Value) -> Result<(), String> {
+        self.act_with_image(event, None)
+    }
+    fn act_with_image(
+        &mut self,
+        event: Value,
+        image: Option<&zgx::image::ImageData>,
+    ) -> Result<(), String> {
         if event["token"].as_str() != Some(self.tab().token().as_str()) {
             return Err("View changed. Please try again.".into());
         }
@@ -623,6 +679,15 @@ impl Desktop {
             return Err("Managed chat is read-only here.".into());
         }
         if tab.target.is_some()
+            && tab.target != tab.harness.view.session_id
+            && matches!(
+                op,
+                "send" | "workspace" | "command" | "voice" | "attach_skill"
+            )
+        {
+            return Err("Wait for the session snapshot before sending commands.".into());
+        }
+        if tab.target.is_some()
             && matches!(
                 op,
                 "send" | "workspace" | "command" | "voice" | "attach_skill"
@@ -656,12 +721,20 @@ impl Desktop {
         {
             return Err("Review delivery before changing attachments.".into());
         }
+        if (op == "send" || (op == "command" && text("kind") == "interrupt"))
+            && (self.recording.is_some()
+                || tab.harness.view.transcribing
+                || tab.harness.view.transcript.is_some())
+        {
+            return Err("Review or discard dictation before sending.".into());
+        }
         match op {
             "connect" => {
                 self.recording = None;
                 tab.connect();
             }
             "disconnect" => {
+                tab.recovery = None;
                 tab.harness.disconnect();
                 tab.end_connection();
                 self.recording = None;
@@ -859,13 +932,34 @@ impl Desktop {
                 }
             }
             "attach" => {
-                if let Some(files) = rfd::FileDialog::new().pick_files() {
+                const LIMIT: &str =
+                    "Cannot attach. Choose regular files up to 16 MiB each and 32 MiB total.";
+                if let Some(image) = image {
+                    let path = self
+                        .store
+                        .stage_image(image, &tab.draft.files)
+                        .map_err(|_| LIMIT)?;
+                    tab.draft.files.push(path);
+                } else {
+                    let files: Vec<PathBuf> = if let Some(paths) = arg.get("paths") {
+                        serde_json::from_value(paths.clone()).map_err(|_| "Invalid file list")?
+                    } else if let Some(files) = rfd::FileDialog::new().pick_files() {
+                        files
+                    } else {
+                        return Ok(());
+                    };
+                    let start = tab.draft.files.len();
                     for file in files {
-                        let staged=self.store.stage(&file,&tab.draft.files).map_err(|_|"Cannot attach. Choose regular files up to 16 MiB each and 32 MiB total.")?;
+                        let Ok(staged) = self.store.stage(&file, &tab.draft.files) else {
+                            for path in tab.draft.files.drain(start..) {
+                                self.store.discard(&path);
+                            }
+                            return Err(LIMIT.into());
+                        };
                         tab.draft.files.push(staged);
-                        tab.edited = Some(Instant::now());
                     }
                 }
+                tab.edited = Some(Instant::now());
             }
             "attach_skill" => {
                 let preview = tab
@@ -935,6 +1029,9 @@ impl Desktop {
                 tab.edited = Some(Instant::now());
             }
             "send" => {
+                if tab.harness.view.rollout.is_some() {
+                    return Err("Wait for the Jcode update before sending.".into());
+                }
                 if tab.draft.uncertain {
                     return Err("Review delivery before submitting again.".into());
                 }
@@ -952,7 +1049,10 @@ impl Desktop {
                 }
                 tab.draft.uncertain = true;
                 tab.edited = Some(Instant::now());
-                tab.save(&self.store)?;
+                if let Err(error) = tab.save(&self.store) {
+                    tab.draft.uncertain = false;
+                    return Err(error);
+                }
                 let command = Command::Compose {
                     text: tab.draft.text.clone(),
                     files: tab.draft.files.clone(),
@@ -1023,6 +1123,8 @@ impl Desktop {
                         .finish()
                         .map_err(|e| e.to_string())?;
                     tab.harness.dispatch(Command::Transcribe { wav })?;
+                    // Keep Enter blocked until the worker publishes its first update.
+                    tab.harness.view.transcribing = true;
                 }
                 "cancel" => self.recording = None,
                 _ => return Err("Dictation is unavailable on this host.".into()),
@@ -1097,13 +1199,13 @@ impl Desktop {
                     return Err("The document changed. Reopen it before saving.".into());
                 }
                 if text("action") == "turn_diff" {
+                    let rows = &tab.harness.view.rows;
+                    let receipts: Vec<_> = rows.iter().map(|row| row.file_receipt()).collect();
                     tab.workspace.turn_diff(
                         text("value"),
-                        tab.harness
-                            .view
-                            .rows
-                            .iter()
-                            .map(|r| (r.id.as_str(), r.role.as_str(), r.text.as_str())),
+                        rows.iter()
+                            .zip(&receipts)
+                            .map(|(r, file)| (r.id.as_str(), r.role.as_str(), file.as_str())),
                     );
                 } else {
                     tab.workspace.dispatch(text("action"), text("value"));
@@ -1143,8 +1245,63 @@ pub fn profile_store() -> Result<(Store, PathBuf), String> {
     Ok((store, settings))
 }
 
+fn install_history_images(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
+    app.borrow_mut().image_host = Some(host.clone());
+    let desk = Rc::downgrade(app);
+    host.async_action("astra.history_image", move |payload| {
+        let desk = desk.clone();
+        async move {
+            const UNAVAILABLE: &str = "Image unavailable in this session";
+            let args: Value = serde_json::from_str(&payload.to_json()).map_err(|_| UNAVAILABLE)?;
+            let session = args["session"].as_str().ok_or(UNAVAILABLE)?.to_owned();
+            let lookup = |desk: &Desktop| {
+                let tab = desk.tab();
+                if args["token"] != tab.token()
+                    || tab.harness.view.session_id.as_ref() != Some(&session)
+                    || tab.managed
+                {
+                    return None;
+                }
+                let client = tab.harness.client()?;
+                let image = tab
+                    .harness
+                    .view
+                    .rows
+                    .iter()
+                    .flat_map(|row| &row.images)
+                    .find(|image| args["src"] == image.src)?;
+                Some((client, image.clone()))
+            };
+            let (client, image) =
+                lookup(&desk.upgrade().ok_or(UNAVAILABLE)?.borrow()).ok_or(UNAVAILABLE)?;
+            let (tx, mut rx) = zgx::task::latest();
+            let id = session.clone();
+            std::thread::Builder::new()
+                .name("astra-history-image".into())
+                .spawn(move || {
+                    tx.send(image.preview(&client, &id));
+                })
+                .map_err(|_| UNAVAILABLE)?;
+            let bitmap = rx.recv().await.flatten().ok_or(UNAVAILABLE)?;
+            let app = desk.upgrade().ok_or(UNAVAILABLE)?;
+            let mut desk = app.borrow_mut();
+            let (_, image) = lookup(&desk).ok_or(UNAVAILABLE)?;
+            let key = format!("{}-{}", desk.tab().token(), image.src);
+            let host = desk.image_host.clone().ok_or(UNAVAILABLE)?;
+            desk.image_names.insert(key.clone());
+            drop(desk);
+            host.image(&key, Some(bitmap));
+            Ok(Lua::record([(
+                "src",
+                Lua::from(format!("host:{key}").as_str()),
+            )]))
+        }
+    });
+}
+
 pub fn install(cx: &mut WindowContext, host: &ScriptHost, store: Store) -> Result<(), String> {
     let app = Rc::new(RefCell::new(Desktop::new(store)?));
+    install_history_images(host, &app);
     let shared = host.shared(
         "astra",
         Lua::from_json(&app.borrow().state().to_string()).ok_or("Cannot publish initial view")?,
@@ -1157,14 +1314,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost, store: Store) -> Resul
         };
         let mut desk = app.borrow_mut();
         let token = desk.tab().token();
-        let event = serde_json::from_str(&payload.to_json()).unwrap_or_default();
-        if let Err(err) = desk.act(event) {
+        let recording = desk.recording.is_some();
+        if let Err(err) = desk.invoke(&payload) {
             desk.notice = err;
             desk.dirty = true;
         }
         // Publish a new binding before the next gesture. Otherwise a rapid
         // second click carries the previous generation until the timer fires.
-        if desk.tab().token() != token {
+        if desk.tab().token() != token || recording != desk.recording.is_some() {
             let value = Lua::from_json(&desk.state().to_string());
             drop(desk);
             if let Some(value) = value {
@@ -1297,6 +1454,27 @@ mod guard_tests {
         desk.act(json!({"op":"reviewed","token":token})).unwrap();
         assert_eq!(desk.tab().draft.text, "check delivery");
         assert!(!desk.tab().draft.uncertain);
+    }
+
+    #[test]
+    fn dictation_stops_stale_send_and_queue_shortcuts_before_dispatch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let token = desk.tab().token();
+        desk.tabs[0].draft.text = "Keep this draft".into();
+        for transcribing in [true, false] {
+            let view = &mut desk.tabs[0].harness.view;
+            view.transcribing = transcribing;
+            view.transcript = (!transcribing).then(|| "Spoken".into());
+            for event in [
+                json!({"op":"send", "token":token, "arg":{"text":"Keep this draft"}}),
+                json!({"op":"command","token":token,"arg":{"kind":"interrupt","id":"first"}}),
+            ] {
+                assert!(desk.act(event).unwrap_err().contains("dictation"));
+                assert_eq!(desk.tab().draft.text, "Keep this draft");
+                assert!(!desk.tab().draft.uncertain);
+            }
+        }
     }
 
     #[test]

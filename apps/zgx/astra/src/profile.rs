@@ -48,6 +48,9 @@ impl Host {
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Draft {
+    // Compare the last bytes read, including drafts saved by earlier versions.
+    #[serde(skip)]
+    pub base: Option<[u8; 32]>,
     pub pastes: Vec<crate::harness::pastes::Paste>,
     pub parked_pastes: Vec<crate::harness::pastes::Paste>,
     pub text: String,
@@ -80,6 +83,10 @@ fn open_private(path: &Path) -> Result<File> {
 }
 
 impl Store {
+    pub(crate) fn queue_markers(&self) -> PathBuf {
+        self.0.clone()
+    }
+
     pub fn open(dir: PathBuf) -> Result<Self> {
         ensure!(
             dir.is_absolute(),
@@ -126,30 +133,64 @@ impl Store {
         if !path.try_exists()? {
             return Ok(Draft::default());
         }
-        Ok(serde_json::from_reader(open_private(&path)?)?)
+        let mut bytes = Vec::new();
+        open_private(&path)?.read_to_end(&mut bytes)?;
+        let mut draft: Draft = serde_json::from_slice(&bytes)?;
+        draft.base = Some(Sha256::digest(&bytes).into());
+        Ok(draft)
     }
     // Retain only a private draft snapshot. User files are never moved or removed.
     pub fn stage(&self, path: &Path, existing: &[PathBuf]) -> Result<PathBuf> {
-        const MIB: u64 = 1024 * 1024;
         let name = path.file_name().context("Missing file name")?;
         ensure!(
             name.to_str().is_some() && path.is_absolute(),
             "Invalid file name"
         );
-        let mut remaining = 32 * MIB;
-        for file in existing {
-            remaining = remaining.saturating_sub(open_private(file)?.metadata()?.len());
-        }
-        let limit = remaining.min(16 * MIB);
         let source = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)?;
         let info = source.metadata()?;
-        ensure!(
-            info.is_file() && info.len() <= limit,
-            "Choose a regular file within the attachment budget"
-        );
+        self.upload(name, existing, |output, limit| {
+            ensure!(
+                info.is_file() && info.len() <= limit,
+                "Choose a regular file within the attachment budget"
+            );
+            ensure!(
+                std::io::copy(&mut source.take(limit + 1), output)? == info.len(),
+                "Attachment changed"
+            );
+            Ok(())
+        })
+    }
+    pub fn stage_image(
+        &self,
+        image: &zgx::image::ImageData,
+        existing: &[PathBuf],
+    ) -> Result<PathBuf> {
+        self.upload("Pasted image.png".as_ref(), existing, |output, _| {
+            let mut png = png::Encoder::new(output, image.width(), image.height());
+            png.set_color(png::ColorType::Rgba);
+            png.set_depth(png::BitDepth::Eight);
+            png.set_compression(png::Compression::Fast);
+            let mut writer = png.write_header()?;
+            writer.write_image_data(image.pixels())?;
+            writer.finish()?;
+            Ok(())
+        })
+    }
+    fn upload(
+        &self,
+        name: &std::ffi::OsStr,
+        existing: &[PathBuf],
+        write: impl FnOnce(&mut File, u64) -> Result<()>,
+    ) -> Result<PathBuf> {
+        const MIB: u64 = 1024 * 1024;
+        let mut remaining = 32 * MIB;
+        for file in existing {
+            remaining = remaining.saturating_sub(open_private(file)?.metadata()?.len());
+        }
+        let limit = remaining.min(16 * MIB);
         let dir = tempfile::Builder::new()
             .prefix("upload-")
             .permissions(fs::Permissions::from_mode(0o700))
@@ -160,10 +201,8 @@ impl Store {
             .create_new(true)
             .mode(0o600)
             .open(&staged)?;
-        ensure!(
-            std::io::copy(&mut source.take(limit + 1), &mut output)? == info.len(),
-            "Attachment changed"
-        );
+        write(&mut output, limit)?;
+        ensure!(output.metadata()?.len() <= limit, "Attachment is too large");
         output.sync_all()?;
         let _ = dir.keep();
         Ok(staged)
@@ -187,11 +226,29 @@ impl Store {
             let _ = fs::remove_dir(dir);
         }
     }
-    pub fn save(&self, key: &str, draft: &Draft) -> Result<()> {
-        self.replace(key, |tmp| {
-            serde_json::to_writer(tmp, draft)?;
+    pub fn save(&self, key: &str, draft: &mut Draft) -> Result<()> {
+        let bytes = serde_json::to_vec(&draft)?;
+        let fingerprint = Sha256::digest(&bytes).into();
+        // Serialize compare-and-rename across windows without blocking the UI.
+        // The directory inode is stable even while the draft itself is replaced.
+        let dir = File::open(&self.0)?;
+        dir.try_lock()?;
+        let result = (|| -> Result<()> {
+            let current = self.load(key)?.base;
+            if current != Some(fingerprint) {
+                ensure!(current == draft.base, "Draft changed in another window");
+                self.replace(key, |tmp| {
+                    tmp.write_all(&bytes)?;
+                    Ok(())
+                })?;
+            }
+            draft.base = Some(fingerprint);
             Ok(())
-        })
+        })();
+        // A concurrently spawned child can hold the same open description
+        // until exec. Release it explicitly on both success and conflict.
+        dir.unlock()?;
+        result
     }
     fn replace(&self, key: &str, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.0)?;
@@ -326,11 +383,11 @@ mod tests {
     fn interrupted_write_keeps_the_old_draft_and_insecure_settings_are_refused() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path().join("profile"))?;
-        let old = Draft {
+        let mut old = Draft {
             text: "unsent 🦀".into(),
             ..Draft::default()
         };
-        store.save("owner", &old)?;
+        store.save("owner", &mut old)?;
         assert!(
             store
                 .replace("owner", |partial| {
@@ -353,15 +410,41 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn stale_window_cannot_clobber_newer_draft_on_disk() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let a = Store::open(root.path().join("client"))?;
+        let b = Store::open(root.path().join("client"))?;
+        let mut one = a.load("host:a")?;
+        let mut other = b.load("host:a")?;
+        let pending = File::open(&a.0)?;
+        pending.try_lock()?;
+        assert!(a.save("host:a", &mut one).is_err());
+        assert!(!a.file("host:a").exists());
+        pending.unlock()?;
+        one.text = "first".into();
+        a.save("host:a", &mut one)?;
+        other.text = "stale".into();
+        assert!(b.save("host:a", &mut other).is_err());
+        other = b.load("host:a")?;
+        one.text = "current".into();
+        a.save("host:a", &mut one)?;
+        other.text = "preserve both".into();
+        assert!(b.save("host:a", &mut other).is_err());
+        assert_eq!(b.load("host:a")?.text, "current");
+        assert_eq!(other.text, "preserve both");
+        Ok(())
+    }
+
+    #[test]
     fn drafts_are_private_and_separated_by_host() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path().join("profile"))?;
-        let draft = Draft {
+        let mut draft = Draft {
             text: "unsent".into(),
             uncertain: true,
             ..Default::default()
         };
-        store.save("one:s", &draft)?;
+        store.save("one:s", &mut draft)?;
         assert_eq!(store.load("one:s")?.text, "unsent");
         assert!(store.load("one:s")?.uncertain);
         assert!(store.load("two:s")?.text.is_empty());
@@ -375,11 +458,11 @@ mod tests {
         let original = tmp.path().join("data.mp4");
         fs::write(&original, b"original")?;
         let file = store.stage(&original, &[])?;
-        let draft = Draft {
+        let mut draft = Draft {
             files: vec![file.clone()],
             ..Default::default()
         };
-        store.save("one", &draft)?;
+        store.save("one", &mut draft)?;
         fs::write(&original, b"changed")?;
         store.discard(&original);
         assert_eq!(fs::read(&original)?, b"changed");
