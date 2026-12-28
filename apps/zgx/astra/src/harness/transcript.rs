@@ -48,11 +48,6 @@ impl Worker {
     }
 
     pub(super) fn saved(&mut self, message: sdk::HistoryMessage) -> Row {
-        if message.role == "user"
-            && let Some(id) = &message.id
-        {
-            self.queue_receipt(id);
-        }
         let role = message
             .author
             .as_ref()
@@ -60,6 +55,13 @@ impl Worker {
             .unwrap_or_else(|| {
                 sdk::transcript::history_role(&message.role, &message.content).to_string()
             });
+        // Agent and automation rows can use the provider's user role.
+        // Only a human delivery can retire a queued prompt.
+        if sdk::transcript::is_human(&role)
+            && let Some(id) = &message.id
+        {
+            self.queue_receipt(id);
+        }
         let pasted = message
             .attachments
             .iter()
@@ -486,14 +488,13 @@ impl Worker {
                 author,
                 ..
             } if session_id == id => {
-                if let Some(content) = content {
-                    let role = author
-                        .and_then(|a| a.label())
-                        .or(display_role)
-                        .unwrap_or_else(|| "user".into());
-                    self.append(&role, content);
+                let role = author.and_then(|a| a.label()).or(display_role);
+                if sdk::transcript::confirms_input(role.as_deref()) {
+                    self.delivered(&client_ids);
                 }
-                self.delivered(&client_ids);
+                if let Some(content) = content {
+                    self.append(role.as_deref().unwrap_or("user"), content);
+                }
             }
             TurnStopped {
                 session_id,

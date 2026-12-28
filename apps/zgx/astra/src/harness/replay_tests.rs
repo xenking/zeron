@@ -561,3 +561,56 @@ fn ordinary_sends_cannot_use_the_queue_retry_path() {
     assert_eq!(link.lock().unwrap().ordinary, 1);
     assert!(link.lock().unwrap().sends.is_empty());
 }
+
+#[test]
+fn machine_injections_and_history_cannot_confirm_a_human_queue_id() {
+    exercise(|w| {
+        w.view.unconfirmed_id = Some("draft".into());
+        let receipt = r#"s:queued:["draft"]:1:0:0"#;
+        for (author, display, expected) in [
+            (
+                json!({"kind":"agent","session":"child"}),
+                "user",
+                "Agent child",
+            ),
+            (
+                json!({"kind":"automation","source":"review"}),
+                "user",
+                "Automation review",
+            ),
+            (Value::Null, "swarm", "swarm"),
+            (Value::Null, "background_task", "background_task"),
+        ] {
+            event(
+                w,
+                json!({"ev":"soft_interrupt_injected","session_id":"s","content":"Approved",
+                "display_role":display,"author":author,"client_ids":["draft"],"point":"D"}),
+            );
+            assert_eq!(w.view.rows.last().unwrap().role, expected);
+            assert_eq!(w.view.unconfirmed_id.as_deref(), Some("draft"));
+            let saved = w.saved(
+                serde_json::from_value(json!({
+                    "role":display,"id":receipt,"content":"Approved","author":author
+                }))
+                .unwrap(),
+            );
+            assert_eq!(saved.role, expected);
+            assert_eq!(w.view.unconfirmed_id.as_deref(), Some("draft"));
+            assert!(w.view.decisions.is_empty());
+        }
+        let human = w.saved(
+            serde_json::from_value(json!({
+                "role":"user","id":receipt,"content":"Approved","author":{"kind":"human"}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(human.role, "user");
+        assert!(w.view.unconfirmed_id.is_none());
+        w.view.unconfirmed_id = Some("legacy".into());
+        event(
+            w,
+            json!({"ev":"soft_interrupt_injected","session_id":"s","client_ids":["legacy"],"point":"D"}),
+        );
+        assert!(w.view.unconfirmed_id.is_none());
+    });
+}
