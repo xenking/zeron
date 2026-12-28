@@ -1,0 +1,629 @@
+use super::*;
+use jcode_desktop_openrig::{sections::ReadWindow, work};
+
+const SECTIONS: &[SectionKind] = &[
+    SectionKind::Fleet,
+    SectionKind::Inbox,
+    SectionKind::Work,
+    SectionKind::Build,
+    SectionKind::Chat,
+    SectionKind::Scopes,
+    SectionKind::Terminals,
+    SectionKind::Needs,
+    SectionKind::System,
+    SectionKind::Config,
+    SectionKind::Connections,
+    SectionKind::Usage,
+    SectionKind::UsageHosts,
+    SectionKind::Cost,
+];
+
+pub(super) fn supported(name: &str) -> bool {
+    SECTIONS.iter().any(|k| format!("{k:?}") == name)
+}
+
+fn private(text: &str) -> bool {
+    let key = text.to_ascii_lowercase();
+    [
+        "bearer",
+        "password",
+        "credential",
+        "secret",
+        "private_key",
+        "api_key",
+        "auth_token",
+        "terminal-token",
+        "access_token",
+        "token=",
+    ]
+    .iter()
+    .any(|word| key.contains(word))
+}
+pub(super) fn safe(text: &str) -> String {
+    if private(text) {
+        return "[sensitive field withheld]".into();
+    }
+    let mut clean: String = text
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .take(4096)
+        .collect();
+    if text.len() > clean.len() && clean.chars().count() == 4096 {
+        clean.push('…');
+    }
+    clean
+}
+
+fn describe(parts: &[(&str, Option<&str>)]) -> String {
+    parts
+        .iter()
+        .filter_map(|(label, value)| {
+            let value = value.filter(|s| !s.is_empty())?;
+            Some(if label.is_empty() {
+                value.to_owned()
+            } else {
+                format!("{label} {value}")
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+impl Row {
+    fn new(depth: u8, label: &str, status: Option<&str>, detail: &str) -> Self {
+        Self {
+            depth,
+            label: safe(label),
+            status: safe(status.unwrap_or("")),
+            detail: safe(detail),
+            actions: vec![],
+        }
+    }
+}
+
+impl Page {
+    fn add(&mut self, depth: u8, label: &str, status: Option<&str>, detail: &str) {
+        self.rows.push(Row::new(depth, label, status, detail));
+    }
+
+    fn offer(&mut self, row: &mut Row, label: &str, operation: Operation) {
+        let id = next_id();
+        self.actions.insert(id.clone(), operation);
+        row.actions.push(Button {
+            id,
+            label: safe(label),
+        });
+    }
+
+    fn issue(&mut self, issue: &str) {
+        self.add(0, "OpenRig", Some("Unavailable"), issue);
+    }
+
+    pub(super) fn identify(&mut self, fleet: &Fleet) {
+        for host in &fleet.hosts {
+            if let Some(id) = &host.self_host_id {
+                for seat in host
+                    .rigs
+                    .iter()
+                    .flatten()
+                    .flat_map(|r| r.pods.iter().flatten())
+                    .flat_map(|p| &p.seats)
+                {
+                    if let Some(native) = &seat.jcode_session_id {
+                        let owner = executor(&self.routes, id, seat.jcode_endpoint.as_deref())
+                            .unwrap_or(id);
+                        self.managed.insert((owner.to_owned(), native.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    fn link(&mut self, row: &mut Row, fleet: &Fleet, target: &HostTarget, id: &str) {
+        if let Some(seat) = Seat::resolve(fleet, target, id) {
+            if executor(&self.routes, &seat.host, seat.endpoint.as_deref()).is_some() {
+                self.offer(row, "Open Jcode", Operation::Open(seat.clone()));
+            } else {
+                row.detail
+                    .push_str(" · Separate execution host. Use Core for this conversation.");
+            }
+            if seat.name.is_some() {
+                self.offer(row, "Conversation", Operation::Conversation(seat));
+            }
+        } else {
+            row.detail
+                .push_str(" · No unique live Jcode binding on this host.");
+        }
+    }
+
+    pub(super) fn fleet(&mut self, fleet: &Fleet) {
+        for host in &fleet.hosts {
+            self.add(
+                0,
+                &host.name,
+                host.status.as_deref(),
+                host.error.as_deref().unwrap_or_else(|| {
+                    if host.self_host_id.is_none() {
+                        "Missing host identity"
+                    } else {
+                        host.queue_host_id()
+                    }
+                }),
+            );
+            let Some(rigs) = &host.rigs else {
+                self.add(1, "Rigs", Some("Unavailable"), "");
+                continue;
+            };
+            if rigs.is_empty() {
+                self.add(1, "No rigs", None, "");
+            }
+            for rig in rigs {
+                self.add(1, &rig.name, rig.status.as_deref(), &rig.id);
+                let Some(pods) = &rig.pods else {
+                    self.add(2, "Seats", Some("Unavailable"), "");
+                    continue;
+                };
+                for pod in pods {
+                    self.add(
+                        2,
+                        pod.name
+                            .as_deref()
+                            .or(pod.id.as_deref())
+                            .unwrap_or("Ungrouped"),
+                        None,
+                        "",
+                    );
+                    for s in &pod.seats {
+                        let pct = s.context_percent.map(|n| format!("{n:.1}%"));
+                        let count = s.current_work_count.map(|n| n.to_string());
+                        let detail = describe(&[
+                            ("", s.runtime.as_ref().map(Runtime::label)),
+                            ("", s.activity.as_deref()),
+                            ("Session", s.session_status.as_deref()),
+                            ("Work", count.as_deref()),
+                            ("Context", pct.as_deref()),
+                            ("Running", s.running_model.as_deref()),
+                            ("Configured", s.model.as_deref()),
+                            ("", s.route_error),
+                            ("", s.canonical_session_name.as_deref()),
+                            ("Waiting", s.attention_reason()),
+                        ]);
+                        let mut row = Row::new(3, &s.logical_id, s.status.as_deref(), &detail);
+                        if let Some(id) = &s.jcode_session_id {
+                            self.link(&mut row, fleet, &host.target, id);
+                        } else if s.runtime == Some(Runtime::Jcode) {
+                            row.detail.push_str(" · No verified Jcode session.");
+                        }
+                        self.rows.push(row);
+                    }
+                }
+            }
+        }
+    }
+
+    fn inbox(&mut self, snap: &Snapshot) {
+        let Some(inbox) = &snap.inbox else {
+            self.issue("Inbox not loaded");
+            return;
+        };
+        for h in &inbox.hosts {
+            self.add(
+                0,
+                &h.host_id,
+                Some(&h.status),
+                h.error.as_deref().unwrap_or_default(),
+            );
+        }
+        for issue in &inbox.issues {
+            self.issue(issue);
+        }
+        for (index, item) in inbox.items.iter().enumerate() {
+            if inbox.items[..index].iter().any(|prior| prior.id == item.id) {
+                continue;
+            }
+            let kind = match &item.id {
+                ItemId::Queue { item, .. } => format!("Queue · {item}"),
+                ItemId::Seat { rig, node, .. } => format!("Seat · {rig}/{node}"),
+                ItemId::Parked { rig, node, .. } => format!("Parked · {rig}/{node}"),
+                ItemId::HeldMessage {
+                    rig, node, message, ..
+                } => format!("Held · {rig}/{node}/{message}"),
+            };
+            let when = item.updated_at.or(item.created_at).map(|v| v.to_rfc3339());
+            let questions = item
+                .questions
+                .iter()
+                .flatten()
+                .filter_map(|q| q["question"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let detail = describe(&[
+                ("", Some(&kind)),
+                ("", Some(item.kind().label())),
+                ("From", item.source.as_deref()),
+                ("To", item.destination.as_deref()),
+                ("", when.as_deref()),
+                ("", item.body.as_deref()),
+                ("Reason", item.reason.as_deref()),
+                ("", Some(&questions)),
+            ]);
+            let label = format!(
+                "{} · {}",
+                item.id.host_id(),
+                item.title.as_deref().unwrap_or(item.kind().label())
+            );
+            let mut row = Row::new(0, &label, item.state.as_deref(), &detail);
+            if let Some(link) = &item.session {
+                self.link(&mut row, &snap.fleet, &link.target, &link.native_id);
+            }
+            if let Some((host, target)) = can_decide(snap, item) {
+                let shared = Arc::new(item.clone());
+                for action in item.actions() {
+                    self.offer(
+                        &mut row,
+                        action.label(),
+                        Operation::Decision {
+                            host: host.into(),
+                            target: target.clone(),
+                            item: shared.clone(),
+                            offered: action.clone(),
+                        },
+                    );
+                }
+            } else if !item.actions().is_empty() {
+                row.detail
+                    .push_str(" · Cannot verify a unique item and host.");
+            }
+            self.rows.push(row);
+        }
+        if inbox.items.is_empty() && !inbox.hosts.is_empty() && inbox.issues.is_empty() {
+            self.add(0, "No pending requests", None, "");
+        }
+    }
+
+    fn chat(&mut self, fleet: &Fleet) {
+        for (roster, h) in chat::roster(fleet).zip(&fleet.hosts) {
+            self.add(
+                0,
+                roster.name,
+                h.status.as_deref(),
+                h.error.as_deref().unwrap_or_default(),
+            );
+            for seat in roster.seats {
+                let mut row = Row::new(
+                    1,
+                    seat.role.label(),
+                    seat.status,
+                    seat.runtime.map(Runtime::label).unwrap_or(""),
+                );
+                match seat.access {
+                    chat::Access::Native { target, session_id } => {
+                        self.link(&mut row, fleet, target, session_id)
+                    }
+                    chat::Access::Relay { recipient, reason } => {
+                        row.detail = safe(reason.explanation());
+                        if let Some(host) = identity(fleet, h)
+                            && !matches!(seat.runtime, Some(Runtime::Jcode))
+                        {
+                            self.offer(
+                                &mut row,
+                                "Message",
+                                Operation::Relay {
+                                    host: host.into(),
+                                    recipient,
+                                },
+                            );
+                        }
+                    }
+                    chat::Access::Unavailable(reason) => row.detail = safe(reason.explanation()),
+                }
+                self.rows.push(row);
+            }
+        }
+    }
+
+    fn read<T>(
+        &mut self,
+        label: &str,
+        result: Result<ReadWindow<T>, String>,
+        render: impl Fn(&mut Self, T),
+    ) {
+        match result {
+            Ok(window) => {
+                self.add(
+                    1,
+                    label,
+                    Some(&window.items.len().to_string()),
+                    if window.truncated { "Partial list" } else { "" },
+                );
+                for item in window.items {
+                    render(self, item);
+                }
+            }
+            Err(error) => self.add(1, label, Some("Unavailable"), &error),
+        }
+    }
+
+    pub(super) fn work(&mut self, work: work::Work) {
+        if let Some(issue) = work.discovery_issue {
+            self.issue(&issue);
+        }
+        for h in work.hosts {
+            self.add(0, &h.host, None, "");
+            self.read("Queue", h.queue, |page, item| {
+                page.add(
+                    2,
+                    item.summary.as_deref().unwrap_or(&item.qitem_id),
+                    item.state.as_deref(),
+                    &describe(&[
+                        ("ID", Some(&item.qitem_id)),
+                        ("Priority", item.priority.as_deref()),
+                        ("From", item.source_session.as_deref()),
+                        ("To", item.destination_session.as_deref()),
+                        ("Blocked on", item.blocked_on.as_deref()),
+                        ("", item.closure_reason.as_deref()),
+                        ("", item.body.as_deref()),
+                    ]),
+                );
+            });
+            self.read("Workflows", h.workflows, |page, item| {
+                page.add(
+                    2,
+                    &item.workflow_name,
+                    item.status.as_deref(),
+                    &describe(&[
+                        ("ID", Some(&item.instance_id)),
+                        ("Version", item.workflow_version.as_deref()),
+                        ("Step", item.current_step_id.as_deref()),
+                        ("Creator", item.created_by_session.as_deref()),
+                    ]),
+                );
+            });
+        }
+    }
+
+    pub(super) fn build(&mut self, build: build::Build) {
+        if let Some(issue) = build.discovery_issue {
+            self.issue(&issue);
+        }
+        for host in build.hosts {
+            self.add(0, &host.host, None, "");
+            for (catalog, result) in host.catalogs {
+                self.read(catalog.label(), result, |page, entry| {
+                    let files = entry.files.map(|files| files.items.join(", "));
+                    let mut row = Row::new(
+                        2,
+                        &entry.name,
+                        entry.version.as_deref(),
+                        &describe(&[
+                            ("", Some(entry.kind.label())),
+                            ("", entry.summary.as_deref()),
+                            ("", entry.source.as_deref()),
+                            ("Files", files.as_deref()),
+                        ]),
+                    );
+                    if matches!(
+                        entry.kind,
+                        build::Kind::Agent
+                            | build::Kind::Rig
+                            | build::Kind::Workflow
+                            | build::Kind::Application
+                    ) {
+                        page.offer(
+                            &mut row,
+                            "Review",
+                            Operation::Preview(host.host.clone(), entry.id),
+                        );
+                    }
+                    page.rows.push(row);
+                });
+            }
+        }
+    }
+
+    pub(super) fn preview(&mut self, result: Result<build::Preview, String>) {
+        match result {
+            Ok(build::Preview::Workflow(window)) => self.read("Steps", Ok(window), |page, step| {
+                page.add(
+                    2,
+                    &step.step_id,
+                    step.role.as_deref(),
+                    step.objective.as_deref().unwrap_or(""),
+                )
+            }),
+            Ok(build::Preview::Agent(window) | build::Preview::Rig(window)) => {
+                self.read("Members", Ok(window), |page, member| {
+                    page.add(
+                        2,
+                        &member.name,
+                        member.runtime.as_deref(),
+                        &describe(&[
+                            ("Model", member.model.as_deref()),
+                            ("Agent", member.agent_ref.as_deref()),
+                            ("Profile", member.profile.as_deref()),
+                        ]),
+                    )
+                })
+            }
+            Err(error) => self.issue(&error),
+        }
+    }
+
+    fn section(&mut self, snapshot: &Snapshot, name: &str) {
+        let Some(section) = snapshot
+            .sections
+            .iter()
+            .find(|s| format!("{:?}", s.kind) == name)
+        else {
+            self.issue("Missing section");
+            return;
+        };
+        for row in &section.rows {
+            let limited = private(&row.label) || section.kind == SectionKind::Config;
+            let mut fields: Vec<_> = row
+                .detail
+                .iter()
+                .filter(|(k, _)| {
+                    !private(k)
+                        && (!limited
+                            || matches!(
+                                k.as_str(),
+                                "scope" | "visibility" | "application" | "override"
+                            ))
+                })
+                .map(|(k, v)| format!("{k} {v}"))
+                .collect();
+            if let Some(meter) = &row.meter {
+                fields.push(meter.label.clone());
+            }
+            self.add(
+                row.depth,
+                &row.label,
+                if limited {
+                    Some("Read only")
+                } else {
+                    row.status.as_deref()
+                },
+                &fields.join(" · "),
+            );
+        }
+        if section.rows.is_empty() && snapshot.error.is_none() {
+            self.add(0, "No records", None, "");
+        }
+    }
+
+    fn back(&mut self, title: &str) {
+        let mut row = Row::new(0, title, None, "");
+        self.offer(&mut row, "Back", Operation::Back);
+        self.rows.push(row);
+    }
+
+    fn conversation(&mut self, base: &str, seat: &Seat) -> Result<(), String> {
+        let name = seat.name.as_deref().ok_or("No canonical seat name.")?;
+        self.back(&format!("{} / {name}", seat.machine));
+        seat.check(base)?;
+        let (chat, recipient) = managed::conversation(base, &seat.machine, name)?;
+        if seat
+            .binding
+            .as_ref()
+            .is_none_or(|expected| !chat.matches(expected))
+            || seat.endpoint != chat.endpoint
+        {
+            return Err("The conversation changed. Reopen Fleet.".into());
+        }
+        let mut row = Row::new(
+            0,
+            "Managed conversation",
+            Some(&chat.state),
+            &describe(&[
+                ("Running model", chat.model.as_deref()),
+                ("", chat.why.as_deref()),
+            ]),
+        );
+        if let Some(recipient) = recipient {
+            self.offer(
+                &mut row,
+                "Message",
+                Operation::Message(seat.clone(), recipient),
+            );
+        }
+        if matches!(chat.state.as_str(), "idle" | "working")
+            && seat.machine == "local"
+            && let Ok(choice) = managed::model_choice(&seat.target, &seat.node)
+        {
+            if let Some(saved) = &choice.saved {
+                row.detail
+                    .push_str(&format!(" · Saved model {}", safe(saved)));
+            }
+            self.offer(
+                &mut row,
+                "Set model",
+                Operation::Model(seat.clone(), choice),
+            );
+        }
+        self.rows.push(row);
+        for msg in chat.messages {
+            self.add(1, &msg.role, None, &msg.text);
+        }
+        Ok(())
+    }
+}
+
+fn identity<'a>(fleet: &'a Fleet, h: &'a Host) -> Option<&'a str> {
+    let id = h.self_host_id.as_deref()?;
+    (h.error.is_none()
+        && !id.is_empty()
+        && id.trim() == id
+        && !id.chars().any(char::is_control)
+        && fleet
+            .hosts
+            .iter()
+            .filter(|peer| peer.self_host_id.as_deref() == Some(id))
+            .count()
+            == 1)
+        .then_some(id)
+}
+
+pub(super) fn can_decide<'a>(snap: &'a Snapshot, item: &Item) -> Option<(&'a str, &'a HostTarget)> {
+    let inbox = snap.inbox.as_ref()?;
+    let mut same = inbox.items.iter().filter(|i| i.id == item.id);
+    if same.next() != Some(item) || same.next().is_some() {
+        return None;
+    }
+    let target = snap.attention_target(&item.id)?;
+    let host = snap.fleet.hosts.iter().find(|h| &h.target == target)?;
+    if matches!(item.id, ItemId::Queue { .. })
+        && !inbox
+            .hosts
+            .iter()
+            .any(|r| r.host_id == item.id.host_id() && r.status == "ok" && r.error.is_none())
+    {
+        return None;
+    }
+    Some((identity(&snap.fleet, host)?, target))
+}
+
+pub(super) fn load(base: &str, section: &str, detail: &Detail, routes: Arc<[Executor]>) -> Page {
+    let mut page = Page {
+        routes,
+        ..Default::default()
+    };
+    match detail {
+        Detail::Conversation(seat) => {
+            if let Err(err) = page.conversation(base, seat) {
+                page.issue(&err);
+            }
+        }
+        Detail::Preview(host, id) => {
+            page.back(&format!("{host} / {id}"));
+            page.preview(build::fetch_preview(base, host, id));
+        }
+        Detail::List => match section {
+            "Work" => page.work(work::fetch_work(base)),
+            "Build" => page.build(build::fetch_build(base)),
+            _ => {
+                let mut snap = match section {
+                    "Fleet" | "Chat" => core::fetch_inventory(base, false),
+                    "Inbox" | "Needs" => core::fetch_inventory(base, true),
+                    _ => core::fetch_snapshot(base),
+                };
+                if matches!(section, "Fleet" | "Inbox" | "Chat" | "Needs")
+                    || !page.routes.is_empty()
+                {
+                    managed::resolve_executors(&mut snap.fleet);
+                }
+                page.identify(&snap.fleet);
+                if let Some(err) = &snap.error {
+                    page.issue(err);
+                }
+                match section {
+                    "Fleet" => page.fleet(&snap.fleet),
+                    "Inbox" | "Needs" => page.inbox(&snap),
+                    "Chat" => page.chat(&snap.fleet),
+                    _ => page.section(&snap, section),
+                }
+            }
+        },
+    }
+    page
+}

@@ -1,0 +1,583 @@
+use super::*;
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{Mutex, atomic::AtomicUsize},
+};
+
+#[test]
+fn only_local_operator_origins_can_be_primary() {
+    for invalid in [
+        "https://example.invalid",
+        "http://127.0.0.1/test",
+        "http://127.0.0.1:7433/?secret=test",
+        "http://user@localhost",
+        "http://127.0.0.1:1/x/..",
+        "not a URL",
+    ] {
+        assert!(Rig::new(invalid).is_err());
+    }
+    let mut rig = Rig::new("http://127.0.0.1:7433").unwrap();
+    rig.show("https://example.invalid/");
+    assert!(rig.events.is_none() && rig.job.is_none());
+    assert!(!rig.poll());
+}
+
+#[test]
+fn alias_overlap_duplicates_and_unavailable_routes_are_not_guessed() {
+    let mut fleet = Fleet::fixture();
+    let mut page = Page::default();
+    page.identify(&fleet);
+    assert_eq!(page.managed.len(), 2);
+    let (host, native) = page.managed.iter().next().unwrap();
+    let target = fleet
+        .hosts
+        .iter()
+        .find(|h| h.self_host_id.as_ref() == Some(host))
+        .unwrap()
+        .target
+        .clone();
+    let seat = Seat::resolve(&fleet, &target, native).unwrap();
+    assert_eq!(&seat.host, host);
+    assert!(
+        Seat::resolve(
+            &fleet,
+            &HostTarget::primary("http://127.0.0.1", "bad"),
+            native
+        )
+        .is_none()
+    );
+    fleet.hosts.push(
+        fleet
+            .hosts
+            .iter()
+            .find(|h| h.target == target)
+            .unwrap()
+            .clone(),
+    );
+    assert!(Seat::resolve(&fleet, &target, native).is_none());
+    fleet.hosts.pop();
+    let old = fleet.hosts.iter_mut().find(|h| h.target == target).unwrap();
+    old.error = Some("offline".into());
+    assert!(Seat::resolve(&fleet, &target, native).is_none());
+    let old = fleet.hosts.iter_mut().find(|h| h.target == target).unwrap();
+    old.error = None;
+    old.self_host_id = None;
+    assert!(Seat::resolve(&fleet, &target, native).is_none());
+}
+
+#[test]
+fn separate_execution_host_disallows_a_fallthrough_to_the_local_harness() {
+    let mut fleet = Fleet::fixture();
+    for s in fleet
+        .hosts
+        .iter_mut()
+        .flat_map(|h| h.rigs.iter_mut().flatten())
+        .flat_map(|r| r.pods.iter_mut().flatten())
+        .flat_map(|p| &mut p.seats)
+    {
+        if s.runtime == Some(Runtime::Jcode) {
+            s.jcode_endpoint = Some("private-address-placeholder".into());
+        }
+    }
+    let mut page = Page::default();
+    page.fleet(&fleet);
+    assert!(
+        !page
+            .actions
+            .values()
+            .any(|o| matches!(o, Operation::Open(_)))
+    );
+    assert!(
+        page.actions
+            .values()
+            .any(|o| matches!(o, Operation::Conversation(_)))
+    );
+    assert!(
+        !serde_json::to_string(&page.rows)
+            .unwrap()
+            .contains("private-address-placeholder")
+    );
+}
+
+#[test]
+fn snapshot_accounts_for_all_desktop_sections_and_absent_values() {
+    let snap = Snapshot::fixture();
+    assert_eq!(snap.sections.len(), 14);
+    for section in &snap.sections {
+        assert!(panel::supported(&format!("{:?}", section.kind)));
+    }
+    let mut page = Page::default();
+    page.fleet(&snap.fleet);
+    assert!(page.rows.iter().any(|r| r.detail.contains("Context 41.0%")));
+    assert!(!page.rows.iter().any(|r| r.detail.contains("Context 0.0%")));
+    page.work(core::work::Work::fixture());
+    page.build(build::Build::fixture());
+    assert!(
+        page.actions
+            .values()
+            .any(|o| matches!(o, Operation::Preview(..)))
+    );
+    page.preview(build::fixture_preview("0a25241dadbcaf2d"));
+    assert!(page.rows.iter().any(|r| r.label == "Members"));
+    assert_eq!(panel::safe("Bearer example"), "[sensitive field withheld]");
+    assert_eq!(panel::safe(&"ø".repeat(5000)).chars().count(), 4097);
+}
+
+#[derive(Default)]
+struct Peer {
+    gets: AtomicUsize,
+    streams: AtomicUsize,
+    revision: AtomicUsize,
+    mode: AtomicUsize,
+    can_send: AtomicBool,
+    closed: AtomicBool,
+    stop: AtomicBool,
+    writes: Mutex<Vec<(String, Value)>>,
+}
+
+struct Fixture {
+    base: String,
+    peer: Arc<Peer>,
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.peer.stop.store(true, Ordering::SeqCst);
+    }
+}
+impl Fixture {
+    fn new() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let peer = Arc::new(Peer::default());
+        let service = peer.clone();
+        thread::spawn(move || {
+            while !service.stop.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let context = service.clone();
+                        thread::spawn(move || {
+                            let _ = context.handle(stream);
+                        });
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(1))
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        Self { base, peer }
+    }
+}
+
+impl Peer {
+    fn handle(&self, mut stream: TcpStream) -> std::io::Result<()> {
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut reader = BufReader::new(&stream);
+        let mut first = String::new();
+        reader.read_line(&mut first)?;
+        let mut words = first.split_whitespace();
+        let method = words.next().unwrap_or("");
+        let route = words.next().unwrap_or("");
+        let mut length = 0;
+        for line in reader.by_ref().lines() {
+            let line = line?;
+            if line.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':')
+                && k.eq_ignore_ascii_case("content-length")
+            {
+                length = v.trim().parse::<usize>().unwrap().min(65_536);
+            }
+        }
+        if route == "/api/activity/events" {
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {{\"kind\":\"changed\"}}\n\n"
+            )?;
+            self.streams.fetch_add(1, Ordering::SeqCst);
+            while !self.stop.load(Ordering::Acquire) && stream.write_all(b": keepalive\n\n").is_ok()
+            {
+                thread::sleep(Duration::from_millis(20));
+            }
+            self.streams.fetch_sub(1, Ordering::SeqCst);
+            return Ok(());
+        }
+        let mut status = "200 OK";
+        let mode = self.mode.load(Ordering::SeqCst);
+        let closed = self.closed.load(Ordering::SeqCst);
+        let payload = if method == "POST" {
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body)?;
+            let value: Value = serde_json::from_slice(&body)?;
+            self.writes.lock().unwrap().push((route.into(), value));
+            match mode {
+                1 => {
+                    status = "409 Conflict";
+                    json!({"ok":false,"detail":"Revision refused at Core."})
+                }
+                2 => {
+                    self.closed.store(true, Ordering::SeqCst);
+                    return Ok(());
+                }
+                3 => json!({"ok":false,"detail":"Denied by Core."}),
+                4 => json!({"ok":true,"state":"refused","reason":"Operator rejected."}),
+                8 => {
+                    json!({"ok":true,"seat":{"nodeId":"operator"},"to":"test","applied":"next_launch"})
+                }
+                9 => json!({"ok":true,"seat":{"nodeId":"operator"},"to":"test","applied":"now"}),
+                10 => json!({"entry":{"outboxId":"message-1"},"effect":"Retired"}),
+                11 => json!({"unknown":true,"delivered":false}),
+                12 => {
+                    thread::sleep(Duration::from_millis(150));
+                    self.closed.store(true, Ordering::SeqCst);
+                    json!({"ok":true})
+                }
+                _ => {
+                    self.closed.store(true, Ordering::SeqCst);
+                    json!({"ok":true,"delivered":true})
+                }
+            }
+        } else {
+            self.gets.fetch_add(1, Ordering::SeqCst);
+            match route {
+                "/healthz" => json!({"selfHostId":"host1","status":"ok"}),
+                "/api/hosts" => json!({"ownName":"test","hosts":[]}),
+                "/api/rigs/summary" => json!([{"id":"rig","name":"kernel"}]),
+                "/api/rigs/rig/nodes" => {
+                    json!([{"nodeId":"operator","logicalId":"operator.agent","runtime":"jcode","nativeRef":"session_1",
+                    "canonicalSessionName":"operator@kernel","sessionStatus":"running","podId":"p"}])
+                }
+                "/api/queue/list?attention=1" if !closed => {
+                    json!([{"qitemId":"q","summary":"Choice","state":"pending","sourceSession":"operator@kernel","humanQuestions":[
+                        {"id":"first","question":"How?","options":[{"id":"a","label":"A"}]},
+                        {"id":"second","question":"Where?","options":[{"id":"b","label":"B"}]}
+                    ]}])
+                }
+                "/api/attention?kind=action" if closed => json!({"sources":[],"items":[]}),
+                "/api/attention?kind=action" => {
+                    json!({"sources":[],"items":[{"id":"queue:q","revision":format!("rev{}",self.revision.load(Ordering::SeqCst)),"answer":{"verb":"answer"}}]})
+                }
+                "/api/activity/parked?rig=kernel" if mode == 10 => json!({"rig":{"seats":[{
+                    "seatNodeId":"operator","sessionName":"operator@kernel","parked":true,"reason":"review","activity":{}
+                }]}}),
+                "/api/activity/parked?rig=kernel" => json!({"rig":{"seats":[]}}),
+                "/api/seat/held-messages/operator%40kernel?limit=100&offset=0" if mode == 10 => {
+                    json!({"truncated":false,"items":[{"outboxId":"message-1","senderSession":"sender@kernel",
+                        "destinationSession":"operator@kernel","body":"test","tsDispatched":"2026-01-01T00:00:00Z",
+                        "deliveryState":"retained","guardBinding":{"nodeId":"operator"}}]})
+                }
+                "/api/seat/model-catalog/node/operator" => {
+                    json!({"ok":true,"seat":{"nodeId":"operator"},"runtime":"jcode",
+                    "saved":{"model":"desired"}})
+                }
+                "/api/seat/held-messages/operator%40kernel?limit=100&offset=0" => {
+                    json!({"truncated":false,"items":[]})
+                }
+                "/api/jcode-conversations" => {
+                    json!({"seats":[{"seat":"operator@kernel","state":"working","binding":"c".repeat(64),
+                    "endpoint":if mode==7{Some("separate")}else{None}}]})
+                }
+                "/api/jcode-conversations/operator%40kernel" => {
+                    json!({"binding":"c".repeat(64),"state":if mode==6{"detached"}else{"working"},"model":"effective",
+                    "messages":[{"role":"user","text":"transient history"}],"canSend":self.can_send.load(Ordering::SeqCst)})
+                }
+                r if r.starts_with("/api/queue/list?tag=") && mode == 4 => {
+                    json!([{"qitemId":"perm","state":"pending",
+                    "tags":["runner-permission","permission-node:n","permission-generation:1"],
+                    "humanQuestions":[{"id":"permission","question":"Continue?","options":[{"id":"block","label":"Decline"}]}]}])
+                }
+                r if r.starts_with("/api/queue/list?") => json!([]),
+                _ => {
+                    status = "404 Not Found";
+                    json!({})
+                }
+            }
+        };
+        let body = payload.to_string();
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+}
+
+fn settle(rig: &mut Rig) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rig.job.is_some() || !rig.lookup.is_empty() || rig.refresh {
+        rig.poll();
+        assert!(Instant::now() < deadline, "Timed out waiting for fixture");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+fn click(rig: &mut Rig, label: &str) {
+    let id = rig
+        .view
+        .rows
+        .iter()
+        .flat_map(|r| &r.actions)
+        .find(|b| b.label == label)
+        .unwrap_or_else(|| {
+            panic!(
+                "Missing {label} in {}",
+                serde_json::to_string(&rig.view).unwrap()
+            )
+        })
+        .id
+        .clone();
+    rig.click(&id);
+}
+fn decide(rig: &mut Rig) {
+    let id = rig.view.prompt.as_ref().unwrap().id.clone();
+    rig.confirm(&id, "test");
+    rig.confirm(&id, "test");
+    settle(rig);
+}
+
+#[test]
+fn synthetic_core_checks_action_identity_refresh_failure_and_single_delivery() {
+    // Never pass the operator's OpenRig credentials to a loopback fixture.
+    if std::env::var_os("ASTRA_TEST_CORE_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(thread::current().name().unwrap())
+            .env("ASTRA_TEST_CORE_CHILD", "1")
+            .env(
+                "OPENRIG_HOME",
+                std::env::temp_dir().join(format!("astra-no-credentials-{}", std::process::id())),
+            )
+            .env_remove("OPENRIG_AUTH_BEARER_TOKEN")
+            .env_remove("OPENRIG_TERMINAL_BEARER_TOKEN")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let fixture = Fixture::new();
+    let state = &fixture.peer;
+    let mut rig = Rig::new(&fixture.base).unwrap();
+    rig.watch_host("host1");
+    assert!(rig.is_checking("host1"));
+    settle(&mut rig);
+    assert!(!rig.is_checking("host1"));
+    assert!(
+        rig.managed()
+            .contains(&("host1".into(), "session_1".into()))
+    );
+    for _ in 0..2 {
+        rig.show("Fleet");
+        settle(&mut rig);
+        click(&mut rig, "Open Jcode");
+        settle(&mut rig);
+        assert_eq!(rig.take_open(), Some(("host1".into(), "session_1".into())));
+        assert!(rig.take_open().is_none());
+    }
+    rig.show("Inbox");
+    settle(&mut rig);
+    click(&mut rig, "B");
+    assert!(rig.view.prompt.as_ref().unwrap().effect.contains("Where?"));
+    let stale = rig.view.prompt.as_ref().unwrap().id.clone();
+    rig.cancel();
+    rig.confirm(&stale, "test");
+    click(&mut rig, "A");
+    let stale = rig.view.prompt.as_ref().unwrap().id.clone();
+    rig.show("Fleet");
+    rig.confirm(&stale, "test");
+    settle(&mut rig);
+    rig.show("Inbox");
+    settle(&mut rig);
+    click(&mut rig, "B");
+    state.revision.store(1, Ordering::SeqCst);
+    decide(&mut rig);
+    assert!(rig.view.notice.contains("revision"));
+    assert!(state.writes.lock().unwrap().is_empty());
+    for (mode, reason) in [
+        (1, "Revision refused"),
+        (3, "Denied by Core"),
+        (4, "Runner refused"),
+    ] {
+        state.mode.store(mode, Ordering::SeqCst);
+        rig.show("Inbox");
+        settle(&mut rig);
+        click(&mut rig, if mode == 4 { "Decline" } else { "A" });
+        decide(&mut rig);
+        assert!(rig.view.notice.contains(reason), "{}", rig.view.notice);
+    }
+    state.mode.store(2, Ordering::SeqCst);
+    rig.show("Inbox");
+    settle(&mut rig);
+    click(&mut rig, "B");
+    decide(&mut rig);
+    assert!(
+        rig.view.notice.contains("timed out"),
+        "{} {:?}",
+        rig.view.notice,
+        state.writes.lock().unwrap()
+    );
+    assert!(
+        rig.view
+            .rows
+            .iter()
+            .any(|row| row.label == "No pending requests")
+    );
+    let writes = state.writes.lock().unwrap();
+    assert_eq!(writes.len(), 4);
+    assert_eq!(writes.last().unwrap().0, "/api/mission-control/action");
+    assert_eq!(
+        writes.last().unwrap().1,
+        json!({"verb":"answer","qitemId":"q","actorSession":"human@host","authority":"primary-user","questionId":"second","optionId":"b","expectedRevision":"rev1"})
+    );
+    drop(writes);
+
+    let route = Executor {
+        host_id: "host1".into(),
+        endpoint: "separate".into(),
+        executor_host_id: "host2".into(),
+    };
+    assert!(
+        Rig::new(&fixture.base)
+            .unwrap()
+            .with_executors(vec![route.clone(), route.clone()])
+            .is_err()
+    );
+    state.mode.store(7, Ordering::SeqCst);
+    rig.show("Fleet");
+    settle(&mut rig);
+    assert!(
+        !rig.actions
+            .values()
+            .any(|op| matches!(op, Operation::Open(_)))
+    );
+    let mut paired = Rig::new(&fixture.base)
+        .unwrap()
+        .with_executors(vec![route])
+        .unwrap();
+    paired.show("Fleet");
+    settle(&mut paired);
+    click(&mut paired, "Open Jcode");
+    settle(&mut paired);
+    assert_eq!(
+        paired.take_open(),
+        Some(("host2".into(), "session_1".into()))
+    );
+    paired.show("");
+    state.mode.store(6, Ordering::SeqCst);
+    state.can_send.store(true, Ordering::SeqCst);
+    rig.show("Fleet");
+    settle(&mut rig);
+    click(&mut rig, "Conversation");
+    settle(&mut rig);
+    assert!(
+        !serde_json::to_string(&rig.view)
+            .unwrap()
+            .contains("transient history")
+    );
+    assert!(
+        !rig.actions
+            .values()
+            .any(|a| matches!(a, Operation::Message(..)))
+    );
+    state.mode.store(0, Ordering::SeqCst);
+    rig.read(true);
+    settle(&mut rig);
+    click(&mut rig, "Message");
+    state.can_send.store(false, Ordering::SeqCst);
+    decide(&mut rig);
+    assert_eq!(state.writes.lock().unwrap().len(), 4);
+    state.can_send.store(true, Ordering::SeqCst);
+    rig.read(true);
+    settle(&mut rig);
+    click(&mut rig, "Message");
+    decide(&mut rig);
+    assert_eq!(state.writes.lock().unwrap().len(), 5);
+    assert_eq!(
+        state.writes.lock().unwrap().last().unwrap().1,
+        json!({"text":"test","binding":"c".repeat(64)})
+    );
+    state.mode.store(11, Ordering::SeqCst);
+    click(&mut rig, "Message");
+    decide(&mut rig);
+    assert!(rig.view.notice.contains("unconfirmed"));
+    assert_eq!(state.writes.lock().unwrap().len(), 6);
+    assert!(
+        rig.view
+            .rows
+            .iter()
+            .any(|r| r.detail.contains("Running model effective")
+                && r.detail.contains("Saved model desired"))
+    );
+    for (mode, outcome) in [
+        (1, "Revision refused"),
+        (8, "next launch"),
+        (9, "running model"),
+    ] {
+        state.mode.store(mode, Ordering::SeqCst);
+        click(&mut rig, "Set model");
+        decide(&mut rig);
+        assert!(rig.view.notice.contains(outcome), "{}", rig.view.notice);
+        let writes = state.writes.lock().unwrap();
+        let (path, body) = writes.last().unwrap();
+        assert_eq!(path, "/api/seat/set-model/node/operator");
+        assert_eq!(body["model"], "test");
+        assert!(body.get("operator").is_none());
+    }
+    state.mode.store(10, Ordering::SeqCst);
+    rig.show("Inbox");
+    settle(&mut rig);
+    assert!(
+        rig.view
+            .rows
+            .iter()
+            .any(|r| r.detail.contains("Parked · rig/operator"))
+    );
+    click(&mut rig, "Retire held message");
+    let intent = rig.view.prompt.as_ref().unwrap().id.clone();
+    rig.confirm(&intent, "   ");
+    assert_eq!(state.writes.lock().unwrap().len(), 9);
+    decide(&mut rig);
+    assert_eq!(
+        state.writes.lock().unwrap().last().unwrap().0,
+        "/api/seat/retire-held-message/operator%40kernel/message-1"
+    );
+    state.mode.store(12, Ordering::SeqCst);
+    state.closed.store(false, Ordering::SeqCst);
+    rig.show("Inbox");
+    settle(&mut rig);
+    click(&mut rig, "B");
+    let request = rig.view.prompt.as_ref().unwrap().id.clone();
+    rig.confirm(&request, "");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while state.writes.lock().unwrap().len() == 10 {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(2));
+    }
+    rig.show("Fleet");
+    rig.show("Inbox");
+    rig.confirm(&request, "");
+    settle(&mut rig);
+    assert_eq!(state.writes.lock().unwrap().len(), 11);
+    assert!(
+        rig.view
+            .rows
+            .iter()
+            .any(|row| row.label == "No pending requests")
+    );
+    assert!(state.streams.load(Ordering::SeqCst) > 0);
+    rig.show("");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while state.streams.load(Ordering::SeqCst) > 0 {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let before = state.gets.load(Ordering::SeqCst);
+    rig.last_read = Instant::now() - Duration::from_secs(100);
+    assert!(!rig.poll());
+    assert!(rig.job.is_none() && rig.events.is_none());
+    assert_eq!(before, state.gets.load(Ordering::SeqCst));
+}

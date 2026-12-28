@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Synthetic loopback Core. Never logs headers, user text or request bodies."""
+import argparse
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
+
+seat = 'operator@kernel'
+action = '/api/mission-control/action'
+revision = 'test-r1'
+lock = threading.Condition()
+stats = {'post': 0, 'recorded': 0, 'get': 0, 'sse': 0, 'messages': 0, 'models': 0}
+request = {'qitemId': 'task-1', 'summary': 'Choose the next test', 'tier': 'human-gate',
+           'state': 'pending', 'sourceSession': seat, 'destinationSession': 'human@kernel',
+           'humanQuestions': [{'id': 'scope', 'question': 'Which check should run?',
+                               'options': [{'id': 'smoke', 'label': 'Smoke test'},
+                                           {'id': 'full', 'label': 'Full suite'}]}]}
+node = {'nodeId': 'operator-1', 'logicalId': 'operator.agent', 'canonicalSessionName': seat,
+        'podId': 'pod-1', 'podNamespace': 'Operator', 'runtime': 'jcode', 'lifecycleState': 'running',
+        'sessionStatus': 'running', 'agentActivity': {'state': 'working'}, 'inProgressWorkCount': 1,
+        'contextUsage': {'availability': 'known', 'usedPercentage': 31.3}, 'model': 'test-model'}
+messages = [{'role': 'assistant', 'text': 'Running the synthetic test.', 'id': 'msg-1'}]
+binding = 'c' * 64
+
+class Core(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, payload, status=200):
+        data = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        self.wfile.write(data)
+
+    def events(self):
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        with lock:
+            stats['sse'] += 1
+        try:
+            while True:
+                with lock:
+                    change = lock.wait(timeout=1)
+                self.wfile.write(b'data: {"kind":"queue.changed"}\n\n' if change else b': keepalive\n\n')
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            with lock:
+                stats['sse'] -= 1
+
+    def do_GET(self):
+        path = unquote(self.path)
+        if path == '/api/activity/events':
+            return self.events()
+        with lock:
+            if path == '/_stats':
+                return self.reply(stats)
+            stats['get'] += 1
+            pending = not stats['recorded']
+            routes = {
+                '/healthz': {'status': 'ok', 'selfHostId': config.host},
+                '/api/hosts': {'ownName': 'Test Mac', 'hosts': []},
+                '/api/rigs/summary': [{'id': 'rig-1', 'name': 'kernel', 'lifecycleState': 'running'}],
+                '/api/rigs/rig-1/nodes': [node],
+                '/api/queue/list?attention=1': [request] if pending else [],
+                '/api/queue/list?tag=runner-permission&state=pending,in-progress,blocked&limit=100': [],
+                '/api/queue/list?limit=101&sort=updated': [request] if pending else [],
+                '/api/workflow/list?limit=101': [],
+                '/api/activity/parked?rig=kernel': {'rig': {'seats': []}},
+                '/api/seat/held-messages/' + seat + '?limit=100&offset=0': {'items': [], 'truncated': False},
+                '/api/attention?kind=action': {'sources': [], 'items': [
+                    {'id': 'queue:task-1', 'revision': revision, 'answer': {'verb': 'answer'}}] if pending else []},
+                '/api/jcode-conversations': {'seats':[{'seat':seat,'state':'working','binding':binding,'model':node['model']}]},
+                '/api/jcode-conversations/' + seat: {'state': 'working', 'binding': binding, 'model': node['model'],
+                                                     'canSend': True, 'messages': messages},
+                '/api/seat/model-catalog/node/operator-1': {'ok': True,'runtime':'jcode','seat': {'nodeId':'operator-1'},
+                                                           'saved': {'model': node['model']}},
+            }
+            if path in routes:
+                return self.reply(routes[path])
+            return self.reply({'error': 'Unsupported fixture operation'}, 404)
+
+    def do_POST(self):
+        path = unquote(self.path)
+        size = int(self.headers.get('Content-Length', '0'))
+        if not 0 < size <= 65536:
+            return self.reply({'ok': False}, 400)
+        try:
+            payload = json.loads(self.rfile.read(size))
+        except ValueError:
+            return self.reply({'ok': False}, 400)
+        with lock:
+            stats['post'] += 1
+            if path == action:
+                option = payload.get('optionId')
+                if stats['recorded'] or option not in ('smoke','full') or payload != {
+                    'qitemId':'task-1', 'verb':'answer', 'questionId':'scope', 'optionId':option,
+                    'expectedRevision': revision, 'actorSession':'human@host', 'authority':'primary-user'
+                } or config.refuse:
+                    return self.reply({'ok':False, 'detail':'The fixture revision changed.'}, 409)
+                stats['recorded'] += 1
+                lock.notify_all()
+                if config.drop:
+                    self.close_connection = True
+                    return
+                return self.reply({'ok':True})
+            if path == '/api/jcode-conversations/' + seat and payload.get('binding') == binding:
+                stats['messages'] += 1
+                messages.append({'role':'user','text':'Synthetic message received','id':str(len(messages))})
+                lock.notify_all()
+                return self.reply({'delivered':True})
+            if path == '/api/seat/set-model/node/operator-1' and payload.get('model'):
+                stats['models'] += 1
+                node['model']=payload['model']
+                lock.notify_all()
+                return self.reply({'ok':True, 'seat': {'nodeId':'operator-1'}, 'to':node['model'], 'applied':'now'})
+            return self.reply({'ok':False, 'detail':'Unknown fixture action'}, 409)
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--port', type=int, default=0)
+    parser.add_argument('--host', default='fixture-host', help='Synthetic selfHostId')
+    parser.add_argument('--session', default='session_1')
+    parser.add_argument('--drop',action='store_true')
+    parser.add_argument('--refuse',action='store_true')
+    config = parser.parse_args()
+    node['nativeRef'] = config.session
+    with ThreadingHTTPServer(('127.0.0.1', config.port), Core) as server:
+        print(f'http://127.0.0.1:{server.server_port}', flush=True)
+        server.serve_forever()

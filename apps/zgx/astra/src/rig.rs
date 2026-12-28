@@ -1,0 +1,746 @@
+//! Native, demand-driven OpenRig panel. Credentials, URLs, bindings and action payloads
+//! remain on the Rust side. A view never owns the lifecycle of its seats.
+use jcode_desktop_openrig::{
+    self as core, HostTarget, SectionKind, Snapshot,
+    attention::{Action, Receipt},
+    build, chat,
+    fleet::{Fleet, Host, Runtime},
+    inbox::{Item, ItemId},
+    managed,
+};
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, Receiver},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+mod panel;
+#[cfg(test)]
+mod tests;
+
+#[derive(Default, Clone, PartialEq, Eq, Serialize)]
+pub struct View {
+    pub section: String,
+    pub busy: bool,
+    pub notice: String,
+    pub rows: Vec<Row>,
+    pub prompt: Option<Prompt>,
+}
+
+#[derive(Default, Clone, PartialEq, Eq, Serialize)]
+pub struct Row {
+    pub depth: u8,
+    pub label: String,
+    pub status: String,
+    pub detail: String,
+    pub actions: Vec<Button>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct Button {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct Prompt {
+    pub id: String,
+    pub title: String,
+    pub effect: String,
+    pub input: String,
+    pub required: bool,
+}
+
+/// Explicit operator-provided alias. Core endpoint strings are never used as connection addresses.
+#[derive(serde::Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Executor {
+    host_id: String,
+    endpoint: String,
+    executor_host_id: String,
+}
+
+fn executor<'a>(
+    routes: &'a [Executor],
+    host_id: &'a str,
+    endpoint: Option<&str>,
+) -> Option<&'a str> {
+    match endpoint {
+        None => Some(host_id),
+        Some(alias) => routes
+            .iter()
+            .find(|r| r.host_id == host_id && r.endpoint == alias)
+            .map(|r| r.executor_host_id.as_str()),
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Seat {
+    host: String,
+    machine: String,
+    target: HostTarget,
+    rig: String,
+    pod: Option<String>,
+    node: String,
+    name: Option<String>,
+    native: String,
+    endpoint: Option<String>,
+    binding: Option<managed::Binding>,
+}
+
+impl Seat {
+    fn resolve(fleet: &Fleet, target: &HostTarget, native: &str) -> Option<Self> {
+        let expected = fleet.hosts.iter().find(|h| &h.target == target)?;
+        let identity = expected
+            .self_host_id
+            .as_deref()
+            .filter(|id| !id.is_empty() && id.trim() == *id && !id.chars().any(char::is_control))?;
+        let (host, rig, pod, seat) = fleet.jcode_seat(identity, native)?;
+        if &host.target != target
+            || host.error.is_some()
+            || seat.route_error.is_some()
+            || seat.session_status.as_deref() != Some("running")
+        {
+            return None;
+        }
+        Some(Self {
+            host: identity.into(),
+            machine: host.queue_host_id().to_owned(),
+            target: target.clone(),
+            rig: rig.id.clone(),
+            pod: pod.id.clone(),
+            node: seat.id.clone(),
+            name: seat.canonical_session_name.clone(),
+            native: native.into(),
+            endpoint: seat.jcode_endpoint.clone(),
+            binding: seat.binding.clone(),
+        })
+    }
+
+    fn check(&self, base: &str) -> Result<(), String> {
+        let mut fleet = core::fetch_inventory(base, false).fleet;
+        managed::resolve_executors(&mut fleet);
+        if Self::resolve(&fleet, &self.target, &self.native).as_ref() != Some(self) {
+            return Err("The seat changed or disconnected. Reopen Fleet.".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Operation {
+    Open(Seat),
+    Conversation(Seat),
+    Preview(String, String),
+    Back,
+    Decision {
+        host: String,
+        target: HostTarget,
+        item: Arc<Item>,
+        offered: Action,
+    },
+    Relay {
+        host: String,
+        recipient: chat::Recipient,
+    },
+    Message(Seat, managed::Recipient),
+    Model(Seat, managed::ModelChoice),
+}
+
+impl Operation {
+    fn prompt(&self) -> Option<Prompt> {
+        let (title, effect, input, required) = match self {
+            Self::Decision {
+                host,
+                item,
+                offered,
+                ..
+            } => (
+                format!(
+                    "{} · {} · {}",
+                    host,
+                    item.title.as_deref().unwrap_or(item.kind().label()),
+                    offered.label()
+                ),
+                offered.effect(),
+                offered.input_label().unwrap_or("Reason (optional)"),
+                offered.input_label().is_some(),
+            ),
+            Self::Relay { host, .. } => (
+                format!("Message · {host}"),
+                "Send this message once via OpenRig to the selected agent.".into(),
+                "Message",
+                true,
+            ),
+            Self::Message(seat, ..) => (
+                format!(
+                    "Message · {} / {}",
+                    seat.machine,
+                    seat.name.as_deref().unwrap_or(&seat.node)
+                ),
+                "Send via Core to the currently bound conversation only.".into(),
+                "Message",
+                true,
+            ),
+            Self::Model(seat, ..) => (
+                format!("Seat model · {} / {}", seat.machine, seat.node),
+                "Ask Core to save this model. It may also change the running conversation.".into(),
+                "Model ID",
+                true,
+            ),
+            _ => return None,
+        };
+        Some(Prompt {
+            id: next_id(),
+            title: panel::safe(&title),
+            effect: panel::safe(&effect),
+            input: input.into(),
+            required,
+        })
+    }
+
+    fn execute(self, base: &str, text: &str, valid: &AtomicBool) -> Result<String, String> {
+        let check = || {
+            if valid.load(Ordering::Acquire) {
+                Ok(())
+            } else {
+                Err("View changed. Nothing sent.".to_owned())
+            }
+        };
+        check()?;
+        match self {
+            Self::Decision {
+                host,
+                target,
+                item,
+                offered,
+            } => {
+                let snapshot = core::fetch_inventory(base, true);
+                if !panel::can_decide(&snapshot, &item)
+                    .is_some_and(|(h, t)| h == host && t == &target)
+                    || !item.actions().contains(&offered)
+                {
+                    return Err(
+                        "Request, revision or host changed. Review the latest offer.".into(),
+                    );
+                }
+                let confirmed = offered
+                    .confirm(text)
+                    .ok_or("Complete the required field.")?;
+                check()?;
+                match confirmed.execute(&target)? {
+                    Receipt::RunnerAnswered => Ok("Runner recorded the answer.".into()),
+                    Receipt::RunnerRefused(reason) => Ok(format!("Runner refused · {reason}")),
+                    Receipt::Recorded => Ok("Core recorded the decision.".into()),
+                }
+            }
+            Self::Relay { host, recipient } => {
+                let fleet = core::fetch_inventory(base, false).fleet;
+                let still_offered=chat::roster(&fleet).zip(&fleet.hosts).any(|(roster,h)|{
+                    h.self_host_id.as_ref()==Some(&host)&&h.error.is_none()&&roster.seats.into_iter().any(|s|
+                        matches!(s.access,chat::Access::Relay{recipient:current,..} if current==recipient))
+                });
+                if !still_offered {
+                    return Err("Agent changed or disconnected. No message was sent.".into());
+                }
+                check()?;
+                recipient.send(text)
+            }
+            Self::Message(seat, recipient) => {
+                seat.check(base)?;
+                let (_, fresh) = managed::conversation(
+                    base,
+                    &seat.machine,
+                    seat.name.as_deref().ok_or("Seat not named.")?,
+                )?;
+                if fresh.as_ref() != Some(&recipient) {
+                    return Err("Conversation binding or send permission changed.".into());
+                }
+                check()?;
+                recipient.send(text)?;
+                Ok("Core confirmed delivery.".into())
+            }
+            Self::Model(seat, choice) => {
+                seat.check(base)?;
+                if managed::model_choice(&seat.target, &seat.node)? != choice {
+                    return Err("Saved model changed. Reopen the conversation.".into());
+                }
+                check()?;
+                choice.set(text).map(str::to_owned)
+            }
+            _ => Err("Select an offered action.".into()),
+        }
+    }
+}
+
+fn next_id() -> String {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+    format!("r{}", SEQUENCE.fetch_add(1, Ordering::Relaxed))
+}
+
+#[derive(Default)]
+struct Page {
+    routes: Arc<[Executor]>,
+    rows: Vec<Row>,
+    actions: BTreeMap<String, Operation>,
+    managed: BTreeSet<(String, String)>,
+}
+
+#[derive(Default, Clone)]
+enum Detail {
+    #[default]
+    List,
+    Conversation(Seat),
+    Preview(String, String),
+}
+
+struct Subscription {
+    active: Arc<AtomicBool>,
+    dirty: Arc<AtomicBool>,
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::Release);
+    }
+}
+impl Subscription {
+    fn new(base: String) -> Self {
+        let active = Arc::new(AtomicBool::new(true));
+        let dirty = Arc::new(AtomicBool::new(false));
+        let (enabled, invalidate) = (active.clone(), dirty.clone());
+        thread::spawn(move || {
+            let mut delay = 1;
+            while enabled.load(Ordering::Acquire) {
+                let mut seen = false;
+                let _ = core::subscribe_events(
+                    &base,
+                    || !enabled.load(Ordering::Acquire),
+                    |_| {
+                        seen = true;
+                        invalidate.store(true, Ordering::Release);
+                        enabled.load(Ordering::Acquire)
+                    },
+                );
+                invalidate.store(true, Ordering::Release);
+                if seen {
+                    delay = 1;
+                }
+                for _ in 0..10 * delay {
+                    if !enabled.load(Ordering::Acquire) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+                delay = (delay * 2).min(30);
+            }
+        });
+        Self { active, dirty }
+    }
+}
+
+enum Reply {
+    Page(Page),
+    Open(Result<Seat, String>),
+    Write(Result<String, String>),
+}
+
+// A new panel must not fetch the pre-write state while the previous one is awaiting a receipt.
+struct WriteGuard(Arc<AtomicBool>);
+impl Drop for WriteGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct Job {
+    rx: Receiver<Reply>,
+    active: Arc<AtomicBool>,
+    write: bool,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::Release);
+    }
+}
+
+pub struct Rig {
+    routes: Arc<[Executor]>,
+    base: Option<String>,
+    checked: BTreeSet<String>,
+    lookup: BTreeMap<String, Receiver<BTreeSet<(String, String)>>>,
+    view: View,
+    managed: BTreeSet<(String, String)>,
+    actions: BTreeMap<String, Operation>,
+    prompt: Option<Operation>,
+    detail: Detail,
+    events: Option<Subscription>,
+    job: Option<Job>,
+    writing: Arc<AtomicBool>,
+    open: Option<(String, String)>,
+    last_read: Instant,
+    refresh: bool,
+}
+
+impl Default for Rig {
+    fn default() -> Self {
+        Self::new(&core::default_base_url()).unwrap_or_else(|_| Self::init(None))
+    }
+}
+
+impl Rig {
+    /// Accept an operator-configured local Core origin, never a value from an applet.
+    pub fn new(base: &str) -> Result<Self, String> {
+        if !HostTarget::primary(base, "local").is_local_machine()
+            || base
+                .trim_end_matches('/')
+                .split_once("://")
+                .is_none_or(|(_, authority)| authority.contains(['/', '@']))
+            || !["http://", "https://"]
+                .iter()
+                .any(|scheme| base.starts_with(scheme))
+            || base
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+        {
+            return Err("Configure a trusted loopback OpenRig origin.".into());
+        }
+        Ok(Self::init(Some(base.trim_end_matches('/').to_owned())))
+    }
+
+    fn init(base: Option<String>) -> Self {
+        Self {
+            base,
+            routes: Arc::default(),
+            checked: BTreeSet::new(),
+            lookup: BTreeMap::new(),
+            view: View::default(),
+            managed: BTreeSet::new(),
+            actions: BTreeMap::new(),
+            prompt: None,
+            detail: Detail::List,
+            events: None,
+            job: None,
+            writing: Arc::default(),
+            open: None,
+            last_read: Instant::now(),
+            refresh: false,
+        }
+    }
+
+    pub fn with_executors(mut self, routes: Vec<Executor>) -> Result<Self, String> {
+        let mut keys = BTreeSet::new();
+        for route in &routes {
+            if [&route.host_id, &route.endpoint, &route.executor_host_id]
+                .iter()
+                .any(|v| v.is_empty() || v.trim() != **v || v.chars().any(char::is_control))
+                || route.host_id == route.executor_host_id
+                || !keys.insert((&route.host_id, &route.endpoint))
+            {
+                return Err("Invalid or ambiguous OpenRig seat route.".into());
+            }
+        }
+        self.routes = routes.into();
+        Ok(self)
+    }
+
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+
+    /// A disconnected Core cannot release previously known seats for direct Harness sends.
+    pub fn managed(&self) -> &BTreeSet<(String, String)> {
+        &self.managed
+    }
+
+    /// Resolve each newly connected Jcode host once, without starting a panel subscription.
+    pub fn watch_host(&mut self, id: &str) {
+        let Some(base) = self.base.clone() else {
+            return;
+        };
+        if id.trim().is_empty() || self.checked.contains(id) || self.lookup.len() >= 4 {
+            return;
+        }
+        self.checked.insert(id.into());
+        let routes = self.routes.clone();
+        let mut ids = BTreeSet::from([id.to_owned()]);
+        ids.extend(
+            routes
+                .iter()
+                .filter(|r| r.executor_host_id == id)
+                .map(|r| r.host_id.clone()),
+        );
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.lookup.insert(id.to_owned(), rx);
+        thread::spawn(move || {
+            if let Some(mut fleet) = core::fetch_hud_fleet(&base, &ids) {
+                if !routes.is_empty() {
+                    managed::resolve_executors(&mut fleet);
+                }
+                let mut page = Page {
+                    routes,
+                    ..Default::default()
+                };
+                page.identify(&fleet);
+                let _ = tx.send(page.managed);
+            }
+        });
+    }
+
+    pub fn is_checking(&self, id: &str) -> bool {
+        self.base.is_some()
+            && !id.trim().is_empty()
+            && (!self.checked.contains(id) || self.lookup.contains_key(id))
+    }
+
+    pub fn take_open(&mut self) -> Option<(String, String)> {
+        self.open.take()
+    }
+
+    pub fn show(&mut self, section: &str) {
+        self.cancel();
+        self.open = None;
+        self.detail = Detail::List;
+        self.actions.clear();
+        self.job = None;
+        self.view = View {
+            section: section.into(),
+            ..Default::default()
+        };
+        self.refresh = false;
+        if !panel::supported(section) {
+            self.events = None;
+            return;
+        }
+        let Some(base) = self.base.clone() else {
+            self.view.notice = "Invalid OpenRig origin. Configure a trusted loopback Core.".into();
+            return;
+        };
+        self.events.get_or_insert_with(|| Subscription::new(base));
+        if self.writing.load(Ordering::Acquire) {
+            self.refresh = true;
+            self.view.busy = true;
+        } else {
+            self.read(true);
+        }
+    }
+
+    fn start(
+        &mut self,
+        busy: bool,
+        write: bool,
+        run: impl FnOnce(String, &AtomicBool) -> Reply + Send + 'static,
+    ) {
+        let Some(base) = self.base.clone() else {
+            return;
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        let active = Arc::new(AtomicBool::new(true));
+        let flag = active.clone();
+        let write_guard = write.then(|| {
+            self.writing.store(true, Ordering::Release);
+            WriteGuard(self.writing.clone())
+        });
+        thread::spawn(move || {
+            let reply = run(base, &flag);
+            drop(write_guard);
+            let _ = tx.send(reply);
+        });
+        self.job = Some(Job { rx, active, write });
+        self.view.busy = busy;
+    }
+
+    fn read(&mut self, busy: bool) {
+        self.refresh = false;
+        let section = self.view.section.clone();
+        let detail = self.detail.clone();
+        let routes = self.routes.clone();
+        self.start(busy, false, move |base, _| {
+            Reply::Page(panel::load(&base, &section, &detail, routes))
+        });
+    }
+
+    pub fn click(&mut self, id: &str) {
+        if self.view.busy || self.prompt.is_some() {
+            return;
+        }
+        let Some(op) = self.actions.get(id).cloned() else {
+            return;
+        };
+        self.view.notice.clear();
+        match op {
+            Operation::Open(seat) => {
+                self.start(true, false, move |base, _| {
+                    Reply::Open(seat.check(&base).map(|_| seat))
+                });
+                return;
+            }
+            Operation::Conversation(seat) => self.detail = Detail::Conversation(seat),
+            Operation::Preview(host, id) => self.detail = Detail::Preview(host, id),
+            Operation::Back => self.detail = Detail::List,
+            _ => {
+                self.view.prompt = op.prompt();
+                self.prompt = Some(op);
+                return;
+            }
+        }
+        self.actions.clear();
+        self.view.rows.clear();
+        self.read(true);
+    }
+
+    pub fn confirm(&mut self, id: &str, text: &str) {
+        if self.view.busy || !self.view.prompt.as_ref().is_some_and(|p| p.id == id) {
+            return;
+        }
+        if text.len() > 65_536
+            || text.contains('\0')
+            || self
+                .view
+                .prompt
+                .as_ref()
+                .is_some_and(|p| p.required && text.trim().is_empty())
+        {
+            self.view.notice = "Check the required input and length.".into();
+            return;
+        }
+        let Some(op) = self.prompt.take() else {
+            return;
+        };
+        self.view.prompt = None;
+        self.actions.clear();
+        self.view.rows.clear();
+        self.view.notice = "Rechecking the current offer…".into();
+        let input = text.to_owned();
+        self.start(true, true, move |base, valid| {
+            Reply::Write(op.execute(&base, &input, valid))
+        });
+    }
+
+    pub fn cancel(&mut self) {
+        self.prompt = None;
+        self.view.prompt = None;
+    }
+
+    fn replace(&mut self, mut page: Page) -> bool {
+        let count = self.managed.len();
+        self.managed.append(&mut page.managed);
+        let mut changed = count != self.managed.len();
+        if self
+            .prompt
+            .as_ref()
+            .is_some_and(|p| !page.actions.values().any(|next| next == p))
+        {
+            self.cancel();
+            changed = true;
+            self.view.notice = "Offer changed. Review the current selection.".into();
+        }
+        // Preserve opaque handles and focus if a read returns the same set of offered actions.
+        let mut actions = BTreeMap::new();
+        for button in page.rows.iter_mut().flat_map(|row| row.actions.iter_mut()) {
+            if let Some(value) = page.actions.remove(&button.id) {
+                if let Some(key) = self
+                    .actions
+                    .iter()
+                    .find_map(|(k, v)| (v == &value).then(|| k.clone()))
+                {
+                    self.actions.remove(&key);
+                    button.id = key;
+                }
+                actions.insert(button.id.clone(), value);
+            }
+        }
+        self.actions = actions;
+        self.last_read = Instant::now();
+        if self.view.rows == page.rows {
+            return changed;
+        }
+        self.view.rows = page.rows;
+        true
+    }
+
+    pub fn poll(&mut self) -> bool {
+        let count = self.managed.len();
+        let pending = self.lookup.len();
+        self.lookup.retain(|_, rx| match rx.try_recv() {
+            Ok(pairs) => {
+                self.managed.extend(pairs);
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        });
+        let mut changed = count != self.managed.len() || pending != self.lookup.len();
+        if let Some(job) = &self.job {
+            let reply = match job.rx.try_recv() {
+                Ok(reply) => reply,
+                Err(mpsc::TryRecvError::Empty) => return changed,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.view.busy = false;
+                    self.view.notice = if job.write {
+                        "No receipt. Check Core before trying again."
+                    } else {
+                        "Core read failed."
+                    }
+                    .into();
+                    self.job = None;
+                    self.replace(Page::default());
+                    return true;
+                }
+            };
+            changed |= self.view.busy;
+            self.view.busy = false;
+            self.job = None;
+            match reply {
+                Reply::Page(page) => changed |= self.replace(page),
+                Reply::Open(Ok(seat)) => {
+                    if let Some(identity) =
+                        executor(&self.routes, &seat.host, seat.endpoint.as_deref())
+                    {
+                        self.open = Some((identity.to_owned(), seat.native));
+                    } else {
+                        self.view.notice = "No trusted executor profile for this seat.".into();
+                    }
+                }
+                Reply::Open(Err(err)) => {
+                    self.view.notice = err;
+                    self.refresh = true;
+                }
+                Reply::Write(result) => {
+                    self.view.notice =
+                        result.map(|value| panel::safe(&value)).unwrap_or_else(|e| {
+                            format!(
+                                "{} · Check the refreshed state before trying again.",
+                                panel::safe(&e)
+                            )
+                        });
+                    self.refresh = true;
+                }
+            }
+        }
+        if self.writing.load(Ordering::Acquire) {
+            return changed;
+        }
+        if let Some(events) = &self.events {
+            let elapsed = self.last_read.elapsed();
+            let interval = match (&self.detail, self.view.section.as_str()) {
+                (Detail::Conversation(_), _) => 2,
+                (Detail::List, "Inbox" | "Needs" | "Fleet" | "Chat") => 10,
+                _ => 60,
+            };
+            if self.refresh
+                || elapsed >= Duration::from_secs(interval)
+                || (elapsed >= Duration::from_secs(2) && events.dirty.swap(false, Ordering::AcqRel))
+            {
+                self.read(self.refresh);
+            }
+        }
+        changed
+    }
+}
