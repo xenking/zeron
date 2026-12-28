@@ -19,6 +19,7 @@ local control = require("@ds/control")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
+local jcode = ui.shared("jcode", false):peek()
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -41,7 +42,7 @@ local shared = {
 		harness = ui.persist("shell_sidebar_show_harness", true),
 		project_icon = ui.persist("shell_sidebar_show_project_icon", true),
 		location = ui.persist("shell_sidebar_show_location", true),
-		archived = ui.persist("shell_sidebar_show_archived", false),
+		archived = ui.persist("shell_sidebar_show_archived", jcode),
 		project_filter = ui.persist("shell_sidebar_show_project_filter", false),
 		empty_projects = ui.persist("shell_sidebar_show_empty_projects", false),
 		keep_active = ui.persist("shell_sidebar_keep_active", true),
@@ -363,6 +364,10 @@ local groups = ui.computed(function(): Groups
 	return out
 end)
 
+local function listed_time(updated: number?): number?
+	return if jcode and (updated or 0) <= 0 then nil else updated
+end
+
 local shelf = ui.computed(function(): { any }
 	local names = devices()
 	local of = groups:get().of
@@ -371,7 +376,7 @@ local shelf = ui.computed(function(): { any }
 		table.insert(out, {
 			id = c.id,
 			title = c.title,
-			time = c.updated,
+			time = listed_time(c.updated),
 			created = c.created,
 			agent = c.agent,
 			harness = c.harness,
@@ -448,7 +453,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			id = c.id,
 			title = c.title,
 			status = status :: any,
-			time = if on_shelf == "asleep" and c.sleep_until then activity.wakes_in(c.sleep_until) else c.updated,
+			time = if on_shelf == "asleep" and c.sleep_until then activity.wakes_in(c.sleep_until) else listed_time(c.updated),
 			shelf = on_shelf,
 			rank = rank,
 			created = c.created,
@@ -663,7 +668,7 @@ local function foot_notes(): Node
 			mt = function(): any
 				return if notice_h:get() > 0 then "$zeron.list.gap" else 0
 			end,
-			star(),
+			if ui.shared("jcode",false):peek() then require("@app/screens/shell/jcode").connection() else star(),
 		},
 	}
 end
@@ -789,6 +794,7 @@ local M = {}
 M.user = user
 M.account = {
 	on_user = function()
+        if ui.shared("jcode",false):peek() then require("@app/screens/shell/jcode").show("Hosts") return end
 		route.settings("profile")
 	end,
 	user_open = function(): boolean
@@ -874,6 +880,7 @@ fit.sidebar_width(function(): number
 end)
 
 function M.archive(id: string)
+	if jcode then return end
 	if route.current:peek().session == id then
 		route.new_chat()
 	end
@@ -1107,6 +1114,10 @@ local function menu_of(wanted: { string }): { any }?
 		return nil
 	end
 	local one = if #ids == 1 then chats[1] else nil
+	if jcode then
+		if not one then return nil end
+		return { { label = locale.s("common.copy"), icon = "copy", submenu = copies_menu(one) } }
+	end
 	local side = one ~= nil and is_side(one.id)
 	local pinned = all_in(ids, shared.places:peek().pinned)
 	local all: { any } = {
@@ -1487,7 +1498,8 @@ M.Sidebar = ui.component(function(props: Props): Node
 		on_new = function(project: string?, device: string?)
 			route.new_chat(if device then project else checkout_here(project), if device then device_named(device, project) else nil)
 		end,
-		on_archive = M.archive,
+		waiting_first = jcode,
+		on_archive = if jcode then nil else M.archive,
 		archived = shelf,
 		known = function(): { ds.SidebarProject }
 			return groups:get().list
@@ -1496,7 +1508,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		on_activity_settings = function()
 			route.settings("activity")
 		end,
-		on_unarchive = function(id: string)
+		on_unarchive = if jcode then nil else function(id: string)
 			sessions.unarchive(id)
 		end,
 		pages = ui.shared("plugins.pages", {} :: { any }),
@@ -1536,7 +1548,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 			else function(c: Card?)
 				M.card:set(c)
 			end,
-		on_rename = function(id: string, title: string)
+		on_rename = if jcode then nil else function(id: string, title: string)
 			sessions.rename(id, string.sub(title, 1, 200))
 		end,
 	}

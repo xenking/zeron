@@ -1,0 +1,207 @@
+-- Bind the Zeron shell's session sources to the selected Jcode connection.
+local ds = require("@ds")
+local sessions = require("@account/sessions")
+local route = require("@app/screens/shell/route")
+local state = ui.shared("astra", {})
+local panel = ui.shared("astra.panel", "")
+local M = {}
+local chat = require("@app/screens/chat/jcode")
+local panels = require("@app/astra_panels")
+local workspace = require("@app/astra_workspace")
+
+local function fire(op, arg)
+    ui.invoke("astra", {op=op, arg=arg or {}, token=state:peek().token})
+end
+local function cmd(kind, arg)
+    local a = arg or {}
+    a.kind = kind
+    fire("command", a)
+end
+local sectionRequested=false
+local function show(name)
+    if name=="Fleet" or name=="Inbox" or name=="Needs" then
+        sectionRequested=panel:peek()~="OpenRig"
+        fire("rig",{action="show",value=name})
+        panel:set("OpenRig")
+    else
+        panel:set(name)
+    end
+end
+local function button(label, fn, tone, id)
+    return ds.Button {label,id=id,size="sm",tone=tone or "ghost",on_click=fn}
+end
+local function open(id)
+    fire("open",{id=id})
+    panel:set("")
+end
+local function j() return state:get().j end
+local function project(s)
+    local v=s.j
+    local chats,archived,projects,children={},{},{},{}
+    local seen,found={},{}
+    local device="jcode-"..s.name
+    local function add(path)
+        if not path or path=="" then return nil end
+        if not seen[path] then
+            seen[path]=true
+            table.insert(projects,{id=path,path=path,name=string.match(path,"[^/]+$") or path,device=device,git=s.workspace.cwd==path and s.workspace.head~=""})
+        end
+        return path
+    end
+    local function chat(row)
+        if found[row.id] then return end
+        found[row.id]=true
+        local here=row.id==v.session_id
+        local cwd=row.working_dir or (if here then v.working_dir else nil)
+        local updated=math.floor((row.updated_at_ms or row.archived_at_ms or 0)/1000)
+        local status=string.lower(row.status or "")
+        local waiting=(here and #v.decisions>0) or string.find(status,"wait",1,true)~=nil or status=="approval" or status=="input"
+        local busy=if here then v.running else table.find({"running","generating","processing","streaming","thinking"},row.status)~=nil
+        local c={id=row.id, title=row.title or row.id,project=add(cwd),cwd=cwd,device=device,
+            updated=updated,created=updated,agent="jcode",harness="jcode",harness_session=row.id,
+            status=if waiting then "waiting" elseif busy then "working" else nil,
+            model=if here then v.model else nil, branch=if here then s.workspace.branch else nil}
+        if row.archived then
+            table.insert(archived,c)
+            return
+        end
+        if row.parent_id then
+            c.parent=row.parent_id
+            children[row.parent_id]=children[row.parent_id] or {}
+            table.insert(children[row.parent_id],c)
+        end
+        table.insert(chats,c)
+    end
+    if v.online then
+        for _,row in ipairs(v.catalog) do chat(row) end
+        if v.session_id then chat({id=v.session_id}) end
+        add(s.draft.cwd)
+    end
+    sessions.now:set({state="ready",here=device,devices={{id=device,name=s.name,platform="macos",here=true,online=v.online}},
+        projects=projects,projects_ready=true,chats=chats,archived=archived,children=children,
+        places={pinned={},sections={}},places_ready=true})
+end
+function M.install()
+    chat.install()
+    require("@app/screens/files/jcode").install()
+    route.launched:set(true)
+    route.new_chat()
+    require("@app/screens/shell/activity").on:set(false)
+    local old,previous,lastJump=nil,"",0
+    local selected,decision,lastTab=nil,nil,nil
+    ui.effect(function()
+        local c=route.chat:get()
+        if c.name~="session" and c.name~="home" then return end
+        local id=c.session
+        if id==selected then return end
+        selected=id
+        if id then
+            if id~=state:peek().j.session_id then open(id) end
+        elseif state:peek().j.session_id then
+            fire("new")
+        end
+    end)
+    ui.effect(function()
+        local s=state:get()
+        project(s)
+        local id=s.j.session_id
+        if id~=old or lastTab~=s.id then
+            if id then
+                old,lastTab=id,s.id
+                selected=id
+                route.open_session(id)
+            elseif s.j.online or s.j.status~="Connecting" then
+                old,lastTab=nil,s.id
+                selected=nil
+                route.new_chat()
+            end
+        end
+        if s.jump~=lastJump then lastJump=s.jump panel:set("") end
+        local first=s.j.decisions[1]
+        local nextId=if first and not s.managed then s.token..first.id.."/"..first.revision else nil
+        if nextId~=decision then
+            decision=nextId
+            if nextId then panel:set("Decision") elseif panel:peek()=="Decision" then panel:set("") end
+        end
+        if s.j.error and not s.j.online and panel:peek()=="" then panel:set("Hosts") end
+    end)
+    ui.effect(function()
+        local name=panel:get()
+        if previous=="OpenRig" and name~="OpenRig" then fire("rig",{action="show",value=""}) end
+        previous=name
+        if name=="OpenRig" and not sectionRequested and state:peek().rig.section=="" then fire("rig",{action="show",value="Fleet"}) end
+        sectionRequested=false
+        if name=="Models" then cmd("models") end
+        if table.find({"Context","Skills","Tools","Routing","Usage","Cache","Todos","Topics","Swarm","Mode"},name) then
+            cmd("details",{panel=string.lower(name)})
+        end
+    end)
+    local function command(id,title,key,fn)
+        ui.command {id=id,menu="Jcode",title=title,key=key,run=fn}
+    end
+    command("history","Earlier messages",nil,function()
+        if j().earlier then cmd("earlier") end
+    end)
+    command("clean","Toggle Clean Chat",nil,function()
+        if j().session_id then cmd("clean",{enabled=not j().clean}) end
+    end)
+    command("root","Go to root chat",nil,function()
+        local id=state:peek().root
+        if id then open(id) end
+    end)
+    command("park","Swap draft with parked text",nil,function()fire("park")end)
+    command("results","Turn results and diffs",nil,function()show("Results")end)
+    command("queue","Jcode queue",nil,function()show("Queue")end)
+    command("decision","Pending Jcode requests",nil,function()show("Decision")end)
+    command("hosts","Connections","cmd+shift+h",function()show("Hosts")end)
+    command("fleet","Fleet","cmd+shift+f",function()show("Fleet")end)
+    command("inbox","Inbox","cmd+shift+i",function()show("Inbox")end)
+    command("models","Jcode models",nil,function()show("Models")end)
+    command("context","Context",nil,function()show("Context")end)
+    command("workers","Workers",nil,function()show("Swarm")end)
+    command("changes","Git changes",nil,function()show("Git")end)
+    command("files","Workspace",nil,function()show("Files")end)
+    command("dismiss","Dismiss inspector","cmd+.",function()show("")end)
+    command("close","Detach from Jcode",nil,function()fire("close")end)
+    command("theme","Next appearance",nil,function()
+        local scheme=require("@app/screens/shell/appearance").scheme
+        scheme:set(if ui.theme.kind()=="dark" then "light" else "dark")
+    end)
+end
+function M.connection()
+    return ui.row {w_full=true,h=30,shrink=0,pl="$space.2",pr="$space.1",gap="$zeron.space.tight",items="center",
+        rounded="$radius.lg",bg="$zeron.tone.accent.wash",color="$zeron.tone.accent.ink",
+        ds.Icon {name="remote-server",size=13},
+        ui.button {id="connect",label="Connect to Jcode",grow=1,h_full=true,cursor="pointer",items="center",
+            on_click=function()if j().online then show("Hosts") else fire("connect")end end,
+            ui.text {function()local s=state:get() return if s.j.online then "Jcode · "..s.name elseif s.j.status=="Connecting" then "Connecting…" else "Connect to Jcode" end,
+              text_size="$font.size.xs",weight="$font.weight.medium",truncate=true}},
+        ds.IconButton {icon="list",label="Choose host",size="sm",tone="quiet",on_click=function()show("Hosts")end}}
+end
+function M.controls(size)
+    return ui.row {gap="$zeron.island.gap",items="center",
+        ds.IconButton {id="fleet",icon="remote-server",label="OpenRig Fleet",tooltip="OpenRig Fleet",tone="bar",w=size,h=size,on_click=function()show("Fleet")end},
+        ds.IconButton {id="inbox",icon="inbox",label="OpenRig Inbox",tooltip="OpenRig Inbox",tone="bar",w=size,h=size,on_click=function()show("Inbox")end}}
+end
+function M.inspector()
+    local kit={state=state,j=j,cmd=cmd,fire=fire,show=show,button=button,panel=panel,
+        skill=chat.skill,pinned=chat.pinned,text=chat.text,cwd=chat.cwd,mode=chat.mode,open=open,
+        has=function(name)return table.find(j().capabilities or {},name)~=nil end}
+    local function files()return workspace(state,fire,panel)end
+    return ui.show(function()return panel:get()~="" end,function()
+        return ui.column {shrink=0,w=430,h_full=true,pt=ui.raw(40,"window title bar inset"),pb="$space.2",px="$space.2",gap="$space.1",bg="$background",
+            ui.show(function()return panel:get()~="OpenRig" end,function()
+                return ui.row {items="center",ds.Text {function()return panel:get()end,style="heading",grow=1},button("Close  ⌘.",function()show("")end)}
+            end),
+            ui.show(function()return state:get().notice~="" or (j().error~=nil and panel:get()~="OpenRig")end,function()
+                return ds.Text {function()return j().error or state:get().notice end,wrap=true,tone="danger"}
+            end),
+            ui.switch(panel,{
+                Decision=function()return panels.decisions(kit)end,
+                Git=files, Files=files, Terminal=files,
+                OpenRig=function()return require("@app/astra_rig")(state,fire,panel)end,
+            },function()return panels.view(kit)end)}
+    end)
+end
+M.show = show
+return M

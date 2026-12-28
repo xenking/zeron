@@ -22,11 +22,20 @@ const KEEP_FAILURES: usize = 256;
 
 static RENDER_LOCK: Mutex<()> = Mutex::new(());
 
-pub fn install(host: &ScriptHost) {
-    host.async_action("mermaid.render", |arg| async move {
+pub fn install(host: &ScriptHost, cache: Option<PathBuf>) {
+    host.async_action("mermaid.render", move |arg| {
+        let cache = cache.clone();
+        async move {
         let request = Request::from_value(&arg)?;
-        let dir = crate::engine::data_dir().map(|d| d.join("mermaid")).unwrap_or_else(cache_dir);
-        let drawn = off_thread(move || draw_cached(&request, &dir)).await.ok_or("Diagram could not be rendered")??;
+        let drawn = off_thread(move || match cache {
+            Some(dir) => draw_cached(&request, &dir),
+            None => {
+                let palette = Palette::from_request(&request);
+                let svg = render(&request.source, &palette)?;
+                let picture = draw(&svg, &palette)?;
+                Ok(Drawn { svg: picture.svg, plate_svg: picture.plate_svg, plate: PathBuf::new(), w: picture.w, h: picture.h })
+            }
+        }).await.ok_or("Diagram could not be rendered")??;
         Ok(Value::record([
             ("svg", Value::from(drawn.svg.as_str())),
             ("plate_svg", Value::from(drawn.plate_svg.as_str())),
@@ -34,10 +43,12 @@ pub fn install(host: &ScriptHost) {
             ("w", Value::from(drawn.w as f64)),
             ("h", Value::from(drawn.h as f64)),
         ]))
+        }
     });
 }
 
-fn cache_dir() -> PathBuf {
+#[allow(dead_code)] // Only the upstream host uses a disk cache.
+pub fn cache_dir() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let cache = if cfg!(target_os = "macos") {
         home.map(|h| h.join("Library/Caches"))
@@ -109,7 +120,7 @@ pub struct Request {
 
 impl Request {
     fn from_value(arg: &Value) -> Result<Request, String> {
-        let text = |v: Option<&Value>| v.map(crate::auth::text).unwrap_or_default();
+        let text = |v: Option<&Value>| match v { Some(Value::Str(s)) => s.to_string(), _ => String::new() };
         let source = text(arg.field("source"));
         let dark = arg.field("dark").is_some_and(Value::truthy);
         let colors = arg.field("colors");
@@ -596,7 +607,7 @@ mod tests {
     fn flowcharts_and_sequences_draw_in_both_appearances() {
         let dir = scratch("draw");
         for dark in [false, true] {
-            for source in [FLOWCHART, SEQUENCE] {
+            for source in [FLOWCHART, SEQUENCE, "flowchart LR\n A[Пример] --> B[Ответ]", "sequenceDiagram\n Alice->>Bob: Пример"] {
                 let drawn = draw_cached(&request(source, dark), &dir).unwrap();
                 assert!(drawn.w > 50. && drawn.h > 50., "{drawn:?}");
                 assert!(!drawn.svg.contains("<text") && drawn.svg.contains("<path"));

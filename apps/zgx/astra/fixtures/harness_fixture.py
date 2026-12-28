@@ -20,6 +20,7 @@ class Handler(socketserver.StreamRequestHandler):
         super().setup()
         self.done = threading.Event()
         self.lock = threading.Lock()
+        self.completed = None
         self.session = None
 
     def send(self, event, reply=None, **kwargs):
@@ -49,6 +50,7 @@ class Handler(socketserver.StreamRequestHandler):
             self.send('text_delta', session_id=session_id, message_id='live', text=chunk)
         self.send('text_done', session_id=session_id, message_id='live')
         if options.finish_after and not self.done.wait(options.finish_after) and self.session == session_id:
+            self.completed = dict(id='live', role='assistant', content=''.join(parts))
             self.send('turn_done', session_id=session_id, success=True)
 
     def search(self, tag, query, title):
@@ -102,6 +104,8 @@ class Handler(socketserver.StreamRequestHandler):
                             dict(id='row:3', role='user', content='Continue the test and wait for my decision.')]
                 if options.label:
                     messages[0]['content'] = options.label + ' · ' + messages[0]['content']
+                if self.completed:
+                    messages.append(self.completed)
                 if request == 'get_history':
                     self.send('history', tag, session_id=self.session, messages=messages)
                 else:

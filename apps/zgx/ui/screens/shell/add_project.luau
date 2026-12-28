@@ -13,6 +13,13 @@ local M = {}
 
 M.shown = view.add_project
 function M.open()
+    if ui.shared("jcode",false):peek() then
+        view.palette:set(false)
+        local s=ui.shared("astra",{}):peek()
+        route.new_chat()
+        if not s.j.session_id then ui.invoke("astra",{op="folder",token=s.token}) else ui.shared("astra.panel",""):set("Hosts") end
+        return
+    end
 	view.palette:set(false)
 	M.shown:set(true)
 end

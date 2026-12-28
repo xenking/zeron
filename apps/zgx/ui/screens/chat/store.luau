@@ -7,6 +7,7 @@ local prefs = require("@app/screens/settings/prefs")
 local route = require("@app/screens/shell/route")
 
 local M = {}
+local jcode = ui.shared("jcode", false):peek()
 
 export type Message = Transcript.Message
 export type Draft = Transcript.Draft
@@ -88,6 +89,7 @@ end
 
 local watching = ui.shared("chat.watching", "")
 function M.open(id: string?)
+	if jcode then return end
 	local key = id or ""
 	if watching:peek() == key then
 		return
@@ -95,8 +97,10 @@ function M.open(id: string?)
 	watching:set(key)
 	ui.invoke("chat.open", id)
 end
-route.opening = function(id: string)
-	M.open(id)
+if not jcode then
+	route.opening = function(id: string)
+		M.open(id)
+	end
 end
 
 function M.creating(req: Request)
@@ -159,10 +163,12 @@ function M.remove_held(id: string, item: string, message: string?): any
 end
 
 function M.retry(id: string, message: string)
+	if jcode then return end
 	quietly(ui.call("chat.retry", { id = id, message = message }))
 end
 
 function M.interrupt(id: string)
+	if jcode then return require("@app/screens/chat/jcode").interrupt(id) end
 	quietly(ui.call("chat.interrupt", id))
 end
 
@@ -221,6 +227,7 @@ function M.insert(text: string, inline: boolean?)
 end
 
 function M.load_catalog()
+	if jcode then return end
 	ui.invoke("chat.catalog")
 end
 
@@ -233,6 +240,7 @@ function M.stop_task(session: string, task: string): any
 end
 
 function M.catalog_on(device: string?)
+	if jcode then return end
 	ui.invoke("chat.catalog_on", { device = device })
 end
 

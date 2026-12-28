@@ -105,6 +105,7 @@ export type Props = {
 	reach: State<string?>?,
 	reach_default: (() -> string?)?,
 	on_send: ((text: string) -> ())?,
+	can_send: (() -> boolean)?,
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
@@ -170,6 +171,8 @@ export type Props = {
 	narrow: (() -> boolean)?,
 	focus: State<number>?,
 	toolbar_id: string?,
+	editor_id: string?,
+	send_id: string?,
 	drop_overlay: boolean?,
 	open_model: State<number>?,
 	model_open: State<boolean>?,
@@ -960,6 +963,7 @@ return ui.component(function(props: Props): Node
 		value:set("")
 	end
 	local function send()
+		if props.can_send and not props.can_send() then return end
 		if spoken and spoken.before_send() then
 			return
 		end
@@ -1356,6 +1360,7 @@ return ui.component(function(props: Props): Node
 	})
 	local function send_control(): Node
 		return Button {
+			id = props.send_id,
 			shape = "pill",
 			size = "sm",
 			icon = true,
@@ -1363,7 +1368,7 @@ return ui.component(function(props: Props): Node
 				return locale.s(if running and running:get() then "ds.composer.queue_message" else "ds.composer.send_message")
 			end,
 			disabled = function()
-				return disabled() or access_blocked() or not (has_text() or has_cargo() or dictating())
+				return disabled() or (props.can_send ~= nil and not props.can_send()) or access_blocked() or not (has_text() or has_cargo() or dictating())
 			end,
 			on_press = if spoken then spoken.on_send_press else nil,
 			on_click = send,
@@ -1785,6 +1790,7 @@ return ui.component(function(props: Props): Node
 			h = presented(function(g) return g.text.height end),
 			overflow = "hidden",
 			ui.textarea(EditorMenu.on({
+				id = props.editor_id,
 				ref = field,
 				value = value,
 				atoms = props.atoms,

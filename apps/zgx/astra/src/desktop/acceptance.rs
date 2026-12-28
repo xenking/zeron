@@ -1,0 +1,352 @@
+//! Real ZGX gesture -> Rust services -> loopback peers -> ZGX projection.
+use super::*;
+use std::{
+    io::{BufRead, BufReader},
+    process::{Child, Command as Process, Stdio},
+    thread,
+};
+use zgx_script::testing::TestApp;
+
+struct Peer(Child);
+impl Drop for Peer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn peer(script: &str, args: &[&str]) -> (Peer, String) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(script);
+    let mut child = Peer(
+        Process::new("python3")
+            .arg(path)
+            .args(args)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(child.0.stdout.as_mut().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(!line.is_empty());
+    (child, line.trim().to_string())
+}
+
+struct Window {
+    app: TestApp,
+    desk: Rc<RefCell<Desktop>>,
+}
+impl Window {
+    fn new(desk: Desktop) -> Self {
+        let desk = Rc::new(RefCell::new(desk));
+        let service = desk.clone();
+        let app = TestApp::new(|rt| {
+            let host = ScriptHost::new(
+                rt,
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/app.luau"),
+            );
+            host.shared("platform", "macos");
+            host.shared("window", "main");
+            host.shared("jcode", true);
+            crate::shell_services(&host);
+            host.window_size(rt.signal((1320., 846.)));
+            host.shared(
+                "astra",
+                Lua::from_json(&desk.borrow().state().to_string()).unwrap(),
+            );
+            host.action("astra", move |v| {
+                let mut d = service.borrow_mut();
+                if let Err(err) = d.act(serde_json::from_str(&v.to_json()).unwrap()) {
+                    d.notice = err;
+                    d.dirty = true;
+                }
+            });
+            host
+        });
+        app.ui.scene.borrow_mut().resize(1320., 846.);
+        app.frames(8);
+        Self { app, desk }
+    }
+    #[track_caller]
+    fn settle(&mut self, ready: impl Fn(&Desktop) -> bool) {
+        let start = Instant::now();
+        loop {
+            let mut d = self.desk.borrow_mut();
+            let change = d.poll();
+            let done = ready(&d);
+            let data = change.then(|| Lua::from_json(&d.state().to_string()).unwrap());
+            drop(d);
+            if let Some(data) = data {
+                self.app.host.shared("astra", Lua::Nil).set(data);
+            }
+            self.app.frames(4);
+            assert_eq!(self.app.error(), None);
+            if done {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                panic!("Timed out. {}", self.app.tree());
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    fn action(&mut self, name: &str) {
+        let selector = self
+            .desk
+            .borrow()
+            .rig
+            .view()
+            .rows
+            .iter()
+            .flat_map(|r| &r.actions)
+            .find(|a| a.label.contains(name))
+            .map(|a| format!("#astra-rig-action-{}", a.id))
+            .unwrap_or_else(|| panic!("Missing {name}: {}", self.app.tree()));
+        self.app.click(&selector);
+    }
+    fn capture(&mut self, name: &str) {
+        let Some(dir) = std::env::var_os("ASTRA_TEST_RENDER") else {
+            return;
+        };
+        let mut gpu = zgx_gpu::GpuRenderer::new(1320, 846).unwrap();
+        self.app.frames(6);
+        self.app.ui.scene.borrow_mut().flush();
+        gpu.render(
+            &self.app.ui.scene.borrow(),
+            &[zgx::scene::Rect::new(0., 0., 1320., 846.)],
+        )
+        .unwrap();
+        let pixels = gpu.readback().unwrap();
+        let file = std::fs::File::create(PathBuf::from(dir).join(format!("{name}.png"))).unwrap();
+        let mut png = png::Encoder::new(file, 1320, 846);
+        png.set_color(png::ColorType::Rgba);
+        png.set_depth(png::BitDepth::Eight);
+        png.write_header()
+            .unwrap()
+            .write_image_data(&pixels)
+            .unwrap();
+    }
+}
+
+#[test]
+fn fleet_existing_chat_inbox_decision_and_refresh() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let sock = tmp.path().join("api.sock");
+    let (_core, base) = peer("rig_fixture.py", &[]);
+    let (_harness, _) = peer("harness_fixture.py", &["--socket", sock.to_str().unwrap()]);
+    let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    desk.rig = Rig::new(&base).unwrap();
+    desk.hosts[0].profile = Profile::Local { socket: sock };
+    desk.tabs[0].host = desk.hosts[0].clone();
+    let mut ui = Window::new(desk);
+    ui.capture("01-connect");
+    ui.app.click("#connect");
+    ui.settle(|d| !d.tab().harness.view.catalog.is_empty());
+    for i in 0..2 {
+        assert!(ui.app.host.run_command("fleet"));
+        ui.settle(|d| {
+            d.rig.view().section == "Fleet" && !d.rig.view().busy && !d.rig.view().rows.is_empty()
+        });
+        if i == 0 {
+            ui.capture("02-fleet");
+        }
+        ui.action("Open Jcode");
+        ui.settle(|d| {
+            d.jump > i
+                && d.tab()
+                    .harness
+                    .view
+                    .rows
+                    .iter()
+                    .any(|r| r.text.contains("review the pending request"))
+        });
+        let desk = ui.desk.borrow();
+        assert_eq!(desk.tabs.len(), 2);
+        assert_eq!(desk.tab().target.as_deref(), Some("session_1"));
+        assert!(desk.tab().managed && desk.tab().harness.view.read_only);
+    }
+    ui.capture("03-chat");
+    assert!(ui.app.host.run_command("inbox"));
+    let ready = |d: &Desktop| {
+        d.rig.view().section == "Inbox"
+            && !d.rig.view().busy
+            && d.rig
+                .view()
+                .rows
+                .iter()
+                .any(|row| row.actions.iter().any(|a| a.label.contains("Smoke test")))
+    };
+    ui.settle(ready);
+    ui.capture("04-inbox");
+    ui.action("Smoke test");
+    ui.settle(|d| d.rig.view().prompt.is_some());
+    ui.app.click("#astra-rig-cancel");
+    ui.settle(|d| d.rig.view().prompt.is_none());
+    let counts = || {
+        ureq::get(&format!("{base}/_stats"))
+            .call()
+            .unwrap()
+            .into_json::<Value>()
+            .unwrap()
+    };
+    assert_eq!(counts()["post"], 0);
+    ui.settle(ready);
+    ui.action("Smoke test");
+    ui.settle(|d| d.rig.view().prompt.is_some());
+    ui.capture("05-confirm");
+    ui.app.click("#astra-rig-confirm");
+    ui.settle(|d| !d.rig.view().busy && d.rig.view().notice.contains("recorded") && !ready(d));
+    assert_eq!(counts()["post"], 1);
+    assert_eq!(counts()["recorded"], 1);
+    ui.capture("06-receipt");
+    assert!(ui.app.host.run_command("dismiss"));
+    ui.settle(|d| d.rig.view().section.is_empty());
+    assert!(ui.app.host.run_command("theme"));
+    ui.app.frames(16);
+    ui.capture("07-theme");
+    assert!(ui.app.host.run_command("close"));
+    ui.settle(|d| d.tabs.len() == 1);
+    assert!(!ui.app.tree().contains("review the pending request"));
+}
+
+/// Use a disposable Jcode home with the fake OpenAI model and isolated socket.
+/// The marker is written by the test operator, never by the application.
+#[test]
+#[ignore = "requires a disposable local Jcode daemon with a fake model"]
+fn isolated_jcode_composer_and_reopen() {
+    let dir = PathBuf::from(std::env::var_os("ASTRA_DISPOSABLE_SERVER").unwrap());
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".allow-astra-ui-test"))
+            .unwrap()
+            .trim(),
+        "synthetic-only"
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    desk.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    desk.hosts[0].profile = Profile::Local {
+        socket: dir.join("runtime/api.sock"),
+    };
+    desk.tabs[0].host = desk.hosts[0].clone();
+    desk.tabs[0].draft.cwd = dir.join("home").display().to_string();
+    let mut ui = Window::new(desk);
+    ui.app.click("#connect");
+    ui.settle(|d| d.tab().harness.view.online);
+    ui.app.fill("#draft", "[e2e:ask-user]");
+    ui.app.frames(5);
+    ui.settle(|d| d.tab().draft.text == "[e2e:ask-user]");
+    ui.app.click("#send");
+    ui.settle(|d| !d.tab().harness.view.decisions.is_empty());
+    let sid = ui.desk.borrow().tab().target.clone().unwrap();
+    assert!(ui.desk.borrow().tab().draft.text.is_empty());
+    assert!(ui.app.tree().contains("Alpha"));
+    ui.app.click("#choice-1");
+    ui.settle(|d| {
+        let v = &d.tab().harness.view;
+        v.decisions.is_empty() && !v.running
+    });
+    assert!(ui.app.host.run_command("models"));
+    ui.settle(|d| !d.tab().harness.view.models.is_empty());
+    ui.app.host.run_command("dismiss");
+    ui.app.host.run_command("close");
+    ui.settle(|d| d.tabs.len() == 1 && d.tab().target.is_none());
+    ui.app.click("#connect");
+    ui.settle(|d| d.tab().harness.view.catalog.iter().any(|s| s.id == sid));
+    let token = ui.desk.borrow().tab().token();
+    ui.desk
+        .borrow_mut()
+        .act(json!({"token":token,"op":"open","arg":{"id":sid}}))
+        .unwrap();
+    ui.settle(|d| {
+        d.tab()
+            .harness
+            .view
+            .rows
+            .iter()
+            .any(|r| r.text.contains("[e2e:ask-user]"))
+    });
+    assert_eq!(
+        ui.desk
+            .borrow()
+            .tab()
+            .harness
+            .view
+            .rows
+            .iter()
+            .filter(|r| r.text.contains("[e2e:ask-user]"))
+            .count(),
+        1
+    );
+    ui.app.host.run_command("files");
+    ui.settle(|d| !d.tab().workspace.view.busy && d.tab().workspace.view.local_owner);
+}
+#[test]
+fn unlisted_slash_commands_cannot_submit_even_in_a_new_chat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    let token = desk.tab().token();
+    for command in [
+        "/publish",
+        "  /subscribe",
+        "/diagnostics verbose",
+        "/unknown",
+    ] {
+        desk.act(json!({"op":"draft","token":token,"arg":{"text":command}}))
+            .unwrap();
+        let error = desk
+            .act(json!({"op":"send","token":token,"arg":{"text":command}}))
+            .unwrap_err();
+        assert!(error.contains("Unsupported slash"));
+        assert!(!desk.tab().draft.uncertain && desk.tab().sending.is_none());
+    }
+}
+
+#[test]
+fn child_and_parent_share_a_tab_only_on_their_own_host() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    let personal = desk.hosts[0].clone();
+    let other = Host {
+        profile: Profile::Local {
+            socket: tmp.path().join("other.sock"),
+        },
+        name: "Other".into(),
+        self_host_id: None,
+    };
+    for host in [personal, other] {
+        for id in ["root", "child"] {
+            desk.select(host.clone(), Some(id.into()), false, false)
+                .unwrap();
+            desk.tabs.last_mut().unwrap().harness.view.online = true;
+        }
+        let v = &mut desk.tabs.last_mut().unwrap().harness.view;
+        v.workers = serde_json::from_value(json!([
+            {"session_id":"child","status":"running","parent_session_id":"middle"},
+            {"session_id":"middle","status":"running","parent_session_id":"root"}
+        ]))
+        .unwrap();
+    }
+    let v = desk.state();
+    assert_eq!(v["root"], "root");
+    assert_eq!(v["tabs"].as_array().unwrap().len(), 3);
+    assert_eq!(v["tabs"][2]["name"], "Other");
+}
+mod multihost;
+
+#[test]
+fn native_shell_home() {
+    let tmp = tempfile::tempdir().unwrap();
+    let desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    let mut ui = Window::new(desk);
+    ui.app.frames(36);
+    assert_eq!(ui.app.error(), None);
+    ui.capture("00-integrated");
+    if let Some(dir) = std::env::var_os("ASTRA_TEST_RENDER") {
+        std::fs::write(PathBuf::from(dir).join("home.tree"), ui.app.tree()).unwrap();
+    }
+    assert!(ui.app.tree().contains("Connect"), "{}", ui.app.tree());
+}
+mod files;

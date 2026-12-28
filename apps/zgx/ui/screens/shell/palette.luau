@@ -18,7 +18,8 @@ local themes = require("@app/screens/themes/state")
 local keys = require("@app/screens/shell/keys")
 local host = require("@app/screens/settings/host")
 
-local recent = ui.persist("shell_palette_recent", {} :: { string })
+local jcode = ui.shared("jcode", false):peek()
+local recent = if jcode then ui.state("astra_palette_recent", {} :: { string }) else ui.persist("shell_palette_recent", {} :: { string })
 
 type Item = any
 
@@ -374,6 +375,140 @@ local function search_files(query: string): any
 	}
 end
 
+-- The existing palette owns focus, filtering, debounce and file search. Keep
+-- search replies in memory and bind selections to the originating Rust tab.
+local desktop = ui.shared("astra", {} :: any)
+local inspector = ui.shared("astra.panel", "")
+local connected = ui.state("astra_search_connected", false)
+local pending: any = nil
+
+local function send(op: string, arg: any?)
+	ui.invoke("astra", { token = desktop:peek().token, op = op, arg = arg or {} })
+end
+
+local function scope_item(notice: string?): Item
+	return {
+		id = if notice then "search-hosts-result" else "search-hosts", label = "Search connected hosts",
+		section = if notice and notice ~= "" then notice else "Search",
+		icon = "remote-server", scope = "sessions", toggle = connected,
+		keywords = "all profiles remote machines", verb = "Toggle",
+	}
+end
+
+local function publish(req: any)
+	if pending ~= req or not view.palette:peek() then return end
+	local rows: { Item } = {}
+	for i, hit in req.hits do
+		local origin, id = hit.tab, hit.id
+		table.insert(rows, {
+			id = `jcode-hit:{origin}:{id}:{i}`, label = `{hit.host} · {hit.title}`,
+			section = "Jcode", session = { device = if hit.snippet ~= "" then hit.snippet else hit.host },
+			verb = locale.s("shell.palette.open"),
+			run = function()
+				if desktop:peek().token == req.token then
+					req.consumed = true
+					send("search_hit", { tab = origin, id = id })
+					inspector:set("")
+				end
+			end,
+		})
+	end
+	table.insert(rows, scope_item(req.notice))
+	for _, file in req.files do table.insert(rows, file) end
+	req.done(rows)
+end
+
+local function request(req: any, all: boolean)
+	req.all, req.hits, req.notice, req.count = all, {}, "Searching…", -1
+	send("search", { query = req.query, all = all })
+end
+
+if jcode then
+	ui.effect(function()
+		local all = connected:get()
+		if not view.palette:get() then
+			local old = pending
+			pending = nil
+			if all then connected:set(false) end
+			-- CommandPalette closes before it runs the chosen item.
+			if old then
+				ui.after(0, function()
+					if not old.consumed and not pending and desktop:peek().token == old.token then send("clear_search") end
+				end)
+			end
+			return
+		end
+		local now = desktop:get()
+		local req = pending
+		if not req then return end
+		if now.token ~= req.token then
+			view.palette:set(false)
+			return
+		end
+		if req.all ~= all then
+			request(req, all)
+			publish(req)
+			return
+		end
+		local results = now.search
+		if results.query ~= req.query or results.all ~= all then return end
+		if req.count ~= #results.rows or req.notice ~= results.notice then
+			req.hits, req.notice, req.count = results.rows, results.notice, #results.rows
+			publish(req)
+		end
+	end)
+end
+
+local function jcode_search(query: string): any
+	if query == "" then
+		if pending then
+			pending = nil
+			send("clear_search")
+		end
+		return nil
+	end
+	return { after = function(_, done)
+		local req: any = { query = query, token = desktop:peek().token, files = {}, done = done }
+		pending = req
+		request(req, connected:peek())
+		if not string.match(query, "^session_[%w_]+$") then
+			local files = search_files(query)
+			if files then
+				files:after(function(items)
+					if pending ~= req then return end
+					req.files = items
+					publish(req)
+				end, function() end)
+			end
+		end
+	end }
+end
+
+local function jcode_items(): { Item }
+	local show = require("@app/screens/shell/jcode").show
+	local items: { Item } = { scope_item(nil) }
+	local function command(name: string, label: string, run: () -> (), key: string?)
+		table.insert(items, { id = "astra-" .. name, label = label, section = "Jcode commands",
+			scope = "commands", run = run, shortcut = key })
+	end
+	command("new", locale.s("shell.palette.new_chat"), function() inspector:set("") route.new_chat() end, "cmd+n")
+	command("sidebar", locale.s("shell.palette.toggle_sidebar"), fit.toggle_sidebar, "cmd+b")
+	command("files", "Toggle files panel", function() inspector:set("") fit.toggle_panel() end, "cmd+r")
+	command("hosts", "Connections", function() show("Hosts") end, "cmd+shift+h")
+	for _, section in { "Fleet", "Inbox", "Needs" } do
+		local name = section
+		command(name, "OpenRig " .. name, function() show(name) end)
+	end
+	for _, section in { "Models", "Queue", "Decision", "Tools", "Skills", "Context", "Swarm", "Usage", "Routing", "Results", "Terminal", "Git" } do
+		local name = section
+		command(name, name, function() show(name) end)
+	end
+	table.insert(items, { id = "t-theme", label = locale.s("shell.palette.theme"), section = locale.s("shell.palette.settings"),
+		scope = "settings", icon = "palette-search", keywords = "dark light appearance settings", page = theme_page })
+	for _, item in session_items() do table.insert(items, item) end
+	return items
+end
+
 local function page_title(id: string, title: string): string
 	local of = (settings :: any).title_of
 	return if type(of) == "function" then of(id, title) else title
@@ -508,7 +643,7 @@ return function(): Node
 		CommandPalette {
 			open = view.palette,
 			recent = recent,
-			root = setmetatable({ id = "root", title = "Zeron", items = root, search = search_files, scopes = true }, {
+			root = setmetatable({ id = "root", title = if jcode then "Jcode" else "Zeron", items = if jcode then jcode_items else root, search = if jcode then jcode_search else search_files, scopes = true }, {
 				__index = function(_, field: string): any
 					return if field == "placeholder" then locale.s("shell.palette.search") else nil
 				end,

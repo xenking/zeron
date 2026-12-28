@@ -15,6 +15,7 @@ local ComposerAtoms = require("@ds/composer_atoms")
 local AttachmentMentions = require("@ds/attachment_mentions")
 local Carried = require("@app/screens/chat/carried")
 local M = {}
+local jcode = ui.shared("jcode", false):peek()
 
 M.text = ui.shared("chat.composer.text", "")
 M.atoms = ui.shared("chat.composer.atoms", {} :: { ComposerAtoms.AtomEntry })
@@ -114,7 +115,7 @@ local function chip_id(kind: string): string
 	return `{kind}{n}`
 end
 
-local saved_new = ui.persist("chat_new_draft", nil :: any)
+local saved_new = if jcode then ui.shared("jcode.new_draft", nil :: any) else ui.persist("chat_new_draft", nil :: any)
 do
 	local all = kept:peek()
 	local was = saved_new:peek()
@@ -140,6 +141,7 @@ end
 local SAVE_EVERY = 250
 local saved_at = -math.huge
 local function save_new()
+	if jcode then return end
 	saved_at = ui.now()
 	local now: any = nil
 	if here:peek() == "" then
@@ -477,6 +479,7 @@ function M.attach_files(files: { any }, key: string?): { any }
 end
 
 function M.drop_files(files: { any }, key: string?, target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?)
+	if jcode then return require("@app/screens/chat/jcode").attach() end
 	local added = M.attach_files(files, key)
 	if target or key == nil then
 		M.insert_cargo_chips(added, target)

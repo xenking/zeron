@@ -277,6 +277,7 @@ M.device = steady(function(): string?
 end)
 
 M.needs_project = ui.computed(function(): boolean
+	if ui.shared("jcode", false):peek() then return false end
 	return sessions.state:get() == "ready" and #sessions.projects:get() == 0 and M.chat:get().name == "home" and chosen:get() ~= "none"
 end)
 
@@ -514,6 +515,9 @@ local function reopened(): string
 end
 
 function M.settings(page: string?)
+    if ui.shared("jcode",false):peek() and not table.find({"files","appearance","shortcuts","jcode"},page) then
+        page="appearance"
+    end
 	local r = at()
 	local to = page or (if r.name == "settings" then r.params.page else nil) or reopened()
 	if r.name == "settings" then

@@ -7,6 +7,28 @@ local search = require("@app/screens/settings/search")
 local store = require("@app/screens/settings/store")
 require("@app/screens/settings/chimes")
 
+if ui.shared("jcode",false):peek() then
+    local function native(page,icon)
+        settings.add {id=page.ID,title=page.TITLE,icon=icon,group="Personal",view=page.view}
+    end
+    native(require("@app/screens/settings/appearance"),"tuning")
+    native(require("@app/screens/settings/files"),"folder")
+    native(require("@app/screens/settings/shortcuts"),"keyboard")
+    settings.add {id="jcode",title="Jcode",icon="remote-server",group="Workspace",view=function()
+        local ds=require("@ds")
+        local actions=require("@app/screens/shell/jcode")
+        local entries={}
+        for _,item in ipairs({"Hosts","Routing","Usage","Models","Skills","Tools","Fleet","Inbox"}) do
+            table.insert(entries,ds.Button {item,tone="secondary",on_click=function()
+                route.leave_settings()
+                actions.show(item)
+            end})
+        end
+        return ui.column {gap="$space.2",p="$space.4",ds.Text {"Jcode and OpenRig",style="heading"},table.unpack(entries)}
+    end}
+    return {}
+end
+
 local general = require("@app/screens/settings/general")
 local appearance = require("@app/screens/settings/appearance")
 local activity_page = require("@app/screens/settings/activity")

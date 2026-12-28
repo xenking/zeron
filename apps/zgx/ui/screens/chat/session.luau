@@ -1,6 +1,7 @@
 -- A session's page: its conversation, virtualized (ds/transcript), a reply streaming into it in place, and room at its foot for the composer, which docks there (s
 
 local ds = require("@ds")
+local jcode = if ui.shared("jcode", false):peek() then require("@app/screens/chat/jcode") else nil
 local T = require("@ds/transcript")
 local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
@@ -79,6 +80,7 @@ end
 
 local function Session(id: Id?): Node
 	local which = resolve(id :: any)
+	local list = if jcode then ui.ref() else nil
 	local function open_link(target: string)
 		local chat = string.match(target, "^zeron%-chat:([%w%-_]+)$")
 		if chat then
@@ -112,6 +114,7 @@ local function Session(id: Id?): Node
 	local entering: { id: string, at_end: boolean }? = nil
 	ui.effect(function()
 		local s = which()
+		if jcode and s then s = jcode.scroll_key(s) end
 		local left = shared.shown:peek()
 		if s and s ~= left then
 			ui.batch(function()
@@ -220,10 +223,11 @@ local function Session(id: Id?): Node
 					min_h = 0,
 					relative = true,
 					T.Transcript {
+						ref = list,
 						measure = function(): number
 							return prefs.conversation_width:get() + 24
 						end,
-						side = 20,
+						side = if jcode then 32 else 20,
 						fade_lead = 12,
 						messages = store.messages,
 						offset = offset,
@@ -259,7 +263,7 @@ local function Session(id: Id?): Node
 								store.retry(s, message)
 							end
 						end,
-						on_attach = shared.attach_quote,
+						on_attach = if jcode then shared.mention else shared.attach_quote,
 						pictures = pictures,
 						sent_pictures = sent_pictures,
 						on_open_subagent = function(sub: any)
@@ -277,6 +281,7 @@ local function Session(id: Id?): Node
 						end),
 						find = Find.marks(),
 					},
+					if jcode then require("@app/screens/chat/markers").rail(which, list, room.foot) else nil,
 					Find.Bar(),
 				},
 			}

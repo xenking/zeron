@@ -668,7 +668,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     });
     transparency::install(cx, &host);
     math::install(&host);
-    mermaid::install(&host);
+    mermaid::install(&host, Some(engine::data_dir().map(|d| d.join("mermaid")).unwrap_or_else(mermaid::cache_dir)));
     haptics::install(&host);
     heavier_text::install(cx, &host);
     if entry != "intro.luau" {

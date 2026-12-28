@@ -61,6 +61,7 @@ return function(props: Props): Node
 		id = "titlebar-actions",
 		items = "center",
 		gap = "$zeron.island.gap",
+        if ui.shared("jcode",false):peek() then require("@app/screens/shell/jcode").controls(size) else nil,
 		ui.show(
 			function(): boolean
 				local l = lanes()

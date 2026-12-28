@@ -98,6 +98,7 @@ export type Props = {
 	pages: State<{ any }>?,
 	on_page: ((page: any) -> ())?,
 	on_archive: ((id: string) -> ())?,
+	waiting_first: boolean?,
 	activity: State<boolean>?,
 	on_activity_settings: (() -> ())?,
 	on_user: (() -> ())?,
@@ -1355,7 +1356,7 @@ return ui.component(function(props: Props): Node
 						cur = cur,
 						hovered = hovered,
 						jump = jump,
-						action = ui.show(
+						action = if not props.on_archive and not props.on_unarchive then nil else ui.show(
 							function(): boolean
 								return on_shelf:get()
 							end,
@@ -1617,6 +1618,10 @@ return ui.component(function(props: Props): Node
 		end, 8, false))
 	end
 
+	local function waiting(s: Session?): boolean
+		if not props.waiting_first or not s then return false end
+		return s.status == "waiting" or s.status == "approval" or s.status == "input"
+	end
 	local function ordered(sessions: { Session }, placed: { [string]: string }): { Session }
 		local order: { [string]: number } = {}
 		local ages: { [string]: number } = {}
@@ -1632,6 +1637,9 @@ return ui.component(function(props: Props): Node
 		end
 		if #sorted > 1 then
 			table.sort(sorted, function(a: Session, b: Session): boolean
+				if waiting(a) ~= waiting(b) then
+					return waiting(a)
+				end
 				local x, y = ages[a.id], ages[b.id]
 				if x ~= y then
 					return x < y
@@ -1646,13 +1654,18 @@ return ui.component(function(props: Props): Node
 		local now = os.time()
 		local rank: { [Group]: number } = {}
 		local newest: { [Group]: number } = {}
+		local needs_input: { [Group]: boolean } = {}
 		for i, g in groups do
 			rank[g] = i
 			local first = listed(g.sessions)[1]
+			needs_input[g] = waiting(first)
 			newest[g] = if first then age_at(first, made, now) else math.huge
 		end
 		if #groups > 1 then
 			table.sort(groups, function(a: Group, b: Group): boolean
+				if needs_input[a] ~= needs_input[b] then
+					return needs_input[a]
+				end
 				if newest[a] ~= newest[b] then
 					return newest[a] < newest[b]
 				end
@@ -2480,6 +2493,9 @@ return ui.component(function(props: Props): Node
 			end
 			local function ranked(all: { Session }): { Session }
 				table.sort(all, function(a: Session, b: Session): boolean
+					if waiting(a) ~= waiting(b) then
+						return waiting(a)
+					end
 					local x, y = a.rank or 0, b.rank or 0
 					if x ~= y then
 						return x > y

@@ -52,6 +52,8 @@ impl Worker {
                             id: hit.session_id,
                             working_dir: None,
                             saved: false,
+                            archived: false,
+                            archived_at_ms: None,
                             updated_at_ms: Some(hit.timestamp_ms),
                             parent_id: None,
                             worker: None,

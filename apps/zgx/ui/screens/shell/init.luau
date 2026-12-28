@@ -121,6 +121,15 @@ return function(): Node
 		end
 	end
 	runs["shell.close"] = function()
+        if ui.shared("jcode",false):peek() then
+            local inspector=ui.shared("astra.panel","")
+            if inspector:peek()~="" then inspector:set("") return end
+            local active=ui.shared("astra",{}):peek()
+            if active.j.session_id or #active.tabs>1 then
+                ui.invoke("astra",{op="close",token=active.token})
+                return
+            end
+        end
 		local panel: any = boundary.load("@app/screens/panel")
 		if panel and panel.close_active_tab and (panel.close_active_tab :: any)() then
 			return
@@ -433,7 +442,8 @@ return function(): Node
 				},
 				boundary.screen(boundary.named("shell.boundary.screen.page"), "@app/screens/shell/page", function(Page): Node
 					return Page { files = files, width = window_w, away = in_settings, settings = settings_view }
-				end, { pass = true }),
+                end, { pass = true }),
+                if ui.shared("jcode",false):peek() then require("@app/screens/shell/jcode").inspector() else nil,
 			},
 			if view.rail
 				then ui.div {

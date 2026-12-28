@@ -145,6 +145,8 @@ pub struct Session {
     pub parent_id: Option<String>,
     pub working_dir: Option<String>,
     pub saved: bool,
+    pub archived: bool,
+    pub archived_at_ms: Option<u64>,
     pub updated_at_ms: Option<i64>,
     pub snippet: Option<String>,
     pub message_id: Option<String>,
@@ -163,12 +165,28 @@ impl From<sdk::SessionInfo> for Session {
             parent_id: s.parent_session_id,
             working_dir: s.working_dir,
             saved: s.saved,
+            archived: s.archived,
+            archived_at_ms: s.archived_at_ms,
             updated_at_ms: s.updated_at_ms,
             worker: None,
             snippet: None,
             message_id: None,
         }
     }
+}
+
+#[test]
+fn catalog_preserves_archive_metadata_independently_of_saved() {
+    let row = |data| Session::from(serde_json::from_value::<sdk::SessionInfo>(data).unwrap());
+    let archived = row(json!({
+        "session_id": "old", "status": "idle", "archived": true, "archived_at_ms": 9100
+    }));
+    assert!(archived.archived && !archived.saved);
+    assert_eq!(archived.archived_at_ms, Some(9100));
+    assert_eq!(archived.updated_at_ms, None);
+    let saved = row(json!({"session_id": "new", "status": "idle", "saved": true}));
+    assert!(saved.saved && !saved.archived);
+    assert_eq!(saved.archived_at_ms, None);
 }
 
 #[derive(Default, Clone, Serialize)]
@@ -703,6 +721,7 @@ impl Worker {
     }
 
     fn catalog_attempt(&mut self, attempt: usize) -> Result {
+        const CATALOG_LIMIT: u32 = 100;
         if self.private {
             return Err("Private connection is scoped to a single session".into());
         }
@@ -710,8 +729,8 @@ impl Worker {
         let frame = self
             .client
             .request(ApiRequest::ListSessions {
-                include_archived: false,
-                limit: Some(100),
+                include_archived: true,
+                limit: Some(CATALOG_LIMIT),
             })
             .map_err(|error| {
                 // Never stall an attached transcript for a retry or replay a user command.
@@ -731,6 +750,7 @@ impl Worker {
             } => {
                 self.view.catalog = sessions
                     .into_iter()
+                    .take(CATALOG_LIMIT as usize)
                     .map(|s| {
                         let mut row = Session::from(s);
                         row.worker = workers.remove(&row.id);

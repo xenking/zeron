@@ -17,6 +17,7 @@ export type Props = {
 	trailing: Node?,
 	disabled: Props_disabled,
 	name: Label?,
+	input_id: string?,
 	input_ref: Ref?,
 	inputmode: ("text" | "decimal" | "numeric" | "tel" | "search" | "email" | "url" | "none")?,
 	select_on_focus: boolean?,
@@ -92,6 +93,7 @@ return ui.component(function(props: Props): Node
 
 	local function input(secure: boolean): Node
 		local node = ui.input(field.input({
+			id = props.input_id,
 			ref = input_ref,
 			value = value,
 			label = props.label or props.name or (if type(props.placeholder) == "string" or type(props.placeholder) == "function" or control.is_message(props.placeholder) then props.placeholder else nil) or "",

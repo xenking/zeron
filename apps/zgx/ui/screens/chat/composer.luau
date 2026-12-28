@@ -1,6 +1,7 @@
 -- The window's one composer, wired: it travels between a new chat (lifted to a little over the page's middle, opened out, its menus below) and a session (docked a
 
 local ds = require("@ds")
+local jcode = if ui.shared("jcode", false):peek() then require("@app/screens/chat/jcode") else nil
 local Draft = require("@ds/draft_text")
 local Dictation = require("@app/screens/chat/dictation")
 local motion = require("@ds/motion")
@@ -123,6 +124,13 @@ local function Composer(): Node
 		return nil
 	end
 
+	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
+	local function controls(): any
+		if jcode then
+			return jcode.controls(session_id, model_open, function()
+				slide_to = ""
+			end)
+		end
 	local model = ui.state("chat_model", nil :: string?)
 	local effort = ui.state("chat_effort", nil :: string?)
 	local fast = ui.state("chat_fast", false)
@@ -1085,37 +1093,8 @@ local function Composer(): Node
 		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
 	end, "main")
 
-	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
-	local function composer(): Node
-		return ds.Composer {
+		return {
 			dictation = dictation,
-			on_sizes = function(sizes: ds.ComposerSizes)
-				composer_sizes:set(sizes)
-				if sizes.context == snap:peek() and sizes.ready and not sizes.settling then
-					place_snap:set(false)
-				end
-				if math.abs(shared.dock_h:peek() - sizes.presented) > 0.01 then
-					shared.dock_h:set(sizes.presented)
-				end
-				if math.abs(shared.dock_target:peek() - sizes.target) > 0.01 then
-					shared.dock_target:set(sizes.target)
-				end
-			end,
-			keep = "chat",
-			toolbar_id = "composer-toolbar",
-			open_model = shared.open_model,
-			model_open = model_open,
-			tray = TRAY,
-			aside = function(): number?
-				return shared.pill_width_of("jump", shared.at_foot:get()):get()
-			end,
-			on_pill_width = shared.pill_teller("waiting", "window"),
-			value = shared.text,
-			atoms = shared.atoms,
-			placeholder = ui.t("chat.composer.placeholder"),
-			expanded = shown_new,
-			snap = snap,
-			menus_below = shown_new,
 			running = running,
 			access = access,
 			access_auto = function(): boolean
@@ -1355,6 +1334,49 @@ local function Composer(): Node
 		}
 	end
 
+	local function composer(): Node
+		local props: any = {
+			on_sizes = function(sizes: ds.ComposerSizes)
+				composer_sizes:set(sizes)
+				if sizes.context == snap:peek() and sizes.ready and not sizes.settling then
+					place_snap:set(false)
+				end
+				if math.abs(shared.dock_h:peek() - sizes.presented) > 0.01 then
+					shared.dock_h:set(sizes.presented)
+				end
+				if math.abs(shared.dock_target:peek() - sizes.target) > 0.01 then
+					shared.dock_target:set(sizes.target)
+				end
+			end,
+			keep = "chat",
+			toolbar_id = "composer-toolbar",
+			open_model = shared.open_model,
+			model_open = model_open,
+			tray = TRAY,
+			aside = function(): number?
+				return shared.pill_width_of("jump", shared.at_foot:get()):get()
+			end,
+			on_pill_width = shared.pill_teller("waiting", "window"),
+			value = shared.text,
+			atoms = shared.atoms,
+			placeholder = ui.t("chat.composer.placeholder"),
+			expanded = shown_new,
+			snap = snap,
+			menus_below = shown_new,
+			on_escape = store.escape,
+			send_with = function(): string
+				return prefs.send_with:get()
+			end,
+			over_art = function(): boolean
+				return shown_new() and art.showing:get()
+			end,
+			drop_overlay = false,
+			focus = shared.focus,
+		}
+		for key, value in controls() do props[key] = value end
+		return ds.Composer(props)
+	end
+
 	local page = ui.ref()
 	local page_h = ui.state("chat_page_h", 0)
 	local composer_zone = shared.drop_zone("composer")
@@ -1472,7 +1494,7 @@ local function Composer(): Node
 		local now = route.chat:get().session
 		if now ~= chat_was then
 			chat_was = now
-			if slide_to ~= nil and now == slide_to then
+			if slide_to ~= nil and (now == slide_to or (jcode and now ~= nil)) then
 				place_snap:set(false)
 				return
 			end
