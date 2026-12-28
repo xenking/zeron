@@ -343,6 +343,23 @@ fn native_shell_home() {
         std::fs::write(PathBuf::from(dir).join("home.tree"), ui.app.tree()).unwrap();
     }
     assert!(ui.app.tree().contains("Connect"), "{}", ui.app.tree());
+    for page in ["shell.settings", "voice"] {
+        ui.app.click("#draft");
+        assert!(ui.app.host.run_command(page));
+        ui.app.frames(24);
+        assert!(ui.app.find("#shell-settings").is_some());
+        assert!(ui.app.find(r#"role:tab "Archived""#).is_none());
+        ui.app.keys("Escape");
+        ui.app.frames(24);
+        assert!(
+            ui.app
+                .tree()
+                .lines()
+                .any(|line| line.contains("#draft") && line.contains(" focused")),
+            "Message field lost focus after closing {page}"
+        );
+        assert!(!ui.desk.borrow().tab().harness.view.online);
+    }
 }
 mod files;
 

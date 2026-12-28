@@ -329,7 +329,7 @@ return function(): Node
 	local was_settings = in_settings()
 	ui.effect(function()
 		local now = in_settings()
-		if was_settings and not now then
+		if was_settings and not now and not ui.shared("jcode", false):peek() then
 			ui.after(0, function()
 				local el = root:peek()
 				if el then

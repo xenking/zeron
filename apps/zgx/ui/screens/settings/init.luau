@@ -16,7 +16,7 @@ if ui.shared("jcode",false):peek() then
     native(require("@app/screens/settings/shortcuts"),"keyboard")
     local services = require("@app/screens/settings/jcode")
     settings.add {id="voice",title="Voice",icon="microphone",group="Personal",view=services.voice}
-    settings.add {id="jcode",title="Jcode",icon="remote-server",group="Workspace",before="archived",view=services.workspace}
+    settings.add {id="jcode",title="Jcode",icon="remote-server",group="Workspace",before="appearance",view=services.workspace}
     return {}
 end
 
