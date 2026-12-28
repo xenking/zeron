@@ -45,6 +45,7 @@ fn window_connect_chat_panels_and_shortcuts() {
         "clean_history_v1",
         "force_stop_turn_v1"
     ]);
+    state["j"]["skills"] = json!([{"name":"plan","mode":true},{"name":"inspect"}]);
     state["j"]["details"] = json!({"total_tokens":1000,
         "categories":[{"kind":"conversation","tokens":800},{"kind":"system_prompt","tokens":100}],
         "conversation":{"total_tokens":800,"parts":[{"kind":"user","tokens":790}]},
@@ -61,6 +62,22 @@ fn window_connect_chat_panels_and_shortcuts() {
         .set(Value::from_json(&state.to_string()).unwrap());
     app.frames(10);
     assert!(app.tree().contains("Ready for review"), "{}", app.tree());
+    app.click("#jcode-composer-menu");
+    app.frames(12);
+    assert!(app.tree().contains("option \"plan Pin\""), "{}", app.tree());
+    app.click(r#"role:option "plan Pin""#);
+    app.frames(16);
+    assert!(app.tree().contains("plan · Pinned"), "{}", app.tree());
+    app.click("#jcode-composer-menu");
+    app.frames(12);
+    app.click(r#"role:option "Use once · plan""#);
+    app.frames(12);
+    assert!(app.tree().contains("plan · Next prompt only"));
+    app.click("#jcode-composer-menu");
+    app.frames(12);
+    app.click(r#"role:option "Clear skill""#);
+    app.frames(12);
+    assert!(app.tree().contains("Attach files or choose a skill"));
     for action in [
         "shell.settings",
         "shell.new_chat",
@@ -122,4 +139,104 @@ fn window_connect_chat_panels_and_shortcuts() {
         "{:?}",
         app.host.error().get()
     );
+}
+
+#[test]
+fn native_markers_follow_message_ids_across_page_and_profile_changes() {
+    use std::{cell::Cell, rc::Rc};
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::profile::Store::open(dir.path().join("profile")).unwrap();
+    let mut state = Desktop::new(store).unwrap().state();
+    let earlier = Rc::new(Cell::new(0u32));
+    let count = earlier.clone();
+    let mut app = TestApp::new(|rt| {
+        let host = ScriptHost::new(
+            rt,
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/app.luau"),
+        );
+        host.shared("window", "main");
+        host.shared("platform", "macos");
+        host.shared("jcode", true);
+        crate::shell_services(&host);
+        host.shared("astra", Value::from_json(&state.to_string()).unwrap());
+        host.action("astra", move |event| {
+            let msg: serde_json::Value = serde_json::from_str(&event.to_json()).unwrap();
+            if msg["op"] == "command" && msg["arg"]["kind"] == "earlier" {
+                count.set(count.get() + 1);
+            }
+        });
+        host.window_size(rt.signal((960., 668.)));
+        host
+    });
+    app.ui.scene.borrow_mut().resize(960., 668.);
+    app.frames(6);
+    let publish = |app: &TestApp, state: &serde_json::Value| {
+        app.host
+            .shared("astra", Value::Nil)
+            .set(Value::from_json(&state.to_string()).unwrap());
+        app.frames(14);
+        assert_eq!(app.error(), None);
+    };
+    state["bookmark_key"] = json!("host_a:session_1");
+    state["j"]["online"] = json!(true);
+    state["j"]["session_id"] = json!("session_1");
+    state["j"]["status"] = json!("Idle");
+    state["j"]["capabilities"] = json!(["bounded_history_v1"]);
+    state["j"]["earlier"] = json!(true);
+    state["j"]["catalog"] = json!([{"id":"session_1","title":"Review","status":"idle"}]);
+    state["j"]["rows"] = json!([{"id":"one","role":"user","text":"Inspect the patch"},{"id":"two","role":"assistant","text":"Ready for review"}]);
+    publish(&app, &state);
+    assert_eq!(earlier.get(), 0);
+    app.click(r#"role:button "Message 1""#);
+    app.frames(6);
+    assert!(app.host.run_command("jcode.bookmark"));
+    app.frames(6);
+    assert!(app.tree().contains("Bookmarked message 1"));
+    assert!(app.host.run_command("jcode.previous"));
+    app.frames(6);
+    assert_eq!(earlier.get(), 1);
+    // A streamed tail must neither trigger a duplicate fetch nor steal the jump.
+    state["j"]["rows"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"tail","role":"assistant","text":"Live tail"}));
+    publish(&app, &state);
+    assert_eq!(earlier.get(), 1);
+    state["j"]["earlier"] = json!(false);
+    state["j"]["rows"].as_array_mut().unwrap().insert(
+        0,
+        json!({"id":"previous","role":"assistant","text":"Earlier result"}),
+    );
+    publish(&app, &state);
+    assert!(app.tree().contains("Bookmarked message 2"));
+    assert!(app.host.run_command("jcode.bookmark"));
+    app.frames(6);
+    assert!(app.tree().contains("Bookmarked message 1"));
+    let first = state["j"]["rows"].as_array_mut().unwrap().remove(0);
+    state["j"]["earlier"] = json!(true);
+    publish(&app, &state);
+    app.click(r#"role:button "Bookmarked message 1""#);
+    app.frames(3);
+    assert!(app.host.run_command("jcode.previous_bookmark"));
+    app.frames(5);
+    assert_eq!(earlier.get(), 2);
+    state["j"]["rows"].as_array_mut().unwrap().insert(0, first);
+    publish(&app, &state);
+    let selected = app.host.shared("chat.jcode.selected_mark", Value::Nil);
+    assert!(selected.get().to_json().contains("/previous"));
+    assert!(app.host.run_command("jcode.previous"));
+    app.frames(5);
+    assert_eq!(earlier.get(), 3);
+    state["bookmark_key"] = json!("host_b:session_1");
+    state["token"] = json!("2-1");
+    state["id"] = json!(2);
+    publish(&app, &state);
+    state["j"]["rows"].as_array_mut().unwrap().insert(
+        0,
+        json!({"id":"stale","role":"assistant","text":"Different profile"}),
+    );
+    publish(&app, &state);
+    assert!(!app.tree().contains("Bookmarked message"));
+    assert!(!selected.get().to_json().contains("/stale"));
+    assert_eq!(earlier.get(), 3);
 }

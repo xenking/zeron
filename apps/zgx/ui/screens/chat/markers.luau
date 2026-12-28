@@ -53,12 +53,80 @@ local function go(s, index, expected)
 	if height > 0 then active.offset:set(math.max(0, (index - 0.5) * 14 - height / 2)) end
 end
 
-local function move(by)
+local function marked(s, rows, before)
+	for i = before - 1, 1, -1 do
+		local id = rows[i].id
+		if bookmarks(id):peek()[key(s, id)] then return i end
+	end
+	return nil
+end
+
+local function off_page(s, rows)
+	local prefix = key(s, "")
+	local loaded = {}
+	for _, row in ipairs(rows) do loaded[key(s, row.id)] = true end
+	for id in pairs(saved:peek()) do
+		if string.sub(id, 1, #prefix) == prefix and not loaded[id] then return true end
+	end
+	return false
+end
+
+-- Only a user navigation command starts a fetch. A changing live tail is not
+-- proof that history arrived. Wait for the old first ID to move down the list.
+local function earlier(instance, s, rows, bookmark, remaining)
+	if not s.j.earlier or not rows[1] or not s.j.rows[1] or rows[1].id ~= s.j.rows[1].id
+		or remaining <= 0 or (bookmark and not off_page(s, rows)) then return end
+	local request = {
+		token = s.token, scope = s.bookmark_key, clean = s.j.clean, head = rows[1].id,
+		bookmark = bookmark, remaining = remaining - 1, error = s.j.error,
+	}
+	instance.pending = request
+	ui.after(15000, function()
+		if instance.pending == request then instance.pending = nil end
+	end)
+	ui.invoke("astra", { token = s.token, op = "command", arg = { kind = "earlier" } })
+end
+
+local function resume(instance)
+	local request = instance.pending
+	if not request then return end
 	local s = current()
-	if not s then return end
+	if active ~= instance or not s or s.token ~= request.token or s.bookmark_key ~= request.scope
+		or s.j.clean ~= request.clean or instance.which() ~= s.j.session_id
+		or (s.j.error and s.j.error ~= request.error) then
+		instance.pending = nil
+		return
+	end
+	local rows = store.messages:peek()
+	if #s.j.rows ~= #rows or not rows[1] or not s.j.rows[1] or s.j.rows[1].id ~= rows[1].id then return end
+	if rows[1].id == request.head and s.j.earlier then return end
+	instance.pending = nil
+	for i, row in ipairs(rows) do
+		if row.id ~= request.head then continue end
+		if i < 2 then return end
+		local target = if request.bookmark then marked(s, rows, i) else i - 1
+		if target then
+			go(s, target, rows[target].id)
+		else
+			earlier(instance, s, rows, true, request.remaining)
+		end
+		return
+	end
+end
+
+local function move(by, bookmark)
+	local s = current()
+	if not s or not active or active.which() ~= s.j.session_id then return end
 	local rows = store.messages:peek()
 	local index = locate(s, rows) or (if by < 0 then #rows + 1 else 0)
-	go(s, index + by)
+	local target = if bookmark then marked(s, rows, index) else index + by
+	if target and rows[target] then
+		active.pending = nil
+		go(s, target, rows[target].id)
+	elseif by < 0 and not active.pending then
+		-- Bound one bookmark search even for stale or hidden IDs.
+		earlier(active, s, rows, bookmark, if bookmark then 8 else 1)
+	end
 end
 
 function M.install()
@@ -66,6 +134,8 @@ function M.install()
 		key = "cmd+alt+arrowup", run = function() move(-1) end }
 	ui.command { id = "jcode.next", title = "Next message", menu = "View",
 		key = "cmd+alt+arrowdown", run = function() move(1) end }
+	ui.command { id = "jcode.previous_bookmark", title = "Previous bookmarked message", menu = "View",
+		key = "cmd+alt+shift+arrowup", run = function() move(-1, true) end }
 	ui.command { id = "jcode.bookmark", title = "Toggle message bookmark", menu = "View",
 		key = "cmd+alt+b", run = function()
 			local s = current()
@@ -91,7 +161,26 @@ function M.rail(which, list, foot)
 	local offset = ui.state("chat.jcode.marker_offset", 0)
 	local instance = { which = which, list = list, rail = rail, offset = offset }
 	ui.on_mount(function() active = instance end)
-	ui.on_cleanup(function() if active == instance then active = nil end end)
+	ui.on_cleanup(function()
+		instance.pending = nil
+		if active == instance then active = nil end
+	end)
+	ui.effect(function()
+		local s = current()
+		store.messages:get()
+		local request = instance.pending
+		if not request then return end
+		if not s or s.token ~= request.token or s.bookmark_key ~= request.scope or s.j.clean ~= request.clean then
+			instance.pending = nil
+		elseif not request.scheduled then
+			-- Let Transcript reconcile its keyed rows before centering a new one.
+			request.scheduled = true
+			ui.after(0, function()
+				request.scheduled = false
+				if instance.pending == request then resume(instance) end
+			end)
+		end
+	end)
 	local marks = ui.computed(function()
 		local s = current()
 		local result = {}
@@ -116,16 +205,26 @@ function M.rail(which, list, foot)
 					local rows = store.messages:get()
 					local row = rows[mark.index]
 					if not row or row.id ~= mark.id then return "" end
-					local other = rows[mark.index + (if mark.user then 1 else -1)]
-					local answer = if mark.user then other else row
-					local prompt = if mark.user then row else other
-					local first = if answer and answer.role == "assistant" then preview(answer.text) else ""
-					local second = if prompt and prompt.role == "user" then preview(prompt.text) else ""
+					local first, second = "", ""
+					local start = mark.index
+					while start > 1 and rows[start].role ~= "user" do start -= 1 end
+					if rows[start].role == "user" then second = preview(rows[start].text) end
+					for i = start, #rows do
+						if i > start and rows[i].role == "user" then break end
+						local raw = s.j.rows[i]
+						if raw and raw.id == rows[i].id and string.lower(raw.role) == "assistant" and rows[i].text ~= "" then
+							first = preview(rows[i].text)
+							if i == mark.index or mark.user then break end
+						end
+					end
 					return first .. (if first ~= "" and second ~= "" then "\n" else "") .. second
 				end },
 				on_click = function()
 					local s = current()
-					if s and key(s, mark.id) == mark.key then go(s, mark.index, mark.id) end
+					if s and active == instance and key(s, mark.id) == mark.key then
+						instance.pending = nil
+						go(s, mark.index, mark.id)
+					end
 				end,
 				ui.div { w = if mark.user then 14 else 8, h = 3, rounded = 2, bg = function()
 					if pinned() then return "$accent" end

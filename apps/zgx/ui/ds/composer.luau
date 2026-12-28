@@ -109,6 +109,7 @@ export type Props = {
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
+	context_trigger: ((disabled: () -> boolean, side: string) -> Node)?,
 	menus_below: (boolean | () -> boolean)?,
 	project: State<string?>?,
 	projects: ({ Project } | State<{ Project }> | () -> { Project })?,
@@ -1107,6 +1108,12 @@ return ui.component(function(props: Props): Node
 		end
 	end
 
+	local function side(): string
+		local below = props.menus_below
+		local on = if type(below) == "function" then below() else below == true
+		return if on then "bottom" else "top"
+	end
+	local context_trigger = props.context_trigger
 	local attach = ui.show(dictating, Button {
 		tone = "secondary",
 		shape = "pill",
@@ -1115,7 +1122,9 @@ return ui.component(function(props: Props): Node
 		label = locale.t("ds.composer.cancel_dictation"),
 		on_click = props.on_cancel_dictation,
 		Icon { name = "close", size = 16 },
-	}, Button {
+	}, if context_trigger then ui.presence(side, function(at: string): Node
+		return context_trigger(disabled, at)
+	end) else Button {
 		tone = "secondary",
 		shape = "pill",
 		size = "sm",
@@ -1125,11 +1134,6 @@ return ui.component(function(props: Props): Node
 		on_click = props.on_attach,
 		Icon { name = "plus", size = 18 },
 	})
-	local function side(): string
-		local below = props.menus_below
-		local on = if type(below) == "function" then below() else below == true
-		return if on then "bottom" else "top"
-	end
 	local function left_fold(lv: number): number
 		return math.clamp(lv - 1, 0, 3)
 	end

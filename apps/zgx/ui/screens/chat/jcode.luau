@@ -1,6 +1,9 @@
 -- Adapter for the original chat store and composer. The desktop host owns
 -- session identifiers, submitted drafts, staged files and acknowledgement.
 local Quote = require("@ds/quote")
+local Dropdown = require("@ds/dropdown")
+local Button = require("@ds/button")
+local Icon = require("@ds/icon")
 local M = {}
 local desktop = ui.shared("astra", {})
 local panel = ui.shared("astra.panel", "")
@@ -225,6 +228,103 @@ function M.attach()
 	if editable(desktop:peek()) then fire("attach") end
 end
 
+-- A pinned draft skill is distinct from the delivery choice (send, queue, …).
+-- Only pass supported glyphs to the native icon renderer.
+local glyphs = {
+	plan = "checklist", debug = "action-debug", ask = "chat-round-line", quiet = "moon",
+	swarm = "users-group-rounded", multitask = "split-columns", selfdev = "file-code",
+	moon = "moon", sun = "sun", crown = "star-bold", star = "star", pin = "pin",
+}
+local function skill_info(row)
+	if type(row) == "string" then return row, glyphs[row], false end
+	if type(row) ~= "table" then return nil end
+	local name = row.name or row.id
+	if type(name) ~= "string" then return nil end
+	return name, glyphs[row.icon] or glyphs[name], row.mode == true
+end
+
+local function context_trigger(disabled, side)
+	local chosen = ui.use_state(nil :: string?)
+	local opened_for
+	local function skills()
+		local j = desktop:get().j
+		return j and j.skills or {}
+	end
+	local function icon()
+		local selected = M.skill:get()
+		if selected == "" or not M.pinned:get() then return "plus" end
+		for _, row in ipairs(skills()) do
+			local name, glyph = skill_info(row)
+			if name == selected then return glyph or "pin" end
+		end
+		return glyphs[selected] or "pin"
+	end
+	local function label()
+		local name = M.skill:get()
+		if name == "" then return "Attach files or choose a skill" end
+		return name .. (if M.pinned:get() then " · Pinned" else " · Next prompt only")
+	end
+	return Dropdown {
+		value = chosen, label = "Jcode context", search = "Find a skill", width = 258,
+		placement = { side = side, align = "start", offset = 6 },
+		trigger = function(menu)
+			return Button {
+				id = "jcode-composer-menu", tone = "secondary", shape = "pill", size = "sm", icon = true,
+				label = label, tooltip = label, disabled = disabled, on_click = menu.toggle,
+				Icon { name = icon, size = 18 },
+			}
+		end,
+		on_open = function()
+			local j = desktop:peek().j
+			opened_for = token
+			if not j or not editable(desktop:peek()) then return end
+			local caps = j.capabilities or {}
+			if j.online and (table.find(caps, "draft_skills") or (j.session_id and table.find(caps, "runtime_commands"))) then
+				command("details", { panel = "skills" })
+			end
+		end,
+		items = function()
+			local list = { { value = "attach", label = "Attach files…", icon = "paperclip" } }
+			local selected = M.skill:get()
+			if selected ~= "" then
+				local toggle = if M.pinned:get() then "Use once" else "Pin"
+				table.insert(list, { value = "pin", label = toggle .. " · " .. selected, icon = "pin" })
+				table.insert(list, { value = "clear", label = "Clear skill", icon = "close" })
+			end
+			table.insert(list, { value = "skills", label = "Browse skills…", icon = "magic-stick" })
+			local seen = {}
+			for _, row in ipairs(skills()) do
+				local name, glyph, mode = skill_info(row)
+				if name and name ~= "" and not seen[name] then
+					seen[name] = true
+					table.insert(list, { value = "skill/" .. name, label = name,
+						icon = glyph or (if mode then "pin" else "magic-stick"),
+						tag = if mode then "Pin" else "Once" })
+				end
+			end
+			return list
+		end,
+		on_choose = function(value)
+			chosen:set(nil)
+			if opened_for ~= token or disabled() or not editable(desktop:peek()) or submitting then return end
+			if value == "attach" then M.attach()
+			elseif value == "skills" then M.show("Skills")
+			elseif value == "pin" and M.skill:peek() ~= "" then M.pinned:set(not M.pinned:peek())
+			elseif value == "clear" then M.skill:set("") M.pinned:set(false)
+			else
+				for _, row in ipairs(desktop:peek().j.skills or {}) do
+					local name, _, mode = skill_info(row)
+					if name and value == "skill/" .. name then
+						M.skill:set(name)
+						M.pinned:set(mode)
+						break
+					end
+				end
+			end
+		end,
+	}
+end
+
 local function notice()
 	local s = desktop:get()
 	local j = s.j
@@ -379,7 +479,7 @@ function M.controls(session_id, model_open, slide)
 		end,
 		on_stop = function() M.interrupt(session_id:peek()) end,
 		on_escape = store.escape,
-		cargo = shared.cargo, on_attach = M.attach,
+		cargo = shared.cargo, on_attach = M.attach, context_trigger = context_trigger,
 		on_remove_cargo = function(id) if editable(desktop:peek()) then fire("remove_file", { path = id }) end end,
 		on_files = M.attach,
 		dictating = ui.computed(function() return desktop:get().recording == true end),
