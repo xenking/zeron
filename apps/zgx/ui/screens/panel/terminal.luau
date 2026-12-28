@@ -8,6 +8,20 @@ local files_paths = require("@app/screens/files/paths")
 type Tab = state.Tab
 
 local M = {}
+local jcode = ui.shared("jcode", false)
+local host = ui.shared("astra", {} :: any)
+
+local function owner(token: string): boolean
+	local s = host:peek()
+	return s.token == token and s.j.online and not s.managed and s.workspace.local_owner
+		and s.workspace.session == s.j.session_id and s.workspace.session ~= ""
+end
+
+local function send(token: string, action: string, value: string?)
+	if owner(token) then
+		ui.invoke("astra", { op = "workspace", token = token, arg = { action = action, value = value or "" } })
+	end
+end
 
 local target_of = files_paths.target_of
 
@@ -28,6 +42,11 @@ function M.title(tab: Tab): string?
 end
 
 function M.closing(tab: Tab, done: (boolean) -> ())
+	if jcode:peek() then
+		local s = host:peek()
+		done(tab.device == s.token and s.workspace.terminal_open)
+		return
+	end
 	if not tab.terminal then
 		done(false)
 		return
@@ -40,6 +59,10 @@ function M.closing(tab: Tab, done: (boolean) -> ())
 end
 
 function M.close(tab: Tab)
+	if jcode:peek() then
+		if tab.device then send(tab.device, "close_terminal") end
+		return
+	end
 	local t = session_of(tab.id)
 	if t then
 		pcall(function()
@@ -53,7 +76,74 @@ end
 
 export type Props = { key: string, tab: string, project: any?, session: any?, [any]: any }
 
+-- The Zeron tab still owns focus, closing and confirmation. Jcode provides
+-- PTY output and accepts explicit lines, never a device-supplied shell command.
+local function workspace_terminal(props: Props): Node
+	local token = host:peek().token
+	local command = ui.use_state("")
+	local input = ui.ref()
+	ui.on_cleanup(state.focuser(props.key, props.tab, function()
+		local field = input:peek()
+		if field and owner(token) then field:focus() end
+	end))
+	local function screen(): string
+		local s = host:get()
+		if not owner(token) or props.key ~= `jcode:{token}:{s.workspace.session}` then return "denied" end
+		if s.workspace.terminal_open then return "running" end
+		return "stopped"
+	end
+	ui.effect(function()
+		local mode = screen()
+		local tab = state.find(props.key, props.tab)
+		if mode == "running" and tab and tab.device ~= token then
+			state.set_terminal(props.key, props.tab, token, token, nil)
+		end
+	end)
+	return ui.column {
+		id = `panel-terminal-{props.tab}`, w_full = true, grow = 1, min_h = 0, px = "$space.2", pt = "$space.2",
+		ui.show(function() return host:get().workspace.error ~= "" end,
+			ds.Text { function() return host:get().workspace.error end, tone = "danger", style = "caption", wrap = true }),
+		ui.presence(screen, function(mode: string): Node
+			if mode == "denied" then
+				return ds.EmptyState {
+					icon = "terminal", size = "sm", fill = true,
+					title = ui.t("panel.terminal.no_session") :: any,
+					body = "A terminal requires a verified local owner on this host.",
+				}
+			elseif mode == "stopped" then
+				return ds.EmptyState {
+					icon = "terminal", size = "sm", fill = true, title = ui.t("panel.terminal.label") :: any,
+					body = host:peek().workspace.cwd,
+					action = { label = "Start terminal", on_click = function() send(token, "terminal") end },
+				}
+			end
+			return ui.column {
+				w_full = true, grow = 1, min_h = 0, gap = "$space.2", pb = "$space.2",
+				ui.scroll {
+					w_full = true, grow = 1, min_h = 0,
+					ds.Text { function() return host:get().workspace.terminal end, style = "mono", wrap = true, w_full = true },
+				},
+				ui.row {
+					w_full = true, items = "center", gap = "$space.1",
+					ds.TextField {
+						input_ref = input, input_id = "panel-terminal-input", value = command,
+						placeholder = "Shell command", grow = 1, min_w = 0, size = "sm",
+						on_commit = function(line: string)
+							if screen() == "running" then
+								send(token, "input", line)
+								command:set("")
+							end
+						end,
+					},
+					ds.Button { "Interrupt", size = "xs", tone = "ghost", on_click = function() send(token, "interrupt") end },
+				},
+			}
+		end, { w_full = true, grow = 1, min_h = 0 }),
+	}
+end
+
 M.Terminal = ui.component(function(props: Props): Node
+	if jcode:peek() then return workspace_terminal(props) end
 	local key, id = props.key, props.tab
 	local function tab(): Tab?
 		state.of(key)

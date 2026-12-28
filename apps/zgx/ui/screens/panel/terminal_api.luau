@@ -1,6 +1,7 @@
 -- A terminal tab's host (src/terminal.rs) and zgx's terminal, behind one module so tests can stand in for both (ui/panel_fixture.luau).
 
 local M = {}
+local jcode = ui.shared("jcode", false)
 
 function M.start(target: any): any
 	return ui.call("terminal.start", { target = target })
@@ -27,6 +28,8 @@ function M.write(id: string, device: string?, text: string): any
 end
 
 function M.term(key: string, options: any?): any
+	-- Even a title or focus lookup must never create a local shell for Jcode.
+	if jcode:peek() then return nil end
 	if options then
 		return (ui :: any).term(key, options)
 	end

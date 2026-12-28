@@ -1,0 +1,401 @@
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::Path,
+    process::Command,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use jcode_sdk::{
+    ApiEvent, ApiRequest,
+    api::{DirectoryEntry, FileReferencePreview as Preview, FileReferenceResolution as Resolution},
+};
+use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
+use serde::Serialize;
+
+use super::{Binding, relative};
+
+const MAX_ROWS: usize = 500;
+const MAX_TEXT: usize = 1 << 20;
+const MAX_IMAGE: usize = 8 << 20;
+
+#[derive(Serialize)]
+pub struct FileRow {
+    pub path: String,
+    pub label: String,
+    pub depth: usize,
+    pub dir: bool,
+    pub expanded: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Document {
+    pub path: String,
+    pub text: String,
+    pub image: String,
+    pub editable: bool,
+}
+
+impl Binding {
+    pub(super) fn files(&self, query: &str) -> Result<(Vec<FileRow>, bool)> {
+        if query.is_empty() {
+            return self.directory("", 0);
+        }
+        let mut paths = if self.local_owner {
+            let root = self.owner_root()?;
+            let needle = query.to_lowercase();
+            ignore::WalkBuilder::new(&root)
+                .hidden(false)
+                .filter_entry(|e| e.file_name() != ".git")
+                .build()
+                .take_while(|_| self.current().is_ok())
+                .take(100_000)
+                .flatten()
+                .filter(|e| e.file_type().is_some_and(|ty| ty.is_file()))
+                .filter_map(|e| {
+                    e.path()
+                        .strip_prefix(&root)
+                        .ok()?
+                        .to_str()
+                        .map(str::to_owned)
+                })
+                .filter(|path| path.to_lowercase().contains(&needle))
+                .take(MAX_ROWS)
+                .collect::<Vec<_>>()
+        } else {
+            let client = self.remote()?;
+            ensure!(self.remote_files, "Server does not support file search");
+            let event = client
+                .request(ApiRequest::FindFiles {
+                    session_id: self.session.clone(),
+                    query: query.into(),
+                    limit: Some(MAX_ROWS as u32),
+                })?
+                .event;
+            match event {
+                ApiEvent::Files { session_id, paths } if session_id == self.session => paths,
+                ApiEvent::Error { message, .. } => bail!("{message}"),
+                _ => bail!("Mismatched file search response"),
+            }
+        };
+        paths.sort_unstable();
+        let clipped = paths.len() >= MAX_ROWS;
+        let rows = paths
+            .into_iter()
+            .take(MAX_ROWS)
+            .filter(|p| relative(&self.cwd, p).is_ok())
+            .map(|path| FileRow {
+                label: path.clone(),
+                path,
+                depth: 0,
+                dir: false,
+                expanded: false,
+            })
+            .collect();
+        Ok((rows, clipped))
+    }
+
+    fn list(&self, dir: &str) -> Result<(Vec<DirectoryEntry>, bool)> {
+        let (mut entries, truncated) = if self.local_owner {
+            let root = self.owner_root()?;
+            let path = root.join(dir).canonicalize()?;
+            ensure!(path.starts_with(&root), "Folder outside workspace");
+            let mut entries = Vec::new();
+            for entry in fs::read_dir(&path)? {
+                let entry = entry?;
+                let ty = entry.file_type()?;
+                if !ty.is_dir() && !ty.is_file() {
+                    continue;
+                }
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let path = if dir.is_empty() {
+                    name
+                } else {
+                    format!("{dir}/{name}")
+                };
+                entries.push(DirectoryEntry {
+                    path,
+                    is_dir: ty.is_dir(),
+                });
+                if entries.len() > MAX_ROWS {
+                    break;
+                }
+            }
+            (entries, false)
+        } else {
+            let client = self.remote()?;
+            ensure!(
+                self.remote_files,
+                "Server does not support directory listings"
+            );
+            let event = client
+                .request(ApiRequest::ListDirectory {
+                    session_id: self.session.clone(),
+                    path: dir.into(),
+                })?
+                .event;
+            match event {
+                ApiEvent::DirectoryEntries {
+                    session_id,
+                    entries,
+                    truncated,
+                } if session_id == self.session => (entries, truncated),
+                ApiEvent::Error { message, .. } => bail!("{message}"),
+                _ => bail!("Mismatched directory response"),
+            }
+        };
+        let clipped = truncated || entries.len() > MAX_ROWS;
+        entries.truncate(MAX_ROWS);
+        entries.retain(|e| {
+            relative(&self.cwd, &e.path).is_ok()
+                && Path::new(&e.path).parent() == Some(Path::new(dir))
+        });
+        entries.sort_unstable_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.path.cmp(&b.path)));
+        Ok((entries, clipped))
+    }
+
+    pub(super) fn directory(&self, dir: &str, depth: usize) -> Result<(Vec<FileRow>, bool)> {
+        let (entries, clipped) = self.list(dir)?;
+        let mut rows = Vec::new();
+        // Bound work in large repositories. Remote listings require round trips,
+        // so compress only the branch selected by the user there.
+        let mut budget = if self.local_owner {
+            64
+        } else if entries.len() == 1 {
+            8
+        } else {
+            0
+        };
+        for entry in entries {
+            let mut path = entry.path;
+            while entry.is_dir && budget > 0 {
+                budget -= 1;
+                let Ok((mut children, false)) = self.list(&path) else {
+                    break;
+                };
+                if children.len() != 1 || !children[0].is_dir {
+                    break;
+                }
+                path = children.remove(0).path;
+            }
+            let label = Path::new(&path)
+                .strip_prefix(dir)?
+                .to_string_lossy()
+                .into_owned();
+            rows.push(FileRow {
+                path,
+                label,
+                depth,
+                dir: entry.is_dir,
+                expanded: false,
+            });
+        }
+        Ok((rows, clipped))
+    }
+
+    pub(super) fn open(&self, value: &str) -> Result<Document> {
+        let path = relative(&self.cwd, value)?;
+        let mut doc = Document {
+            path: path.into(),
+            ..Default::default()
+        };
+        if self.local_owner {
+            let root = self.owner_root()?;
+            let (parent, leaf) = parent_of(&root, path)?;
+            let file = open_file(&parent, leaf, false)?;
+            let meta = file.metadata()?;
+            let bytes = read_limited(file, MAX_IMAGE)?;
+            if let Some(mime) = image_type(&bytes) {
+                doc.image = format!("data:{mime};base64,{}", STANDARD.encode(bytes));
+            } else {
+                ensure!(
+                    bytes.len() <= MAX_TEXT && !bytes.contains(&0),
+                    "Not a small text file"
+                );
+                doc.text = String::from_utf8(bytes).context("Expected UTF-8 text")?;
+                doc.editable = meta.nlink() == 1
+                    && !meta.permissions().readonly()
+                    && open_file(&parent, leaf, true).is_ok();
+            }
+            return Ok(doc);
+        }
+        let client = self.remote()?;
+        if self.remote_refs {
+            let mut resolutions =
+                client.resolve_file_references(&self.session, vec![value.into()])?;
+            let Some(Resolution::Found { path, .. }) = resolutions.pop() else {
+                bail!("Missing or ambiguous file on session host");
+            };
+            doc.path = path.clone();
+            match client.open_file_reference(&self.session, path)? {
+                Preview::Text { content } => {
+                    ensure!(
+                        content.len() <= MAX_TEXT && !content.contains('\0'),
+                        "Not a small text file"
+                    );
+                    doc.text = content;
+                }
+                Preview::Image { media_type, data } => {
+                    ensure!(data.len() <= MAX_IMAGE * 4 / 3 + 4, "Image too large");
+                    let bytes = STANDARD.decode(&data)?;
+                    ensure!(image_type(&bytes) == Some(&media_type), "Unsupported image");
+                    doc.image = format!("data:{media_type};base64,{data}");
+                }
+                Preview::Directory { .. } => bail!("Open the folder from Files"),
+            }
+        } else {
+            ensure!(
+                self.remote_files,
+                "File previews unavailable on this server"
+            );
+            let event = client
+                .request(ApiRequest::ReadFile {
+                    session_id: self.session.clone(),
+                    path: path.into(),
+                    max_bytes: Some(MAX_TEXT as u64),
+                })?
+                .event;
+            match event {
+                ApiEvent::FileContent {
+                    session_id,
+                    path: returned,
+                    content,
+                    truncated,
+                    ..
+                } if session_id == self.session && returned == path => {
+                    ensure!(!truncated && content.len() <= MAX_TEXT, "File too large");
+                    doc.text = content;
+                }
+                ApiEvent::Error { message, .. } => bail!("{message}"),
+                _ => bail!("Mismatched file preview response"),
+            }
+        }
+        Ok(doc)
+    }
+
+    pub(super) fn reveal(&self, path: &str) -> Result<()> {
+        let root = self.owner_root()?;
+        let target = root.join(relative(&self.cwd, path)?).canonicalize()?;
+        ensure!(target.starts_with(root), "Path outside workspace");
+        self.current()?;
+        ensure!(
+            Command::new("/usr/bin/open")
+                .arg("-R")
+                .arg(target)
+                .status()?
+                .success(),
+            "Finder could not reveal this path"
+        );
+        Ok(())
+    }
+
+    pub(super) fn save(&self, path: &str, original: &str, text: &str) -> Result<()> {
+        let root = self.owner_root()?;
+        ensure!(
+            text.len() <= MAX_TEXT && !text.contains('\0'),
+            "Invalid text or file too large"
+        );
+        let (parent, leaf) = parent_of(&root, relative(&self.cwd, path)?)?;
+        let before = open_file(&parent, leaf, true)?.metadata()?;
+        ensure!(
+            before.nlink() == 1 && !before.permissions().readonly(),
+            "File is read-only or linked"
+        );
+        // Both the temporary file and the final rename are relative to the
+        // same opened directory, including if its path changes concurrently.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let tmp = format!(
+            ".astra-{}-{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let fd = openat(
+            &parent,
+            tmp.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )?;
+        let result = (|| {
+            let mut file = File::from(fd);
+            file.write_all(text.as_bytes())?;
+            file.set_permissions(fs::Permissions::from_mode(before.mode() & 0o777))?;
+            file.sync_all()?;
+            let current = open_file(&parent, leaf, true)?;
+            let meta = current.metadata()?;
+            ensure!(
+                meta.ino() == before.ino()
+                    && meta.dev() == before.dev()
+                    && meta.mode() == before.mode()
+                    && meta.nlink() == 1
+                    && read_limited(current, MAX_TEXT)? == original.as_bytes(),
+                "File changed on disk. Reopen before saving"
+            );
+            self.current()?;
+            renameat(&parent, tmp.as_str(), &parent, leaf)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = unlinkat(&parent, tmp.as_str(), AtFlags::empty());
+        }
+        result
+    }
+}
+
+fn parent_of<'a>(root: &Path, relative: &'a str) -> Result<(File, &'a Path)> {
+    let path = Path::new(relative);
+    let mut dir = File::open(root)?;
+    for name in path.parent().context("Missing parent")?.iter() {
+        dir = File::from(openat(
+            &dir,
+            name,
+            OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+    }
+    Ok((
+        dir,
+        Path::new(path.file_name().context("Missing file name")?),
+    ))
+}
+
+fn open_file(parent: &File, leaf: &Path, writable: bool) -> Result<File> {
+    let access = if writable {
+        OFlags::RDWR
+    } else {
+        OFlags::RDONLY
+    };
+    let file = File::from(openat(
+        parent,
+        leaf,
+        access | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?);
+    ensure!(file.metadata()?.is_file(), "Expected a regular file");
+    Ok(file)
+}
+
+fn read_limited(file: File, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= limit, "File too large");
+    Ok(bytes)
+}
+
+fn image_type(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if data.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if data.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}

@@ -1,0 +1,414 @@
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::{
+        fs::{PermissionsExt, symlink},
+        net::UnixStream,
+    },
+    path::Path,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+
+use jcode_sdk::{
+    ApiEvent, ApiRequest, ConnectOptions, JcodeClient, Transport,
+    api::{API_VERSION_MAJOR, ClientFrame, DirectoryEntry, ServerFrame, read_frame, write_frame},
+};
+use tempfile::tempdir;
+
+use super::Workspace;
+
+fn owner(root: &Path) -> Workspace {
+    let mut panel = Workspace::default();
+    panel.bind("mac", "same-id", root.to_str().unwrap(), true, None, &[]);
+    panel
+}
+
+fn act(panel: &mut Workspace, name: &str, value: &str) {
+    panel.dispatch(name, value);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while panel.view.busy {
+        assert!(Instant::now() < deadline, "timeout in {name}");
+        panel.poll();
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn ok(panel: &mut Workspace, name: &str, value: &str) {
+    act(panel, name, value);
+    assert!(panel.view.error.is_empty(), "{name}: {}", panel.view.error);
+}
+
+#[test]
+fn compact_tree_search_and_atomic_utf8_save_in_selected_checkout() {
+    let left = tempdir().unwrap();
+    let right = tempdir().unwrap();
+    let file = "a/b/c/entry.rs";
+    for root in [left.path(), right.path()] {
+        fs::create_dir_all(root.join("a/b/c")).unwrap();
+        fs::write(root.join(file), "original").unwrap();
+        fs::set_permissions(root.join(file), fs::Permissions::from_mode(0o750)).unwrap();
+    }
+    let mut panel = owner(left.path());
+    ok(&mut panel, "files", "");
+    assert_eq!(panel.view.files[0].label, "a/b/c");
+    ok(&mut panel, "toggle", "a/b/c");
+    assert_eq!(panel.view.files[1].depth, 1);
+    assert_eq!(panel.view.files[1].path, file);
+    ok(&mut panel, "toggle", "a/b/c");
+    assert_eq!(panel.view.files.len(), 1);
+    ok(&mut panel, "files", "ENTRY");
+    assert_eq!(panel.view.files[0].path, file);
+    ok(&mut panel, "open", left.path().join(file).to_str().unwrap());
+    assert!(panel.view.editable);
+    ok(&mut panel, "save", "new 🧭\n");
+    assert_eq!(
+        fs::read_to_string(left.path().join(file)).unwrap(),
+        "new 🧭\n"
+    );
+    assert_eq!(
+        fs::read_to_string(right.path().join(file)).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        fs::metadata(left.path().join(file))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o750
+    );
+
+    panel.bind(
+        "other",
+        "same-id",
+        right.path().to_str().unwrap(),
+        true,
+        None,
+        &[],
+    );
+    assert!(panel.view.text.is_empty());
+    act(&mut panel, "save", "stale");
+    assert!(!panel.view.error.is_empty());
+    ok(&mut panel, "open", file);
+    assert_eq!(panel.view.text, "original");
+}
+
+#[test]
+fn changed_deleted_linked_and_read_only_documents_remain_intact() {
+    let root = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    let path = root.path().join("note");
+    fs::write(&path, "first").unwrap();
+    let mut panel = owner(root.path());
+    ok(&mut panel, "open", "note");
+    fs::write(&path, "external edit").unwrap();
+    act(&mut panel, "save", "overwrite");
+    assert!(panel.view.error.contains("changed on disk"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "external edit");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    fs::remove_file(&path).unwrap();
+    act(&mut panel, "save", "overwrite");
+    assert!(!path.exists());
+
+    let foreign = outside.path().join("note");
+    fs::write(&foreign, "first").unwrap();
+    symlink(&foreign, &path).unwrap();
+    symlink(outside.path(), root.path().join("link")).unwrap();
+    act(&mut panel, "save", "overwrite");
+    assert!(!panel.view.error.is_empty());
+    for value in [
+        "note",
+        "link/note",
+        "../note",
+        ".git/config",
+        foreign.to_str().unwrap(),
+    ] {
+        act(&mut panel, "open", value);
+        assert!(!panel.view.error.is_empty(), "{value}");
+    }
+    assert_eq!(fs::read_to_string(&foreign).unwrap(), "first");
+    let locked = root.path().join("locked");
+    fs::write(&locked, "read-only").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o444)).unwrap();
+    ok(&mut panel, "open", "locked");
+    assert!(!panel.view.editable);
+    act(&mut panel, "save", "overwrite");
+    assert_eq!(fs::read_to_string(locked).unwrap(), "read-only");
+}
+
+#[test]
+fn image_preview_is_bound_to_session_and_never_editable() {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("sample.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    let mut panel = owner(root.path());
+    ok(&mut panel, "open", "sample.png");
+    assert!(panel.view.image.starts_with("data:image/png;base64,"));
+    assert!(!panel.view.editable);
+    panel.clear();
+    assert!(panel.view.image.is_empty());
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let result = Command::new("/usr/bin/git")
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", "/bin:/usr/bin")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap().trim().into()
+}
+
+#[test]
+fn git_literal_actions_staged_untracked_rename_and_immutable_turn_base() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-b", "fixture"]);
+    fs::write(root.join("old.txt"), "first\n").unwrap();
+    fs::write(root.join("kept.txt"), "initial\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "first"]);
+    let first = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["mv", "old.txt", "moved name.txt"]);
+    fs::write(root.join("kept.txt"), "second\n").unwrap();
+    fs::write(root.join("*.txt"), "literal\n").unwrap();
+    let mut panel = owner(root);
+    ok(&mut panel, "git", "");
+    assert_eq!(panel.view.head, first);
+    assert_eq!(panel.view.branch, "fixture");
+    assert_eq!(panel.view.changes.len(), 3);
+    assert!(
+        panel
+            .view
+            .changes
+            .iter()
+            .any(|c| c.staged && c.old_path == "old.txt")
+    );
+    ok(&mut panel, "staged", "moved name.txt");
+    assert!(panel.view.diff.contains("rename from old.txt"));
+    ok(&mut panel, "diff", "*.txt");
+    assert!(panel.view.diff.contains("+literal"));
+    ok(&mut panel, "stage", "*.txt");
+    assert!(
+        panel
+            .view
+            .changes
+            .iter()
+            .any(|c| c.path == "kept.txt" && !c.staged)
+    );
+    ok(&mut panel, "unstage", "*.txt");
+    ok(&mut panel, "diff", "kept.txt");
+    assert!(panel.view.diff.contains("+second"));
+    ok(&mut panel, "stage", "kept.txt");
+    ok(&mut panel, "staged", "kept.txt");
+    assert!(panel.view.basis.contains(&first));
+    git(root, &["commit", "-m", "second"]);
+    let second = git(root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("kept.txt"), "later, unrelated\n").unwrap();
+    let target = serde_json::json!({"turn":"T1","base":first,"head":second});
+    ok(&mut panel, "turn_diff", &target.to_string());
+    assert!(panel.view.diff.contains("+second"));
+    assert!(!panel.view.diff.contains("unrelated"));
+    assert!(panel.view.basis.contains("T1"));
+    act(&mut panel, "turn_diff", "T2");
+    assert!(panel.view.error.contains("historical"));
+    assert!(panel.view.diff.is_empty());
+    assert!(panel.view.basis.is_empty());
+}
+
+#[test]
+fn owner_pty_runs_in_checkout_and_closes_with_binding() {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("value"), "fixture-pty-42\n").unwrap();
+    let mut panel = owner(root.path());
+    assert!(!panel.view.terminal_open);
+    ok(&mut panel, "terminal", "");
+    ok(&mut panel, "input", "/bin/cat value");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !panel.view.terminal.contains("fixture-pty-42") {
+        panel.poll();
+        assert!(Instant::now() < deadline, "{}", panel.view.terminal);
+        thread::sleep(Duration::from_millis(10));
+    }
+    panel.clear();
+    assert!(!panel.view.terminal_open);
+    assert!(panel.view.terminal.is_empty());
+    act(&mut panel, "input", "echo ignored");
+    assert!(!panel.view.error.is_empty());
+}
+
+#[test]
+fn missing_remote_access_cannot_fall_back_to_local_even_at_identical_path() {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("value"), "local").unwrap();
+    let mut panel = owner(root.path());
+    ok(&mut panel, "open", "value");
+    panel.bind(
+        "paired",
+        "same-id",
+        root.path().to_str().unwrap(),
+        false,
+        None,
+        &[],
+    );
+    for action in [
+        "files", "open", "save", "reveal", "git", "stage", "unstage", "diff", "terminal", "input",
+    ] {
+        act(&mut panel, action, "value");
+        assert!(!panel.view.error.is_empty(), "{action}");
+        assert!(panel.view.text.is_empty());
+        assert!(!panel.view.terminal_open);
+    }
+}
+
+struct Pair(UnixStream);
+impl Transport for Pair {
+    fn split(
+        self: Box<Self>,
+    ) -> jcode_sdk::Result<(Box<dyn BufRead + Send>, Box<dyn Write + Send>)> {
+        let output = self.0.try_clone().unwrap();
+        Ok((Box::new(BufReader::new(self.0)), Box::new(output)))
+    }
+}
+
+fn sdk_peer() -> JcodeClient {
+    let (client, mut server) = UnixStream::pair().unwrap();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(server.try_clone().unwrap());
+        while let Ok(frame) = read_frame::<_, ClientFrame>(&mut reader) {
+            let event = match frame.request {
+                ApiRequest::Hello { .. } => ApiEvent::HelloOk {
+                    runtime_identity: None,
+                    version: API_VERSION_MAJOR,
+                    server: "fixture".into(),
+                    capabilities: vec!["session_files".into()],
+                },
+                ApiRequest::ListDirectory { session_id, .. } => ApiEvent::DirectoryEntries {
+                    session_id,
+                    entries: vec![DirectoryEntry {
+                        path: "remote.txt".into(),
+                        is_dir: false,
+                    }],
+                    truncated: false,
+                },
+                ApiRequest::ReadFile {
+                    session_id, path, ..
+                } => ApiEvent::FileContent {
+                    session_id: if path == "wrong" {
+                        "other".into()
+                    } else {
+                        session_id
+                    },
+                    path,
+                    content: "remote".into(),
+                    size: 6,
+                    truncated: false,
+                },
+                _ => panic!("unexpected request"),
+            };
+            let reply = ServerFrame {
+                v: API_VERSION_MAJOR,
+                reply_to: Some(frame.id),
+                event,
+            };
+            if write_frame(&mut server, &reply).is_err() {
+                break;
+            }
+        }
+    });
+    JcodeClient::connect_with(
+        Box::new(Pair(client)),
+        ConnectOptions {
+            ensure_runtime: false,
+            request_timeout: Some(Duration::from_secs(2)),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn sdk_reads_attached_host_and_rejects_wrong_session_and_late_replies() {
+    let dir = tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    fs::write(dir.path().join("remote.txt"), "local").unwrap();
+    let mut panel = Workspace::default();
+    panel.bind(
+        "remote",
+        "same-id",
+        cwd,
+        false,
+        Some(sdk_peer()),
+        &["session_files".into()],
+    );
+    ok(&mut panel, "files", "");
+    assert_eq!(panel.view.files[0].path, "remote.txt");
+    ok(&mut panel, "open", "remote.txt");
+    assert_eq!(panel.view.text, "remote");
+    assert!(!panel.view.editable);
+    act(&mut panel, "open", "wrong");
+    assert!(panel.view.error.contains("Mismatched"));
+    panel.dispatch("open", "remote.txt");
+    assert!(panel.view.busy);
+    panel.bind("local", "same-id", cwd, true, None, &[]);
+    ok(&mut panel, "open", "remote.txt");
+    assert_eq!(panel.view.text, "local");
+    assert!(panel.view.editable);
+    assert!(panel.view.files.is_empty());
+}
+
+#[test]
+fn chat_turn_uses_only_recorded_tool_results_and_not_neighboring_turns() {
+    let dir = tempdir().unwrap();
+    let mut panel = owner(dir.path());
+    let patch =
+        "edit\nsaved\n\nFile diff:\n```diff\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-before\n+after\n```\n";
+    let other = patch.replace("+after", "+not-this-turn");
+    let rows = [
+        ("a", "user", "start"),
+        ("b", "tool", patch),
+        ("c", "assistant", "done"),
+        ("d", "user", "continue"),
+        ("e", "tool", other.as_str()),
+        ("f", "assistant", "done"),
+        ("g", "user", patch),
+        ("h", "assistant", patch),
+    ];
+    panel.turn_diff("c", rows);
+    assert!(panel.view.historical);
+    assert!(panel.view.diff.contains("+after"));
+    assert!(!panel.view.diff.contains("not-this-turn"));
+    panel.turn_diff("h", rows);
+    assert!(panel.view.diff.is_empty());
+    assert!(panel.view.error.contains("No recorded"));
+    panel.bind(
+        "remote",
+        "same-id",
+        "/absent",
+        false,
+        Some(sdk_peer()),
+        &["session_files".into()],
+    );
+    panel.turn_diff("d", rows);
+    assert!(panel.view.diff.contains("not-this-turn"));
+    assert!(!panel.view.local_owner);
+    panel.turn_diff("missing", rows);
+    assert!(panel.view.diff.is_empty());
+    assert!(panel.view.error.contains("no longer loaded"));
+}

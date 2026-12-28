@@ -106,6 +106,7 @@ end
 type Tab = state.Tab
 
 local M = {}
+local jcode = ui.shared("jcode", false)
 
 function M.home_key(e: any): boolean
 	return Home ~= nil and Home.key(e)
@@ -1225,6 +1226,7 @@ M.Panel = ui.component(function(props: Props): Node
 			}
 		end
 		local sid = if string.sub(k, 1, 5) == "chat:" then string.sub(k, 6) else nil
+		if jcode:peek() then sid = string.match(k, "^jcode:[^:]+:(.+)$") end
 		return Home.Page {
 			key = k,
 			session = sid,
@@ -1379,6 +1381,7 @@ M.Panel = ui.component(function(props: Props): Node
 	end)
 
 	local content = ui.presence(function(): string
+		if jcode:peek() and props.visible and not props.visible() then return "shut" end
 		local k = key:get()
 		if not k then
 			return "none"

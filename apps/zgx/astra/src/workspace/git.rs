@@ -1,0 +1,362 @@
+//! Git runs only against the bound local checkout. Operations are literal
+//! pathspecs and never reuse an inherited GIT_DIR, index or remote helper.
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+
+use super::{Binding, relative};
+
+const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
+const DIFF: &[&str] = &[
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--relative",
+];
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct Change {
+    pub path: String,
+    pub old_path: String,
+    pub status: String,
+    pub staged: bool,
+    pub unstaged: bool,
+}
+
+pub(super) struct Status {
+    pub branch: String,
+    pub head: String,
+    pub changes: Vec<Change>,
+}
+
+pub(super) struct Comparison {
+    pub basis: String,
+    pub diff: String,
+}
+
+#[derive(Deserialize)]
+struct Turn {
+    turn: String,
+    base: String,
+    head: String,
+}
+
+impl Binding {
+    pub(super) fn status(
+        &self,
+        op: &str,
+        expected_head: &str,
+        selection: Option<&Change>,
+    ) -> Result<Status> {
+        let root = self.owner_root()?;
+        let status = read_status(&root)?;
+        if op == "git" {
+            return Ok(status);
+        }
+        let change = selection.context("Select a changed file")?;
+        ensure!(
+            status.head == expected_head && status.changes.contains(change),
+            "Checkout changed. Refresh Git before continuing"
+        );
+        let mut args = match op {
+            "stage" if change.unstaged => vec!["add", "--"],
+            "unstage" if change.staged && status.head.is_empty() => vec!["rm", "--cached", "--"],
+            "unstage" if change.staged => vec!["restore", "--staged", "--"],
+            _ => bail!("Action unavailable for this file"),
+        };
+        args.push(&change.path);
+        if op == "unstage" && !change.old_path.is_empty() {
+            args.push(&change.old_path);
+        }
+        self.current()?;
+        git(&root, &args)?;
+        read_status(&root)
+    }
+
+    pub(super) fn compare(&self, mode: &str, target: &str) -> Result<Comparison> {
+        if mode == "turn_diff" {
+            // Only immutable object IDs supplied with the turn are meaningful.
+            // HEAD, a branch, a timestamp or the current checkout is not a turn.
+            let turn: Turn = serde_json::from_str(target)
+                .context("No historical diff. This turn has no recorded base and head")?;
+            ensure!(
+                !turn.turn.is_empty() && oid(&turn.base) && oid(&turn.head),
+                "This turn has no immutable comparison"
+            );
+            let root = self.owner_root()?;
+            let mut args = DIFF.to_vec();
+            args.extend([turn.base.as_str(), turn.head.as_str(), "--", "."]);
+            let diff = git(&root, &args).context("Historical objects unavailable locally")?;
+            return Ok(Comparison {
+                basis: format!("Turn {} · {} → {}", turn.turn, turn.base, turn.head),
+                diff,
+            });
+        }
+
+        let root = self.owner_root()?;
+        let status = read_status(&root)?;
+        let staged = mode == "staged";
+        let mut args = DIFF.to_vec();
+        let basis = if staged {
+            args.push("--cached");
+            format!(
+                "{} → index",
+                if status.head.is_empty() {
+                    "Empty tree"
+                } else {
+                    &status.head
+                }
+            )
+        } else {
+            "Index → working tree (tracked)".to_owned()
+        };
+        args.push("--");
+        if target.is_empty() {
+            args.push(".");
+        } else {
+            let selected = status
+                .changes
+                .iter()
+                .find(|c| c.path == target)
+                .context("Path no longer changed. Refresh Git")?;
+            ensure!(
+                if staged {
+                    selected.staged
+                } else {
+                    selected.unstaged
+                },
+                "No change on the selected side"
+            );
+            if selected.status == "??" {
+                let path = root.join(target);
+                ensure!(
+                    path.symlink_metadata()?.is_file() && path.canonicalize()?.starts_with(&root),
+                    "No preview for links or special files"
+                );
+                let diff = git(
+                    &root,
+                    &[
+                        "diff",
+                        "--no-index",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--no-color",
+                        "--",
+                        "/dev/null",
+                        target,
+                    ],
+                )?;
+                return Ok(Comparison {
+                    basis: format!("Untracked · /dev/null → {target}"),
+                    diff,
+                });
+            }
+            args.push(&selected.path);
+            if staged && !selected.old_path.is_empty() {
+                args.push(&selected.old_path);
+            }
+        }
+        let diff = git(&root, &args)?;
+        ensure!(head(&root)? == status.head, "HEAD moved. Refresh Git");
+        Ok(Comparison { basis, diff })
+    }
+}
+
+fn oid(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn head(root: &Path) -> Result<String> {
+    let value = git(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    let id = value.trim();
+    ensure!(id.is_empty() || oid(id), "Invalid HEAD");
+    Ok(id.into())
+}
+
+fn read_status(root: &Path) -> Result<Status> {
+    let prefix = git(root, &["rev-parse", "--show-prefix"])?;
+    let prefix = prefix.trim_end_matches('\n');
+    let head = head(root)?;
+    let branch = git(root, &["symbolic-ref", "--short", "-q", "HEAD"])?;
+    let branch = if branch.is_empty() {
+        "Detached HEAD"
+    } else {
+        branch.trim_end()
+    }
+    .into();
+    let listing = git(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--renames",
+            "--untracked-files=all",
+            "--",
+            ".",
+        ],
+    )?;
+    let mut fields = listing.split_terminator('\0');
+    let mut changes = Vec::new();
+    while let Some(row) = fields.next() {
+        let status = row.get(..2).context("Invalid Git status")?;
+        let path = scoped(row.get(3..).context("Missing Git path")?, prefix)?;
+        let old_path = if status.contains(['R', 'C']) {
+            scoped(fields.next().context("Missing original Git path")?, prefix)?
+        } else {
+            String::new()
+        };
+        changes.push(Change {
+            path,
+            old_path,
+            staged: !status.starts_with([' ', '?']),
+            unstaged: !status.ends_with(' '),
+            status: status.into(),
+        });
+    }
+    Ok(Status {
+        branch,
+        head,
+        changes,
+    })
+}
+
+fn scoped(path: &str, prefix: &str) -> Result<String> {
+    let rel = path
+        .strip_prefix(prefix)
+        .context("Git path outside workspace")?;
+    ensure!(!PathBuf::from(rel).is_absolute(), "Invalid Git path");
+    Ok(relative(Path::new(""), rel)?.into())
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let mut child = Command::new("/usr/bin/git")
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args([
+            "--no-pager",
+            "--literal-pathspecs",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "color.ui=false",
+        ])
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Git unavailable")?;
+    let stdout = child.stdout.take().context("Git stdout unavailable")?;
+    let stderr = child.stderr.take().context("Git stderr unavailable")?;
+    let out = thread::spawn(move || bounded(stdout));
+    let err = thread::spawn(move || bounded(stderr));
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() >= Duration::from_secs(20) {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("Git operation timed out");
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    let output = out
+        .join()
+        .map_err(|_| anyhow::anyhow!("Git reader stopped"))??;
+    let errors = err
+        .join()
+        .map_err(|_| anyhow::anyhow!("Git error reader stopped"))??;
+    if status.code() == Some(1)
+        && (args.contains(&"--no-index") || args.contains(&"--quiet") || args.contains(&"-q"))
+        && errors.is_empty()
+    {
+        return Ok(output);
+    }
+    ensure!(status.success(), "Git {status} · {}", errors.trim());
+    Ok(output)
+}
+
+fn bounded(reader: impl Read) -> Result<String> {
+    let mut bytes = Vec::new();
+    reader.take(MAX_OUTPUT + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_OUTPUT,
+        "Git output too large. Select a smaller comparison"
+    );
+    String::from_utf8(bytes).context("Git output contains non-UTF-8 paths or content")
+}
+
+/// Harness currently persists these exact unified patches in the result of
+/// successful file tools. Never infer history from user text or edit inputs.
+pub(super) fn receipts<'a>(
+    target: &str,
+    rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+) -> Result<Comparison> {
+    let rows: Vec<_> = rows.into_iter().collect();
+    let selected = rows
+        .iter()
+        .position(|row| row.0 == target && !target.is_empty())
+        .context("This turn is no longer loaded")?;
+    let starts_turn = |row: &(&str, &str, &str)| {
+        row.1 == "user" || row.1.starts_with("Automation ") || row.1.starts_with("Agent ")
+    };
+    let start = rows[..=selected]
+        .iter()
+        .rposition(starts_turn)
+        .context("Load the beginning of this turn to see its file changes")?;
+    let mut diff = String::new();
+    let mut count = 0;
+    for &(_, role, text) in rows[start + 1..].iter().take_while(|r| !starts_turn(r)) {
+        if role != "tool" || !matches!(text.lines().next(), Some("edit" | "write" | "apply_patch"))
+        {
+            continue;
+        }
+        let Some((_, raw)) = text.rsplit_once("\n\nFile diff:\n```diff\n") else {
+            continue;
+        };
+        let patch = raw
+            .trim_end()
+            .strip_suffix("```")
+            .context("Incomplete historical patch")?;
+        let mut lines = patch.lines();
+        ensure!(
+            lines.next().is_some_and(|s| s.starts_with("--- "))
+                && lines.next().is_some_and(|s| s.starts_with("+++ ")),
+            "Invalid historical patch"
+        );
+        ensure!(
+            diff.len() + patch.len() <= MAX_OUTPUT as usize,
+            "Turn diff too large"
+        );
+        diff.push_str(patch);
+        count += 1;
+    }
+    ensure!(
+        count > 0,
+        "No recorded file changes in this view. Load full history to include tool results."
+    );
+    Ok(Comparison {
+        basis: format!("Turn · {count} recorded file tool result(s) · before → after"),
+        diff,
+    })
+}

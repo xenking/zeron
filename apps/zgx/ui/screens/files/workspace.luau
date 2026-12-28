@@ -401,6 +401,12 @@ end
 function M.release(id: string)
 	local v = view_cache[id]
 	if v then
+		if (api :: any).jcode then
+			v.opening += 1
+			v.doc:set(nil)
+			v.active:set(nil)
+			v.dirty:set(false)
+		end
 		v.w.views[id] = nil
 		view_cache[id] = nil
 	end
@@ -484,6 +490,7 @@ local function count_of(t: { [string]: any }): number
 end
 
 function M.picture(w: Workspace, document: string, src: string): string?
+	if (api :: any).jcode then return nil end
 	local path = M.relative(document, src)
 	if not path or not IMAGE[ext(path)] then
 		return nil
@@ -780,6 +787,7 @@ function M.save(v: View, path: string, text: string)
 	api.write(w.target, {
 		path = path,
 		text = text,
+		base = if (api :: any).jcode and d0 and d0.path == path then d0.text else nil,
 		hash = meta.hash :: string,
 		checkout = meta.checkout or w.checkout or "",
 		encoding = meta.encoding,
@@ -1125,6 +1133,21 @@ M.parent_of = parent_of
 function M.forget()
 	cache = {}
 	view_cache = {}
+end
+
+-- The Jcode host revokes the whole attachment when its token disappears.
+-- Drop both cached tree slots and viewer state (including edits) at that point.
+local bridge = api :: any
+bridge.prune = function(tokens: { string })
+	for key, w in cache do
+		if not table.find(tokens, w.target.device) then
+			for id in w.views do M.release(id) end
+			local i = assigned:peek()[key]
+			if i then clear(slots[i]) end
+			assigned:set_key(key, nil)
+			cache[key] = nil
+		end
+	end
 end
 
 local showing_all = prefs.show_all_files:peek()

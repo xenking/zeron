@@ -1,6 +1,8 @@
 -- The panel's tabs, per session, kept here (module states, made as the module loads) so they outlive the panel's views: switching sessions, a reload of the script
 
 local M = {}
+local jcode = ui.shared("jcode", false)
+local host = ui.shared("astra", {} :: any)
 
 export type Kind = "files" | "terminal" | "plugin" | "browser" | "side_chat" | "subagent"
 export type Tab = {
@@ -31,6 +33,14 @@ local EMPTY: Session = { tabs = {}, visited = {} }
 M.NO_PROJECT = "no-project"
 
 function M.key(session: any, project: any, page: any?): string?
+	if jcode:peek() and session then
+		local s = host:get()
+		local id = if type(session) == "table" then session.id else session
+		if s.token and s.j and id == s.j.session_id then
+			return `jcode:{s.token}:{id}`
+		end
+		return nil
+	end
 	if type(page) == "table" and type(page.plugin) == "string" and type(page.id) == "string" then
 		return `page:{page.plugin}/{page.id}`
 	end
@@ -123,6 +133,14 @@ end
 
 function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	local s = copy(peek(key))
+	if jcode:peek() and kind == "terminal" then
+		for _, existing in s.tabs do
+			if existing.kind == "terminal" then
+				M.activate(key, existing.id)
+				return existing.id
+			end
+		end
+	end
 	local n = next_id:peek()
 	next_id:set(n + 1)
 	local id = `tab{n}`
