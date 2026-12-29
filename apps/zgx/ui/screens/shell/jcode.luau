@@ -43,6 +43,10 @@ local function project(s)
     local v=s.j
     local chats,archived,projects,children={},{},{},{}
     local seen,found={},{}
+    local requests={}
+    for _,card in ipairs(v.decisions or {}) do
+        if card.owner then requests[card.owner]=true end
+    end
     local device="jcode-"..s.name
     local function add(path)
         if not path or path=="" then return nil end
@@ -61,8 +65,8 @@ local function project(s)
         local seat=s.seat_by_session and s.seat_by_session[row.id]
         local status=string.lower(row.swarm_status or row.status or "")
         local activity=string.lower((seat and seat.status) or "")
-        local waiting=(here and #v.decisions>0) or roles.needs_reply(status) or roles.needs_reply(activity)
-        local busy=(if here then v.running else roles.working(status)) or roles.working(activity)
+        local waiting=requests[row.id] or roles.needs_reply(status) or roles.needs_reply(activity)
+        local busy=(here and v.running) or roles.working(status) or roles.working(activity)
         local title=if row.title and row.title~="" and row.title~=row.id then row.title else row.agent_label or row.id
         local role=roles.for_session(s,row.id,row.agent_label,row.parent_id,title)
         local c={id=row.id, title=title,project=add(cwd),cwd=cwd,device=device,
@@ -104,7 +108,7 @@ local function project(s)
                     local item=remember({id=t.session,title=t.title,working_dir=t.cwd})
                     if item then
                         item.working_dir=t.cwd or item.working_dir
-                        item.status=if t.waiting>0 then "waiting" elseif t.running then "running" else "idle"
+                        item.status=t.session_status or item.status
                     end
                 end
             end

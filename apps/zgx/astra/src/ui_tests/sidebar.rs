@@ -116,6 +116,42 @@ fn roles_belong_to_the_session_and_active_groups_keep_native_navigation() {
 }
 
 #[test]
+fn child_request_only_marks_the_chat_that_owns_the_question() {
+    let Shell { mut app, .. } = shell(1380.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    state["tabs"] = json!([{
+        "id":state["id"],"pane":state["pane"],"session":"current","online":true,"here":true,
+        "title":"Current work","name":"This Mac","cwd":"/fixture/zeron","running":true,
+        "waiting":1,"session_status":"idle"
+    }]);
+    state["j"]["catalog"] = json!([
+        {"id":"current","title":"Current work","working_dir":"/fixture/zeron","status":"idle"},
+        {"id":"build","title":"Update sidebar","working_dir":"/fixture/zeron","parent_id":"current","swarm_status":"running"}
+    ]);
+    state["j"]["decisions"] = json!([{
+        "owner":"build","source":"other","stamp":"one","kind":"question",
+        "id":"ask:one","revision":2,"title":"Choose a target","blocked":false,"groupable":false,
+        "questions":[],"choices":[],"images":[],
+        "fields":[{"id":"target","label":"Target","kind":"text","required":true}]
+    }]);
+    publish(&mut app, &state);
+    app.click("#jcode-active");
+    app.frames(48);
+    assert!(app.find(CURRENT).is_none());
+    assert!(app.find(BUILD).is_some());
+    assert!(app.find(r#".sidebar-category >> ~"Needs you""#).is_some());
+    assert!(app.find(r#".sidebar-category >> ~"Working""#).is_none());
+    state["j"]["decisions"] = json!([]);
+    state["tabs"][0]["waiting"] = json!(0);
+    publish(&mut app, &state);
+    assert!(app.find(CURRENT).is_none());
+    assert!(app.find(BUILD).is_some());
+    assert!(app.find(r#".sidebar-category >> ~"Needs you""#).is_none());
+    assert!(app.find(r#".sidebar-category >> ~"Working""#).is_some());
+}
+
+#[test]
 fn project_fold_and_remote_folder_dialog_preserve_host_identity() {
     let Shell { mut app, actions } = shell(1320.);
     let signal = app.host.shared("astra", Value::Nil);

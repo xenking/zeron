@@ -808,10 +808,12 @@ impl Desktop {
                     .filter(|name| !name.is_empty())
                     .unwrap_or_else(|| "Agent chat".into()));
             let title=seat_title.as_deref().unwrap_or(title);
+            // The tab summarizes its whole group. Sidebar rows belong to a single session.
             let waiting=group.iter().map(|g|g.harness.view.decisions.len()).sum::<usize>();
+            let session_status=if !view.decisions.is_empty() {"waiting"} else if view.running {"running"} else {"idle"};
             let here=t.host.session_scope()==tab.host.session_scope() && view.host_id==tab.harness.view.host_id;
             let cwd=if here && !t.managed { view.working_dir.as_deref().or_else(||t.target.is_none().then_some(t.draft.cwd.as_str())) }else{None};
-            json!({"id":t.id,"pane":t.pane,"here":here,"existing":t.target.is_some(),"session":view.session_id,"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
+            json!({"id":t.id,"pane":t.pane,"here":here,"existing":t.target.is_some(),"session":view.session_id,"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"session_status":session_status,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
         }).collect::<Vec<_>>();
         let workspace_tokens = self
             .tabs

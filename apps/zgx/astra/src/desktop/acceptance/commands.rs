@@ -189,6 +189,9 @@ fn swarm(scenario: &str, status: bool) {
     ui.app.frames(14);
     let before = ui.desk.borrow().tabs.len();
     let visible = ui.desk.borrow().state()["tabs"].as_array().unwrap().len();
+    let count = if scenario == "nested" { 3 } else { 1 };
+    let badge = format!(r#"#jcode-active >> ~"{count}""#);
+    assert!(ui.app.find(&badge).is_some());
     let name = format!(
         "swarm-{scenario}-{}",
         if status { "status" } else { "sidebar" }
@@ -308,6 +311,10 @@ fn swarm(scenario: &str, status: bool) {
             && t.draft.text == "Preserve the coordinator draft"));
     }
     assert!(ui.app.find("#status-worker-fox").is_none());
+    assert!(
+        ui.app.find(&badge).is_some(),
+        "A live worker disappeared after focus"
+    );
     ui.capture(&format!("{name}-focused"));
     let parent = if scenario == "flat" {
         "Coordinator"
@@ -358,6 +365,7 @@ fn swarm(scenario: &str, status: bool) {
     assert!(ui.app.find("#side-back").is_none());
     assert!(ui.app.find("#side-root").is_none());
     assert!(ui.app.find("#linked-work-openrig").is_none());
+    assert!(ui.app.find(&badge).is_some());
     if scenario == "nested" {
         ui.capture(&format!("{name}-returned"));
     }
