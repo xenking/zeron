@@ -528,6 +528,22 @@ fn w1_live_window() {
             w.desk.borrow().tab().harness.view.model.as_deref(),
             session["model"].as_str()
         );
+        let state = w.desk.borrow().state();
+        let title = state["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == state["id"])
+            .unwrap()["title"]
+            .as_str()
+            .unwrap();
+        assert_ne!(title, sid);
+        assert!(
+            w.app
+                .find(&format!(r#"#shell-sidebar >> role:button "{title}""#))
+                .is_some(),
+            "Missing sidebar title for {letter}"
+        );
         w.capture(&format!("w1-05-{index}-session"));
         let p = tap(&mut w, "#trace-open");
         assert_eq!(p["mode"], "session");

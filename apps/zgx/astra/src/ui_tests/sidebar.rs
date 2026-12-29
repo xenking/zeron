@@ -116,6 +116,41 @@ fn roles_belong_to_the_session_and_active_groups_keep_native_navigation() {
 }
 
 #[test]
+fn managed_chat_uses_its_own_tab_label_without_a_catalog() {
+    let Shell { mut app, .. } = shell(1380.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    state["managed"] = json!(true);
+    state["new_draft"] = json!(false);
+    state["j"]["catalog"] = json!([]);
+    state["j"]["session_id"] = json!("session_hidden_id");
+    state["tabs"] = json!([{
+        "id":state["id"],"pane":state["pane"],"session":"session_hidden_id","online":true,
+        "here":true,"managed":true,"title":"Review · Lab","name":"This Mac","waiting":0
+    }]);
+    publish(&mut app, &state);
+    let row = r#"#shell-sidebar >> role:button "Review · Lab""#;
+    let fallback = r#"#shell-sidebar >> role:button "Agent chat""#;
+    assert!(app.find(row).is_some());
+    assert!(
+        app.find(r#"#shell-sidebar >> role:button "session_hidden_id""#)
+            .is_none()
+    );
+    state["tabs"][0]["here"] = json!(false);
+    publish(&mut app, &state);
+    assert!(app.find(row).is_none());
+    assert!(app.find(fallback).is_some());
+    state["tabs"][0]["here"] = json!(true);
+    state["j"]["catalog"] = json!([{"id":"session_hidden_id","title":"Release notes"}]);
+    publish(&mut app, &state);
+    assert!(
+        app.find(r#"#shell-sidebar >> role:button "Release notes""#)
+            .is_some()
+    );
+    assert!(app.find(row).is_none());
+}
+
+#[test]
 fn child_request_only_marks_the_chat_that_owns_the_question() {
     let Shell { mut app, .. } = shell(1380.);
     let mut state: Json =

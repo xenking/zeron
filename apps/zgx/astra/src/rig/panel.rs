@@ -212,7 +212,15 @@ impl Page {
                 self.add(1, "No rigs", None, "");
             }
             for rig in rigs {
-                self.add(1, &rig.name, rig.status.as_deref(), &rig.id);
+                let ambiguous = rigs
+                    .iter()
+                    .any(|other| other.id != rig.id && other.name == rig.name);
+                self.add(
+                    1,
+                    &rig.name,
+                    rig.status.as_deref(),
+                    if ambiguous { &rig.id } else { "" },
+                );
                 let Some(pods) = &rig.pods else {
                     self.add(2, "Seats", Some("Unavailable"), "");
                     continue;
@@ -229,15 +237,33 @@ impl Page {
                     );
                     for s in &pod.seats {
                         let pct = s.context_percent.map(|n| format!("{n:.1}%"));
-                        let count = s.current_work_count.map(|n| n.to_string());
+                        let activity = s.activity.as_deref();
+                        let idle = activity.is_some_and(|value| value.eq_ignore_ascii_case("idle"));
+                        let count = s
+                            .current_work_count
+                            .filter(|n| *n != 0 || !idle)
+                            .map(|n| n.to_string());
+                        let session = s.session_status.as_deref().filter(|value| {
+                            ![s.status.as_deref(), activity]
+                                .into_iter()
+                                .flatten()
+                                .any(|other| other.eq_ignore_ascii_case(value))
+                        });
+                        let configured = s
+                            .model
+                            .as_deref()
+                            .filter(|model| Some(*model) != s.running_model.as_deref());
                         let detail = describe(&[
                             ("", s.runtime.as_ref().map(Runtime::label)),
-                            ("", s.activity.as_deref()),
-                            ("Session", s.session_status.as_deref()),
+                            ("", activity),
+                            ("Session", session),
                             ("Work", count.as_deref()),
                             ("Context", pct.as_deref()),
-                            ("Running", s.running_model.as_deref()),
-                            ("Configured", s.model.as_deref()),
+                            (
+                                if configured.is_some() { "Running" } else { "" },
+                                s.running_model.as_deref(),
+                            ),
+                            ("Configured", configured),
                             ("", s.route_error),
                             ("", s.canonical_session_name.as_deref()),
                             ("Waiting", s.attention_reason()),

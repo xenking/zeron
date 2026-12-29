@@ -328,7 +328,7 @@ local Panel = ui.component(function(props)
 			end),
 			ui.show(function() return #actions:get() > 0 end, function()
 				return ui.row {
-					gap = "$space.1", flex_wrap = true, items = "center", w_full = true, pt = "$space.1",
+					gap = "$space.1", flex_wrap = true, items = "center", justify = "end", w_full = true, pt = "$space.1",
 					ui.each(actions, button, { key = function(a) return a.id end }),
 				}
 			end),

@@ -141,6 +141,44 @@ fn separate_execution_host_disallows_a_fallthrough_to_the_local_harness() {
 }
 
 #[test]
+fn fleet_shows_model_and_session_differences_without_repeating_equal_values() {
+    let mut fleet = Fleet::fixture();
+    let seat = |fleet: &mut Fleet, config: &str, work: u64| {
+        let s = fleet
+            .hosts
+            .iter_mut()
+            .flat_map(|h| h.rigs.iter_mut().flatten())
+            .flat_map(|r| r.pods.iter_mut().flatten())
+            .flat_map(|p| &mut p.seats)
+            .next()
+            .unwrap();
+        s.status = Some("running".into());
+        s.session_status = Some(if work == 0 { "Running" } else { "waiting" }.into());
+        s.activity = Some("Idle".into());
+        s.current_work_count = Some(work);
+        s.model = Some(config.into());
+        s.running_model = Some("model-fast".into());
+        let mut page = Page::default();
+        page.fleet(fleet);
+        page.rows.into_iter().find(|r| r.depth == 3).unwrap().detail
+    };
+    let equal = seat(&mut fleet, "model-fast", 0);
+    assert_eq!(equal.matches("model-fast").count(), 1);
+    assert!(
+        equal.contains("Idle") && !equal.contains("Work 0") && !equal.contains("Session Running")
+    );
+    let diff = seat(&mut fleet, "model-large", 3);
+    for field in [
+        "Running model-fast",
+        "Configured model-large",
+        "Work 3",
+        "Session waiting",
+    ] {
+        assert!(diff.contains(field), "{field} missing in {diff}");
+    }
+}
+
+#[test]
 fn snapshot_accounts_for_all_desktop_sections_and_absent_values() {
     let snap = Snapshot::fixture();
     assert_eq!(snap.sections.len(), 14);

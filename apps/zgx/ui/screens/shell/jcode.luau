@@ -122,7 +122,19 @@ local function project(s)
                 end
             end
         end
-        remember({id=v.session_id,working_dir=v.working_dir})
+        local current=remember({id=v.session_id,working_dir=v.working_dir})
+        if s.managed and current and (not current.title or current.title=="" or current.title==current.id) then
+            -- An attached OpenRig chat can have no catalog. Its own tab
+            -- already has the verified seat label for this connection.
+            current.title="Agent chat"
+            for _,t in ipairs(s.tabs or {}) do
+                if t.id==s.id and t.here and t.online and t.managed and t.session==current.id
+                    and t.title and t.title~="" and t.title~=current.id then
+                    current.title=t.title
+                    break
+                end
+            end
+        end
         for _,r in ipairs(ordered) do
             -- An ID alone is not an openable chat. It can belong to a
             -- pruned or inaccessible parent, even in an otherwise live tree.
