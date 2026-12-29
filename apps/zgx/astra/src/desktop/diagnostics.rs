@@ -84,8 +84,11 @@ fn classify(event: &Value) -> Option<Tag> {
         "command" => match arg["kind"].as_str()? {
             "route" | "set_model" | "effort" | "speed" => ("model", "change"),
             "models" | "usage" | "routing" => ("model", "open"),
-            "edit" | "remove" | "steer" | "promote" => ("queue", "change"),
-            "interrupt" => ("session", "stop"),
+            "edit" | "remove" | "steer" | "promote" | "reorder" | "hold" | "mode" => {
+                ("queue", "change")
+            }
+            "interrupt" => ("queue", "send"),
+            "cancel" => ("session", "cancel"),
             "surface" => ("surface", "action"),
             "earlier" => ("session", "receive"),
             "side" => ("session", "action"),
@@ -154,6 +157,12 @@ impl Desktop {
         if !sent {
             return Err("Cannot update local diagnostics.".into());
         }
+        if matches!(arg["action"].as_str(), Some("enabled" | "clear")) {
+            // Never infer transitions or durations across a recording boundary.
+            for tab in &mut self.tabs {
+                tab.activity = tab.snapshot_activity(&self.rig);
+            }
+        }
         Ok(())
     }
 }
@@ -186,12 +195,37 @@ impl Activity {
 }
 
 impl Tab {
+    fn snapshot_activity(&self, rig: &Rig) -> Activity {
+        let v = &self.harness.view;
+        Activity {
+            online: v.online,
+            attached: v.session_id.is_some(),
+            read_only: v.session_id.is_some() && v.read_only,
+            running: v.running,
+            transcribing: v.transcribing,
+            queue: v.queue.len(),
+            asks: v.decisions.len(),
+            surfaces: v.surfaces.len(),
+            error: v.error.is_some(),
+            file_error: !self.workspace.view.error.is_empty(),
+            route_blocked: v.route_blocked,
+            account_error: v.account_usage_error.is_some(),
+            incomplete: v.host_id.as_deref().is_some_and(|id| rig.incomplete(id)),
+            uncertain: v.unconfirmed_id.is_some(),
+            ..Activity::default()
+        }
+    }
+
     pub(super) fn observe(&mut self, log: &Diagnostics, rig: &Rig) {
         if !log.enabled() {
             return;
         }
+        let current = self.snapshot_activity(rig);
+        let prev = std::mem::replace(&mut self.activity, current);
+        let now = &mut self.activity;
+        now.turn_start = prev.turn_start;
+        now.pending = prev.pending;
         let v = &self.harness.view;
-        let prev = &mut self.activity;
         let route = match &self.host.profile {
             Profile::Iroh { .. } => "iroh",
             Profile::Ssh { .. } => "ssh",
@@ -199,27 +233,23 @@ impl Tab {
             Profile::Private { .. } => "rig",
             _ => "local",
         };
-        if v.status == "Connecting" && prev.pending.is_none() {
-            prev.pending = Some(Instant::now());
+        if v.status == "Connecting" && now.pending.is_none() {
+            now.pending = Some(Instant::now());
         }
-        if v.online != prev.online {
-            prev.online = v.online;
+        if now.online != prev.online {
             log.event(
                 route,
-                if v.online { "connected" } else { "offline" },
-                prev.pending.take().map(elapsed),
+                if now.online { "connected" } else { "offline" },
+                now.pending.take().map(elapsed),
                 1,
             );
         }
-        let read_only = v.session_id.is_some() && v.read_only;
-        if v.session_id.is_some() != prev.attached || read_only != prev.read_only {
-            prev.read_only = read_only;
-            prev.attached = v.session_id.is_some();
+        if now.attached != prev.attached || now.read_only != prev.read_only {
             log.event(
                 "session",
-                if !prev.attached {
+                if !now.attached {
                     "detach"
-                } else if v.read_only {
+                } else if now.read_only {
                     "read_only"
                 } else {
                     "attach"
@@ -228,20 +258,18 @@ impl Tab {
                 1,
             );
         }
-        if v.running != prev.running {
-            prev.running = v.running;
-            if v.running {
-                prev.turn_start = Some(Instant::now());
+        if now.running != prev.running {
+            if now.running {
+                now.turn_start = Some(Instant::now());
                 log.event("session", "start", None, 1);
             } else {
-                log.event("session", "stop", prev.turn_start.take().map(elapsed), 1);
+                log.event("session", "stop", now.turn_start.take().map(elapsed), 1);
             }
         }
-        if v.transcribing != prev.transcribing {
-            prev.transcribing = v.transcribing;
+        if now.transcribing != prev.transcribing {
             log.event(
                 "voice",
-                if v.transcribing {
+                if now.transcribing {
                     "transcribe"
                 } else if v.transcript.is_some() {
                     "ready"
@@ -253,53 +281,29 @@ impl Tab {
             );
         }
         for (area, n, last) in [
-            ("queue", v.queue.len(), &mut prev.queue),
-            ("decision", v.decisions.len(), &mut prev.asks),
-            ("surface", v.surfaces.len(), &mut prev.surfaces),
+            ("queue", now.queue, prev.queue),
+            ("decision", now.asks, prev.asks),
+            ("surface", now.surfaces, prev.surfaces),
         ] {
-            if *last != n {
-                *last = n;
+            if last != n {
                 log.event(area, "update", None, 1);
             }
         }
-        if prev.error != v.error.is_some() {
-            prev.error = v.error.is_some();
-            if prev.error {
-                log.event(route, "error", prev.pending.take().map(elapsed), 1);
-            }
+        if now.error && !prev.error {
+            log.event(route, "error", now.pending.take().map(elapsed), 1);
         }
-        if prev.route_blocked != v.route_blocked {
-            prev.route_blocked = v.route_blocked;
-            if v.route_blocked {
-                log.event("model", "blocked", None, 1);
-            }
+        if v.status == "Offline" {
+            now.pending = None;
         }
-        let incomplete = v.host_id.as_deref().is_some_and(|id| rig.incomplete(id));
         for (flag, was, area, code) in [
-            (
-                v.account_usage_error.is_some(),
-                &mut prev.account_error,
-                "model",
-                "error",
-            ),
-            (incomplete, &mut prev.incomplete, "rig", "unavailable"),
-            (
-                v.unconfirmed_id.is_some(),
-                &mut prev.uncertain,
-                "session",
-                "unconfirmed",
-            ),
+            (now.route_blocked, prev.route_blocked, "model", "blocked"),
+            (now.account_error, prev.account_error, "model", "error"),
+            (now.incomplete, prev.incomplete, "rig", "unavailable"),
+            (now.uncertain, prev.uncertain, "session", "unconfirmed"),
+            (now.file_error, prev.file_error, "files", "error"),
         ] {
-            if flag && !*was {
+            if flag && !was {
                 log.event(area, code, None, 1);
-            }
-            *was = flag;
-        }
-        let file_error = !self.workspace.view.error.is_empty();
-        if prev.file_error != file_error {
-            prev.file_error = file_error;
-            if prev.file_error {
-                log.event("files", "error", None, 1);
             }
         }
     }
@@ -308,6 +312,67 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resuming_diagnostics_does_not_report_activity_during_the_pause() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("profile");
+        let mut app = Desktop::new(Store::open(path.clone()).unwrap()).unwrap();
+        app.diagnostics = Diagnostics::new(path.clone());
+        let tab = &mut app.tabs[app.active];
+        tab.harness.view.running = true;
+        tab.observe(&app.diagnostics, &app.rig);
+        let toggle = |app: &mut Desktop, value| {
+            app.diagnostic_action(&json!({"action":"enabled", "value":value}))
+                .unwrap();
+            let start = Instant::now();
+            while app.diagnostics.busy() {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(app.diagnostics.enabled(), value);
+        };
+        toggle(&mut app, false);
+        let tab = &mut app.tabs[app.active];
+        tab.harness.view.running = false;
+        tab.harness.view.error = Some("silent".into());
+        tab.activity.connecting();
+        toggle(&mut app, true);
+        let tab = &mut app.tabs[app.active];
+        tab.observe(&app.diagnostics, &app.rig);
+        assert!(tab.activity.turn_start.is_none() && tab.activity.pending.is_none());
+        tab.harness.view.online = true;
+        tab.observe(&app.diagnostics, &app.rig);
+        drop(app);
+        let records = std::fs::read_to_string(path.join("diagnostics/events.jsonl")).unwrap();
+        let codes: Vec<_> = records
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["code"].clone())
+            .collect();
+        assert_eq!(codes, ["start", "connected"]);
+    }
+
+    #[test]
+    fn manual_disconnect_is_observed_before_the_next_connection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("profile");
+        let mut app = Desktop::new(Store::open(path.clone()).unwrap()).unwrap();
+        app.diagnostics = Diagnostics::new(path.clone());
+        let tab = &mut app.tabs[app.active];
+        tab.harness.view.online = true;
+        tab.observe(&app.diagnostics, &app.rig);
+        app.act(json!({"op":"disconnect", "token":app.tab().token()}))
+            .unwrap();
+        assert!(!app.tab().activity.online);
+        let tab = &mut app.tabs[app.active];
+        tab.harness.view.online = true;
+        tab.observe(&app.diagnostics, &app.rig);
+        drop(app);
+        let records = std::fs::read_to_string(path.join("diagnostics/events.jsonl")).unwrap();
+        assert_eq!(records.matches("\"connected\"").count(), 2);
+        assert_eq!(records.matches("\"offline\"").count(), 1);
+    }
+
     #[test]
     fn message_connection_failures_and_draft_input_never_record_private_values() {
         let tmp = tempfile::tempdir().unwrap();
@@ -348,6 +413,18 @@ mod tests {
     }
     #[test]
     fn classify_only_discrete_gestures_never_values_or_keystrokes() {
+        for (kind, tag) in [
+            ("cancel", ("session", "cancel")),
+            ("interrupt", ("queue", "send")),
+            ("reorder", ("queue", "change")),
+            ("hold", ("queue", "change")),
+            ("mode", ("queue", "change")),
+        ] {
+            assert_eq!(
+                classify(&json!({"op":"command", "arg":{"kind":kind}})),
+                Some(tag)
+            );
+        }
         for op in [
             "draft",
             "search",

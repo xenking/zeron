@@ -1115,6 +1115,8 @@ impl Desktop {
                         t.recovery = None;
                         t.harness.disconnect();
                         t.end_connection();
+                        // The binding is gone, so poll_connection will not see this change.
+                        t.observe(&self.diagnostics, &self.rig);
                     } else {
                         let view = &t.harness.view;
                         // A successful Hello can still be followed by a failed attach.

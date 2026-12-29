@@ -231,7 +231,10 @@ impl Diagnostics {
         if stats.busy.swap(true, SeqCst) {
             return false;
         }
-        stats.generation.fetch_add(1, SeqCst);
+        // Clear invalidates the queued samples. Pausing must drain them first.
+        if matches!(message, Work::Clear) {
+            stats.generation.fetch_add(1, SeqCst);
+        }
         if sender.try_send(message).is_err() {
             stats.error.store(true, SeqCst);
             stats.busy.store(false, SeqCst);
@@ -335,10 +338,15 @@ fn run(rx: Receiver<Work>, storage: &Storage, stats: &Stats) {
                 stats.pending.fetch_sub(1, SeqCst);
             }
             Ok(Work::SetEnabled(enabled)) => {
-                bursts.clear();
+                // All events accepted ahead of the switch belong to the previous interval.
+                stats.generation.fetch_add(1, SeqCst);
+                stats.error.store(false, SeqCst);
+                flush(storage, stats, &mut bursts);
                 let ok = storage.set_enabled(enabled).is_ok();
                 stats.enabled.store(ok && enabled, SeqCst);
-                stats.error.store(!ok, SeqCst);
+                if !ok {
+                    stats.error.store(true, SeqCst);
+                }
                 stats.busy.store(false, SeqCst);
             }
             Ok(Work::Clear) => {

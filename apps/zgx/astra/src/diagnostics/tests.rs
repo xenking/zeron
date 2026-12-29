@@ -70,6 +70,34 @@ fn only_static_codes_are_logged_and_interleaved_repeats_are_summarized() {
 }
 
 #[test]
+fn switching_off_preserves_all_accepted_samples_but_skips_the_pause() {
+    let (_tmp, path) = profile();
+    let log = Diagnostics::new(path);
+    let file = log.directory().unwrap().join("events.jsonl");
+    for n in 1..=10 {
+        log.event("ssh", "timeout", Some(n), 1);
+    }
+    assert!(log.set_enabled(false));
+    idle(&log);
+    let rows = records(&file);
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["samples"].as_u64().unwrap())
+            .sum::<u64>(),
+        10
+    );
+    assert_eq!(rows.last().unwrap()["latency_ms"], 10);
+    log.event("ui", "failed", None, 1);
+    assert!(log.set_enabled(true));
+    idle(&log);
+    log.event("ssh", "timeout", Some(1), 1);
+    drop(log);
+    let after = records(&file);
+    assert_eq!(after.len(), rows.len() + 1);
+    assert_eq!(after.last().unwrap()["code"], "timeout");
+}
+
+#[test]
 fn section_names_are_never_taken_from_a_request() {
     for code in ["fleet", "inbox", "work"] {
         assert!(allowed("rig", code));
