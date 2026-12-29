@@ -139,6 +139,21 @@ impl Window {
             .find(|a| a.label.contains(name))
             .map(|a| format!("#astra-rig-action-{}", a.id))
             .unwrap_or_else(|| panic!("Missing {name}: {}", self.app.tree()));
+        // Fleet may answer while the native inspector is still sliding in.
+        // Wait for the button center to clear the clip, then click once.
+        assert!(
+            self.app.wait_until(|app| {
+                let Some(node) = app.find(&selector) else {
+                    return false;
+                };
+                let scene = app.ui.scene.borrow();
+                let b = scene.hit_bounds(node);
+                scene
+                    .hit_test_all(b.x + b.width / 2., b.y + b.height / 2.)
+                    .contains(&node)
+            }),
+            "{name} did not become clickable"
+        );
         self.app.click(&selector);
     }
     fn capture(&mut self, name: &str) {
