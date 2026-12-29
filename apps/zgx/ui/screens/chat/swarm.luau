@@ -290,6 +290,16 @@ local function back_target(s)
     if s.root then return "open",s.root,"Back to chat" end
 end
 
+-- At depth two or greater, keep both destinations in the same breadcrumb.
+local function root_target(s)
+    local op,parent=back_target(s)
+    if op~="open" or not s.root or s.root==parent then return end
+    for _,r in ipairs(s.j.catalog or {}) do
+        if r.id==s.root then return s.root,r.title or r.agent_label or s.root end
+    end
+    return s.root,"Root chat"
+end
+
 function M.back()
     return ui.presence(function()
         local s=state:get()
@@ -300,8 +310,26 @@ function M.back()
             local _,_,label=back_target(state:get())
             return label or "Back to chat"
         end
+        local function deep() return root_target(state:get())~=nil end
         return ui.column {w_full=true,min_w=0,shrink=0,
             ui.row {w_full=true,px="$space.2",h=36,items="center",gap="$space.2",
+                ui.presence(function()return root_target(state:get())end,function(root)
+                    local function name()
+                        local _,label=root_target(state:get())
+                        return label or "Root chat"
+                    end
+                    return ui.button {id="side-root",label=name,tooltip="Back to root chat",h=26,px="$space.1",py=0,
+                        min_w=0,items="center",gap="$space.1",rounded="$radius.sm",bg="#00000000",hover={bg="$hover"},
+                        on_click=function()
+                            local s=state:peek()
+                            local op,id=back_target(s)
+                            if id and s.token.."/"..op.."/"..id==key and root_target(s)==root then
+                                ui.invoke("astra",{token=s.token,op="open",arg={id=root}})
+                            end
+                        end,
+                        ds.Icon {name="arrow-left",size=14,color="$text.secondary"},
+                        ui.text {name,literal=true,min_w=0,truncate=true,text_size="$font.size.sm",color="$text.secondary"}}
+                end),
                 ui.button {id="side-back",label=title,h=26,px="$space.1",py=0,
                     min_w=0,items="center",gap="$space.1",rounded="$radius.sm",bg="#00000000",hover={bg="$hover"},
                     on_click=function()
@@ -311,7 +339,7 @@ function M.back()
                             ui.invoke("astra",{token=s.token,op=op,arg={id=id}})
                         end
                     end,
-                    ds.Icon {name="arrow-left",size=14,color="$text.secondary"},
+                    ds.Icon {name=function()return if deep() then "alt-arrow-right" else "arrow-left" end,size=14,color="$text.secondary"},
                     ui.text {title,literal=true,min_w=0,truncate=true,text_size="$font.size.sm",color="$text.secondary"}},
                 ui.div {grow=1,min_w=0},
                 ui.show(function()return state:get().managed==true end,function()

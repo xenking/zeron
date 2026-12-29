@@ -301,6 +301,8 @@ pub struct Decision {
     pub title: String,
     pub revision: u64,
     pub choices: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gate_accounts: Vec<String>,
     pub blocked: bool,
     pub requester: Option<String>,
     pub questions: Vec<sdk::AskQuestion>,
@@ -320,6 +322,8 @@ pub struct Queued {
     pub editing: bool,
     pub skill: Option<String>,
     pub attachments: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<String>,
 }
 
 /// Explicit first-turn choices only. Server defaults can change between visits.
@@ -752,6 +756,7 @@ struct State {
     cursor_history: HashSet<String>,
     next_row: u64,
     legacy_message: Option<String>,
+    observed_turn: Option<(Instant, String)>,
     cards: HashMap<String, decisions::Card>,
     settled: HashSet<String>,
     decision_revisions: HashMap<String, u64>,
@@ -804,6 +809,16 @@ impl Worker {
             && let Err(e) = self.catalog()
         {
             self.view.error = Some(e);
+        }
+        // Revalidate only an explicitly restored draft, before its first
+        // send. This read never opens a session or changes the saved choice.
+        if !self.private
+            && self.view.session_id.is_none()
+            && self.view.pending_model.is_some()
+            && self.client.supports("draft_model_catalog")
+            && let Err(e) = self.models()
+        {
+            self.view.error.get_or_insert(e);
         }
         let mut dirty = true;
         let mut pulse = Instant::now();

@@ -85,7 +85,9 @@ class Handler(socketserver.StreamRequestHandler):
             elif op == "list_draft_skills" and attached is None:
                 self.send("draft_skills", tag, skills=skills)
             elif op == "list_sessions":
-                self.send("sessions", tag, sessions=list(sessions.values()), workers={})
+                # A short catalog omits the immediate parent. Only the root's
+                # live swarm snapshot supplies its label and parent link.
+                self.send("sessions", tag, sessions=[s for sid, s in sessions.items() if sid != "owl"], workers={})
             elif op == "attach_session" and sid in sessions:
                 attached = sid
                 self.send("attached", tag, session=sessions[sid], pending_ask_ids=[])

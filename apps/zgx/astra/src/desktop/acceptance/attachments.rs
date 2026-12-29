@@ -3,7 +3,7 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{fs, path::Path};
 
-fn window(root: &Path) -> Window {
+pub(super) fn window(root: &Path) -> Window {
     let mut desk = Desktop::new(Store::open(root.join("profile")).unwrap()).unwrap();
     desk.rig = Rig::new("http://127.0.0.1:1").unwrap();
     desk.hosts[0].profile = Profile::Local {

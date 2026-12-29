@@ -1,6 +1,8 @@
 //! Project safe display values once for all views, including previews and clipboard actions.
 use serde_json::{Value, json};
 
+pub(super) mod results;
+
 pub(super) fn project(view: &mut Value, reveal: bool) {
     for row in view["rows"].as_array_mut().into_iter().flatten() {
         let detail = &row["detail"];
@@ -32,6 +34,12 @@ pub(super) fn project(view: &mut Value, reveal: bool) {
                 row["text"] = json!("Content hidden");
             }
             row["role"] = json!(label);
+        } else if row["role"] == "tool"
+            && let Some((handle, size)) = row["text"]
+                .as_str()
+                .and_then(|s| results::receipt(s, detail))
+        {
+            row["result_ref"] = json!({"handle":handle,"bytes":size});
         } else if matches!(row["role"].as_str(), Some("user" | "human"))
             && let Some(text) = row["text"].as_str()
             && let (visible, true) = jcode_session_types::strip_transcription(text)

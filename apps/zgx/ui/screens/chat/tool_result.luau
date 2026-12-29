@@ -87,6 +87,51 @@ local function presentation(row)
 	return { icon = icon, file = file, stats = stats, failed = failed }
 end
 
+local function compaction(id, now, open, toggle)
+	local function parts()
+		local row = now:get()
+		local label, detail = string.match(row.text, "^(.-)\n\n(.*)$")
+		if (row.detail or {}).running or not detail or not string.find(detail, "%S") then
+			return label or row.text, nil
+		end
+		return label, detail
+	end
+	local function expandable()
+		local _, detail = parts()
+		return detail ~= nil
+	end
+	local function rule()
+		return ui.div { grow = 1, min_w = 4, h = 1, bg = "$border" }
+	end
+	return ui.column {
+		w_full = true, gap = "$space.1",
+		ui.row {
+			w_full = true, items = "center", gap = "$space.2", rule(),
+			ui.button {
+				id = "compaction-" .. id, h = 24, px = "$space.1", gap = "$space.1",
+				items = "center", min_w = 0, bg = "#00000000",
+				label = function() return if open() then "Hide compaction details" else "Show compaction details" end,
+				disabled = function() return not expandable() end,
+				hover = { bg = "$zeron.secondary.bg" }, on_click = toggle,
+				ui.show(expandable, function()
+					return ds.Icon { name = function() return if open() then "alt-arrow-down" else "alt-arrow-right" end,
+						size = 12, color = "$text.secondary" }
+				end),
+				ui.text { function() local label = parts() return label end, literal = true, min_w = 0, truncate = true,
+					text_size = "$font.size.xs", color = "$text.secondary" },
+			},
+			rule(),
+		},
+		ui.show(function() return open() and expandable() end, function()
+			return ui.scroll {
+				max_h = 210, w_full = true,
+				ds.Text { function() local _, detail = parts() return detail or "" end, selectable = true,
+					wrap = true, w_full = true, style = "caption", tone = "secondary" },
+			}
+		end),
+	}
+end
+
 function M.render(block)
 	local first = block:peek()
 	local owner, key = first.token, first.id
@@ -110,6 +155,7 @@ function M.render(block)
 		diff:set(nil)
 		expanded:set_key(key, if expanded:peek()[key] then nil else true)
 	end
+	if first.row.role == "compaction" then return compaction(first.row.id, now, open, toggle) end
 	local function turn()
 		if not active() then return end
 		local answer = ui.call_sync("jcode.turn_diff", { token = owner, id = now:peek().id })

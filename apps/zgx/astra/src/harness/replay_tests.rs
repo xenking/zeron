@@ -594,6 +594,70 @@ fn explicit_removal_survives_late_snapshot_and_new_sdk_connection_without_saving
 }
 
 #[test]
+fn observed_turn_timing_requires_an_uninterrupted_accepted_prompt() {
+    for recovery in [false, true] {
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let link = QueueLink::default();
+        let mut w = queue_worker(tmp.path(), &link, "first");
+        w.command(Command::Send {
+            text: "once".into(),
+        })
+        .unwrap();
+        settle_ack(&mut w, |_| link.lock().unwrap().ordinary == 1);
+        event(&mut w, json!({"ev":"message_accepted","session_id":"s"}));
+        w.session.observed_turn.as_mut().unwrap().0 -= Duration::from_secs(12);
+        if recovery {
+            event(
+                &mut w,
+                json!({"ev":"session_recovery","session_id":"s","continuation_message":"reconnect"}),
+            );
+        }
+        event(
+            &mut w,
+            json!({"ev":"text_delta","session_id":"s","message_id":"text-1","text":"reply"}),
+        );
+        event(
+            &mut w,
+            json!({"ev":"turn_done","session_id":"s","success":true}),
+        );
+        assert!(w.session.observed_turn.is_none());
+        let seconds = w.view.rows.last().unwrap().detail["observed_turn_secs"].as_f64();
+        if recovery {
+            assert!(seconds.is_none());
+            continue;
+        }
+        assert!(seconds.unwrap() >= 12.);
+        assert_eq!(link.lock().unwrap().ordinary, 1);
+    }
+}
+
+#[test]
+fn compaction_events_settle_one_row_and_clear_on_failure() {
+    exercise(|w| {
+        let start = json!({"ev":"compaction_divider","session_id":"s","content":"compacting…","running":true});
+        let finish =
+            json!({"ev":"compaction_divider","session_id":"s","content":"compacted\n\nDetail"});
+        event(
+            w,
+            json!({"ev":"compaction_divider","session_id":"other","content":"no"}),
+        );
+        for ev in [start.clone(), start.clone(), finish.clone(), finish] {
+            event(w, ev);
+        }
+        assert_eq!(w.view.rows.len(), 1);
+        assert_eq!(w.view.rows[0].text, "compacted\n\nDetail");
+        assert_eq!(w.view.rows[0].detail["running"], false);
+        event(w, start);
+        event(
+            w,
+            json!({"ev":"background_progress","session_id":"s","task_id":"context-compaction","done":true,"label":"Context compaction","summary":"compaction failed"}),
+        );
+        assert_eq!(w.view.rows.len(), 1);
+        assert_eq!(w.view.error.as_deref(), Some("compaction failed"));
+    });
+}
+
+#[test]
 fn ordinary_sends_cannot_use_the_queue_retry_path() {
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
     let link = QueueLink::default();
@@ -665,4 +729,25 @@ fn machine_injections_and_history_cannot_confirm_a_human_queue_id() {
         );
         assert!(w.view.unconfirmed_id.is_none());
     });
+}
+
+#[test]
+fn restored_history_does_not_offer_a_video_to_the_image_viewer() {
+    let prompt =
+        serde_json::from_value(json!({"role":"user","id":"s:1","content":"Review"})).unwrap();
+    let images = ["video/mp4", "image/png", "video/webm", "image/jpeg"].map(|mime| {
+        serde_json::from_value(
+            json!({"media_type":mime,"data":"test","source":{"kind":"user_input"},
+            "anchor":{"kind":"user_prompt","ordinal":0}}),
+        )
+        .unwrap()
+    });
+    let groups = json!(history_images::by_row(&[prompt], images.into()));
+    for (i, name) in ["Video 1", "Image 1", "Video 2", "Image 2"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(groups[0][i]["name"], *name);
+        assert_eq!(groups[0][i]["video"] == true, i % 2 == 0);
+    }
 }

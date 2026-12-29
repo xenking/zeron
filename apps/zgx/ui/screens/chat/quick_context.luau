@@ -77,14 +77,11 @@ return function(c, chip)
 				ui.column { w_full = true, gap = "$space.2",
 					ds.Text { hint, weight = "$font.weight.semibold" },
 					ds.Text { function() return (Usage.lines(usage())) end, style = "caption", tone = "secondary" },
-					ui.show(function() return fraction() ~= nil end, ds.ProgressBar { value = fraction, size = "thin", w_full = true, label = "Context used" }),
-					ui.each(ui.computed(function() return details().categories or {} end), function(row, _, now)
-						local label = string.gsub(row.kind, "_", " ")
-						return ui.row { w_full = true, items = "center",
-							ds.Text { string.upper(string.sub(label, 1, 1)) .. string.sub(label, 2), style = "caption", tone = "secondary", grow = 1 },
-							ds.Text { function() return Usage.grouped(now:get().tokens) end, style = "caption" },
-						}
-					end, { key = function(row) return row.kind end, w_full = true, gap = "$space.1" }),
+					ui.show(function() return details().categories ~= nil end, function()
+						return require("@app/screens/chat/context_buckets")(details, function() return c.j().budget end)
+					end, function()
+						return ui.show(function() return fraction() ~= nil end, ds.ProgressBar { value = fraction, size = "thin", w_full = true, label = "Context used" })
+					end),
 					ui.presence(change, scale),
 					ui.show(function() return cleanup() ~= "" end, ds.Text { cleanup, style = "caption", wrap = true }),
 					ui.row { w_full = true, items = "center", gap = "$space.1",

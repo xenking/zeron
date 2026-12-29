@@ -130,6 +130,10 @@ local Panel = ui.component(function(props)
 	local tab = ui.use_state("Queue")
 	local owner = ui.use_state("")
 	local phase = ui.use_state("")
+	local category = ui.use_state("")
+	local function buildList()
+		return view().section == "Build" and not view().inspecting
+	end
 	local allSeats = ui.use_state(false)
 	local function workList()
 		return view().section == "Work" and not view().inspecting
@@ -138,12 +142,15 @@ local Panel = ui.component(function(props)
 		return function()
 			local items, seen = { { value = "", label = title } }, {}
 			for _, row in ipairs(view().rows or {}) do
-				if row.work and row.work.tab == tab:get() then
-					local value = if field == "owner" then row.work.owner else row.status
-					if value and value ~= "" and not seen[value] then
-						seen[value] = true
-						table.insert(items, { value = value, label = value })
-					end
+				local value
+				if field == "category" then
+					value = row.category
+				elseif row.work and row.work.tab == tab:get() then
+					value = if field == "owner" then row.work.owner else row.status
+				end
+				if value and value ~= "" and not seen[value] then
+					seen[value] = true
+					table.insert(items, { value = value, label = value })
 				end
 			end
 			return items
@@ -173,6 +180,7 @@ local Panel = ui.component(function(props)
 		if section and section ~= "" and section ~= selected:peek() then
 			clearSearch()
 			selected:set(section)
+			category:set("")
 			allSeats:set(false)
 			tab:set("Queue")
 		end
@@ -192,6 +200,9 @@ local Panel = ui.component(function(props)
 	local rows = ui.computed(function()
 		local function accept(row)
 			if focused:get() then return row.focused end
+			if buildList() and category:get() ~= "" then
+				return row.category == category:get() or row.status == "Unavailable"
+			end
 			if not workList() then return true end
 			if row.work then
 				return row.work.tab == tab:get()
@@ -216,6 +227,8 @@ local Panel = ui.component(function(props)
 		end
 		local function status()
 			local row = current()
+			if buildList() and row.depth == 1 and tonumber(row.status) and
+				(category:get() ~= "" or filter:get() ~= "") then return "" end
 			if workList() and row.depth == 1 and tonumber(row.status) and
 				(owner:get() ~= "" or phase:get() ~= "" or filter:get() ~= "") then return "" end
 			return row.status or ""
@@ -223,7 +236,7 @@ local Panel = ui.component(function(props)
 		local depth = item.row.depth or 0
 		local step = ui.theme.get("space.4") or 16
 		local actions = ui.computed(function() return current().actions or {} end)
-		if item.row.work then
+		if item.row.work or item.row.category then
 			local action = item.row.actions[1]
 			return ui.button {
 				id = "astra-rig-action-" .. action.id, label = function() return current().label end,
@@ -328,6 +341,12 @@ local Panel = ui.component(function(props)
 			end),
 			ds.IconButton { id = "astra-rig-close", icon = "close", tone = "quiet", label = "Close", tooltip = "Close  ⌘.", on_click = close },
 		},
+		ui.show(buildList, function()
+			return ds.Select {
+				name = "Category", size = "sm", w_full = true, value = category,
+				options = options("category", "All categories"),
+			}
+		end),
 		ui.show(workList, function()
 			return ui.column {
 				w_full = true, gap = "$space.2",
@@ -376,7 +395,7 @@ local Panel = ui.component(function(props)
 				ui.show(function() return not confirming() end, function()
 					return ui.column {
 						w_full = true,
-						ui.show(function() return not busy() and (filter:get() ~= "" or workList()) and #rows:get() == 0 end,
+						ui.show(function() return not busy() and (filter:get() ~= "" or workList() or buildList()) and #rows:get() == 0 end,
 							ds.Text { "No matches", tone = "secondary" }),
 						ui.each(rows, render, { key = function(item) return item.key end, w_full = true }),
 					}

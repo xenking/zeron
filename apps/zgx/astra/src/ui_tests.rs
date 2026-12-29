@@ -116,20 +116,36 @@ fn window_connect_chat_panels_and_shortcuts() {
         if action == "context" {
             let text = app.texts().join("\n");
             assert!(text.contains("+300 tokens"), "{text}");
-            assert!(text.contains("Other"));
+            assert!(!text.contains("Other"), "{text}");
+            app.click("#context-open-conversation");
+            app.frames(10);
+            assert!(app.texts().join("\n").contains("Other"));
+            assert!(app.find("#context-bar-conversation-other").is_some());
         }
         if action == "models" {
             assert!(app.find(r#"role:button "Cancel switch""#).is_some());
         }
         if action == "queue" {
-            for ready in [false, true] {
+            for (waiting, ready) in [(true, true), (false, false), (false, true)] {
                 state["j"]["retry_ready"] = json!(ready);
+                state["j"]["rollout"] = json!(waiting.then_some("Waiting for a slot"));
+                state["j"]["cancellable_rollout"] = json!(waiting.then_some("update-1"));
                 app.host
                     .shared("astra", Value::Nil)
                     .set(Value::from_json(&state.to_string()).unwrap());
                 app.frames(8);
                 assert!(app.find(r#"role:button "Remove from queue""#).is_some());
-                assert_eq!(app.find(r#"role:button "Retry same ID""#).is_some(), ready);
+                assert_eq!(
+                    app.find(r#"role:button "Retry same ID""#).is_some(),
+                    ready && !waiting
+                );
+                assert_eq!(
+                    app.find(r##"#jcode-inspector >> role:button "Cancel wait""##)
+                        .is_some(),
+                    waiting,
+                    "{}",
+                    app.tree()
+                );
             }
             assert!(app.find(r#"role:button "Force stop…""#).is_some());
             app.click(r#"role:button "Force stop…""#);
@@ -144,7 +160,7 @@ fn window_connect_chat_panels_and_shortcuts() {
                 assert!(!app.texts().join("\n").contains("Confirm force stop"));
             }
             assert!(app.find(r#"role:button "Retry same ID""#).is_some());
-            assert!(app.find(r#"role:button "Cancel wait""#).is_some());
+            assert!(app.find(r#"role:button "Cancel wait""#).is_none());
         }
         if action == "results" {
             assert!(app.find(r#"role:button "Load earlier""#).is_some());

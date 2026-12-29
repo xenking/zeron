@@ -42,6 +42,64 @@ impl Catalog {
 }
 
 impl Desktop {
+    // A short catalog can omit a parent still known to the coordinator.
+    // Fill only gaps on the focused path, without importing sibling sessions.
+    pub(super) fn project_ancestors(&self, tab: &Tab, catalog: &mut Value) {
+        let view = &tab.harness.view;
+        let (Some(mut id), Some(host), Some(rows)) = (
+            view.session_id.as_deref(),
+            view.host_id.as_deref(),
+            catalog.as_array_mut(),
+        ) else {
+            return;
+        };
+        if tab.managed || matches!(tab.host.profile, Profile::Private { .. }) {
+            return;
+        }
+        let scope = tab.host.session_scope();
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(id) {
+            if let Some(row) = view.catalog.iter().find(|r| r.id == id) {
+                let Some(parent) = row.parent_id.as_deref() else {
+                    break;
+                };
+                id = parent;
+                continue;
+            }
+            let Some((row, parent)) = self.tabs.iter().find_map(|source| {
+                let v = &source.harness.view;
+                if source.managed
+                    || !v.online
+                    || matches!(source.host.profile, Profile::Private { .. })
+                    || v.host_id.as_deref() != Some(host)
+                    || source.host.session_scope() != scope
+                {
+                    return None;
+                }
+                if let Some(w) = v.workers.iter().find(|w| w.session_id == id) {
+                    return Some((
+                        json!({"id":id,"title":w.agent_label,"agent_label":w.agent_label,
+                        "parent_id":w.parent_session_id,"working_dir":w.working_dir,
+                        "status":w.status,"swarm_status":w.status}),
+                        w.parent_session_id.as_deref(),
+                    ));
+                }
+                let r = v.catalog.iter().find(|r| r.id == id)?;
+                Some((
+                    json!({"id":id,"title":r.title,"agent_label":r.agent_label,
+                        "parent_id":r.parent_id,"working_dir":r.working_dir,"archived":r.archived,
+                        "status":r.status,"swarm_status":r.swarm_status}),
+                    r.parent_id.as_deref(),
+                ))
+            }) else {
+                break;
+            };
+            rows.push(row);
+            let Some(parent) = parent else { break };
+            id = parent;
+        }
+    }
+
     fn collection_file(&self) -> Option<PathBuf> {
         let tab = self.tab();
         let v = &tab.harness.view;

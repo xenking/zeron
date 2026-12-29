@@ -3,6 +3,7 @@
 import argparse
 import json
 import threading
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
@@ -89,6 +90,10 @@ class Core(BaseHTTPRequestHandler):
                 '/api/seat/model-catalog/node/operator-1': {'ok': True,'runtime':'jcode','seat': {'nodeId':'operator-1'},
                                                            'saved': {'model': node['model']}},
             }
+            if config.catalog and path in catalog:
+                if path.endswith('/review'):
+                    stats['review'] = stats.get('review', 0) + 1
+                return self.reply(catalog[path])
             if path in routes:
                 return self.reply(routes[path])
             return self.reply({'error': 'Unsupported fixture operation'}, 404)
@@ -136,7 +141,22 @@ if __name__ == '__main__':
     parser.add_argument('--session', default='session_1')
     parser.add_argument('--drop',action='store_true')
     parser.add_argument('--refuse',action='store_true')
+    parser.add_argument('--catalog', action='store_true')
     config = parser.parse_args()
+    if config.catalog:
+        fixtures = Path(__file__).resolve().parents[1] / 'vendor/jcode-desktop-openrig/tests/fixtures'
+        catalog = {path: json.loads((fixtures / (capture + '.json')).read_text()) for path, capture in {
+            '/api/specs/library': 'build-specs-get',
+            '/api/specs/library/workflow:basic-loop:1/review': 'build-workflow-review-get',
+            '/api/context-packs/library': 'build-packs-get',
+            '/api/agent-images/library': 'build-images-get',
+            '/api/plugins': 'build-plugins-get',
+            '/api/skills/library': 'build-skills-get',
+            '/api/gateway/connections': 'connections',
+            '/api/provider/status': 'usage',
+            '/api/provider/usage/hosts': 'usage_hosts',
+            '/api/telemetry/usage/cost': 'cost',
+        }.items()}
     node['nativeRef'] = config.session
     with ThreadingHTTPServer(('127.0.0.1', config.port), Core) as server:
         print(f'http://127.0.0.1:{server.server_port}', flush=True)

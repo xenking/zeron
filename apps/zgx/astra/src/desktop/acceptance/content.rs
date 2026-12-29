@@ -2,6 +2,7 @@
 use super::*;
 
 mod disclosures;
+mod review;
 
 fn content(text: &str, role: &str, detail: Value) -> Window {
     let dir = tempfile::tempdir().unwrap();

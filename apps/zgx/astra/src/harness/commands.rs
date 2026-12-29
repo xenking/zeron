@@ -305,9 +305,7 @@ impl Worker {
             Models => {
                 self.models()?;
                 self.view.routing = Value::Null;
-                if self.client.supports(sdk::ROUTING_CAPABILITY)
-                    && self.view.routes.iter().any(|r| r.account.is_some())
-                {
+                if self.client.supports(sdk::ROUTING_CAPABILITY) && self.view.session_id.is_some() {
                     self.view.routing = json!(self.client.routing_view().map_err(reason)?);
                 }
             }
@@ -393,12 +391,14 @@ impl Worker {
                 self.view.speed = Some(self.client.set_speed_mode(mode).map_err(reason)?);
             }
             Route { account } => {
+                self.supports(sdk::ROUTING_CAPABILITY)?;
                 if let Some(label) = account.as_deref()
-                    && !self
-                        .view
-                        .routes
-                        .iter()
-                        .any(|r| r.available && r.account.as_deref() == Some(label))
+                    && (self.view.pending_model.is_some()
+                        || !self.view.routes.iter().any(|r| {
+                            r.available
+                                && Some(&r.model) == self.view.model.as_ref()
+                                && r.account.as_deref() == Some(label)
+                        }))
                 {
                     return Err("Choose an available account offered by this server".into());
                 }

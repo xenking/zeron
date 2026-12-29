@@ -546,7 +546,11 @@ impl Desktop {
         let mut parents = std::collections::HashMap::new();
         for t in &self.tabs {
             let v = &t.harness.view;
-            if t.managed || !v.online || t.host.session_scope() != key {
+            if t.managed
+                || !v.online
+                || v.host_id != tab.harness.view.host_id
+                || t.host.session_scope() != key
+            {
                 continue;
             }
             for topic in &v.topics {
@@ -758,6 +762,9 @@ impl Desktop {
                 && !tab.harness.view.read_only
         );
         display::project(&mut harness, tab.reveal_memory);
+        if root.is_some() && harness["online"] == true {
+            self.project_ancestors(tab, &mut harness["catalog"]);
+        }
         if self.decision_visible(tab) {
             let mut visible = Vec::new();
             for source in std::iter::once(tab).chain(self.tabs.iter().filter(|t| t.id != tab.id)) {
@@ -767,6 +774,10 @@ impl Desktop {
                 for d in &source.harness.view.decisions {
                     let mut card = json!(d);
                     card["source"] = json!(source.token());
+                    if d.kind == "routing" && source.id != tab.id {
+                        let owner = &source.harness.view;
+                        card["route_owner"] = json!({"model":owner.model,"routes":owner.routes,"routing":owner.routing});
+                    }
                     card["issue"] = json!(source.harness.view.error);
                     card["can_attach"] = json!(
                         source
@@ -1530,6 +1541,7 @@ mod tool_diff;
 
 fn install_history_images(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
     tool_diff::install(host, app);
+    display::results::install(host, app);
     app.borrow_mut().image_host = Some(host.clone());
     let desk = Rc::downgrade(app);
     host.async_action("astra.history_image", move |payload| {
@@ -1679,6 +1691,7 @@ mod guard_tests {
                     requester: None,
                     revision: 4,
                     choices: vec!["A".into()],
+                    gate_accounts: Vec::new(),
                     blocked: false,
                     questions: vec![],
                     fields: vec![],

@@ -184,6 +184,11 @@ impl Worker {
             self.view.delivery = "Accepted".into();
             self.view.retry_ready = false;
             self.append("user", sent.text);
+            self.session.observed_turn = self
+                .view
+                .rows
+                .last()
+                .map(|r| (Instant::now(), r.id.clone()));
             self.set_status("generating".into());
         }
     }
@@ -217,6 +222,23 @@ impl Worker {
                 editing: p.editing,
                 skill: p.active_skill.clone(),
                 attachments: p.attachments.len() + p.images.len(),
+                // Project names only. Editing still round-trips the server's
+                // original ordered (MIME, bytes) pairs.
+                media: p
+                    .images
+                    .iter()
+                    .scan((0, 0), |(image, video), (mime, _)| {
+                        Some(if mime.starts_with("video/") {
+                            *video += 1;
+                            format!("Video {video}")
+                        } else if mime.starts_with("image/") {
+                            *image += 1;
+                            format!("Image {image}")
+                        } else {
+                            "Attachment".into()
+                        })
+                    })
+                    .collect(),
             })
             .collect();
         if let Some(id) = self.view.unconfirmed_id.as_ref()
@@ -471,6 +493,9 @@ impl Worker {
     pub(super) fn mutate_queue(&mut self, command: Command) -> Result {
         use Command::*;
         self.supports("queued_prompts")?;
+        if self.view.rollout.is_some() && matches!(command, Interrupt { .. } | RetryQueue { .. }) {
+            return Err("A checkpoint is holding this session".into());
+        }
         let session = self.id()?.to_owned();
         let known = |id: &str| {
             self.session

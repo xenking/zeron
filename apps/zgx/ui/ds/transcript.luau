@@ -26,6 +26,7 @@ export type Message = {
 	text: string,
 	attachments: { UserMessage.Attachment }?,
 	at: string?,
+	turn_label: string?,
 	copy: string?,
 	dictated: boolean?,
 	reply_owner: string?,
@@ -200,16 +201,18 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ac
 		end, action) else nil,
 		ui.presence(function(): string?
 			local now = row:get()
-			return if hovered() and (now.at or now.copy) and not now.streaming then "shown" else nil
+			return if hovered() and (now.at or now.copy or now.turn_label) and not now.streaming then "shown" else nil
 		end, function(): Node
 			return ui.row {
 				class = "message-actions",
+				min_w = 0,
 				gap = "$space.2",
 				items = "center",
 				ui.text {
 					function(): string
-						return row:get().at or ""
+						return row:get().turn_label or row:get().at or ""
 					end,
+					min_w = 0, truncate = true,
 					text_size = "$font.size.sm",
 					color = "$text.secondary",
 					opacity = ui.raw(0.55, "Zeron's timestamp: the muted ink at 55%"),
@@ -220,6 +223,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ac
 					end,
 					ui.button {
 						label = locale.t("ds.transcript.copy_message"),
+						shrink = 0,
 						tooltip = locale.s("ds.transcript.copy_message"),
 						w = 24,
 						h = 24,

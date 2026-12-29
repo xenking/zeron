@@ -31,6 +31,10 @@ fn fixture(local: bool, test: impl FnOnce(&mut Worker)) -> Vec<Value> {
                     json!({"ev":"error","code":"ask_field_invalid","message":"Please revise this field"})
                 }
                 "ask_response" | "set_spawn_grant" | "routing_gate_answer" => json!({"ev":"ok"}),
+                "get_routing_view" => {
+                    json!({"ev":"routing_view","view":{"mode":"auto","paid":"off",
+                    "accounts":[{"id":"expired","kind":"subscription","on_limit":"block"}]}})
+                }
                 other => panic!("Unexpected operation {other}"),
             };
             event["v"] = json!(1);
@@ -291,10 +295,13 @@ fn gate_changes_invalidate_old_routes_and_cancel_drops_only_the_waiting_turn() {
             "options":[{"kind":"switch","account":"beta","detail":"changed","target":{"model":"m2","provider":"proxy","paid":true,
             "model_choices":[{"route_id":41,"provider":"proxy","model":"m3","api_method":"stream","paid":true}]}}]});
         event(w, gate.clone());
+        assert_eq!(w.view.routing["accounts"][0]["id"], "expired");
         let d = &w.view.decisions[0];
         assert!(d.title.contains("alpha") && d.title.contains("94%"));
-        assert!(d.choices[1].contains("beta") && d.choices[1].contains("paid"));
-        let stale = vote(w, "gate:gate", &d.choices[1]);
+        assert_eq!(d.choices.len(), 2);
+        assert_eq!(d.gate_accounts, ["beta", "alpha"]);
+        assert!(d.choices[0].contains("beta") && d.choices[0].contains("paid"));
+        let stale = vote(w, "gate:gate", &d.choices[0]);
         gate["options"] = json!([{"kind":"wait_until","resets_at":500}]);
         event(w, gate.clone());
         assert!(w.decide(vec![stale]).is_err());
@@ -304,10 +311,33 @@ fn gate_changes_invalidate_old_routes_and_cancel_drops_only_the_waiting_turn() {
         event(w, gate);
         let cancel = vote(w, "gate:gate", w.view.decisions[0].choices.last().unwrap());
         w.decide(vec![cancel]).unwrap();
+        event(
+            w,
+            json!({"ev":"routing_gate","session_id":"root","gate_id":"second","reason":"limit",
+            "options":[{"kind":"switch","account":"beta","detail":"Alternate","target":{"model":"m2","provider":"proxy","paid":true,
+            "model_choices":[{"route_id":41,"provider":"proxy","model":"m3","api_method":"stream","paid":true}]}}]}),
+        );
+        let invalid = vote(w, "gate:second", "1. Switch to beta · Alternate");
+        assert!(w.decide(vec![invalid]).is_err());
+        let choice = &w
+            .view
+            .decisions
+            .iter()
+            .find(|d| d.id == "gate:second")
+            .unwrap()
+            .choices[0];
+        let explicit = vote(w, "gate:second", choice);
+        w.decide(vec![explicit]).unwrap();
     });
-    assert_eq!(trace.len(), 2);
+    assert_eq!(trace[0]["req"], "get_routing_view");
+    let trace = &trace[1..];
+    assert_eq!(trace.len(), 3);
     assert_eq!(trace[0]["choice"]["kind"], "wait");
     assert_eq!(trace[1]["choice"]["kind"], "cancel");
+    assert_eq!(
+        trace[2]["choice"],
+        json!({"kind":"switch_model","route_id":41})
+    );
     assert!(trace.iter().all(|r| r["req"] == "routing_gate_answer"));
 }
 

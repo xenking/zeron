@@ -188,6 +188,7 @@ fn swarm(scenario: &str, status: bool) {
     ui.app.fill("#draft", "Preserve the coordinator draft");
     ui.app.frames(14);
     let before = ui.desk.borrow().tabs.len();
+    let visible = ui.desk.borrow().state()["tabs"].as_array().unwrap().len();
     let name = format!(
         "swarm-{scenario}-{}",
         if status { "status" } else { "sidebar" }
@@ -229,6 +230,10 @@ fn swarm(scenario: &str, status: bool) {
     };
     ui.capture(&name);
     if scenario == "nested" {
+        let d = ui.desk.borrow();
+        let v = &d.tab().harness.view;
+        assert!(!v.catalog.iter().any(|r| r.id == "owl"));
+        assert!(v.workers.iter().any(|w| w.session_id == "owl"));
         let mut prev = -1.;
         for (id, label) in [
             ("heron", "Coordinate migration"),
@@ -264,6 +269,12 @@ fn swarm(scenario: &str, status: bool) {
     {
         let d = ui.desk.borrow();
         assert_eq!(d.tabs.len(), before + 1);
+        let state = d.state();
+        assert_eq!(state["root"], "root");
+        let tabs = state["tabs"].as_array().unwrap();
+        assert_eq!(tabs.len(), visible);
+        assert!(tabs.iter().any(|t| t["session"] == "fox"));
+        assert!(!tabs.iter().any(|t| t["session"] == "root"));
         assert_eq!(
             d.tabs
                 .iter()
@@ -293,16 +304,45 @@ fn swarm(scenario: &str, status: bool) {
         "{}",
         ui.app.tree()
     );
-    if scenario == "flat" {
+    if scenario == "nested" {
+        let row = |name: &str| {
+            ui.app.bounds(&format!(
+                r##"#shell-sidebar >> role:button "{name}" >> .session-title"##
+            ))
+        };
+        let names = [
+            "Coordinator",
+            "Coordinate migration",
+            "Coordinate API review",
+            "Validate the API",
+        ];
+        for [parent, child] in names.map(row).array_windows() {
+            assert!(
+                parent.x < child.x && parent.y < child.y,
+                "{parent:?} {child:?}"
+            );
+        }
+        assert!(ui.app.find(r#"#side-root >> ~"Coordinator""#).is_some());
+        ui.app.click("#side-root");
+    } else {
+        assert!(ui.app.find("#side-root").is_none());
         ui.app.click("#side-back");
-        ui.settle(|d| d.tab().harness.view.session_id.as_deref() == Some("root"));
-        ui.app.frames(20);
-        assert_eq!(
-            ui.desk.borrow().tab().draft.text,
-            "Preserve the coordinator draft"
-        );
-        assert!(ui.app.find("#side-back").is_none());
-        assert!(ui.app.find("#linked-work-openrig").is_none());
+    }
+    ui.settle(|d| d.tab().harness.view.session_id.as_deref() == Some("root"));
+    ui.app.frames(20);
+    assert_eq!(
+        ui.desk.borrow().tab().draft.text,
+        "Preserve the coordinator draft"
+    );
+    assert_eq!(
+        ui.desk.borrow().state()["tabs"].as_array().unwrap().len(),
+        visible
+    );
+    assert!(ui.app.find("#side-back").is_none());
+    assert!(ui.app.find("#side-root").is_none());
+    assert!(ui.app.find("#linked-work-openrig").is_none());
+    if scenario == "nested" {
+        ui.capture(&format!("{name}-returned"));
     }
     assert_eq!(
         trace(tmp.path(), &name).matches("attach_session").count(),
@@ -325,4 +365,35 @@ fn swarm_nested_sidebar() {
 #[test]
 fn swarm_nested_status() {
     swarm("nested", true)
+}
+
+#[test]
+fn swarm_missing_parent_ignores_same_socket_with_a_different_live_host() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    let host = desk.hosts[0].clone();
+    for (session, identity) in [("root", "former"), ("child", "current")] {
+        desk.select(host.clone(), Some(session.into()), false, false)
+            .unwrap();
+        let v = &mut desk.tabs.last_mut().unwrap().harness.view;
+        v.online = true;
+        v.host_id = Some(identity.into());
+        v.session_id = Some(session.into());
+        if session == "child" {
+            let row: jcode_sdk::SessionInfo = serde_json::from_value(json!({
+                "session_id": "child", "parent_session_id": "middle", "status": "idle"
+            }))
+            .unwrap();
+            v.catalog.push(row.into());
+        } else {
+            v.workers=serde_json::from_value(json!([
+                {"session_id":"middle","parent_session_id":"root","status":"running","agent_label":"Former owner"}
+            ])).unwrap();
+        }
+    }
+    let state = desk.state();
+    assert_eq!(state["root"], "middle");
+    assert_eq!(state["j"]["catalog"].as_array().unwrap().len(), 1);
+    assert_eq!(state["tabs"].as_array().unwrap().len(), 3);
+    assert!(!state.to_string().contains("Former owner"));
 }

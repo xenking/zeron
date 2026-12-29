@@ -1,4 +1,5 @@
 use super::*;
+use jcode_session_types::routing_gate::reset_clock;
 use sdk::{AskAnswer, AskResponse, RoutingGateChoice as Choice, RoutingGateOption as Offer};
 use std::collections::BTreeMap;
 
@@ -61,17 +62,11 @@ fn routes(options: Vec<Offer>) -> (Vec<String>, Vec<Choice>) {
                 } else {
                     ""
                 };
-                choices.push((
-                    format!("Switch to {account} · {detail}{price}"),
-                    Choice::Switch {
-                        account: account.clone(),
-                    },
-                ));
-                if let Some(target) = target {
+                if let Some(target) = target.filter(|t| !t.model_choices.is_empty()) {
                     for route in target.model_choices {
                         choices.push((
                             format!(
-                                "{account} · {} · {} · {}{}",
+                                "{account} · {} · {} · {}{} · {detail}",
                                 route.provider,
                                 route.model,
                                 route.api_method,
@@ -82,6 +77,11 @@ fn routes(options: Vec<Offer>) -> (Vec<String>, Vec<Choice>) {
                             },
                         ));
                     }
+                } else {
+                    choices.push((
+                        format!("Switch to {account} · {detail}{price}"),
+                        Choice::Switch { account },
+                    ));
                 }
             }
             Offer::CompactSwitch {
@@ -103,12 +103,13 @@ fn routes(options: Vec<Offer>) -> (Vec<String>, Vec<Choice>) {
                 account,
                 expires_at,
             } => choices.push((
-                format!("Redeem {account} reset before {expires_at}"),
+                format!("Redeem {account} reset before {}", reset_clock(expires_at)),
                 Choice::RedeemReset,
             )),
-            Offer::WaitUntil { resets_at } => {
-                choices.push((format!("Wait until {resets_at}"), Choice::Wait))
-            }
+            Offer::WaitUntil { resets_at } => choices.push((
+                format!("Wait until {}", reset_clock(resets_at)),
+                Choice::Wait,
+            )),
             Offer::Ack { account } => choices.push((
                 format!("Keep spending on {account} for 5 minutes"),
                 Choice::Ack { minutes: 5 },
@@ -323,6 +324,7 @@ impl Worker {
                     title,
                     revision: rev,
                     choices,
+                    gate_accounts: Vec::new(),
                     blocked,
                     requester,
                     questions,
@@ -356,6 +358,17 @@ impl Worker {
                 if gate_id.is_empty() || self.session.settled.contains(&id) {
                     return;
                 }
+                // A first-turn gate can precede opening the model picker.
+                // Read metadata once on this same connection. An older server
+                // failing the optional read must not hide the offered actions.
+                if !self.private
+                    && !self.view.read_only
+                    && self.view.routing.is_null()
+                    && self.client.supports(sdk::ROUTING_CAPABILITY)
+                    && let Ok(view) = self.client.routing_view()
+                {
+                    self.view.routing = json!(view);
+                }
                 let revision = self
                     .session
                     .decision_revisions
@@ -363,6 +376,18 @@ impl Worker {
                     .copied()
                     .unwrap_or(0)
                     .saturating_add(1);
+                // The account held at the gate and each explicit offer already
+                // have their own rows. Show the others as explanations only.
+                let gate_accounts = options
+                    .iter()
+                    .filter_map(|option| match option {
+                        Offer::Switch { account, .. } | Offer::CompactSwitch { account, .. } => {
+                            Some(account.clone())
+                        }
+                        _ => None,
+                    })
+                    .chain(limit.iter().map(|l| l.account.clone()))
+                    .collect();
                 let (choices, options) = routes(options);
                 let mut title = reason;
                 if let Some(l) = limit {
@@ -380,7 +405,8 @@ impl Worker {
                 if let Some(wait) = wait {
                     title.push_str(&format!(
                         "\nWaiting · next check {} · reset {}",
-                        wait.recheck_at, wait.resets_at
+                        reset_clock(wait.recheck_at),
+                        reset_clock(wait.resets_at)
                     ));
                 }
                 let decision = Decision {
@@ -389,6 +415,7 @@ impl Worker {
                     title,
                     revision,
                     choices,
+                    gate_accounts,
                     blocked: self.view.read_only
                         || self.private
                         || !self.client.supports(sdk::ROUTING_CAPABILITY),

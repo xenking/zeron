@@ -388,6 +388,7 @@ mod commands;
 mod content;
 mod continuity;
 mod queue_live;
+mod queue_ui;
 mod rig_live;
 
 mod recovery;

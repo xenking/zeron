@@ -85,6 +85,7 @@ fn exercise(run: impl FnOnce(&mut Worker)) -> Vec<Value> {
                 "list_models" => {
                     json!({"ev":"models","session_id":"root","models":["primary","claude-5.6","blocked"],"current":"primary"})
                 }
+                "list_sessions" => json!({"ev":"sessions","sessions":[],"workers":{}}),
                 "ping" => json!({"ev":"pong"}),
                 "get_runtime_info" => runtime(),
                 "get_routing_view" => json!({"ev":"routing_view","view":routing()}),
@@ -145,6 +146,29 @@ fn event(w: &mut Worker, body: Value) {
 }
 
 #[test]
+fn saved_draft_reads_its_own_catalog_without_creating_a_session() {
+    let trace = exercise(|w| {
+        w.view.session_id = None;
+        w.view.pending_model = Some("removed".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(tx);
+        let published = std::cell::RefCell::new(None);
+        w.run(rx, &|view| *published.borrow_mut() = Some(view));
+        let view = published.into_inner().unwrap();
+        assert_eq!(view.pending_model.as_deref(), Some("removed"));
+        assert_eq!(view.models, ["primary", "deferred"]);
+        assert!(view.session_id.is_none());
+    });
+    assert_eq!(
+        trace
+            .iter()
+            .map(|r| r["req"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["list_sessions", "list_draft_models"]
+    );
+}
+
+#[test]
 fn serving_key_and_route_effort_never_follow_default_or_proxy() {
     let trace = exercise(|w| {
         w.command(Command::Models).unwrap();
@@ -184,6 +208,18 @@ fn serving_key_and_route_effort_never_follow_default_or_proxy() {
         assert!(
             w.command(Command::Route {
                 account: Some("unknown".into())
+            })
+            .is_err()
+        );
+        // A route offered only for another model cannot pin this turn.
+        w.view.routes.push(
+            serde_json::from_value(json!({"model":"other","provider":"native",
+            "api_method":"native","account":"native:other","available":true,"detail":"Secondary"}))
+            .unwrap(),
+        );
+        assert!(
+            w.command(Command::Route {
+                account: Some("native:other".into())
             })
             .is_err()
         );
@@ -463,9 +499,16 @@ mod native {
                 app.tree()
             );
             assert!(
-                !app.tree()
-                    .lines()
-                    .any(|l| l.contains("option ") && l.contains("blocked"))
+                app.find(r#"role:option "blocked native" >> "Login expired""#)
+                    .is_some()
+            );
+            app.click(r#"role:option "blocked native""#);
+            app.frames(8);
+            assert!(
+                !trace
+                    .borrow()
+                    .iter()
+                    .any(|r| r["arg"]["kind"] == "set_model")
             );
             state["j"]["online"] = json!(false);
             state["j"]["error"] = json!("Jcode connection interrupted");
@@ -749,6 +792,146 @@ mod native {
     }
 
     #[test]
+    fn saved_unavailable_draft_opens_the_picker_once_and_preserves_text() {
+        window(|app, state, trace| {
+            models(state);
+            state["j"]["session_id"] = Value::Null;
+            state["j"]["capabilities"] = json!(["draft_model_catalog"]);
+            state["j"]["models"] = json!(["primary", "claude-5.6"]);
+            state["j"]["pending_model"] = json!("removed");
+            state["draft"]["text"] = json!("Keep this draft");
+            publish(app, state);
+            app.frames(36);
+            crate::ui_tests::capture(app, "saved-model", 1320, 846);
+            let visible = |tree: &str| {
+                tree.lines()
+                    .any(|l| l.contains("option \"claude-5.6 native\"") && !l.contains(" hidden"))
+            };
+            assert!(visible(&app.tree()), "{}", app.tree());
+            assert!(
+                app.texts()
+                    .iter()
+                    .any(|t| t.contains("Saved model unavailable"))
+            );
+            app.keys("Escape");
+            app.frames(30);
+            state["j"]["status"] = json!("Ready");
+            publish(app, state);
+            let tree = app.tree();
+            assert!(
+                !visible(&tree)
+                    && tree
+                        .lines()
+                        .any(|l| l.contains("#draft") && l.contains("focused")),
+                "{tree}"
+            );
+            assert_eq!(app.text("#draft"), "Keep this draft");
+            assert!(
+                trace
+                    .borrow()
+                    .iter()
+                    .all(|e| e["op"] != "send" && e["arg"]["kind"] != "set_model")
+            );
+        });
+    }
+
+    #[test]
+    fn configured_accounts_explain_holds_and_only_the_offered_account_can_be_pinned() {
+        window(|app, state, trace| {
+            models(state);
+            state["j"]["route_decision"] = Value::Null;
+            state["j"]["routing"]["accounts"] = json!([
+                {"id":"native:expired"}, {"id":"native:retry"}, {"id":"native:limit",
+                    "windows":[{"window":"1w","unit":"percent","used":25},
+                               {"window":"5h","unit":"credits","limit":40,"used":40,"resets_at":1800000000}]},
+                {"id":"native:other"}, {"id":"native:ready"}
+            ]);
+            state["j"]["routing"]["api_keys"] = json!([]);
+            state["j"]["routes"] = json!([
+                {"model":"primary","provider":"native","account":"native:expired","available":false,"detail":"Refresh failed · run /login"},
+                {"model":"primary","provider":"native","account":"native:retry","available":false,"detail":"Waiting for retry in 2 minutes"},
+                {"model":"other","provider":"native","account":"native:other","available":true,"detail":"Direct"},
+                {"model":"primary","provider":"native","account":"native:ready","available":true,"detail":"Direct"}
+            ]);
+            publish(app, state);
+            app.click("#composer-routing");
+            app.frames(24);
+            let tree = app.tree();
+            crate::ui_tests::capture(app, "routing-reasons", 1320, 846);
+            for (name, reason) in [
+                ("expired", "Sign in again"),
+                ("retry", "Waiting for retry in 2 minutes"),
+                ("limit", "5h · 100% used · reset Jan"),
+                ("other", "Not offered for primary"),
+                ("ready", "Direct"),
+            ] {
+                // The compact picker masks account identifiers by default.
+                let row = tree
+                    .lines()
+                    .find(|l| l.contains("option ") && l.contains(reason))
+                    .unwrap_or_else(|| panic!("Missing {name} · {reason}\n{tree}"));
+                app.click(row.split_whitespace().next().unwrap());
+                app.frames(10);
+                let pinned: Vec<_> = trace
+                    .borrow()
+                    .iter()
+                    .filter(|e| e["arg"]["kind"] == "route")
+                    .map(|e| e["arg"]["account"].clone())
+                    .collect();
+                if name == "ready" {
+                    assert_eq!(pinned, [json!("native:ready")]);
+                } else {
+                    assert!(pinned.is_empty(), "{pinned:?}");
+                }
+            }
+            app.frames(20);
+            assert!(app.host.run_command("models"));
+            app.frames(16);
+            app.click("#route-accounts");
+            app.frames(18);
+            crate::ui_tests::capture(app, "routing-accounts", 1320, 846);
+            let labels = app.texts().join("\n");
+            for reason in [
+                "Sign in again",
+                "Waiting for retry in 2 minutes",
+                "5h · 100% used",
+                "Not offered for primary",
+            ] {
+                assert!(labels.contains(reason), "{labels}");
+            }
+            assert!(app.host.run_command("dismiss"));
+            app.frames(24);
+            state["j"]["decisions"] = json!([{"owner":"root","source":"root-1","stamp":"g",
+                "kind":"routing","id":"gate:g","revision":1,"title":"Quota exhausted",
+                "blocked":false,"groupable":false,"questions":[],"images":[],"fields":[],
+                "gate_accounts":["native:ready"],"choices":["Switch to native:ready","Cancel this turn"]}]);
+            publish(app, state);
+            app.frames(20);
+            crate::ui_tests::capture(app, "routing-gate", 1320, 846);
+            let text = app.texts().join("\n");
+            for label in [
+                "native:expired · Sign in again",
+                "native:retry · Waiting for retry in 2 minutes",
+                "native:limit · 5h · 100% used",
+                "native:other · Not offered for primary",
+            ] {
+                assert!(text.contains(label), "{text}");
+            }
+            app.click("#choice-1");
+            app.frames(12);
+            assert_eq!(
+                trace
+                    .borrow()
+                    .iter()
+                    .find(|e| e["op"] == "decision")
+                    .unwrap()["arg"]["votes"][0]["choice"],
+                "Switch to native:ready"
+            );
+            assert!(trace.borrow().iter().all(|e| e["op"] != "send"));
+        });
+    }
+
+    #[test]
     fn serving_account_limits_and_unavailable_routes_are_visible_in_original_shell() {
         window(|app, state, _| {
             models(state);
@@ -814,6 +997,10 @@ mod native {
             assert!(app.host.run_command("context"));
             app.frames(10);
             assert_eq!(app.error(), None);
+            app.click("#context-open-conversation");
+            app.frames(8);
+            app.click("#context-open-tool_results");
+            app.frames(8);
             let tree = app.texts().join("\n");
             assert!(
                 tree.contains("lookup") && tree.contains("Other") && tree.contains("+300 tokens"),
@@ -829,6 +1016,97 @@ mod native {
                     && tree.contains("leaf"),
                 "{tree}"
             );
+        });
+    }
+
+    #[test]
+    fn context_expansion_matches_meter_colors_and_only_counts_each_parent_once() {
+        use zgx::scene::{Color, NodeKind};
+        use zgx_script::testing::TestApp;
+
+        fn color(app: &mut TestApp, id: &str) -> Color {
+            let node = app.target(id).unwrap();
+            match app.ui.scene.borrow().kind(node) {
+                NodeKind::Panel { quad, .. } | NodeKind::Quad(quad) => quad.fill,
+                NodeKind::Rect(fill) => *fill,
+                _ => panic!("Expected a painted marker at {id}"),
+            }
+        }
+        fn segment(app: &mut TestApp, key: &str, tokens: u32) -> Color {
+            let bar = format!("#context-bar-{key}");
+            let marker = format!("#context-swatch-{key}");
+            let ink = color(app, &bar);
+            assert_eq!(ink, color(app, &marker), "{key}");
+            assert!(ink.3 > 0 && app.bounds(&bar).width > 0.);
+            let amount = format!(r#"#context-row-{key} >> "{tokens}""#);
+            assert!(app.find(&amount).is_some(), "{amount}\n{}", app.tree());
+            ink
+        }
+        window(|app, state, trace| {
+            state["j"]["capabilities"] = json!(["session_context_breakdown"]);
+            state["j"]["prompt_tokens"] = json!(1000);
+            state["j"]["budget"] = json!(1400);
+            let mut data = breakdown();
+            data["limit_tokens"] = json!(1400);
+            data["residual_tokens"] = json!(100);
+            data["conversation"]["parts"][1]["tools"] =
+                json!([{"name":"lookup","tokens":250},{"name":"write","tokens":100}]);
+            state["j"]["details"] = data;
+            publish(app, state);
+            app.click("#composer-context");
+            app.frames(24);
+            crate::ui_tests::capture(app, "context-closed", 1320, 846);
+            let parent = segment(app, "conversation", 800);
+            let system = segment(app, "system_prompt", 100);
+            let width = app.bounds("#context-bar-conversation").width;
+            assert!(!app.texts().iter().any(|s| s == "Other"));
+            assert!(app.texts().join("\n").contains("+100"));
+            app.click("#context-open-conversation");
+            app.frames(12);
+            assert!(app.find("#context-bar-conversation").is_none());
+            segment(app, "user_messages", 300);
+            segment(app, "tool_results", 400);
+            let remainder = segment(app, "conversation-other", 100);
+            app.click("#context-open-tool_results");
+            app.frames(16);
+            crate::ui_tests::capture(app, "context-expanded", 1320, 846);
+            assert!(app.find("#context-bar-tool_results").is_none());
+            let leaves = [
+                ("user_messages", 300),
+                ("tool-1", 250),
+                ("tool-2", 100),
+                ("tool_results-other", 50),
+                ("conversation-other", 100),
+            ];
+            let mut sum = 0;
+            let mut inks = Vec::new();
+            for (id, value) in leaves {
+                sum += value;
+                let ink = segment(app, id, value);
+                assert!(!inks.contains(&ink));
+                inks.push(ink);
+                let w = app.bounds(&format!("#context-bar-{id}")).width;
+                assert!(
+                    (w - width * value as f32 / 800.).abs() <= 2.,
+                    "{id} {w} of {width}"
+                );
+            }
+            assert_eq!(sum, 800);
+            assert_eq!(remainder, inks[4]);
+            assert_eq!(system, segment(app, "system_prompt", 100));
+            state["j"]["details"]["conversation"]["parts"][1]["tools"][0]["tokens"] = json!(300);
+            publish(app, state);
+            assert!(app.find("#context-bar-tool_results-other").is_none());
+            segment(app, "tool-1", 300);
+            app.click("#context-open-conversation");
+            app.frames(14);
+            assert_eq!(parent, segment(app, "conversation", 800));
+            assert!(app.find("#context-bar-tool-1").is_none());
+            assert!(trace.borrow().iter().all(|e| e["op"] != "send"
+                && !matches!(
+                    e["arg"]["kind"].as_str(),
+                    Some("compact" | "shake" | "threshold")
+                )));
         });
     }
 

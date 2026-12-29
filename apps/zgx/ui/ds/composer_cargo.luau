@@ -234,6 +234,13 @@ local function image_chip(item: Item, row: State<Item>, props: Props): Node
 				h_full = true,
 				fallback = scrim(ui.div { color = "$text.tertiary", Icon { name = "gallery", size = 16 } }),
 			},
+			ui.show(function() return row:get().index ~= nil end, function()
+				return ui.div {
+					absolute = true, left = 3, bottom = 3, px = 3, bg = "#000000aa", rounded = "$radius.sm",
+					ui.text { function() return tostring(row:get().index or "") end,
+						text_size = "$font.size.xs", tabular = true, color = "#ffffff" },
+				}
+			end),
 			ui.show(uploading, scrim(ring(function(): number
 				return row:get().progress or 0
 			end, "$zeron.composer.chip.scrim_ink", "#ffffff4d"))),

@@ -356,6 +356,23 @@ local Decision=ui.component(function(p)
             if body then table.insert(nodes,note(body)) end
         end
     end
+    if d.kind=="routing" and not d.blocked then
+        local Routes=require("@app/screens/chat/routes")
+        -- A coordinator may display a worker's question. Never borrow the
+        -- coordinator's accounts to explain a different session's gate.
+        local function unavailable()
+            local owner=now:get().route_owner or (if c.j().session_id==d.owner then c.j() else nil)
+            if not owner then return {} end
+            local holds={}
+            for _,a in ipairs(Routes.picker(owner,owner.model)) do
+                if not table.find(d.gate_accounts or {},a.id) then
+                    table.insert(holds,a.id.." · "..(a.reason or "Not offered for this turn"))
+                end
+            end
+            return holds
+        end
+        table.insert(nodes,each(unavailable,function(reason)return note(reason)end,function(reason)return reason end))
+    end
     table.insert(nodes,ui.show(function()return now:get().issue~=nil and d.source~=c.state:get().token end,function()
         return note(function()return now:get().issue or "" end)
     end))

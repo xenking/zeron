@@ -70,6 +70,13 @@ fn describe(parts: &[(&str, Option<&str>)]) -> String {
         .join(" · ")
 }
 
+fn reviewable(kind: build::Kind) -> bool {
+    matches!(
+        kind,
+        build::Kind::Agent | build::Kind::Rig | build::Kind::Workflow | build::Kind::Application
+    )
+}
+
 impl Row {
     fn new(depth: u8, label: &str, status: Option<&str>, detail: &str) -> Self {
         Self {
@@ -386,34 +393,61 @@ impl Page {
             self.add(0, &host.host, None, "");
             for (catalog, result) in host.catalogs {
                 self.read(catalog.label(), result, |page, entry| {
-                    let files = entry.files.map(|files| files.items.join(", "));
-                    let mut row = Row::new(
-                        2,
-                        &entry.name,
-                        entry.version.as_deref(),
-                        &describe(&[
-                            ("", Some(entry.kind.label())),
-                            ("", entry.summary.as_deref()),
-                            ("", entry.source.as_deref()),
-                            ("Files", files.as_deref()),
-                        ]),
+                    let mut row =
+                        Row::new(2, &entry.name, entry.version.as_deref(), entry.kind.label());
+                    row.category = Some(entry.kind.label());
+                    let label = if reviewable(entry.kind) {
+                        "Review"
+                    } else {
+                        "Details"
+                    };
+                    page.offer(
+                        &mut row,
+                        label,
+                        Operation::Preview(host.host.clone(), Arc::new(entry)),
                     );
-                    if matches!(
-                        entry.kind,
-                        build::Kind::Agent
-                            | build::Kind::Rig
-                            | build::Kind::Workflow
-                            | build::Kind::Application
-                    ) {
-                        page.offer(
-                            &mut row,
-                            "Review",
-                            Operation::Preview(host.host.clone(), entry.id),
-                        );
-                    }
                     page.rows.push(row);
                 });
             }
+        }
+    }
+
+    // Metadata is a read-only snapshot of the selected host's catalog, even
+    // when a different host advertises an entry with the same id.
+    fn artifact(&mut self, host: &str, entry: &build::Entry) {
+        self.back(&entry.name);
+        self.add(
+            0,
+            host,
+            Some(entry.kind.label()),
+            entry.summary.as_deref().unwrap_or(""),
+        );
+        for (key, value) in [("Version", &entry.version), ("Source", &entry.source)] {
+            if let Some(text) = value {
+                self.add(1, key, None, text);
+            }
+        }
+        if matches!(entry.kind, build::Kind::Plugin | build::Kind::AgentImage) {
+            let runtimes = entry.runtimes.join(", ");
+            self.add(
+                1,
+                "Runtimes",
+                None,
+                if runtimes.is_empty() {
+                    "Unknown"
+                } else {
+                    &runtimes
+                },
+            );
+        }
+        if entry.kind == build::Kind::Plugin {
+            let count = entry.skill_count.map(|n| n.to_string());
+            self.add(1, "Skill count", count.as_deref().or(Some("Unknown")), "");
+        }
+        if let Some(files) = &entry.files {
+            self.read("Files", Ok(files.clone()), |page, path| {
+                page.add(2, &path, None, "")
+            });
         }
     }
 
@@ -592,9 +626,11 @@ pub(super) fn load(base: &str, section: &str, detail: &Detail, routes: Arc<[Exec
             }
         }
         Detail::Work(key) => page.inspect(base, key),
-        Detail::Preview(host, id) => {
-            page.back(&format!("{host} / {id}"));
-            page.preview(build::fetch_preview(base, host, id));
+        Detail::Preview(host, entry) => {
+            page.artifact(host, entry);
+            if reviewable(entry.kind) {
+                page.preview(build::fetch_preview(base, host, &entry.id));
+            }
         }
         Detail::List => match section {
             "Work" => page.work(core::work::fetch_work(base)),

@@ -26,6 +26,7 @@ export type Model = {
 	sources: { string }?,
 	mark: Mark.Name?,
 	disabled: boolean?,
+	reason: string?,
 	efforts: { EffortSlider.Level }?,
 	effort: string?,
 	fast: boolean?,
@@ -40,6 +41,7 @@ export type Account = {
 	detail: string,
 	active: boolean,
 	can_switch: boolean,
+	disabled: boolean?,
 }
 export type AccountGroup = { name: string, add: string?, on_add: (() -> ())? }
 export type Props = {
@@ -330,6 +332,7 @@ return ui.component(function(props: Props): Node
 				value = m.value,
 				label = m.label,
 				disabled = m.disabled,
+				description = m.reason,
 				mark = m.mark or (if agent then agent.mark else nil),
 				svg = if agent then agent.icon else nil,
 				svg_seed = m.harness,
@@ -569,7 +572,7 @@ return ui.component(function(props: Props): Node
 							value = a.id,
 							label = a.email,
 							private = true,
-							disabled = not a.active and not a.can_switch,
+							disabled = a.disabled or (not a.active and not a.can_switch),
 							description = if words[1] ~= "" and words[2] ~= ""
 								then `{words[1]} · {words[2]}`
 								else words[1] .. words[2],

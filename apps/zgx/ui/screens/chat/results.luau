@@ -1,5 +1,6 @@
 -- Tool text is data. Only a session-scoped task ID can request more output.
 local ds = require("@ds")
+local desktop = ui.shared("astra", {})
 local M = {}
 
 local function text(value, tone)
@@ -35,6 +36,22 @@ end
 local function jobTime(task)
     if not task.duration_secs then return "" end
     return string.format(" · %.1f s", task.duration_secs)
+end
+
+-- Whole-turn time includes the tools. A local interval starts only at
+-- acceptance and must remain distinguishable from a server measurement.
+function M.turn(detail)
+    local stats = detail.stats or {}
+    local seconds = stats.duration_secs or detail.observed_turn_secs
+    local label
+    if type(seconds) == "number" and seconds >= 0 then
+        label = (if stats.duration_secs then "Turn " else "Observed ") .. string.format("%.1f s", seconds)
+    end
+    if type(stats.tool_calls) == "number" and stats.tool_calls > 0 then
+        label = (if label then label .. " · " else "") .. stats.tool_calls
+            .. (if stats.tool_calls == 1 then " tool call" else " tool calls")
+    end
+    return label
 end
 
 function M.summary(row, tasks, expanded, filename)
@@ -105,7 +122,34 @@ end
 function M.detail(c, now, turn, inline)
     local open, full = ui.use_state(inline == true), ui.use_state(false)
     local function tool() return now:get().role == "tool" end
+    local original = desktop:peek()
+    local owner, host, session = original.token, original.j.host_id, original.j.session_id
+    local stored = ui.use_state(nil)
+    local function allowed()
+        local s = desktop:get()
+        return host and s.token == owner and s.j.host_id == host and s.j.session_id == session
+            and s.j.online and not s.j.read_only and not s.managed
+    end
+    local function expanded()
+        local page, row = stored:get(), now:get()
+        return if page and allowed() and page.id == row.id and page.handle == (row.result_ref or {}).handle
+            then page else nil
+    end
+    ui.effect(function()
+        if stored:get() and not expanded() then stored:set(nil) end
+    end)
+    local function inspect()
+        local row = now:peek()
+        if not allowed() or not row.result_ref then return end
+        if (expanded() or {}).text then stored:set(nil) return end
+        local handle = row.result_ref.handle
+        local value = ui.call_sync("jcode.stored_result",
+            {token=owner, host=host, session=session, id=row.id, handle=handle})
+        stored:set({id=row.id, handle=handle, text=value})
+    end
     local function output(row)
+        local data = expanded()
+        if data and data.text then return data.text end
         return if full:get() or row.role ~= "tool" then row.text else body(row)
     end
     local function chips()
@@ -133,13 +177,26 @@ function M.detail(c, now, turn, inline)
         ui.row {w_full=true, gap="$space.1", flex_wrap=true,
             if inline then nil else ui.show(tool,function()
                 return c.button(function() return if open:get() then "Collapse" else "Show result" end,
-                    function() open:toggle() full:set(false) end, "secondary")
+                    function() open:toggle() full:set(false) stored:set(nil) end, "secondary")
             end),
             ui.show(function() return not tool() or open:get() end,function()
                 return c.button("Copy result", function() ui.clipboard.write(output(now:peek())) end)
             end),
-            ui.show(function() return tool() and open:get() and #body(now:get()) < #now:get().text end, function()
-                return c.button(function() return if full:get() then "Report only" else "Full output" end,
+            ui.show(function() return open:get() and now:get().result_ref ~= nil and allowed() end, function()
+                return ui.row {gap="$space.1",flex_wrap=true,
+                    ui.show(function() return ((now:get().result_ref or {}).bytes or 0) <= 1048576 end, function()
+                        return c.button(function() return if (expanded() or {}).text then "Show preview" else "Open stored result" end, inspect)
+                    end),
+                    c.button("Copy result link",function()
+                        local link = now:peek().result_ref
+                        if allowed() and link then ui.clipboard.write(link.handle) end
+                    end)}
+            end),
+            ui.show(function() return tool() and open:get() and not (expanded() or {}).text and #body(now:get()) < #now:get().text end, function()
+                return c.button(function()
+                    if full:get() then return "Report only" end
+                    return if now:get().result_ref then "Show receipt" else "Full output"
+                end,
                     function() full:toggle() end)
             end),
             if turn then c.button("Turn diff",turn) else nil,
@@ -174,6 +231,14 @@ function M.detail(c, now, turn, inline)
                         ui.show(function() return metadata() ~= "" end,function() return text(metadata) end),
                         ui.show(function() return err() ~= "" end,function() return text(err,"danger") end),
                     }
+                end),
+                ui.show(function() return now:get().result_ref ~= nil and not (expanded() or {}).text end, function()
+                    return text(function()
+                        if not allowed() then return "Stored output requires access to the original session." end
+                        if ((now:get().result_ref or {}).bytes or 0) > 1048576 then return "Preview only · Stored result exceeds 1 MiB." end
+                        if expanded() then return "Preview only · Jcode has no direct download. This chat lacks a verified copy." end
+                        return "Preview · Only result pages already read in this chat can be opened."
+                    end)
                 end),
                 text(function() return output(now:get()) end, "primary"),
                 ui.show(function() return tool() and input(now:get()) ~= nil end, function()

@@ -78,14 +78,27 @@ local function draft(s)
 	end
 	if not previous or previous.skill ~= d.skill then set(M.skill, d.skill or "") end
 	if not previous or previous.pinned ~= d.pinned then set(M.pinned, d.pinned == true) end
-	local staged = {}
+	local staged, images, videos = {}, 0, 0
 	for _, path in ipairs(d.files or {}) do
 		local name = string.match(path, "[^/]+$") or path
+		local ext = string.match(string.lower(name), "%.(%w+)$")
 		local image = shared.is_image(name)
+		local meta
+		if image or ext == "gif" then
+			images += 1
+			meta = "Image " .. images
+		elseif ext == "mp4" or ext == "mov" or ext == "webm" then
+			videos += 1
+			meta = "Video " .. videos
+		end
 		table.insert(staged, {
+			meta = meta, index = if image then images else nil,
 			id = path, kind = if image then "image" else "file",
 			name = name, src = if image then path else nil,
 		})
+	end
+	if videos == 0 then
+		for _, item in ipairs(staged) do item.index = nil end
 	end
 	local old = shared.cargo:peek()
 	local same = #old == #staged
@@ -185,17 +198,18 @@ function M.messages(j, owner, scope, passive)
 				return if #hash == 32 then "[Image]" else nil
 			end)
 		end
-		if not mine and role ~= "assistant" and role ~= "tool" then body = "**" .. row.role .. "**\n\n" .. body end
+		if not mine and role ~= "assistant" and role ~= "tool" and role ~= "compaction" then body = "**" .. row.role .. "**\n\n" .. body end
 		local streaming = j.running and row == j.rows[#j.rows] and role == "assistant"
 		if streaming then live = { id = row.id, text = body } end
 		local attachments, blocks
-		if role == "tool" then
+		if role == "tool" or role == "compaction" then
 			blocks = { require("@app/screens/chat/tool_result").block(row, owner) }
 		end
 		if row.images and #row.images > 0 then
 			local pictures = {}
 			for n, item in ipairs(row.images) do
-				pictures[n] = if mine then { kind = "image", name = item.name, src = item.src }
+				pictures[n] = if mine and item.video then { kind = "file", name = item.name }
+					elseif mine then { kind = "image", name = item.name, src = item.src }
 					else { id = row.id .. "." .. n, name = item.name, path = item.src }
 			end
 			if mine then attachments = pictures
@@ -210,6 +224,7 @@ function M.messages(j, owner, scope, passive)
 			and body and string.find(body, "%S")
 		messages[i] = { id = row.id, role = if mine then "user" else "assistant", text = body,
 			copy = if copyable then body else nil,
+			turn_label = if role == "assistant" then Results.turn(detail) else nil,
 			dictated = if mine then row.dictated else nil,
 			attachments = attachments, blocks = blocks,
 			streaming = streaming, model = if streaming then j.model else nil }
@@ -318,7 +333,7 @@ local function notice()
 	elseif not writable(s) then
 		return nil
 	elseif j.rollout then
-		return { tone = "info", text = j.rollout, action = if j.cancellable_rollout then "Cancel wait" else nil, id = j.cancellable_rollout }
+		return { tone = "info", text = j.rollout, waiting = true, action = if j.cancellable_rollout then "Cancel wait" else nil, id = j.cancellable_rollout }
 	elseif s.draft.uncertain then
 		if j.delivery == "Submitting" or j.delivery == "Awaiting acceptance" then
 			return { tone = "info", text = j.delivery, spinner = true }
@@ -327,7 +342,7 @@ local function notice()
 	elseif Routes.blocked(j) then
 		return { tone = "warning", text = Routes.blocked(j), action = "Choose model" }
 	elseif j.egress then
-		return { tone = "warning", text = j.egress, action = "Retry" }
+		return { tone = "warning", text = j.egress, waiting = true, action = "Retry" }
 	elseif j.error or (s.notice and s.notice ~= "") then
 		return { tone = "danger", text = j.error or s.notice }
 	elseif #(Skills.context(j).pending or {}) > 0 then
@@ -378,6 +393,26 @@ function M.controls(session_id, model_open, slide)
 			and model:peek() == (j.pending_model or j.model) and table.find(Routes.efforts(j), value) then
 			command("effort", { effort = value })
 		end
+	end)
+	-- A restored draft may name a route removed while the app was closed.
+	-- Show the native picker once. Dismissing it keeps the draft untouched.
+	local offered
+	ui.effect(function()
+		local s = desktop:get()
+		local j = s.j
+		if not j or j.session_id or not j.online or not j.pending_model or not Routes.blocked(j) then
+			offered = nil
+			return
+		end
+		local key = s.token .. "/" .. j.pending_model
+		if offered == key or not allowed() or panel:get() ~= "" or route.current:get().name ~= "home" then return end
+		offered = key
+		ui.after(0, function()
+			local now = desktop:peek()
+			if offered == key and now.token == s.token and allowed() and not model_open:peek()
+				and panel:peek() == "" and route.current:peek().name == "home"
+				and Routes.blocked(now.j) then shared.open_model_picker() end
+		end)
 	end)
 	ui.effect(function()
 		if model_open:get() and allowed() then
@@ -442,7 +477,21 @@ function M.controls(session_id, model_open, slide)
 			end
 		end
 	end)
+	local function turn_running()
+		local s = desktop:get()
+		return writable(s) and s.j.running == true
+	end
 	local alerts = ui.computed(notice)
+	local tray = ui.use_state(nil)
+	local last_wait
+	ui.effect(function()
+		-- Expose a blocked turn once per chat and reason. A manual fold must
+		-- survive typing, streaming and subsequent snapshots of the same wait.
+		local alert = alerts:get()
+		local wait = if alert and alert.waiting then desktop:get().token .. "\0" .. alert.text else nil
+		if wait and wait ~= last_wait then tray:set("alerts") end
+		last_wait = wait
+	end)
 	local modes = require("@app/screens/chat/modes")(skillAdapter, allowed)
 	return {
 		editor_id = "draft", send_id = "send",
@@ -456,10 +505,8 @@ function M.controls(session_id, model_open, slide)
 			return not editable(s) or s.j.session_id ~= session_id:get()
 		end,
 		can_send = can_send,
-		running = ui.computed(function()
-			local s = desktop:get()
-			return writable(s) and s.j.running == true
-		end),
+		running = ui.computed(turn_running),
+		turn_running = turn_running,
 		model = model, effort = effort, fast = fast,
 		on_model = function(id)
 			local j = desktop:peek().j
@@ -574,7 +621,11 @@ function M.controls(session_id, model_open, slide)
 			return if writable(s) then s.j.queue or {} else {}
 		end),
 		on_queue_edit = function() M.show("Queue") end,
-		on_queue_send = function(id) if can_send() then command("interrupt", { id = id }) end end,
+		on_queue_send = function(id)
+			local j = desktop:peek().j
+			if j and j.rollout then tray:set("alerts")
+			elseif can_send() then command("interrupt", { id = id }) end
+		end,
 		on_queue_remove = function(id) if allowed() then command("remove", { id = id }) end end,
 		on_queue_reorder = function(from, to)
 			if not allowed() then return end
@@ -593,6 +644,7 @@ function M.controls(session_id, model_open, slide)
 		on_alert_action = function(id)
 			if id == "undo_file" and editable(desktop:peek()) then fire("undo_file") end
 		end,
+		tray = tray,
 		notice = alerts,
 		on_notice_action = function()
 			local alert = alerts:peek()

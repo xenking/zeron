@@ -44,6 +44,8 @@ pub struct Row {
     pub focused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work: Option<WorkTag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<&'static str>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -157,7 +159,7 @@ enum Operation {
     Inspect(WorkKey),
     OpenOwner(WorkKey, Seat),
     Conversation(Seat),
-    Preview(String, String),
+    Preview(String, Arc<build::Entry>),
     Back,
     Decision {
         host: String,
@@ -331,7 +333,7 @@ enum Detail {
     List,
     Work(WorkKey),
     Conversation(Seat),
-    Preview(String, String),
+    Preview(String, Arc<build::Entry>),
 }
 
 struct Subscription {
@@ -618,7 +620,7 @@ impl Rig {
     fn read(&mut self, busy: bool) {
         self.refresh = false;
         let section = self.view.section.clone();
-        self.view.inspecting = matches!(self.detail, Detail::Work(_));
+        self.view.inspecting = matches!(self.detail, Detail::Work(_) | Detail::Preview(..));
         let detail = self.detail.clone();
         let routes = self.routes.clone();
         self.start(busy, false, move |base, _| {
@@ -649,7 +651,7 @@ impl Rig {
                 return;
             }
             Operation::Conversation(seat) => self.detail = Detail::Conversation(seat),
-            Operation::Preview(host, id) => self.detail = Detail::Preview(host, id),
+            Operation::Preview(host, entry) => self.detail = Detail::Preview(host, entry),
             Operation::Back => self.detail = Detail::List,
             _ => {
                 self.view.prompt = op.prompt();

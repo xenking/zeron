@@ -27,19 +27,22 @@ pub fn install(host: &ScriptHost, cache: Option<PathBuf>) {
         let cache = cache.clone();
         async move {
             let request = Request::from_value(&arg)?;
-            let drawn = off_thread(move || match cache {
-                Some(dir) => draw_cached(&request, &dir),
+            let (drawn, parts) = off_thread(move || match cache {
+                Some(dir) => draw_cached(&request, &dir).map(|image| (image, Vec::new())),
                 None => {
                     let palette = Palette::from_request(&request);
-                    let svg = render(&request.source, &palette)?;
+                    let (svg, parts) = render_scene(&request.source, &palette)?;
                     let picture = draw(&svg, &palette)?;
-                    Ok(Drawn {
-                        svg: picture.svg,
-                        plate_svg: picture.plate_svg,
-                        plate: PathBuf::new(),
-                        w: picture.w,
-                        h: picture.h,
-                    })
+                    Ok((
+                        Drawn {
+                            svg: picture.svg,
+                            plate_svg: picture.plate_svg,
+                            plate: PathBuf::new(),
+                            w: picture.w,
+                            h: picture.h,
+                        },
+                        parts,
+                    ))
                 }
             })
             .await
@@ -50,6 +53,25 @@ pub fn install(host: &ScriptHost, cache: Option<PathBuf>) {
                 ("plate", Value::from(drawn.plate.to_string_lossy().as_ref())),
                 ("w", Value::from(drawn.w as f64)),
                 ("h", Value::from(drawn.h as f64)),
+                (
+                    "parts",
+                    Value::List(
+                        parts
+                            .into_iter()
+                            .map(|part| {
+                                Value::record([
+                                    ("label", Value::from(part.label.as_str())),
+                                    ("edge", Value::Bool(part.edge)),
+                                    ("x", Value::from(part.x as f64)),
+                                    ("y", Value::from(part.y as f64)),
+                                    ("w", Value::from(part.w as f64)),
+                                    ("h", Value::from(part.h as f64)),
+                                ])
+                            })
+                            .collect::<Vec<_>>()
+                            .into(),
+                    ),
+                ),
             ]))
         }
     });
@@ -545,7 +567,85 @@ fn on_plate(svg: &str, w: f32, h: f32, fill: &str) -> String {
     }
 }
 
+struct Part {
+    label: String,
+    edge: bool,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+// Use the renderer’s own layout. These rectangles share the SVG coordinates,
+// so a resized thumbnail can keep the same selection without a second parse.
+fn flowchart_parts(layout: &mermaid_rs_renderer::Layout, parts: &mut Vec<Part>) {
+    if layout.kind != mermaid_rs_renderer::DiagramKind::Flowchart {
+        return;
+    }
+    for node in layout.nodes.values().filter(|node| !node.hidden) {
+        parts.push(Part {
+            label: node.label.lines.join("\n"),
+            edge: false,
+            x: node.x,
+            y: node.y,
+            w: node.width,
+            h: node.height,
+        });
+    }
+    for edge in &layout.edges {
+        let (label, x, y, w, h) =
+            if let (Some(label), Some((x, y))) = (&edge.label, edge.label_anchor) {
+                (
+                    label.lines.join("\n"),
+                    x,
+                    y,
+                    label.width + 6.,
+                    label.height + 4.,
+                )
+            } else {
+                let Some(segment) = edge.points.windows(2).max_by(|a, b| {
+                    let length = |s: &[(f32, f32)]| (s[0].0 - s[1].0).hypot(s[0].1 - s[1].1);
+                    length(a).total_cmp(&length(b))
+                }) else {
+                    continue;
+                };
+                let (a, b) = (segment[0], segment[1]);
+                let arrow = match (edge.arrow_start, edge.arrow_end) {
+                    (true, true) => "↔",
+                    (true, false) => "←",
+                    (false, true) => "→",
+                    _ => "—",
+                };
+                let name = |id: &String| {
+                    layout
+                        .nodes
+                        .get(id)
+                        .map_or_else(|| id.clone(), |n| n.label.lines.join(" "))
+                };
+                (
+                    format!("{} {arrow} {}", name(&edge.from), name(&edge.to)),
+                    (a.0 + b.0) * 0.5,
+                    (a.1 + b.1) * 0.5,
+                    16.,
+                    16.,
+                )
+            };
+        parts.push(Part {
+            label,
+            edge: true,
+            x: x - w * 0.5,
+            y: y - h * 0.5,
+            w,
+            h,
+        });
+    }
+}
+
 pub fn render(source: &str, palette: &Palette) -> Result<String, String> {
+    render_scene(source, palette).map(|(svg, _)| svg)
+}
+
+fn render_scene(source: &str, palette: &Palette) -> Result<(String, Vec<Part>), String> {
     if source.trim().is_empty() {
         return Err("Diagram is empty".into());
     }
@@ -593,13 +693,18 @@ pub fn render(source: &str, palette: &Palette) -> Result<String, String> {
         if diagram_keyword(source) == Some("gantt") {
             theme.primary_border_color = palette.accent_line.clone();
         }
-        let svg = mermaid_rs_renderer::render_with_options(source, options)
-            .map_err(|e| short(&e.to_string()))?;
+        let parsed =
+            mermaid_rs_renderer::parse_mermaid_strict(source).map_err(|e| short(&e.to_string()))?;
+        let layout =
+            mermaid_rs_renderer::compute_layout(&parsed.graph, &options.theme, &options.layout);
+        let svg = mermaid_rs_renderer::render_svg(&layout, &options.theme, &options.layout);
         let svg = restyle(svg, palette);
         if svg.len() > 2 * 1024 * 1024 {
             return Err("Diagram output exceeds preview size limit".into());
         }
-        Ok(svg)
+        let mut parts = Vec::new();
+        flowchart_parts(&layout, &mut parts);
+        Ok((svg, parts))
     })
     .unwrap_or_else(|_| Err("Diagram could not be rendered".into()))
 }

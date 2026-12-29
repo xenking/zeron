@@ -30,6 +30,103 @@ fn observed_ms() -> Option<i64> {
         .ok()
 }
 
+// Stream IDs and persisted message IDs are different namespaces. Transfer a
+// local timing once, only across the just-completed prompt/reply pair. Later
+// refreshes require the same persisted ID. Server statistics always win.
+fn carry_observations(previous: &[Row], saved: &mut [Row]) {
+    if !previous
+        .iter()
+        .any(|r| r.detail["observed_turn_secs"].is_number())
+    {
+        return;
+    }
+    let known: HashMap<_, _> = previous.iter().map(|r| (r.id.as_str(), r)).collect();
+    let mut incoming = saved.iter().rev();
+    let completed = match (previous.last(), incoming.next()) {
+        (Some(live), Some(reply))
+            if live.live
+                && live.role == "assistant"
+                && reply.role == live.role
+                && !known.contains_key(reply.id.as_str())
+                && live.text == reply.text =>
+        {
+            let from = previous.iter().rev().find(|r| r.role == "user" && r.live);
+            let mut prompts = incoming
+                .take_while(|r| !known.contains_key(r.id.as_str()))
+                .filter(|r| sdk::transcript::is_human(&r.role));
+            from.zip(prompts.next())
+                .filter(|(a, b)| {
+                    a.text == b.text
+                        && !b.id.starts_with("local:")
+                        && !reply.id.starts_with("local:")
+                        && prompts.next().is_none()
+                })
+                .map(|_| live)
+        }
+        _ => None,
+    };
+    let len = saved.len();
+    for (i, row) in saved.iter_mut().enumerate() {
+        let source = if i + 1 == len && completed.is_some() {
+            completed
+        } else {
+            known
+                .get(row.id.as_str())
+                .copied()
+                .filter(|r| !r.live && r.text == row.text)
+        };
+        if row.role == "assistant"
+            && row.detail["stats"]["duration_secs"].is_null()
+            && let Some(seconds) = source.and_then(|r| r.detail["observed_turn_secs"].as_f64())
+        {
+            row.detail["observed_turn_secs"] = json!(seconds);
+        }
+    }
+}
+
+#[test]
+fn observed_turn_follows_a_single_new_pair_then_requires_stable_ids() {
+    let row = |id: &str, role: &str, text: &str| Row {
+        id: id.into(),
+        role: role.into(),
+        text: text.into(),
+        detail: json!({}),
+        ..Default::default()
+    };
+    let mut live = [
+        row("local:1", "user", "go"),
+        row("stream:2", "assistant", "ok"),
+    ];
+    live[0].live = true;
+    live[1].live = true;
+    live[1].detail = json!({"observed_turn_secs":9.75});
+    let pair = [
+        row("prompt-2", "user", "go"),
+        row("message-2", "assistant", "ok"),
+    ];
+    let mut next = pair.clone();
+    carry_observations(&live, &mut next);
+    assert_eq!(next[1].detail["observed_turn_secs"], 9.75);
+    let mut refreshed = pair.clone();
+    carry_observations(&next, &mut refreshed);
+    assert_eq!(refreshed[1].detail["observed_turn_secs"], 9.75);
+    let mut changed = pair.clone();
+    changed[1].detail = json!({"stats":{"duration_secs":10.}});
+    carry_observations(&next, &mut changed);
+    assert!(changed[1].detail["observed_turn_secs"].is_null());
+    let mut ambiguous = vec![
+        row("prompt-1", "user", "go"),
+        row("message-1", "assistant", "ok"),
+    ];
+    ambiguous.extend(pair);
+    carry_observations(&live, &mut ambiguous);
+    assert!(
+        ambiguous
+            .iter()
+            .all(|r| r.detail["observed_turn_secs"].is_null())
+    );
+}
+
 impl Worker {
     fn row_id(&mut self) -> String {
         self.session.next_row += 1;
@@ -196,6 +293,7 @@ impl Worker {
             for event in preceding {
                 self.event(event);
             }
+            carry_observations(&self.view.rows, &mut rows);
             let mut live: Vec<Row> = self
                 .view
                 .rows
@@ -324,6 +422,45 @@ impl Worker {
                 text,
             } if session_id == id => self.stream(message_id, text, true),
             TextDone { session_id, .. } if session_id == id => self.session.legacy_message = None,
+            CompactionDivider {
+                session_id,
+                content,
+                running,
+                ..
+            } if session_id == id => {
+                // Running and finished are two updates to one divider, even
+                // when another event arrived between them.
+                if let Some(row) = self
+                    .view
+                    .rows
+                    .iter_mut()
+                    .rev()
+                    .find(|r| r.live && r.role == "compaction" && r.detail["running"] == true)
+                {
+                    row.text = content;
+                    row.detail["running"] = json!(running);
+                } else if !self
+                    .view
+                    .rows
+                    .last()
+                    .is_some_and(|r| r.role == "compaction" && r.text == content && !running)
+                {
+                    self.append("compaction", content);
+                    self.view.rows.last_mut().unwrap().detail = json!({"running": running});
+                }
+            }
+            BackgroundProgress {
+                session_id,
+                task_id,
+                summary,
+                done: true,
+                ..
+            } if session_id == id && task_id == "context-compaction" => {
+                self.view
+                    .rows
+                    .retain(|r| !(r.live && r.role == "compaction" && r.detail["running"] == true));
+                self.view.error = Some(summary);
+            }
             MemoryInjected {
                 session_id,
                 content,
@@ -471,13 +608,17 @@ impl Worker {
                 reconnect_notice,
                 ..
             } if session_id == id => {
+                self.session.observed_turn = None;
                 self.view.status = reconnect_notice.unwrap_or_else(|| "Recovering".into())
             }
             MessageAccepted { session_id } if session_id == id => self.accepted(),
             PeerUserMessage {
                 session_id,
                 content,
-            } if session_id == id => self.append("user", content),
+            } if session_id == id => {
+                self.session.observed_turn = None;
+                self.append("user", content);
+            }
             AgentMessage {
                 session_id,
                 from_session,
@@ -495,6 +636,7 @@ impl Worker {
                 author,
                 ..
             } if session_id == id => {
+                self.session.observed_turn = None;
                 let role = author.and_then(|a| a.label()).or(display_role);
                 if sdk::transcript::confirms_input(role.as_deref()) {
                     self.delivered(&client_ids);
@@ -508,6 +650,7 @@ impl Worker {
                 message,
                 ..
             } if session_id == id => {
+                self.session.observed_turn = None;
                 self.set_status("Stopped".into());
                 self.view.error = Some(message);
             }
@@ -516,6 +659,22 @@ impl Worker {
                 success,
                 ..
             } if session_id == id => {
+                if let Some((start, prompt)) = self.session.observed_turn.take()
+                    && success != Some(false)
+                    && self
+                        .view
+                        .rows
+                        .iter()
+                        .rev()
+                        .find(|r| r.role == "user")
+                        .is_some_and(|r| r.id == prompt && r.live)
+                    && let Some(reply) = self.view.rows.last_mut()
+                    && reply.role == "assistant"
+                    && reply.live
+                    && !reply.text.is_empty()
+                {
+                    reply.detail["observed_turn_secs"] = json!(start.elapsed().as_secs_f64());
+                }
                 self.set_status(
                     if success == Some(false) {
                         "Stopped"
@@ -531,6 +690,7 @@ impl Worker {
                 self.session.refresh = true;
             }
             Error { message, .. } => {
+                self.session.observed_turn = None;
                 self.view.error = Some(message);
                 if self.session.sending.is_some() {
                     self.view.delivery = "Unconfirmed".into();

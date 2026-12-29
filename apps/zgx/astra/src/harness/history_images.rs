@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 pub(crate) struct Image {
     pub src: String,
     name: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    video: bool,
     #[serde(skip)]
     media: String,
     #[serde(skip)]
@@ -47,18 +49,31 @@ pub(super) fn by_row(
         {
             continue;
         }
-        let group = &mut attached[index];
+        let video = image.media_type.starts_with("video/");
+        if (video && row.role != "user") || !(video || image.media_type.starts_with("image/")) {
+            continue;
+        }
+        let group: &mut Vec<Image> = &mut attached[index];
         let name = image
             .label
             .filter(|title| !title.trim().is_empty())
             .map(|title| title.chars().take(96).collect())
-            .unwrap_or_else(|| format!("Image {}", group.len() + 1));
+            .unwrap_or_else(|| {
+                let kind = if video { "Video" } else { "Image" };
+                let number = group.iter().filter(|i| i.video == video).count() + 1;
+                format!("{kind} {number}")
+            });
         let src = format!("jcode:{:x}", Sha256::digest(image.data.as_bytes()));
         group.push(Image {
             src,
             name,
+            video,
             media: image.media_type,
-            payload: image.data.into(),
+            payload: if video {
+                Arc::from("")
+            } else {
+                image.data.into()
+            },
         });
     }
     attached

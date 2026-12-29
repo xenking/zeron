@@ -179,11 +179,14 @@ local QueueItem=ui.component(function(p)
     local label=({after_yield="After turn",steer="Steer",queue="Queued",send="Send"})[item.mode] or item.mode
     return card(title(label..(if item.attachments>0 then " · "..item.attachments.." attached" else "")),
         if item.skill then line(item.skill) else nil,
+        if item.media then line(table.concat(item.media," · ")) else nil,
         ds.TextArea {value=body,rows=2,max_rows=6,w_full=true},
         Pastes.previews(c,body,function()return item.pastes end),
         row(c.button("Save",function()action("edit",{text=body:peek()})end,"secondary"),
             c.button(if item.editing then "Resume" else "Hold",function()action("hold",{editing=not item.editing})end),
-            c.button("Send now",function()action("interrupt")end),c.button("↑",function()move(true)end),c.button("↓",function()move(false)end)),
+            ds.Button {"Send now",size="sm",tone="ghost",disabled=function()return c.j().rollout~=nil end,
+                on_click=function()action("interrupt")end},
+            c.button("↑",function()move(true)end),c.button("↓",function()move(false)end)),
         row(c.button("Steer",function()action("mode",{mode="steer"})end),c.button("Delay",function()action("mode",{mode="after_yield"})end),
             c.button("Remove",function()action("remove")end,"danger")))
 end)
@@ -244,33 +247,7 @@ local function results(c)
         end,function(item)return item.key end))
 end
 
-local colors={"#8B82D4","#398EAF","#46A17D","#CA954B","#D26C83","#5985D5","#BB74B4","#919399"}
-local function buckets(rows,total)
-    local out,sum={},0
-    for i,b in ipairs(rows or {}) do
-        if type(b.tokens)=="number" and b.tokens>0 then
-            local label=string.gsub(b.kind or b.name or "other","_"," ")
-            table.insert(out,{name=label,tokens=b.tokens,color=colors[1+(i-1)%7]})
-            sum+=b.tokens
-        end
-    end
-    if total and total>sum then table.insert(out,{name="Other",tokens=total-sum,color=colors[8]}) end
-    return out
-end
-
-local function meter(get)
-    local parts=ui.computed(get)
-    local key=function(r)return r.name.."/"..r.tokens..r.color end
-    return column(ui.row {h=8,w_full=true,gap=1,rounded=4,
-        ui.each(parts,function(r)
-            return ui.div {h=8,basis=0,grow=r.tokens,bg=r.color}
-        end,{key=key,direction="row"})},
-        ui.each(parts,function(r)
-            return ui.row {gap=8,items="center",w_full=true,
-                ui.div {w=10,h=10,rounded=3,bg=r.color},
-                ds.Text {r.name,grow=1,truncate=true},ds.Text {tostring(r.tokens),style="caption"}}
-        end,{key=key,gap=4,w_full=true}))
-end
+local ContextBuckets=require("@app/screens/chat/context_buckets")
 
 local function context(c)
     local threshold=ui.state("threshold","")
@@ -280,25 +257,7 @@ local function context(c)
                 local d=c.j().details or {}
                 local m=d.meter or {}
                 return (if d.estimated then "Estimated" else "Reported").." · "..(m.route or d.model or "Current session")
-            end),meter(function()local d=c.j().details or {} return buckets(d.categories,d.total_tokens)end),
-            ui.show(function()local d=c.j().details or {} return d.conversation~=nil end,function()
-                return column(title("Conversation"),meter(function()
-                    local conv=(c.j().details or {}).conversation or {}
-                    return buckets(conv.parts,conv.total_tokens)
-                end),each(function()
-                    local conv=(c.j().details or {}).conversation or {}
-                    local rows={}
-                    for _,part in ipairs(conv.parts or {}) do
-                        if part.tools and #part.tools>0 then table.insert(rows,part) end
-                    end
-                    return rows
-                end,function(part,_,now)
-                    return column(title("Tool results"),meter(function()
-                        local v=now:get()
-                        return buckets(v.tools,v.tokens)
-                    end))
-                end,function(part)return part.kind end))
-            end),
+            end),ContextBuckets(function()return c.j().details or {} end,function()return c.j().budget end),
             line(function()
                 local forecast=(c.j().details or {}).action_forecast or {}
                 local measurement=forecast.compact_measurement
@@ -365,7 +324,7 @@ function M.view(c)
                         return card(line(function()
                             return if c.j().retry_ready then "Delivery unknown. Check the session before retrying." else "Waiting for the server to confirm the queued message."
                         end), row(
-                            ui.show(function()return c.j().retry_ready end,function()
+                            ui.show(function()return c.j().retry_ready and not c.j().rollout end,function()
                                 return c.button("Retry same ID",function()c.cmd("retry_queue",{id=c.j().unconfirmed_id})end)
                             end),
                             ui.show(function()return c.has("queued_prompt_mutations_v1") end,function()
@@ -391,7 +350,7 @@ function M.view(c)
                         c.mode:set(({send="queue",queue="steer",steer="after_yield",after_yield="send"})[c.mode:peek()] or "send")
                     end,"secondary"),line(function()return if #c.j().queue==0 then "No queued messages" else "Server queue" end),
                         each(function()return c.j().queue end,function(item)return QueueItem {c=c,item=item}end,
-                            function(r)return r.id..r.mode..tostring(r.editing)..r.text end))
+                            function(r)return r.id..r.mode..tostring(r.editing)..r.text..table.concat(r.media or {},",") end))
                 end,
             },function()
                 return column(line(function()
