@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn direct_open_refreshes_a_previously_empty_inventory_with_fleet_closed() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let sock = tmp.path().join("api.sock");
+    let absent = tmp.path().join("unseated");
+    fs::write(&absent, b"").unwrap();
+    let (_core, base) = peer("rig_fixture.py", &["--unseated", absent.to_str().unwrap()]);
+    let (_harness, _) = peer("harness_fixture.py", &["--socket", sock.to_str().unwrap()]);
+    let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    desk.rig = Rig::new(&base).unwrap();
+    desk.hosts[0].profile = Profile::Local { socket: sock };
+    desk.tabs[0].host = desk.hosts[0].clone();
+    let mut ui = Window::new(desk);
+    ui.app.click("#connect");
+    ui.settle(|d| !d.tab().harness.view.catalog.is_empty() && !d.rig.is_checking("fixture-host"));
+    assert!(ui.desk.borrow().rig.managed().is_empty());
+    fs::remove_file(absent).unwrap();
+    event(&ui, "open", json!({"id":"session_1"})).unwrap();
+    ui.settle(|d| {
+        let v = &d.tab().harness.view;
+        assert!(
+            v.session_id.is_none() || (v.read_only && !v.local_owner),
+            "Stale inventory permitted a writable attach"
+        );
+        v.session_id.as_deref() == Some("session_1") && !v.rows.is_empty()
+    });
+    assert!(ui.desk.borrow().tab().managed);
+    assert!(ui.desk.borrow().rig.view().section.is_empty());
+    assert!(event(&ui, "send", json!({"text":"blocked"})).is_err());
+}
+
+#[test]
 fn missing_inventory_holds_direct_access_until_a_verified_reconnect() {
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
     let sock = tmp.path().join("api.sock");

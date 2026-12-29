@@ -366,6 +366,15 @@ impl Desktop {
 
     fn desktop_action(&mut self, pid: u32, request: Request) -> Result<Value, String> {
         let tab = self.tab();
+        if tab
+            .harness
+            .view
+            .host_id
+            .as_deref()
+            .is_some_and(|h| self.rig.is_checking(h))
+        {
+            return Err("Verify OpenRig workspace access first.".into());
+        }
         let grant = tab
             .current_grant()
             .filter(|g| g.bound.runtime.0 == pid && g.bound.session == request.source_session_id)

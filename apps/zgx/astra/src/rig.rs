@@ -642,24 +642,24 @@ impl Rig {
         self.local_managed.contains(native)
     }
 
-    /// Retry a failed inventory on an explicit reconnect, never from an idle frame.
-    pub fn retry_host(&mut self, id: &str) {
-        if self.checked.contains_key(id) {
-            self.lookup_host(id);
+    /// Refresh on a new direct attach, even if Fleet is closed. Concurrent
+    /// tabs on the same host share a single lookup. Idle frames do no work.
+    pub fn watch_host(&mut self, id: &str, refresh: bool) {
+        if !refresh && self.checked.contains_key(id) {
+            return;
         }
-    }
-
-    pub fn watch_host(&mut self, id: &str) {
-        if !self.checked.contains_key(id) {
-            self.lookup_host(id);
-        }
-    }
-
-    fn lookup_host(&mut self, id: &str) {
         let Some(base) = self.base.clone() else {
             return;
         };
-        if id.trim().is_empty() || self.lookup.contains_key(id) || self.lookup.len() >= 4 {
+        if id.trim().is_empty() || self.lookup.contains_key(id) {
+            return;
+        }
+        if self.lookup.len() >= 4 {
+            // A cached answer is not sufficient to admit this new attachment.
+            // Unseen hosts will be picked up as soon as another lookup finishes.
+            if let Some(state) = self.checked.get_mut(id) {
+                *state = InventoryState::Incomplete;
+            }
             return;
         }
         let routes = self.routes.clone();

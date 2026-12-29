@@ -218,9 +218,15 @@ impl Tab {
                 self.revoke_agent();
                 return self.attach(true);
             }
+            // A sibling tab's fresh ownership lookup must not tear down
+            // this pane's editor or PTY while its verified binding is unchanged.
+            // Commands remain gated until the lookup finishes.
             let blocked = view.read_only
                 || self.managed
-                || view.host_id.as_deref().is_some_and(|h| rig.is_checking(h));
+                || view.host_id.as_deref().is_some_and(|h| {
+                    rig.incomplete(h)
+                        || (rig.is_checking(h) && self.bound.as_ref().is_none_or(|b| b.3))
+                });
             let cwd = view.working_dir.clone().unwrap_or_default();
             let binding = (view.generation, id.clone(), cwd.clone(), blocked);
             if self.bound.as_ref() != Some(&binding) {
@@ -559,11 +565,18 @@ impl Desktop {
             dirty = true;
         }
         for (i, tab) in self.tabs.iter_mut().enumerate() {
+            let was_online = tab.harness.view.online;
             let changed = tab.poll_connection();
             if (changed || rig_changed)
                 && let Some(id) = &tab.harness.view.host_id
             {
-                self.rig.watch_host(id);
+                let refresh = !was_online
+                    && tab.harness.view.online
+                    && ((tab.pending && !tab.managed) || self.rig.incomplete(id));
+                self.rig.watch_host(id, refresh);
+                if self.rig.incomplete(id) {
+                    tab.revoke_agent();
+                }
             }
             if changed || rig_changed {
                 if let Err(error) = tab.sync(&self.store, &self.rig) {
@@ -1094,11 +1107,6 @@ impl Desktop {
             "connect" | "reconnect" | "disconnect" => {
                 self.recording = None;
                 let selected = tab.host.key();
-                if (op == "reconnect" || (op == "connect" && !tab.harness.view.online))
-                    && let Some(id) = &tab.host.self_host_id
-                {
-                    self.rig.retry_host(id);
-                }
                 for t in &mut self.tabs {
                     if t.host.key() != selected {
                         continue;

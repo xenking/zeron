@@ -87,7 +87,7 @@ class Core(BaseHTTPRequestHandler):
                 '/healthz': {'status': 'ok', 'selfHostId': config.host},
                 '/api/hosts': {'ownName': 'Test Mac', 'hosts': []},
                 '/api/rigs/summary': [{'id': 'rig-1', 'name': 'kernel', 'lifecycleState': 'running'}],
-                '/api/rigs/rig-1/nodes': [node],
+                '/api/rigs/rig-1/nodes': [] if config.unseated and config.unseated.is_file() else [node],
                 '/api/queue/list?attention=1': [request] if pending else [],
                 '/api/queue/list?tag=runner-permission&state=pending,in-progress,blocked&limit=100': [],
                 '/api/queue/list?limit=101&sort=updated': work + ([request] if pending else []),
@@ -163,6 +163,7 @@ if __name__ == '__main__':
     parser.add_argument('--repair', action='store_true')
     parser.add_argument('--rebound', type=Path)
     parser.add_argument('--unavailable', type=Path)
+    parser.add_argument('--unseated', type=Path)
     parser.add_argument('--workflow', type=Path)
     parser.add_argument('--catalog', action='store_true')
     config = parser.parse_args()

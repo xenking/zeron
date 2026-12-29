@@ -516,7 +516,7 @@ fn synthetic_core_checks_action_identity_refresh_failure_and_single_delivery() {
     let fixture = Fixture::new();
     let state = &fixture.peer;
     let mut rig = Rig::new(&fixture.base).unwrap();
-    rig.watch_host("host1");
+    rig.watch_host("host1", false);
     assert!(rig.is_checking("host1"));
     settle(&mut rig);
     assert!(!rig.is_checking("host1"));
