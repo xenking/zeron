@@ -17,10 +17,13 @@ extend session coverage.
 ## Where the numbers come from
 
 One total is shown for the selected range. The model breakdown attributes
-only requests with evidence. Cache input is shown separately. Parent and
-child receipts never count the same spend twice. A cost estimate from
-Jcode represents API-equivalent usage and may differ from an invoice.
-The app keeps currencies separate and marks incomplete totals.
+only requests with evidence. **Uncached** adds fresh input and output when
+every receipt separates cache hits. **Total tokens** includes cached input,
+so the cached column is already part of that total. A leading ≥ marks a
+lower bound and a dash means the value is unknown. The breakdown keeps
+providers and currencies separate. Parent and child receipts never count
+the same spend twice. A cost estimate from Jcode represents API-equivalent
+usage and may differ from an invoice.
 
 * [Jcode mappings and diagram](TRACE-JCODE.md) describe stable row IDs,
   history capabilities, measured and inferred timings, per-model usage,

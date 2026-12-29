@@ -248,4 +248,26 @@ fn native_usage_keeps_partial_totals_and_mixed_currency_receipts_distinct() {
         assert!(text.contains(receipt), "{receipt} missing in {text}");
     }
     assert!(!text.contains("≥400"));
+
+    // A compact lower bound cannot exceed the known value.
+    let totals = &mut page["data"]["totals"];
+    totals["amounts"] = json!([
+        {"currency":"USD","cost":0.1239,"cost_nanos":"123900000","partial":true}
+    ]);
+    totals["tokens_excluding_cache"] = Value::Null;
+    totals["tokens"] = json!(1_000_099);
+    totals["cached_input"] = json!(999_999);
+    w.app
+        .host
+        .shared("astra.trace", Lua::Nil)
+        .set(Lua::from_json(&page.to_string()).unwrap());
+    w.app.frames(20);
+    assert_eq!(w.app.error(), None);
+    let labels = w.app.texts();
+    for expected in ["≥1M", "≥999.9K", "≥$0.123"] {
+        assert!(
+            labels.iter().any(|text| text == expected),
+            "{expected} missing in {labels:?}"
+        );
+    }
 }

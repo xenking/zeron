@@ -9,12 +9,14 @@ local function count(n)
 	return (string.gsub(grouped,"^ ",""))
 end
 
-local function compact(n)
+local function compact(n,partial)
 	if n == nil or n < 1000 then return count(n) end
 	local unit, symbol = 1e3, "K"
-	if n >= 999950000 then unit, symbol = 1e9, "B"
-	elseif n >= 999950 then unit, symbol = 1e6, "M" end
-	return string.gsub(string.format("%.1f", n/unit), "%.0$", "") .. symbol
+	if n >= (if partial then 1e9 else 999950000) then unit, symbol = 1e9, "B"
+	elseif n >= (if partial then 1e6 else 999950) then unit, symbol = 1e6, "M" end
+	-- A lower bound must not round up, even across unit boundaries.
+	local value = if partial then math.floor(n/(unit/10))/10 else n/unit
+	return string.gsub(string.format("%.1f", value), "%.0$", "") .. symbol
 end
 
 local function costLabel(r)
@@ -32,11 +34,15 @@ local function amount(a, exact)
 	local prefix = (if a.partial then "≥" else "") .. (symbols[a.currency] or (a.currency .. " "))
 	if not exact and not a.partial and a.cost > 0 and a.cost < 0.0001 then return "<" .. prefix .. "0.0001" end
 	local value
-	if (exact or (a.partial and a.cost < 0.0001)) and a.cost_nanos then
+	if (exact or a.partial) and a.cost_nanos then
 		-- Keep a large or sub-cent receipt exact even past Luau's integer precision.
 		local digits = a.cost_nanos
 		digits = string.rep("0",math.max(0,10-#digits)) .. digits
 		value = string.sub(digits,1,-10) .. "." .. string.sub(digits,-9)
+		if not exact and a.cost >= 0.0001 then
+			local digitsAfterPoint = if a.cost < 0.01 then 4 else 3
+			value = string.sub(value,1,#value - 9 + digitsAfterPoint)
+		end
 	elseif exact then value = string.format("%.9f", a.cost)
 	elseif a.cost < 0.01 then value = string.format("%.4f", a.cost)
 	else value = string.format("%.3f", a.cost) end
@@ -58,7 +64,7 @@ local function name(g)
 end
 
 local function tally(n,partial,short)
-	return (if n and partial then "≥" else "") .. (if short then compact(n) else count(n))
+	return (if n and partial then "≥" else "") .. (if short then compact(n,partial) else count(n))
 end
 local function values(g)
 	local label = if g.input then " in" elseif g.prompt_tokens then " in incl. cache" elseif g.raw_input then " raw in" else " in"
@@ -196,7 +202,11 @@ function U.summary(c)
 			tile("duration", "Duration", function() return S.time(m().duration_ms) end,timing),
 			sep(), tile("cost",function() return costLabel(m()) end,function() return cost(m(),false) end,
 				function() return costLabel(m()) .. "  " .. cost(m(),true) .. "  ·  Usage by model" end,toggle,details),
-			sep(), tile("tokens",function() return if includesCache() then "Total tokens" else "Tokens" end,
+			sep(), tile("tokens",function()
+				if includesCache() then return if width(false)<90 then "All tokens" else "Total tokens" end
+				if m().tokens_excluding_cache then return if width(false)<119 then "Uncached" else "Uncached tokens" end
+				return "Tokens"
+			end,
 				function() return tally(usage(),m().tokens_partial,true) end,function()
 					if includesCache() then return tally(m().tokens,m().tokens_partial) .. " including cache" end
 					if not usage() then return "No complete request usage" end

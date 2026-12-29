@@ -6,6 +6,11 @@ use std::collections::BTreeMap;
 const MAX_GROUPS: usize = 128;
 
 impl Usage {
+    fn cache(&self) -> Option<u64> {
+        self.cached_input
+            .filter(|read| self.prompt_tokens.is_none_or(|prompt| *read <= prompt))
+    }
+
     fn fresh(&self) -> Option<u64> {
         self.prompt_tokens?.checked_sub(self.cached_input?)
     }
@@ -129,12 +134,10 @@ impl Bucket {
         if owner.and_then(|s| s.prompt_tokens).is_none() {
             self.prompt.add(u.prompt_tokens);
         }
-        if owner.and_then(|s| s.cached_input).is_none() {
-            self.cache_partial |= u.cached_input.is_none()
-                || u.cached_input
-                    .zip(u.prompt_tokens)
-                    .is_some_and(|(read, prompt)| read > prompt);
-            self.cached.add(u.cached_input);
+        if owner.and_then(Usage::cache).is_none() {
+            let cached = u.cache();
+            self.cache_partial |= cached.is_none();
+            self.cached.add(cached);
         }
         if owner.and_then(Usage::tokens).is_none() {
             let pair = u.tokens();
@@ -155,7 +158,7 @@ impl Bucket {
 
     fn missing(&mut self, owner: Option<&Usage>) {
         self.tokens_partial |= owner.and_then(Usage::tokens).is_none();
-        self.cache_partial |= owner.and_then(|u| u.cached_input).is_none();
+        self.cache_partial |= owner.and_then(Usage::cache).is_none();
         self.missing_price |= owner.and_then(Usage::money).is_none();
     }
 
@@ -341,6 +344,8 @@ mod tests {
         assert!(no_cache["tokens_excluding_cache"].is_null());
         let invalid = usage(Some(3), Some(4), 5).detail();
         assert_eq!(invalid["cache_partial"], true);
+        assert!(invalid["cached_input"].is_null());
+        assert_eq!(invalid["tokens"], 8);
         assert!(invalid["tokens_excluding_cache"].is_null());
     }
 
