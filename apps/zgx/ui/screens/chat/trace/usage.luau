@@ -101,7 +101,7 @@ local function line(c,group, narrow)
 			tooltip = tip(get), S.caption(get, if group then "$text.primary" else "$text.secondary") }
 	end
 	if narrow then
-		return ui.column { w_full = true, gap = 2, py = "$space.1",
+		return ui.column { w_full = true, gap = ui.raw(2, "Compact rows in the model breakdown"), py = "$space.1",
 			S.text(function() return name(g()) .. "  ·  " .. S.count(g().calls or 0,"call") .. "  ·  " .. cost(g(),true) end),
 			S.text(function() return values(g()) end, "$text.secondary") }
 	end
@@ -133,7 +133,7 @@ local function list(c)
 		if #groups:get() == 0 and #items == 0 then table.insert(items,"No per-model usage was reported.") end
 		return table.concat(items, "  ")
 	end
-	return ui.column { id = "trace-usage", w_full = true, min_w = 0, px = "$space.2", py = "$space.1", gap = 2,
+	return ui.column { id = "trace-usage", w_full = true, min_w = 0, px = "$space.2", py = "$space.1", gap = ui.raw(2, "Narrow summary wraps to two rows"),
 		ui.show(function() return #groups:get() > 0 end, function()
 			return ui.presence(function() return if c.width() < 630 then "small" else "wide" end, function(mode)
 				local narrow = mode == "small"
@@ -180,7 +180,7 @@ function U.summary(c)
 			id = "trace-" .. id, label = if action then tooltip else nil, tooltip = tip(tooltip),
 			min_w = 0, w = function() return width(last) end, rounded = 0,
 			px = "$space.2", py = "$space.1", h = 50,
-			direction = "column", gap = 1, items = "start", justify = "center",
+			direction = "column", gap = ui.raw(1, "Fit the label and value in the fixed metric row"), items = "start", justify = "center",
 			bg = function() return if lit() then "$zeron.tone.accent.wash" else "#00000000" end,
 			hover = if action then { bg = "$hover" } else nil, cursor = if action then "pointer" else nil, on_click = action,
 			ui.row { w_full = true, items = "center", gap = "$space.1", min_w = 0,

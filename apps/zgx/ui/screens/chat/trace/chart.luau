@@ -78,7 +78,7 @@ local function lanes(c)
 		end
 		return ui.row { w_full = true, items = "center", h = 31, shrink = 0, bg = picked, hover = { bg = "$hover" },
 			ui.row { w = names, min_w = 0, pr = "$space.2", items = "center", gap = "$space.1",
-				pl = indent,
+				pl = function() return ui.raw(indent(), "Matches depth in the computed title width") end,
 				ui.button {
 					id = "trace-tree-" .. id, label = function() return (if r().collapsed then "Expand " else "Inspect ") .. name() end,
 					w = 21, h = 26, items = "center", justify = "center", px = 0, py = 0, rounded = "$radius.sm",
