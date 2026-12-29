@@ -77,6 +77,8 @@ class Core(BaseHTTPRequestHandler):
             if path == '/_stats':
                 return self.reply(stats)
             stats['get'] += 1
+            if config.unavailable and config.unavailable.is_file() and path == config.unavailable.read_text():
+                return self.reply({'error': 'Unavailable'}, 503)
             if config.workflow and path == '/api/workflow/w1/trace?full=true&executions=1':
                 stats['traces'] = stats.get('traces', 0) + 1
                 return self.reply(json.loads(config.workflow.read_text()))
@@ -160,6 +162,7 @@ if __name__ == '__main__':
     parser.add_argument('--resolve', action='store_true')
     parser.add_argument('--repair', action='store_true')
     parser.add_argument('--rebound', type=Path)
+    parser.add_argument('--unavailable', type=Path)
     parser.add_argument('--workflow', type=Path)
     parser.add_argument('--catalog', action='store_true')
     config = parser.parse_args()

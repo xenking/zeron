@@ -380,7 +380,40 @@ impl SessionRole {
 }
 
 type RoleMap = BTreeMap<String, BTreeMap<String, SessionRole>>;
-type Inventory = (BTreeSet<(String, String)>, BTreeSet<String>, RoleMap);
+// Only a positively identified or configured Core may restrict an otherwise
+// personal Jcode host. A partial inventory must never stand in for an empty one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InventoryState {
+    Standalone,
+    Complete,
+    Incomplete,
+}
+
+fn inventory_state(fleet: &Fleet, ids: &BTreeSet<String>, required: bool) -> InventoryState {
+    for id in ids {
+        let mut hosts = fleet
+            .hosts
+            .iter()
+            .filter(|host| host.self_host_id.as_ref() == Some(id));
+        let Some(host) = hosts.next() else {
+            return if required || ids.len() > 1 {
+                InventoryState::Incomplete
+            } else {
+                InventoryState::Standalone
+            };
+        };
+        if hosts.next().is_some()
+            || host.error.is_some()
+            || !host
+                .rigs
+                .as_ref()
+                .is_some_and(|rigs| rigs.iter().all(|rig| rig.pods.is_some()))
+        {
+            return InventoryState::Incomplete;
+        }
+    }
+    InventoryState::Complete
+}
 
 #[derive(Default)]
 struct Page {
@@ -484,8 +517,8 @@ enum FleetFocus {
 pub struct Rig {
     routes: Arc<[Executor]>,
     base: Option<String>,
-    checked: BTreeSet<String>,
-    lookup: BTreeMap<String, Receiver<Inventory>>,
+    checked: BTreeMap<String, InventoryState>,
+    lookup: BTreeMap<String, Receiver<(InventoryState, Page)>>,
     view: View,
     managed: BTreeSet<(String, String)>,
     local_managed: BTreeSet<String>,
@@ -535,7 +568,7 @@ impl Rig {
         Self {
             base,
             routes: Arc::default(),
-            checked: BTreeSet::new(),
+            checked: BTreeMap::new(),
             lookup: BTreeMap::new(),
             view: View::default(),
             managed: BTreeSet::new(),
@@ -592,16 +625,35 @@ impl Rig {
         self.local_managed.contains(native)
     }
 
-    /// Resolve each newly connected Jcode host once, without starting a panel subscription.
+    /// Retry a failed inventory on an explicit reconnect, never from an idle frame.
+    pub fn retry_host(&mut self, id: &str) {
+        if self.checked.contains_key(id) {
+            self.lookup_host(id);
+        }
+    }
+
     pub fn watch_host(&mut self, id: &str) {
+        if !self.checked.contains_key(id) {
+            self.lookup_host(id);
+        }
+    }
+
+    fn lookup_host(&mut self, id: &str) {
         let Some(base) = self.base.clone() else {
             return;
         };
-        if id.trim().is_empty() || self.checked.contains(id) || self.lookup.len() >= 4 {
+        if id.trim().is_empty() || self.lookup.contains_key(id) || self.lookup.len() >= 4 {
             return;
         }
-        self.checked.insert(id.into());
         let routes = self.routes.clone();
+        let required = self
+            .checked
+            .get(id)
+            .is_some_and(|v| *v != InventoryState::Standalone)
+            || self.managed.iter().any(|(host, _)| host == id)
+            || routes
+                .iter()
+                .any(|r| r.host_id == id || r.executor_host_id == id);
         let mut ids = BTreeSet::from([id.to_owned()]);
         ids.extend(
             routes
@@ -612,28 +664,30 @@ impl Rig {
         let (tx, rx) = mpsc::sync_channel(1);
         self.lookup.insert(id.to_owned(), rx);
         thread::spawn(move || {
-            if let Some(mut fleet) = core::fetch_hud_fleet(&base, &ids) {
-                if !routes.is_empty() {
-                    managed::resolve_executors(&mut fleet);
-                }
-                let mut page = Page {
-                    routes,
-                    ..Default::default()
-                };
-                page.identify(&fleet);
-                let _ = tx.send((
-                    page.managed,
-                    page.local_managed,
-                    page.roles.unwrap_or_default(),
-                ));
+            let mut fleet = core::fetch_hud_fleet(&base, &ids).unwrap_or_default();
+            let state = inventory_state(&fleet, &ids, required);
+            if !routes.is_empty() {
+                managed::resolve_executors(&mut fleet);
             }
+            let mut page = Page {
+                routes,
+                ..Default::default()
+            };
+            page.identify(&fleet);
+            let _ = tx.send((state, page));
         });
     }
 
     pub fn is_checking(&self, id: &str) -> bool {
         self.base.is_some()
             && !id.trim().is_empty()
-            && (!self.checked.contains(id) || self.lookup.contains_key(id))
+            && (!self.checked.contains_key(id)
+                || self.lookup.contains_key(id)
+                || self.incomplete(id))
+    }
+
+    pub fn incomplete(&self, id: &str) -> bool {
+        !self.lookup.contains_key(id) && self.checked.get(id) == Some(&InventoryState::Incomplete)
     }
 
     pub fn take_open(&mut self) -> Option<(String, String)> {
@@ -907,18 +961,23 @@ impl Rig {
         let count = self.managed.len() + self.local_managed.len();
         let pending = self.lookup.len();
         self.lookup.retain(|id, rx| match rx.try_recv() {
-            Ok((pairs, local, mut roles)) => {
+            Ok((state, page)) => {
+                self.checked.insert(id.clone(), state);
+                let mut roles = page.roles.unwrap_or_default();
                 // A targeted HUD response must not overwrite a newer Fleet snapshot
                 // or publish projected labels belonging to another executor.
                 if let Some(own) = roles.remove(id) {
                     self.roles.entry(id.clone()).or_insert(own);
                 }
-                self.managed.extend(pairs);
-                self.local_managed.extend(local);
+                self.managed.extend(page.managed);
+                self.local_managed.extend(page.local_managed);
                 false
             }
             Err(mpsc::TryRecvError::Empty) => true,
-            Err(mpsc::TryRecvError::Disconnected) => false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.checked.insert(id.clone(), InventoryState::Incomplete);
+                false
+            }
         });
         let mut changed =
             count != self.managed.len() + self.local_managed.len() || pending != self.lookup.len();

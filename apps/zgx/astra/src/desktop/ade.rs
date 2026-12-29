@@ -174,6 +174,15 @@ impl Desktop {
             }
             return Ok(());
         }
+        if tab
+            .harness
+            .view
+            .host_id
+            .as_deref()
+            .is_some_and(|h| self.rig.is_checking(h))
+        {
+            return Err("Verify OpenRig workspace access first.".into());
+        }
         let bound =
             Attachment::current(tab).ok_or("Attach a verified local Jcode session first.")?;
         if self.control.endpoint.is_none() {
@@ -212,7 +221,14 @@ impl Desktop {
                 "id":p.id,"label":p.nav.describe(),"preferences":p.nav.proposal().is_some(),
             })
         });
-        json!({"granted":granted,"available":granted || Attachment::current(tab).is_some(),
+        let available = Attachment::current(tab).is_some()
+            && !tab
+                .harness
+                .view
+                .host_id
+                .as_deref()
+                .is_some_and(|h| self.rig.is_checking(h));
+        json!({"granted":granted,"available":granted || available,
             "access":if granted{agent.access()}else{Access::Off},"follow":granted&&agent.follow,
             "pending":offer,"presentation":agent.presentation.as_ref().filter(|_|granted),
             "last":agent.last,"settings":settings,"file":self.store.workspace_file()})

@@ -109,15 +109,15 @@ impl Tab {
             self.harness.connect(self.host.profile.clone());
         }
     }
-    fn attach(&mut self) -> Result<(), String> {
+    fn attach(&mut self, read_only: bool) -> Result<(), String> {
         self.pending = false;
         let Some(id) = self.target.as_deref() else {
             return Ok(());
         };
         if let Some(expected) = &self.host.self_host_id {
-            self.harness.open_bound(id, expected, self.managed)
+            self.harness.open_bound(id, expected, read_only)
         } else {
-            self.harness.open(id, self.managed)
+            self.harness.open(id, read_only)
         }
     }
     fn sync(&mut self, store: &Store, rig: &Rig) -> Result<(), String> {
@@ -162,7 +162,21 @@ impl Tab {
             return Err(error);
         }
         if self.pending {
-            return self.attach();
+            // Do not briefly grant local ownership before the HUD answers.
+            // Missing nodes on a known Core permit history only, until reconnect.
+            if !self.managed
+                && let Some((host, id)) = view.host_id.as_ref().zip(self.target.as_ref())
+            {
+                if rig.managed().contains(&(host.clone(), id.clone())) {
+                    self.managed = true;
+                } else if rig.incomplete(host) {
+                    self.attach(true)?;
+                    return Err("OpenRig inventory incomplete. Reconnect to edit.".into());
+                } else if rig.is_checking(host) {
+                    return Ok(());
+                }
+            }
+            return self.attach(self.managed);
         }
         if !view.read_only && (self.target.is_none() || view.session_id.is_some()) {
             let route = self.harness.draft_route();
@@ -198,7 +212,8 @@ impl Tab {
                 self.workspace.clear();
                 self.folders = folders::Folders::default();
                 self.bound = None;
-                return self.attach();
+                self.revoke_agent();
+                return self.attach(true);
             }
             let blocked = view.read_only
                 || self.managed
@@ -403,7 +418,8 @@ impl Desktop {
                     tab.folders = folders::Folders::default();
                     tab.bound = None;
                     if tab.harness.view.online {
-                        return tab.attach();
+                        tab.revoke_agent();
+                        return tab.attach(true);
                     }
                 }
             }
@@ -1055,6 +1071,11 @@ impl Desktop {
             "connect" | "reconnect" | "disconnect" => {
                 self.recording = None;
                 let selected = tab.host.key();
+                if (op == "reconnect" || (op == "connect" && !tab.harness.view.online))
+                    && let Some(id) = &tab.host.self_host_id
+                {
+                    self.rig.retry_host(id);
+                }
                 for t in &mut self.tabs {
                     if t.host.key() != selected {
                         continue;

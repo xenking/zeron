@@ -25,6 +25,24 @@ fn only_local_operator_origins_can_be_primary() {
 }
 
 #[test]
+fn empty_inventory_is_authoritative_but_gaps_and_duplicate_hosts_are_not() {
+    let mut fleet = Fleet::fixture();
+    let host = fleet.hosts[0].self_host_id.clone().unwrap();
+    let mut ids = BTreeSet::from([host]);
+    fleet.hosts[0].rigs = Some(Vec::new());
+    assert!(inventory_state(&fleet, &ids, false) == InventoryState::Complete);
+    let original = fleet.hosts[0].clone();
+    fleet.hosts.push(original);
+    assert!(inventory_state(&fleet, &ids, false) == InventoryState::Incomplete);
+    fleet.hosts.pop();
+    ids.insert("missing-origin".into());
+    assert!(inventory_state(&fleet, &ids, false) == InventoryState::Incomplete);
+    ids = BTreeSet::from(["standalone".into()]);
+    assert!(inventory_state(&fleet, &ids, false) == InventoryState::Standalone);
+    assert!(inventory_state(&fleet, &ids, true) == InventoryState::Incomplete);
+}
+
+#[test]
 fn alias_overlap_duplicates_and_unavailable_routes_are_not_guessed() {
     let mut fleet = Fleet::fixture();
     let mut page = Page::default();

@@ -5,6 +5,7 @@ mod catalogs;
 mod conflict;
 mod decisions;
 mod iroh;
+mod ownership;
 use std::{fs, path::Path};
 
 fn read(dir: &Path, name: &str) -> Value {
