@@ -316,12 +316,15 @@ fn can_discover(socket: &Path) -> bool {
         && socket.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
-const SDK_REVISION: &str = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5";
+const SDK_REVISION: &str = "92b23c83b0ca637c6d556f76c9341bf808218b78";
+const BUNDLE_042: &str = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5";
 const PREVIOUS_BUNDLE: &str = "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261";
-fn bundle_revisions() -> [&'static str; 4] {
+fn bundle_revisions() -> [&'static str; 6] {
     [
         SDK_REVISION,
         &SDK_REVISION[..9],
+        BUNDLE_042,
+        &BUNDLE_042[..9],
         PREVIOUS_BUNDLE,
         &PREVIOUS_BUNDLE[..9],
     ]
@@ -766,6 +769,12 @@ for line in sys.stdin:
         let (endpoint, identity) = bundle_endpoint(&base, &executable).unwrap();
         assert_eq!(endpoint, previous);
         assert_eq!(identity.git_hash.as_deref(), Some(PREVIOUS_BUNDLE));
+        old.git_hash = Some(BUNDLE_042.to_owned());
+        let recent = sdk::bundle_bridge::bundle_bridge_socket(&base, &old);
+        let _recent_listener = UnixListener::bind(&recent).unwrap();
+        let (endpoint, identity) = bundle_endpoint(&base, &executable).unwrap();
+        assert_eq!(endpoint, recent);
+        assert_eq!(identity.git_hash.as_deref(), Some(BUNDLE_042));
         symlink(temp.path().join("missing"), &current).unwrap();
         let (invalid, _) = bundle_endpoint(&base, &executable).unwrap();
         assert_eq!(invalid, current);

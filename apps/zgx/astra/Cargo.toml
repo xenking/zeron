@@ -1,6 +1,6 @@
 [package]
 name = "astra"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -9,17 +9,17 @@ publish = false
 beta = []
 
 [dependencies]
-jcode-applet-types = { git = "https://github.com/xenking/jcode", rev = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5" }
-jcode-base = { git = "https://github.com/xenking/jcode", rev = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5", default-features = false }
+jcode-applet-types = { git = "https://github.com/xenking/jcode", rev = "92b23c83b0ca637c6d556f76c9341bf808218b78" }
+jcode-base = { git = "https://github.com/xenking/jcode", rev = "92b23c83b0ca637c6d556f76c9341bf808218b78", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "io-util"] }
 pulldown-cmark = { version = "0.12", default-features = false }
 zgx = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa" }
 zgx-terminal = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa" }
 zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", features = ["mimalloc"] }
 zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", features = ["i18n", "scene3d"] }
-jcode-build-support = { git = "https://github.com/xenking/jcode", rev = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5" }
-jcode-sdk = { git = "https://github.com/xenking/jcode", rev = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5", default-features = false, features = ["iroh", "local-bridge"] }
-jcode-session-types = { git = "https://github.com/xenking/jcode", rev = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5" }
+jcode-build-support = { git = "https://github.com/xenking/jcode", rev = "92b23c83b0ca637c6d556f76c9341bf808218b78" }
+jcode-sdk = { git = "https://github.com/xenking/jcode", rev = "92b23c83b0ca637c6d556f76c9341bf808218b78", default-features = false, features = ["iroh", "local-bridge"] }
+jcode-session-types = { git = "https://github.com/xenking/jcode", rev = "92b23c83b0ca637c6d556f76c9341bf808218b78" }
 jcode-desktop-openrig = { path = "vendor/jcode-desktop-openrig" }
 anyhow = "1"
 base64 = "0.22"

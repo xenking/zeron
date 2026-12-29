@@ -695,18 +695,22 @@ impl Worker {
             SoftInterruptInjected {
                 session_id,
                 content,
+                point,
                 client_ids,
                 display_role,
                 author,
                 ..
             } if session_id == id => {
-                self.session.observed_turn = None;
                 let role = author.and_then(|a| a.label()).or(display_role);
                 if sdk::transcript::confirms_input(role.as_deref()) {
                     self.delivered(&client_ids);
                 }
-                if let Some(content) = content {
-                    self.append(role.as_deref().unwrap_or("user"), content);
+                // A retry can acknowledge an older prompt while another turn is streaming.
+                if point != "already_delivered" {
+                    self.session.observed_turn = None;
+                    if let Some(content) = content {
+                        self.append(role.as_deref().unwrap_or("user"), content);
+                    }
                 }
             }
             TurnStopped {

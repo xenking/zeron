@@ -696,6 +696,26 @@ fn ordinary_sends_cannot_use_the_queue_retry_path() {
 }
 
 #[test]
+fn replayed_delivery_retires_the_prompt_without_echoing_it_or_resetting_the_current_turn() {
+    exercise(|w| {
+        let turn = (Instant::now(), "active".to_owned());
+        w.session.observed_turn = Some(turn.clone());
+        let rows = w.view.rows.len();
+        for content in [json!("stale retry"), Value::Null] {
+            w.view.unconfirmed_id = Some("req1".into());
+            event(
+                w,
+                json!({"ev":"soft_interrupt_injected", "session_id":"s",
+                    "client_ids":["req1"], "content":content, "point":"already_delivered"}),
+            );
+            assert!(w.view.unconfirmed_id.is_none());
+            assert_eq!(w.view.rows.len(), rows);
+            assert_eq!(w.session.observed_turn.as_ref(), Some(&turn));
+        }
+    });
+}
+
+#[test]
 fn machine_injections_and_history_cannot_confirm_a_human_queue_id() {
     exercise(|w| {
         w.view.unconfirmed_id = Some("draft".into());
