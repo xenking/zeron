@@ -120,9 +120,10 @@ local function project(s)
         end
         remember({id=v.session_id,working_dir=v.working_dir})
         for _,r in ipairs(ordered) do
-            if r.parent_id then
-                if r.parent_id=="" or r.parent_id==r.id then r.parent_id=nil
-                else remember({id=r.parent_id}) end
+            -- An ID alone is not an openable chat. It can belong to a
+            -- pruned or inaccessible parent, even in an otherwise live tree.
+            if r.parent_id==r.id or (r.parent_id and not by_id[r.parent_id]) then
+                r.parent_id=nil
             end
         end
         for _,r in ipairs(ordered) do

@@ -773,6 +773,7 @@ impl Desktop {
         if catalog.is_empty() && tab.harness.view.online {
             if let Some(other) = self.tabs.iter().find(|t| {
                 t.host.session_scope() == tab.host.session_scope()
+                    && t.harness.view.host_id == tab.harness.view.host_id
                     && t.harness.view.online
                     && !t.harness.view.catalog.is_empty()
             }) {
@@ -784,6 +785,7 @@ impl Desktop {
         for t in &self.tabs {
             let key = (
                 t.host.session_scope(),
+                &t.harness.view.host_id,
                 self.root(t),
                 t.managed,
                 t.target.is_none().then_some(&t.pane),
@@ -807,7 +809,7 @@ impl Desktop {
                     .unwrap_or_else(|| "Agent chat".into()));
             let title=seat_title.as_deref().unwrap_or(title);
             let waiting=group.iter().map(|g|g.harness.view.decisions.len()).sum::<usize>();
-            let here=t.host.session_scope()==tab.host.session_scope();
+            let here=t.host.session_scope()==tab.host.session_scope() && view.host_id==tab.harness.view.host_id;
             let cwd=if here && !t.managed { view.working_dir.as_deref().or_else(||t.target.is_none().then_some(t.draft.cwd.as_str())) }else{None};
             json!({"id":t.id,"pane":t.pane,"here":here,"existing":t.target.is_some(),"session":view.session_id,"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
         }).collect::<Vec<_>>();

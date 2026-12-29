@@ -2760,10 +2760,20 @@ return ui.component(function(props: Props): Node
 				end
 				local all = listed(g.sessions)
 				local within: { [string]: boolean } = {}
+				-- Children follow their parents. Propagate visibility back up
+				-- the branch so paging never hides the owner of a visible row.
+				local visible_active: { [string]: boolean } = {}
 				local past = 0
-				for i, sess in all do
-					if i <= GROUP_FIRST or sess.id == open_id or peeks(sess) then
+				for i = #all, 1, -1 do
+					local sess = all[i]
+					local parent = sess.parent
+					if peeks(sess) or visible_active[sess.id] then
+						visible_active[sess.id] = true
+						if parent then visible_active[parent] = true end
+					end
+					if i <= GROUP_FIRST or sess.id == open_id or visible_active[sess.id] or within[sess.id] then
 						within[sess.id] = true
+						if parent then within[parent] = true end
 					else
 						past += 1
 					end
@@ -2772,10 +2782,9 @@ return ui.component(function(props: Props): Node
 				local paged = past > 0 and open_now
 				local shown = folding(base, f)
 				sessions_rows(g.key, all, by, inside, "regular", trunk, function(sess: Session): { Fold }?
+					if visible_active[sess.id] then return base end
+					if only_peeks then return nil end
 					local c = shown(sess)
-					if only_peeks and not peeks(sess) then
-						return nil
-					end
 					if c ~= nil and c ~= base then
 						c = inside
 					end

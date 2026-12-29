@@ -385,11 +385,67 @@ fn swarm_nested_status() {
 }
 
 #[test]
+fn swarm_sidebar_keeps_the_parents_of_active_rows_beyond_the_first_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    let view = &mut desk.tabs[0].harness.view;
+    view.online = true;
+    let rows = [
+        ("orphan", "Notes", "missing-parent", "idle"),
+        ("draft", "Draft", "", "idle"),
+        ("tests", "Tests", "", "idle"),
+        ("docs", "Docs", "", "idle"),
+        ("root", "Coordinator", "", "idle"),
+        ("branch", "Backend", "root", "idle"),
+        ("child", "Read API", "branch", "running"),
+        ("sibling", "Update CLI", "root", "running"),
+        ("other", "Older notes", "", "idle"),
+    ];
+    for (idx, (id, title, parent, status)) in rows.into_iter().enumerate() {
+        let row: jcode_sdk::SessionInfo = serde_json::from_value(json!({
+            "session_id": id, "title": title, "status": status,
+            "parent_session_id": (!parent.is_empty()).then_some(parent),
+            "updated_at_ms": 1_798_000_000_000_i64 - idx as i64 * 60_000,
+            "working_dir": "/demo/workspace"
+        }))
+        .unwrap();
+        view.catalog.push(row.into());
+    }
+    let mut ui = Window::new(desk);
+    ui.app.frames(36);
+    let mut bounds = |name: &str| {
+        ui.app.bounds(&format!(
+            r##"#shell-sidebar >> role:button "{name}" >> .session-title"##
+        ))
+    };
+    let orphan = bounds("Notes");
+    let root = bounds("Coordinator");
+    let parent = bounds("Backend");
+    let child = bounds("Read API");
+    let sibling = bounds("Update CLI");
+    assert_eq!(orphan.x, root.x);
+    assert!(root.x < parent.x && parent.x < child.x);
+    assert!(root.y < parent.y && parent.y < child.y && child.y < sibling.y);
+    assert_eq!(sibling.x, parent.x);
+    assert!(
+        ui.app
+            .find(r##"#shell-sidebar >> role:button "missing-parent""##)
+            .is_none()
+    );
+    assert!(
+        ui.app
+            .find(r##"#shell-sidebar >> role:button "Older notes""##)
+            .is_none()
+    );
+    ui.capture("swarm-paged-sidebar");
+}
+
+#[test]
 fn swarm_missing_parent_ignores_same_socket_with_a_different_live_host() {
     let tmp = tempfile::tempdir().unwrap();
     let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
     let host = desk.hosts[0].clone();
-    for (session, identity) in [("root", "former"), ("child", "current")] {
+    for (session, identity) in [("middle", "former"), ("child", "current")] {
         desk.select(host.clone(), Some(session.into()), false, false)
             .unwrap();
         let v = &mut desk.tabs.last_mut().unwrap().harness.view;
@@ -413,4 +469,6 @@ fn swarm_missing_parent_ignores_same_socket_with_a_different_live_host() {
     assert_eq!(state["j"]["catalog"].as_array().unwrap().len(), 1);
     assert_eq!(state["tabs"].as_array().unwrap().len(), 3);
     assert!(!state.to_string().contains("Former owner"));
+    assert_eq!(state["tabs"][1]["here"], false);
+    assert_eq!(state["tabs"][2]["here"], true);
 }
