@@ -1,0 +1,41 @@
+# Reading a trace in Zeron
+
+Start in the chat or in OpenRig Work. Trace uses the selected pane. Details
+sit beside the timeline in a wide window and below it in a narrow one.
+
+| Start | Inspect | Return |
+| --- | --- | --- |
+| The activity line on a response | **Turn** shows requests, tools, overlaps and available results for that turn. A recorded patch opens in the existing viewer. | **Back to result** returns to the tool. Follow the trace link to the original step. |
+| The clock in the header or ⌥⌘T | **Session** groups the loaded history into turns. Choose a row, then **Open turn**. | **Back** restores the session selection. Close the trace to return to chat. |
+| **Work → Workflows → Trace** | **Workflow** follows a run, including its dependencies and retries. Choose a packet and **Open executing session** when available. | Open the session trace, inspect a turn, then use the workflow return link in the managed chat. |
+
+Replay moves a local cursor. Live returns to the latest observations.
+A retry link opens the recorded attempt. Neither control executes work.
+A missing timestamp stays unknown. Load older messages in the chat to
+extend session coverage.
+
+## Where the numbers come from
+
+One total is shown for the selected range. The model breakdown attributes
+only requests with evidence. Cache input is shown separately. Parent and
+child receipts never count the same spend twice. A cost estimate from
+Jcode represents API-equivalent usage and may differ from an invoice.
+The app keeps currencies separate and marks incomplete totals.
+
+* [Jcode mappings and diagram](TRACE-JCODE.md) describe stable row IDs,
+  history capabilities, measured and inferred timings, per-model usage,
+  reconnects, redaction and native tests.
+* [OpenRig mappings](TRACE-OPENRIG.md) cover graph and packet identity,
+  history fallback, revalidation of the executor and read-only navigation.
+
+On reconnect Zeron resolves its local view bookmark against the current
+authorized history. It does not store a second copy of the session.
+A missing or revoked target cannot be reopened from a saved label.
+
+## Design reference
+
+See the [waterfall](https://github.com/openbot-hub/openbot/blob/35e72023a08bc456699f13293a2d734781ca4eda/packages/ui/src/features/conversation/TraceWaterfall.tsx),
+[stories](https://github.com/openbot-hub/openbot/blob/35e72023a08bc456699f13293a2d734781ca4eda/src/renderer/stories/TraceWaterfall.stories.tsx)
+and [turn contract](https://github.com/openbot-hub/openbot/blob/35e72023a08bc456699f13293a2d734781ca4eda/packages/contracts/src/ipc-conversation-trace.ts)
+at OpenBot revision `35e72023a08bc456699f13293a2d734781ca4eda` for grouping and interaction.
+The Zeron implementation renders native ZGX controls over the two sources above.

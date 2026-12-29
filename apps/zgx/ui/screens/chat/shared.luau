@@ -26,6 +26,7 @@ M.picks = ui.shared("chat.composer.picks", {} :: { [string]: { [string]: any } }
 M.offset = ui.shared("chat.transcript.offset", 1e9)
 M.shown = ui.shared("chat.transcript.session", nil :: string?)
 M.anchor = ui.shared("chat.transcript.anchor", nil :: any)
+M.visible = ui.shared("chat.transcript.visible", {} :: { string })
 local pill_widths: { [string]: State<number?> } = {}
 function M.pill_width_of(kind: "jump" | "waiting", key: string): State<number?>
 	local k = `{kind}|{key}`

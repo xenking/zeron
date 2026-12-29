@@ -3,6 +3,7 @@
 use super::*;
 mod catalogs;
 mod conflict;
+mod decisions;
 mod iroh;
 use std::{fs, path::Path};
 
@@ -92,7 +93,50 @@ fn selected(ui: &mut Window, action: &str, which: usize) {
 }
 
 fn verify_inbox(ui: &mut Window, alpha: &Path, beta: &Path) {
+    show(ui, "Fleet");
+    let local = buttons(ui, "Open Jcode")
+        .iter()
+        .position(|(name, _)| name == "operator.agent")
+        .unwrap();
+    selected(ui, "Open Jcode", local);
+    ui.settle(|d| d.rig.view().decision_owner.is_some() && !d.rig.view().busy);
+    assert_eq!(
+        ui.desk.borrow().tab().harness.view.host_id.as_deref(),
+        Some("lab-alpha")
+    );
+    let snapshot = ui.desk.borrow().state();
+    let active = snapshot["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["managed"] == true)
+        .unwrap();
+    assert_ne!(active["title"], active["session"]);
+    assert_eq!(active["title"], "Operator · kernel");
+    let catalog = snapshot["j"]["catalog"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == active["session"])
+        .unwrap();
+    assert_eq!(catalog["title"], active["title"]);
+    let managed = buttons(ui, "Smoke test");
+    assert_eq!(
+        managed.len(),
+        1,
+        "Only the current seat may offer the answer."
+    );
+    assert!(
+        ui.app
+            .find(&format!("#astra-rig-action-{}", managed[0].1))
+            .is_some()
+    );
+    ui.capture("rig-managed-choice");
+    assert!(ui.app.host.run_command("close"));
+    ui.settle(|d| d.tabs.len() == 1 && d.rig.view().decision_owner.is_none());
     show(ui, "Inbox");
+    event(ui, "rig", json!({"action":"click","id":managed[0].1})).unwrap();
+    assert!(!ui.desk.borrow().rig.view().busy);
     let options = buttons(ui, "Smoke test");
     assert_eq!(options.len(), 2, "{}", ui.app.tree());
     let b = options
@@ -101,37 +145,11 @@ fn verify_inbox(ui: &mut Window, alpha: &Path, beta: &Path) {
         .unwrap();
     let scenario = || posts(alpha).is_empty() && posts(beta).is_empty();
     assert!(scenario());
-    selected(ui, "Smoke test", b);
-    ui.settle(|d| d.rig.view().prompt.is_some());
-    assert!(
-        ui.desk
-            .borrow()
-            .rig
-            .view()
-            .prompt
-            .as_ref()
-            .unwrap()
-            .title
-            .contains("lab-beta")
-    );
-    ui.app.click("#astra-rig-cancel");
-    ui.settle(|d| d.rig.view().prompt.is_none());
-    assert!(scenario());
-    selected(ui, "Smoke test", b);
-    ui.settle(|d| d.rig.view().prompt.is_some());
-    let id = ui
-        .desk
-        .borrow()
-        .rig
-        .view()
-        .prompt
-        .as_ref()
-        .unwrap()
-        .id
-        .clone();
+    let id = options[b].1.clone();
     ui.capture("rig-two-host-decision");
-    ui.app.click("#astra-rig-confirm");
-    event(ui, "rig", json!({"action":"confirm","id":id})).unwrap();
+    selected(ui, "Smoke test", b);
+    assert!(ui.desk.borrow().rig.view().prompt.is_none());
+    event(ui, "rig", json!({"action":"click","id":id})).unwrap();
     ui.settle(|d| !d.rig.view().busy && d.rig.view().prompt.is_none());
     assert!(
         ui.desk.borrow().rig.view().notice.contains("recorded"),
@@ -338,7 +356,15 @@ fn verify_messages(ui: &mut Window, alpha: &Path) {
                 .starts_with(&format!("/api/jcode-conversations/{seat}"))
         );
     }
-    write(ui, "Set model", "fake-model-2", "Verified the saved model");
+    write(ui, "Set model", "fake-model-2", "model");
+    // Newer Cores apply the change in this session. Earlier servers may
+    // confirm only the persisted setting. Check each against a fresh read.
+    let running = match ui.desk.borrow().rig.view().notice.as_str() {
+        "Core confirmed the running model and saved setting." => "Running model fake-model-2 ·",
+        "Verified the saved model. Check the running model separately."
+        | "Saved for next launch. The running model may differ." => "Running model fake-model ·",
+        notice => panic!("Unexpected model receipt: {notice}"),
+    };
     let rows = posts(alpha);
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[2]["status"], 200);
@@ -362,8 +388,7 @@ fn verify_messages(ui: &mut Window, alpha: &Path) {
             .view()
             .rows
             .iter()
-            .any(|r| r.detail.contains("Running model fake-model ·")
-                && r.detail.contains("Saved model fake-model-2"))
+            .any(|r| r.detail.contains(running) && r.detail.contains("Saved model fake-model-2"))
     );
     ui.capture("rig-managed-model");
 }
@@ -443,18 +468,7 @@ fn verify_disruption(ui: &mut Window, alpha: &Path, beta: &Path) {
     assert_eq!(buttons(ui, "Open Jcode").len(), 4);
     show(ui, "Inbox");
     assert_eq!(buttons(ui, "Smoke test").len(), 1);
-    selected(ui, "Smoke test", 0);
-    ui.settle(|d| d.rig.view().prompt.is_some());
-    let id = ui
-        .desk
-        .borrow()
-        .rig
-        .view()
-        .prompt
-        .as_ref()
-        .unwrap()
-        .id
-        .clone();
+    let id = buttons(ui, "Smoke test")[0].1.clone();
     ui.settle(|_| {
         read(alpha, "records")["gets"]["/api/activity/events"]
             .as_u64()
@@ -462,10 +476,10 @@ fn verify_disruption(ui: &mut Window, alpha: &Path, beta: &Path) {
             >= 3
     });
     ui.settle(|d| d.rig.view().section == "Inbox" && !d.rig.view().busy);
-    assert_eq!(ui.desk.borrow().rig.view().prompt.as_ref().unwrap().id, id);
-    assert_eq!(buttons(ui, "Smoke test").len(), 1);
-    ui.app.click("#astra-rig-cancel");
-    ui.settle(|d| d.rig.view().prompt.is_none());
+    let options = buttons(ui, "Smoke test");
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].1, id);
+    assert!(ui.desk.borrow().rig.view().prompt.is_none());
     assert_eq!(posts(alpha).len(), before);
 }
 
@@ -612,9 +626,7 @@ fn openrig_inspector_filter_navigation_and_cleanup() {
         assert!(rect.x >= frame.x && rect.x + rect.width <= frame.x + frame.width);
     }
     drop(d);
-    ui.action("Smoke test");
-    ui.settle(|d| d.rig.view().prompt.is_some());
-    assert!(!ui.app.tree().contains("#astra-rig-action-"));
+    assert!(!ui.app.tree().contains("#astra-rig-confirm"));
     ui.app.click("#astra-rig-close");
     ui.settle(|d| d.rig.view().section.is_empty() && d.rig.view().prompt.is_none());
     assert!(!ui.app.tree().contains("#astra-rig-scroll"));

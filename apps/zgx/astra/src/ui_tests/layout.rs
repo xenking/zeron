@@ -9,6 +9,8 @@ mod header;
 mod linked_work;
 #[path = "sidebar.rs"]
 mod sidebar;
+#[path = "../surfaces/ui_tests.rs"]
+mod surfaces;
 #[path = "tool_result.rs"]
 mod tool_result;
 #[path = "transcript.rs"]

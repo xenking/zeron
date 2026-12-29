@@ -44,11 +44,17 @@ fn gesture(ui: &mut Window, id: &str, key: &str) {
     assert_eq!(ui.app.error(), None);
 }
 
-#[test]
-fn native_files_and_terminal_use_the_attached_checkout() {
+#[path = "files_ade.rs"]
+mod controls;
+#[path = "files_guide.rs"]
+mod guide;
+#[path = "files_remote.rs"]
+mod remote;
+
+fn checkout() -> (tempfile::TempDir, Peer, Window, PathBuf) {
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
     let socket = tmp.path().join("files.sock");
-    let (_peer, _) = peer(
+    let (peer, _) = peer(
         "harness_fixture.py",
         &[
             "--socket",
@@ -110,6 +116,12 @@ fn native_files_and_terminal_use_the_attached_checkout() {
         fs::read_to_string(root.join("README.md")).unwrap(),
         "# Workspace checks\n"
     );
+    (tmp, peer, ui, root)
+}
+
+#[test]
+fn native_files_and_terminal_use_the_attached_checkout() {
+    let (_tmp, _peer, mut ui, root) = checkout();
     let mut source = tempfile::Builder::new()
         .prefix("workspace.rs")
         .rand_bytes(0)

@@ -16,6 +16,8 @@ mod desktop;
 mod harness;
 mod profile;
 mod rig;
+mod surfaces;
+mod trace;
 mod voice;
 mod workspace;
 const ID: &str = "io.github.xenking.zeron-jcode";

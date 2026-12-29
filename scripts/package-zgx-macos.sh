@@ -14,7 +14,7 @@ if [[ -z "${ASTRA_BIN:-}" ]]; then
   justrust build --local="macOS bundle with native ZGX and CoreAudio" --release --locked
 fi
 bin="${ASTRA_BIN:-$PWD/target/release/astra}"
-[[ -x "$bin" && "$("$bin" --version)" == "Zeron Jcode 0.3.0" ]] || { echo "Expected the Zeron Jcode executable" >&2; exit 1; }
+[[ -x "$bin" && "$("$bin" --version)" == "Zeron Jcode 0.4.0" ]] || { echo "Expected the Zeron Jcode executable" >&2; exit 1; }
 out="${ASTRA_OUT:-$root/target/astra}"
 mkdir -p "$out"
 dir="$(mktemp -d "$out/build.XXXXXXXX")"
@@ -30,6 +30,7 @@ cp ui/{.luaurc,theme.luau,app.luau,astra_panels.luau,astra_workspace.luau,astra_
 cp "$root"/{LICENSE,THIRD_PARTY_NOTICES.md} fonts/Geist-OFL.txt "$res/Notices/"
 cp astra/vendor/jcode-desktop-openrig/LICENSE "$res/Notices/OpenRig.txt"
 cp astra/ZGX-LICENSE "$res/Notices/"
+cp astra/JCODE-DESKTOP-LICENSE "$res/Notices/Jcode-Desktop.txt"
 "$root/scripts/macos-app-icon.sh" "$res"
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -42,8 +43,8 @@ cat > "$contents/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>zeron.icns</string>
 <key>CFBundleIconName</key><string>Zeron</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>4</string>
-<key>CFBundleShortVersionString</key><string>0.3.0</string>
+<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>0.4.0</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Record a draft for transcription by your selected Jcode host.</string>

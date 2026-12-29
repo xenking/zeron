@@ -46,6 +46,19 @@ impl Tab {
         !self.restricted() && self.host.profile.is_local()
     }
 
+    fn remote_folders(&self) -> Option<impl FnOnce() -> Overview + Send + use<>> {
+        let view = &self.workspace.view;
+        if self.host.profile.is_local()
+            || self.restricted()
+            || self.target.as_deref() != Some(view.session.as_str())
+            || self.host.name != view.host
+            || self.folder_path() != view.cwd
+        {
+            return None;
+        }
+        self.workspace.remote_head()
+    }
+
     fn same_folders(&self) -> bool {
         self.folders.cwd == self.folder_path()
             && self.folders.extra == self.draft.context_folders.paths
@@ -54,7 +67,8 @@ impl Tab {
     // Only changes of folder, completed turns, successful edits, Git actions
     // and explicit refreshes start work. No filesystem access in state().
     pub(super) fn poll_folders(&mut self, visible: bool) -> bool {
-        if !self.local_folders() || self.folder_path().is_empty() {
+        let remote = self.remote_folders();
+        if (!self.local_folders() && remote.is_none()) || self.folder_path().is_empty() {
             if !self.folders.cwd.is_empty() {
                 self.folders = Folders::default();
                 return true;
@@ -89,7 +103,9 @@ impl Tab {
                 Err(TryRecvError::Empty) => return changed,
                 Ok(mut overview) if folders.refresh.is_none() => {
                     for root in &mut overview.roots {
-                        root.can_browse = root.available && self.target.is_some();
+                        root.can_browse = root.available
+                            && self.target.is_some()
+                            && (remote.is_none() || self.workspace.view.can_browse);
                     }
                     folders.overview = Some(overview);
                 }
@@ -106,7 +122,10 @@ impl Tab {
             if thread::Builder::new()
                 .name("folder-summary".into())
                 .spawn(move || {
-                    let result = Overview::inspect(&cwd, &extra);
+                    let result = match remote {
+                        Some(read) => read(),
+                        None => Overview::inspect(&cwd, &extra),
+                    };
                     let _ = sender.send(result);
                 })
                 .is_ok()
@@ -130,7 +149,8 @@ impl Tab {
         } else {
             cwd
         };
-        let mut view = if local
+        let has_summary = local || self.remote_folders().is_some();
+        let mut view = if has_summary
             && self.same_folders()
             && let Some(overview) = &self.folders.overview
         {
@@ -161,7 +181,7 @@ impl Tab {
         view["remote_switch"] = json!(!local && editable);
         view["can_add"] = json!(local && editable && !cwd.is_empty() && extra.len() < LIMIT);
         view["busy"] = json!(
-            local
+            has_summary
                 && !cwd.is_empty()
                 && (!self.same_folders()
                     || self.folders.pending.is_some()
@@ -216,7 +236,7 @@ impl Desktop {
             return tab.select_folder(value);
         }
         if action == "refresh" {
-            if tab.local_folders() {
+            if tab.local_folders() || tab.remote_folders().is_some() {
                 tab.folders.refresh = Some(Instant::now());
             }
             return Ok(());

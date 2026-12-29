@@ -181,7 +181,8 @@ local function header(peer)
 			if more then return "+" .. tostring(math.max(0, #roots() - (if pair() then 2 else 1))) end
 			if not root then return "No project" end
 			local branch = root.branch or ""
-			local suffix = if width() > 680 and branch ~= "" then "  /  " .. branch else ""
+			if branch == "" and root.head_only then branch = string.sub(root.head or "", 1, 8) end
+			local suffix = if (width() > 680 or root.head_only) and branch ~= "" then "  /  " .. branch else ""
 			return (root.name or "Folder") .. suffix
 		end
 		local function info(key)
@@ -196,7 +197,7 @@ local function header(peer)
 			{ icon = "file-diff", label = function()
 				local root = entry()
 				return "Changes   " .. (if root then totals(root) else "")
-			end, shown = function() local r = entry() return r and r.git and r.can_browse end,
+			end, shown = function() local r = entry() return r and r.git and not r.head_only and r.can_browse end,
 				on_click = function() open(current(), "Git", token) end },
 			{ icon = "copy", label = "Copy project path", shown = show("path"),
 				on_click = function() local r = current() if r and r.path then ui.clipboard.write(r.path) end end },
@@ -216,7 +217,7 @@ local function header(peer)
 				token = desktop:peek().token
 				local root = entry()
 				path = if root then root.path else nil
-				if root and root.git then request("refresh", root.path, token) end
+				if root and (root.git or folders().remote_switch) then request("refresh", root.path, token) end
 			end,
 			items = function()
 				local items = {}
@@ -245,6 +246,10 @@ local function header(peer)
 				return ui.button {
 					id = if peer then nil elseif more then "context-folders" elseif index == 1 then "jcode-project" else "context-folder",
 					h = 26, min_w = 29, max_w = function()
+						local root = entry()
+						if root and root.head_only then
+							return ui.raw(math.min(width() * 0.56, 315), "one remote working folder and its branch")
+						end
 						return ui.raw(if more then 50 else math.max(75, math.min(width() * 0.26, 265)), "the chat header folder name")
 					end,
 					px = "$space.1", py = 0, gap = "$space.1", items = "center", rounded = "$radius.sm", label = hint, tooltip = Tooltip.of(hint),
@@ -314,6 +319,8 @@ local function header(peer)
 	local function tools()
 		return ui.row {
 			items = "center", gap = "$space.1", shrink = 0,
+			if not peer then require("@app/screens/shell/agent_controls").badge() else nil,
+			if not peer then require("@app/screens/chat/trace/view").entry() else nil,
 			ui.show(function() return width() >= 650 end, function() return markers.display_mode(peer) end),
 			ui.show(function() local r = roots()[1] return r and r.can_browse and width() >= 490 end, function()
 				return ds.IconButton { id = if not peer then "header-files" else nil, icon = "folder-with-files",

@@ -16,6 +16,7 @@ use std::{
 };
 use uuid::Uuid;
 
+mod account_usage;
 mod approvals;
 pub(crate) mod btw;
 mod commands;
@@ -35,6 +36,7 @@ mod routing_tests;
 mod skills;
 #[cfg(test)]
 mod tests;
+mod trace;
 mod transcript;
 mod transport;
 pub use transport::Profile;
@@ -73,6 +75,7 @@ pub enum Command {
     Send {
         text: String,
     },
+    Surface(crate::surfaces::Intent),
     Compose {
         text: String,
         #[serde(default = "send_mode")]
@@ -150,6 +153,7 @@ pub enum Command {
         id: String,
     },
     Models,
+    RefreshAccountUsage,
     SetModel {
         model: String,
     },
@@ -162,6 +166,10 @@ pub enum Command {
     },
     Route {
         account: Option<String>,
+        model: Option<String>,
+        observed_model: Option<String>,
+        provider: Option<String>,
+        api_method: Option<String>,
     },
     Details {
         panel: String,
@@ -290,6 +298,12 @@ pub struct Row {
     #[serde(skip_serializing_if = "Value::is_null")]
     pub detail: Value,
     pub timestamp_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<Value>,
+    #[serde(skip)]
+    trace_origin: trace::Origin,
+    #[serde(skip)]
+    history_trace: Option<Arc<sdk::api::history_trace::HistoryTrace>>,
     #[serde(skip)]
     live: bool,
 }
@@ -333,6 +347,9 @@ pub struct DraftRoute {
     // Only the hold survives session creation. Never replay a rejected choice.
     pub blocked: bool,
     pub model: Option<String>,
+    pub account: Option<String>,
+    pub provider: Option<String>,
+    pub api_method: Option<String>,
     pub effort: Option<String>,
     pub speed: Option<api::SpeedMode>,
 }
@@ -352,10 +369,14 @@ pub struct View {
     pub working_dir: Option<String>,
     pub read_only: bool,
     pub rows: Vec<Row>,
+    #[serde(skip)]
+    pub trace: crate::trace::Journal,
     pub running: bool,
     pub clean: bool,
     pub earlier: bool,
     pub decisions: Vec<Decision>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub surfaces: Vec<crate::surfaces::Card>,
     pub decision_notice: Option<String>,
     pub local_owner: bool,
     pub swarm_version: String,
@@ -374,10 +395,21 @@ pub struct View {
     pub cancellable_rollout: Option<String>,
     pub egress: Option<String>,
     pub model: Option<String>,
+    pub default_model: Option<String>,
     pub pending_model: Option<String>,
+    pub pending_account: Option<String>,
+    pub pending_provider: Option<String>,
+    pub pending_api_method: Option<String>,
+    pub route_pin: Option<sdk::RoutingRoutePin>,
     pub provider: Option<String>,
     pub account: Option<String>,
+    pub serving_account: Option<String>,
+    pub auth_method: Option<String>,
     pub routing: Value,
+    pub account_usage_available: bool,
+    pub account_usage_loading: bool,
+    pub account_usage_error: Option<String>,
+    pub account_windows: HashMap<String, Vec<sdk::RoutingWindowView>>,
     pub route_decision: Value,
     pub effort: Option<String>,
     pub speed: Option<api::SpeedMode>,
@@ -498,7 +530,7 @@ impl Harness {
                         *slot = Some(view);
                     }
                 };
-                match profile.dial() {
+                match profile.dial_with_applets(!managed) {
                     Ok(connection) => {
                         if current.load(Ordering::Acquire) != generation {
                             return;
@@ -531,10 +563,8 @@ impl Harness {
                         });
                         worker.full_history = full_history;
                         if !worker.private {
-                            worker.view.route_blocked = route.blocked;
-                            worker.view.pending_model = route.model;
-                            worker.view.effort = route.effort;
-                            worker.view.speed = route.speed;
+                            worker.usage_profile = Some(profile);
+                            worker.view.restore_route(route, expected_host.as_deref());
                         }
                         worker.run(rx, &publish);
                         if let Ok(mut slot) = client.lock() {
@@ -553,6 +583,20 @@ impl Harness {
     pub fn client(&self) -> Option<JcodeClient> {
         self.view.session_id.as_ref()?;
         self.search_client()
+    }
+
+    /// Resolve the live local owner from the active Harness connection.
+    /// Never accept a process ID supplied by a control request.
+    pub(crate) fn local_runtime(&self) -> Option<(u32, u64)> {
+        let binding = self.binding.as_ref()?;
+        if !self.view.local_owner
+            || self.view.session_id.as_deref().is_none_or(str::is_empty)
+            || binding.current.load(Ordering::Acquire) != self.view.generation
+        {
+            return None;
+        }
+        // The listener and the process running desktop tools can be separate.
+        self.client()?.local_session_daemon()
     }
 
     pub fn search_client(&self) -> Option<JcodeClient> {
@@ -738,6 +782,7 @@ impl Command {
 struct Worker {
     full_history: bool,
     client: JcodeClient,
+    usage_profile: Option<Profile>,
     queue_markers: Option<input::QueueMarkers>,
     view: View,
     current: Arc<AtomicU64>,
@@ -750,6 +795,7 @@ struct Worker {
 
 #[derive(Default)]
 struct State {
+    trace: trace::Tracker,
     output_task: Option<String>,
     resume: Option<resume::Retry>,
     before: Option<String>,
@@ -758,12 +804,14 @@ struct State {
     legacy_message: Option<String>,
     observed_turn: Option<(Instant, String)>,
     cards: HashMap<String, decisions::Card>,
+    surfaces: crate::surfaces::Session,
     settled: HashSet<String>,
     decision_revisions: HashMap<String, u64>,
     swarm_version: u64,
     prompts: Vec<api::QueuedPrompt>,
     retired_prompts: HashSet<String>,
     skills: skills::Pending,
+    usage: Option<account_usage::Pending>,
     voice: Option<Receiver<Result<String>>>,
     sending: Option<input::Sending>,
     refresh: bool,
@@ -796,6 +844,7 @@ impl Worker {
             local,
             private,
             full_history: false,
+            usage_profile: None,
             queue_markers: None,
             events: None,
             catalog_retry: None,
@@ -862,6 +911,7 @@ impl Worker {
             dirty |= self.poll_side();
             dirty |= self.poll_skills();
             dirty |= self.poll_dictation();
+            dirty |= self.poll_account_usage();
             if dirty {
                 publish(self.view.clone());
                 dirty = false;
@@ -1055,6 +1105,12 @@ impl Worker {
         // A host without a usable model catalogue can still serve history.
         if !self.private && !self.view.read_only && self.client.supports("runtime_info") {
             let _ = self.runtime_info();
+        }
+        if !self.private && !self.view.read_only && self.client.supports(sdk::ROUTE_PIN_CAPABILITY)
+        {
+            if let Err(error) = self.refresh_pin() {
+                self.view.error = Some(error);
+            }
         }
         if let Err(e) = self.history(false).and_then(|_| {
             if self.client.supports("queued_prompts") {

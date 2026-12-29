@@ -428,7 +428,11 @@ function M.show_in_view(id: string, path: string): boolean
 	if not i then
 		return false
 	end
-	view_slots[i].active:set(path)
+	local slot = view_slots[i]
+	if (api :: any).jcode and slot.dirty:peek() and slot.active:peek() ~= path then
+		return false
+	end
+	slot.active:set(path)
 	return true
 end
 
@@ -641,6 +645,11 @@ end
 local function doc_from(w: Workspace, path: string, f: api.File): Doc
 	set_meta(w, path, { hash = f.hash, checkout = f.checkout, encoding = f.encoding, line_ending = f.line_ending, readonly = f.readonly })
 	local d: Doc = { path = path, state = "ready", size = f.size, absolute = absolute(w, path), status = M.git_of(w)[path] :: any }
+	if (api :: any).jcode then
+		d.readonly = f.readonly ~= nil
+		d.edit_offer = (f :: any).edit_offer
+		d.edit_host = (f :: any).edit_host
+	end
 	if IMAGE[ext(path)] then
 		if f.here and w.target.root then
 			d.image = absolute(w, path)
@@ -696,7 +705,7 @@ local function show(v: View, path: string, f: api.File, mine: number, conflict: 
 	end)
 end
 
-function M.open(v: View, path: string?)
+function M.open(v: View, path: string?, offer: string?)
 	local w = v.w
 	v.opening += 1
 	local mine = v.opening
@@ -710,7 +719,8 @@ function M.open(v: View, path: string?)
 	if w.creating[path] then
 		return
 	end
-	api.read(w.target, path):after(function(f: api.File)
+	local request = if offer then (api :: any).read(w.target, path, offer) else api.read(w.target, path)
+	request:after(function(f: api.File)
 		if mine == v.opening then
 			show(v, path, f, mine)
 		end
@@ -742,12 +752,18 @@ local function reread(v: View, path: string, conflict: boolean?)
 			return
 		end
 		show(v, path, f, mine, conflict)
-	end, function() end)
+	end, function(err: any)
+		if (api :: any).jcode and conflict and mine == v.opening then
+			w.problem:set(trouble("files.workspace.not_saved", path, err))
+		end
+	end)
 end
 
 function M.save(v: View, path: string, text: string)
 	local w = v.w
+	if (api :: any).jcode and w.saving[path] then return end
 	local d0 = v.doc:peek()
+	local opening = v.opening
 	if d0 and d0.path == path and d0.deleted then
 		api.create(w.target, path, false, w.checkout or ""):after(function(r: any)
 			if r.status ~= "applied" and r.reason ~= "destinationExists" then
@@ -804,6 +820,7 @@ function M.save(v: View, path: string, text: string)
 					next_doc.text = text
 					next_doc.size = r.size or #text
 					next_doc.conflict = nil
+					next_doc.confirmed = (api :: any).jcode and o == v and o.opening == opening
 					o.doc:set(next_doc)
 				end
 			end
@@ -818,6 +835,16 @@ function M.save(v: View, path: string, text: string)
 		end
 	end, function(err: any)
 		w.saving[path] = nil
+		if (api :: any).jcode and not (w.target :: any).owner then
+			-- The host may have accepted the write and lost the reply.
+			-- Offer only a fresh read. Keep the editor buffer for reconciliation.
+			w.retry = function()
+				local d = v.doc:peek()
+				if d and d.path == path and v.opening == opening then reread(v, path, true) end
+			end
+			w.problem:set(trouble("files.workspace.not_saved", path, err, true))
+			return
+		end
 		w.retry = function()
 			M.save(v, path, text)
 		end
@@ -835,9 +862,13 @@ function M.resync(w: Workspace)
 	if next(w.queued) ~= nil then
 		arm_flush(w)
 	end
+	-- Zeron refreshes every cached file when a panel mounts. On Jcode all
+	-- tabs share one mailbox. During a guided jump an unrelated refresh
+	-- would replace the document validated for the foreground attachment.
+	local guide = if (api :: any).jcode then (api :: any).guide(w.target) else nil
 	for _, v in w.views do
 		local d = v.doc:peek()
-		if d and d.state == "ready" then
+		if d and d.state == "ready" and (not guide or guide.path == d.path) then
 			reread(v, d.path)
 		end
 	end

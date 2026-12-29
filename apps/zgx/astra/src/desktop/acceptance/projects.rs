@@ -3,6 +3,7 @@ use super::*;
 
 mod chips;
 mod folders;
+mod pane_trace;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 use zgx_script::driver::{drag_between, middle, right_click_at};
 
@@ -30,6 +31,9 @@ fn prepare(root: &Path, hosts: &[&str]) -> Vec<Peer> {
         ];
         if *name != "Alpha" {
             args.push("--no-delay");
+        }
+        if *name == "Trace" {
+            args.push("--manual-review");
         }
         if *name == "Refuse" {
             args.extend(["--reject-model", "gpt-5.4"]);
@@ -105,7 +109,14 @@ fn pick_model(ui: &mut Window, model: &str) {
         "{}",
         ui.app.tree()
     );
-    ui.app.click(&format!(r#"role:option "{model} Fixture""#));
+    let name = match model {
+        "gpt-5.4" => "GPT-5.4",
+        "gpt-5.3-codex" => "GPT-5.3 Codex",
+        _ => panic!("Missing project fixture label for {model}"),
+    };
+    let choice = format!(r#"role:option "{name} {model} · Fixture""#);
+    assert!(ui.app.find(&choice).is_some(), "{}", ui.app.tree());
+    ui.app.click(&choice);
 }
 
 fn route(ui: &mut Window, model: &str, effort: &str, speed: &str) {

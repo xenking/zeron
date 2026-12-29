@@ -16,6 +16,7 @@ pub(crate) struct Root {
     pub available: bool,
     pub can_browse: bool,
     pub git: bool,
+    pub head_only: bool,
     pub branch: String,
     pub head: String,
     pub subject: String,

@@ -31,6 +31,8 @@ export type Props = {
 	highlight: any?,
 	mono: boolean?,
 	dictation: boolean?,
+	trailing: Node?,
+	input_id: string?,
 	w: number?,
 	w_full: boolean?,
 	grow: number?,
@@ -136,7 +138,8 @@ return ui.component(function(props: Props): Node
 	local hovered = ui.use_state(false)
 	local measure = ui.ref()
 	local spoken: Dictation.Binding? = nil
-	if props.dictation ~= false and (props.dictation or not props.mono) then
+	local trailing = if props.trailing then ui.ref() else nil
+	if not trailing and props.dictation ~= false and (props.dictation or not props.mono) then
 		spoken = Dictation.bind(value, function(): boolean
 			return props.disabled == true
 		end)
@@ -168,6 +171,10 @@ return ui.component(function(props: Props): Node
 	end
 	local input_ref = if spoken then spoken.editor else ui.ref()
 	local function room(): number
+		if trailing then
+			local width = trailing.width or 0
+			return if width > 0 then math.max(0, width + mic_room(size) - 1 + GAP - control.PAD_PT[size]) else 0
+		end
 		if spoken == nil or not spoken.enabled() then
 			return 0
 		end
@@ -234,6 +241,7 @@ return ui.component(function(props: Props): Node
 	end
 
 	local input = field.input({
+		id = props.input_id,
 		ref = input_ref,
 		value = value,
 		label = props.label or props.name or props.placeholder or "",
@@ -277,7 +285,7 @@ return ui.component(function(props: Props): Node
 			return false
 		end,
 	}, size, focused)
-	if spoken then
+	if spoken or trailing then
 		input.pe = function()
 			return ui.raw(room(), "clear of the microphone in the corner")
 		end
@@ -321,8 +329,12 @@ return ui.component(function(props: Props): Node
 				return value:get() .. "\u{200B}"
 			end,
 		},
-		if spoken
-			then ui.show(
+		if trailing then ui.row {
+			ref = trailing, absolute = true,
+			right = ui.raw(mic_room(size) - 1, "align with the field's right corner"),
+			bottom = ui.raw(mic_room(size) - 1, "align with the field's bottom corner"),
+			props.trailing,
+		} elseif spoken then ui.show(
 				spoken.enabled,
 				Mic(spoken, size, function(): boolean
 					return focused:get() or hovered:get()

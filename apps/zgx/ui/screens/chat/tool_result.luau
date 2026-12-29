@@ -1,11 +1,16 @@
 -- One disclosure per tool, inside the original Zeron transcript. Only the
--- expanded IDs outlive a row's recycling. Never cache a result or diff here.
+-- disclosure modes outlive row recycling. Never cache a result or diff here.
 local ds = require("@ds")
 local Results = require("@app/screens/chat/results")
 local Diff = require("@app/screens/chat/turn_diff")
 local desktop = ui.shared("astra", {})
 local expanded = ui.state("chat.jcode.expanded_tools", {})
 local M = {}
+function M.reveal(token, id, mode)
+	if token ~= desktop:peek().token then return end
+	local key = token .. "/" .. id
+	expanded:set_key(key, if mode == "turn_diff" then "diff" else "result")
+end
 
 function M.block(row, token)
 	return { kind = "jcode_tool", id = token .. "/" .. row.id, token = token, row = row }
@@ -141,7 +146,7 @@ function M.render(block)
 		local s = desktop:peek()
 		return s.token == owner and s.j.online and block:peek().id == key
 	end
-	local function open() return expanded:get()[key] == true end
+	local function open() return expanded:get()[key] ~= nil end
 	local function summary()
 		local tasks = (desktop:get().j.background or {}).tasks
 		return Results.summary(now:get(), tasks, open(), item:get().file)
@@ -149,17 +154,13 @@ function M.render(block)
 	local function tone()
 		return if item:get().failed then "$danger" else "$text.secondary"
 	end
-	local diff = ui.use_state(nil)
 	local function toggle()
 		if not active() then return end
-		diff:set(nil)
-		expanded:set_key(key, if expanded:peek()[key] then nil else true)
+		expanded:set_key(key, if expanded:peek()[key] then nil else "result")
 	end
 	if first.row.role == "compaction" then return compaction(first.row.id, now, open, toggle) end
 	local function turn()
-		if not active() then return end
-		local answer = ui.call_sync("jcode.turn_diff", { token = owner, id = now:peek().id })
-		diff:set(answer or { error = "File changes are unavailable for this attachment." })
+		if active() then expanded:set_key(key, "diff") end
 	end
 	return ui.column {
 		w_full = true, gap = "$space.1",
@@ -188,16 +189,16 @@ function M.render(block)
 			end),
 		},
 		ui.presence(function()
-			if not open() then return nil end
-			return if diff:get() then "diff" else "result"
+			return expanded:get()[key]
 		end, function(mode)
 			if mode == "diff" then
-				local result = diff:peek()
+				local result = if active() then ui.call_sync("jcode.turn_diff", { token = owner, id = now:peek().id }) else nil
+				result = result or { error = "File changes are unavailable for this attachment." }
 				return ui.column {
 					w_full = true, gap = "$space.2",
 					ui.row {
 						items = "center", gap = "$space.2", w_full = true,
-						button("Back to result", function() diff:set(nil) end),
+						button("Back to result", function() expanded:set_key(key, "result") end),
 						ds.Text { result.basis or "Turn diff", style = "caption", tone = "secondary", grow = 1, wrap = true },
 					},
 					if result.error then ds.Text { result.error, wrap = true, style = "caption" }

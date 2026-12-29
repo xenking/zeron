@@ -114,6 +114,24 @@ pub(crate) enum HumanVerb {
 }
 
 impl Action {
+    /// A versioned, single user choice. Runner permissions and state-changing
+    /// acknowledgements must keep their own review and reason fields.
+    pub fn versioned_answer(&self) -> Option<(&str, &str)> {
+        match &self.0 {
+            Operation::Human {
+                revision: Some(revision),
+                verb:
+                    HumanVerb::Answer {
+                        question_id,
+                        option,
+                        ..
+                    },
+                ..
+            } if !revision.trim().is_empty() => Some((question_id, &option.id)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn clear(
         session: &str,
         evidence: ClearEvidence,

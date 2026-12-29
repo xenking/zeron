@@ -1,3 +1,5 @@
+pub mod trace;
+
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
@@ -54,28 +56,32 @@ pub struct Work {
     pub discovery_issue: Option<String>,
 }
 
-pub fn fetch_work(base: &str) -> Work {
-    let (hosts, discovery_issue) = read_hosts(base, |host| {
-        let limit = SECTION_LIST_LIMIT + 1;
-        let (queue, workflows) = std::thread::scope(|scope| {
-            let queue = scope.spawn(|| {
-                section_get::<Vec<QueueItem>>(
-                    host,
-                    &format!("/api/queue/list?limit={limit}&sort=updated"),
-                )
-                .map(Into::into)
-            });
-            let workflows =
-                section_get::<Vec<Workflow>>(host, &format!("/api/workflow/list?limit={limit}"))
-                    .map(Into::into);
-            (queue.join().expect("queue reader panicked"), workflows)
-        });
-        HostWork {
-            host: host.alias().into(),
-            queue,
-            workflows,
-        }
+fn queue(host: &crate::HostTarget) -> Result<ReadWindow<QueueItem>, String> {
+    let limit = SECTION_LIST_LIMIT + 1;
+    section_get::<Vec<QueueItem>>(host, &format!("/api/queue/list?limit={limit}&sort=updated"))
+        .map(Into::into)
+}
+
+fn workflow_list(host: &crate::HostTarget) -> Result<ReadWindow<Workflow>, String> {
+    let limit = SECTION_LIST_LIMIT + 1;
+    section_get::<Vec<Workflow>>(host, &format!("/api/workflow/list?limit={limit}")).map(Into::into)
+}
+
+fn fetch_host_work(host: &crate::HostTarget) -> HostWork {
+    let (queue, workflows) = std::thread::scope(|scope| {
+        let queue = scope.spawn(|| queue(host));
+        let workflows = workflow_list(host);
+        (queue.join().expect("queue reader panicked"), workflows)
     });
+    HostWork {
+        host: host.alias().into(),
+        queue,
+        workflows,
+    }
+}
+
+pub fn fetch_work(base: &str) -> Work {
+    let (hosts, discovery_issue) = read_hosts(base, fetch_host_work);
     Work {
         hosts,
         discovery_issue,

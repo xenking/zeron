@@ -78,6 +78,7 @@ impl Window {
                 "astra",
                 Lua::from_json(&desk.borrow().state().to_string()).unwrap(),
             );
+            host.shared("astra.trace", desk.borrow_mut().trace_update(true).unwrap());
             host.action("astra", move |v| {
                 let Some(service) = service.upgrade() else {
                     return;
@@ -105,11 +106,15 @@ impl Window {
         loop {
             let mut d = self.desk.borrow_mut();
             let change = d.poll();
+            let trace = d.trace_update(change);
             let done = ready(&d);
             let data = change.then(|| Lua::from_json(&d.state().to_string()).unwrap());
             drop(d);
             if let Some(data) = data {
                 self.app.host.shared("astra", Lua::Nil).set(data);
+            }
+            if let Some(frame) = trace {
+                self.app.host.shared("astra.trace", Lua::Nil).set(frame);
             }
             self.app.frames(4);
             assert_eq!(self.app.error(), None);
@@ -178,7 +183,9 @@ fn fleet_existing_chat_inbox_decision_and_refresh() {
         assert_eq!(desk.tab().target.as_deref(), Some("session_1"));
         assert!(desk.tab().managed && desk.tab().harness.view.read_only);
     }
+    ui.settle(|d| d.rig.view().decision_owner.is_some() && !d.rig.view().busy);
     ui.app.frames(48);
+    assert!(ui.app.tree().contains("Which check should run?"));
     ui.capture("03-chat");
     assert!(ui.app.host.run_command("inbox"));
     let ready = |d: &Desktop| {
@@ -192,10 +199,6 @@ fn fleet_existing_chat_inbox_decision_and_refresh() {
     };
     ui.settle(ready);
     ui.capture("04-inbox");
-    ui.action("Smoke test");
-    ui.settle(|d| d.rig.view().prompt.is_some());
-    ui.app.click("#astra-rig-cancel");
-    ui.settle(|d| d.rig.view().prompt.is_none());
     let counts = || {
         ureq::get(&format!("{base}/_stats"))
             .call()
@@ -206,9 +209,7 @@ fn fleet_existing_chat_inbox_decision_and_refresh() {
     assert_eq!(counts()["post"], 0);
     ui.settle(ready);
     ui.action("Smoke test");
-    ui.settle(|d| d.rig.view().prompt.is_some());
-    ui.capture("05-confirm");
-    ui.app.click("#astra-rig-confirm");
+    assert!(ui.desk.borrow().rig.view().prompt.is_none());
     ui.settle(|d| !d.rig.view().busy && d.rig.view().notice.contains("recorded") && !ready(d));
     assert_eq!(counts()["post"], 1);
     assert_eq!(counts()["recorded"], 1);
@@ -345,6 +346,7 @@ fn child_and_parent_share_a_tab_only_on_their_own_host() {
     assert_eq!(v["tabs"].as_array().unwrap().len(), 3);
     assert_eq!(v["tabs"][2]["name"], "Other");
 }
+mod ade_live;
 mod machine_ui;
 mod multihost;
 mod navigation;
@@ -390,5 +392,8 @@ mod continuity;
 mod queue_live;
 mod queue_ui;
 mod rig_live;
+mod surfaces_live;
 
 mod recovery;
+
+mod timeline;

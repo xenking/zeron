@@ -1,6 +1,7 @@
 use super::*;
 use std::{env, fs, os::unix::fs::PermissionsExt, path::Path};
 
+mod guest;
 mod paired;
 
 fn launch(root: &Path) -> Window {

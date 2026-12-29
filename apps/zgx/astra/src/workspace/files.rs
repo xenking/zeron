@@ -15,6 +15,7 @@ use jcode_sdk::{
 };
 use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use super::{Binding, relative};
 
@@ -217,7 +218,8 @@ impl Binding {
                     "Not a small text file"
                 );
                 doc.text = String::from_utf8(bytes).context("Expected UTF-8 text")?;
-                doc.editable = meta.nlink() == 1
+                doc.editable = !self.context_only
+                    && meta.nlink() == 1
                     && !meta.permissions().readonly()
                     && open_file(&parent, leaf, true).is_ok();
             }
@@ -227,11 +229,14 @@ impl Binding {
         if self.remote_refs {
             let mut resolutions =
                 client.resolve_file_references(&self.session, vec![value.into()])?;
-            let Some(Resolution::Found { path, .. }) = resolutions.pop() else {
+            let Some(Resolution::Found { path: resolved, .. }) = resolutions.pop() else {
                 bail!("Missing or ambiguous file on session host");
             };
-            doc.path = path.clone();
-            match client.open_file_reference(&self.session, path)? {
+            ensure!(
+                resolutions.is_empty() && relative(&self.cwd, &resolved)? == path,
+                "The host resolved a different workspace path."
+            );
+            match client.open_file_reference(&self.session, resolved)? {
                 Preview::Text { content } => {
                     ensure!(
                         content.len() <= MAX_TEXT && !content.contains('\0'),
@@ -274,6 +279,13 @@ impl Binding {
                 _ => bail!("Mismatched file preview response"),
             }
         }
+        if self.remote_edit && doc.image.is_empty() && !doc.text.contains('\0') {
+            let digest = format!("{:x}", Sha256::digest(doc.text.as_bytes()));
+            doc.editable = client
+                .replace_session_file(&self.session, path, &digest, None)
+                .is_ok();
+        }
+        self.current()?;
         Ok(doc)
     }
 
@@ -294,12 +306,25 @@ impl Binding {
     }
 
     pub(super) fn save(&self, path: &str, original: &str, text: &str) -> Result<()> {
-        let root = self.checkout()?;
+        ensure!(!self.context_only, "Context folders are read-only");
         ensure!(
             text.len() <= MAX_TEXT && !text.contains('\0'),
             "Invalid text or file too large"
         );
-        let (parent, leaf) = parent_of(&root.directory, relative(&self.cwd, path)?)?;
+        let path = relative(&self.cwd, path)?;
+        if !self.local_owner {
+            ensure!(self.remote_edit, "Document is read-only");
+            let digest = format!("{:x}", Sha256::digest(original.as_bytes()));
+            self.remote()?.replace_session_file(
+                &self.session,
+                path,
+                &digest,
+                Some(text.to_owned()),
+            )?;
+            return self.current();
+        }
+        let root = self.checkout()?;
+        let (parent, leaf) = parent_of(&root.directory, path)?;
         let before = open_file(&parent, leaf, true)?.metadata()?;
         ensure!(
             before.nlink() == 1 && !before.permissions().readonly(),

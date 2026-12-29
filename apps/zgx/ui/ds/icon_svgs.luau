@@ -1,4 +1,42 @@
+--[[
+Effort marks from xenking/jcode-desktop at 740849bcf3bc28f37e697d22ee303854e0c0de29.
+MIT License
+
+Copyright (c) 2026 Jeremy Huang
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+]]
 return {
+	["effort-high"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1.9000000000000004 Q8.9 7.1 14.1 8 Q8.9 8.9 8 14.1 Q7.1 8.9 1.9000000000000004 8 Q7.1 7.1 8 1.9000000000000004 Z" fill="none" stroke="black" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/></svg>]==],
+	["effort-low"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 5.2 V10.8 M5.2 8 H10.8" fill="none" stroke="black" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>]==],
+	["effort-max"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M10.650 8.000 L15.050 8.000 M9.874 9.874 L12.985 12.985 M8.000 10.650 L8.000 15.050 M6.126 9.874 L3.015 12.985 M5.350 8.000 L0.950 8.000 M6.126 6.126 L3.015 3.015 M8.000 5.350 L8.000 0.950 M9.874 6.126 L12.985 3.015" fill="none" stroke="black" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/></svg>]==],
+	["effort-medium"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 2.8499999999999996 Q8.65 7.35 13.15 8 Q8.65 8.65 8 13.15 Q7.35 8.65 2.8499999999999996 8 Q7.35 7.35 8 2.8499999999999996 Z" fill="none" stroke="black" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"/></svg>]==],
+	["effort-minimal"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6" fill="none" stroke="black" stroke-width="1.15"/><path d="M8 8 L8 4.1 A3.9 3.9 0 0 1 10.758 5.242 Z" fill="black"/></svg>]==],
+	["effort-none"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6" fill="none" stroke="black" stroke-width="1.3"/><path d="M4 12 L12 4" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round"/></svg>]==],
+	["effort-persistent"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="8" cy="8" r="5.5"/>
+  <path d="M8 4.7v3.6l2.2 1.4"/>
+</svg>]==],
+	["effort-swarm-deep"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="1.6" d="M12 5.5 5.5 17.5h13z"/><g fill="currentColor" stroke="none"><circle cx="12" cy="5.5" r="2.8"/><circle cx="5.5" cy="17.5" r="2.8"/><circle cx="18.5" cy="17.5" r="2.8"/><circle cx="12" cy="13.5" r="1.9"/></g></g></svg>]==],
+	["effort-swarm"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="1.6" d="M12 5.5 5.5 17.5h13z"/><g fill="currentColor" stroke="none"><circle cx="12" cy="5.5" r="2.8"/><circle cx="5.5" cy="17.5" r="2.8"/><circle cx="18.5" cy="17.5" r="2.8"/></g></g></svg>]==],
+	["effort-xhigh"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 2.05 Q8.65 7.35 13.95 8 Q8.65 8.65 8 13.95 Q7.35 8.65 2.05 8 Q7.35 7.35 8 2.05 Z M10.687 10.687 L12.278 12.278 M5.313 10.687 L3.722 12.278 M5.313 5.313 L3.722 3.722 M10.687 5.313 L12.278 3.722" fill="none" stroke="black" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>]==],
 	["routing"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M5 4h5M5 4v5M19 4h-5M19 4v5M12 21v-8l-7-9M15 9l4-5"/></svg>]==],
 	["access-edits"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M4.75518 5.15769C4.65005 4.94744 4.35001 4.94744 4.24488 5.15769L3.59168 6.4641C3.56407 6.51931 3.51931 6.56407 3.4641 6.59168L2.15769 7.24488C1.94744 7.35001 1.94744 7.65005 2.15769 7.75518L3.4641 8.40839C3.51931 8.43599 3.56407 8.48075 3.59168 8.53596L4.24488 9.84237C4.35001 10.0526 4.65005 10.0526 4.75518 9.84237L5.40839 8.53596C5.43599 8.48075 5.48075 8.43599 5.53596 8.40839L6.84237 7.75518C7.05262 7.65005 7.05262 7.35001 6.84237 7.24488L5.53596 6.59168C5.48075 6.56407 5.43599 6.51931 5.40839 6.4641L4.75518 5.15769Z" fill="currentColor"/><path d="M9.26447 2.16345C9.1555 1.94552 8.8445 1.94552 8.73553 2.16345L8.25558 3.12335C8.22697 3.18057 8.18057 3.22697 8.12335 3.25558L7.16345 3.73553C6.94552 3.8445 6.94552 4.1555 7.16345 4.26447L8.12335 4.74442C8.18057 4.77303 8.22697 4.81943 8.25558 4.87665L8.73553 5.83655C8.8445 6.05448 9.1555 6.05448 9.26447 5.83655L9.74442 4.87665C9.77303 4.81943 9.81943 4.77303 9.87665 4.74442L10.8365 4.26447C11.0545 4.1555 11.0545 3.8445 10.8365 3.73553L9.87665 3.25558C9.81943 3.22697 9.77303 3.18057 9.74442 3.12335L9.26447 2.16345Z" fill="currentColor"/><path d="M18.7551 15.1577C18.65 14.9474 18.35 14.9474 18.2449 15.1577L17.5917 16.4641C17.5641 16.5193 17.5193 16.5641 17.4641 16.5917L16.1577 17.2449C15.9474 17.35 15.9474 17.65 16.1577 17.7551L17.4641 18.4083C17.5193 18.4359 17.5641 18.4807 17.5917 18.5359L18.2449 19.8423C18.35 20.0526 18.65 20.0526 18.7551 19.8423L19.4083 18.5359C19.4359 18.4807 19.4807 18.4359 19.5359 18.4083L20.8423 17.7551C21.0526 17.65 21.0526 17.35 20.8423 17.2449L19.5359 16.5917C19.4807 16.5641 19.4359 16.5193 19.4083 16.4641L18.7551 15.1577Z" fill="currentColor"/><path d="M18.4142 4.4144L19.5858 5.58597C20.3668 6.36702 20.3668 7.63335 19.5858 8.4144L8.33579 19.6644C7.96071 20.0395 7.45201 20.2502 6.92157 20.2502H3.75V17.0786C3.75 16.5482 3.96071 16.0395 4.33579 15.6644L15.5858 4.4144C16.3668 3.63335 17.6332 3.63335 18.4142 4.4144Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>]==],
 	["access-full"] = [==[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M4.75 11.75C4.75 10.6454 5.64543 9.75 6.75 9.75H17.25C18.3546 9.75 19.25 10.6454 19.25 11.75V19.25C19.25 20.3546 18.3546 21.25 17.25 21.25H6.75C5.64543 21.25 4.75 20.3546 4.75 19.25V11.75Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 14V17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M7.75 9.75V7C7.75 4.65279 9.65279 2.75 12 2.75C14.0926 2.75 15.832 4.26237 16.1847 6.25371" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>]==],

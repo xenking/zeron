@@ -50,10 +50,17 @@ class Core(BaseHTTPRequestHandler):
         self.end_headers()
         with lock:
             stats['sse'] += 1
+            stats['streams'] = stats.get('streams', 0) + 1
+            stats['peak'] = max(stats.get('peak', 0), stats['sse'])
+        previous = config.workflow.stat().st_ino if config.workflow else None
         try:
             while True:
                 with lock:
-                    change = lock.wait(timeout=1)
+                    change = lock.wait(timeout=0.05 if config.workflow else 1)
+                    if config.workflow:
+                        current = config.workflow.stat().st_ino
+                        change = change or current != previous
+                        previous = current
                 self.wfile.write(b'data: {"kind":"queue.changed"}\n\n' if change else b': keepalive\n\n')
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
@@ -70,6 +77,9 @@ class Core(BaseHTTPRequestHandler):
             if path == '/_stats':
                 return self.reply(stats)
             stats['get'] += 1
+            if config.workflow and path == '/api/workflow/w1/trace?full=true&executions=1':
+                stats['traces'] = stats.get('traces', 0) + 1
+                return self.reply(json.loads(config.workflow.read_text()))
             pending = not stats['recorded']
             routes = {
                 '/healthz': {'status': 'ok', 'selfHostId': config.host},
@@ -83,8 +93,9 @@ class Core(BaseHTTPRequestHandler):
                 '/api/activity/parked?rig=kernel': {'rig': {'seats': []}},
                 '/api/seat/held-messages/' + seat + '?limit=100&offset=0': {'items': [], 'truncated': False},
                 '/api/attention?kind=action': {'sources': [], 'items': [
-                    {'id': 'queue:task-1', 'revision': revision, 'answer': {'verb': 'answer'}}] if pending else []},
-                '/api/jcode-conversations': {'seats':[{'seat':seat,'state':'working','binding':binding,'model':node['model']}]},
+                    {'id': 'queue:task-1', 'revision': revision, 'answer': {'verb': 'resolve' if config.resolve else 'answer'}}] if pending else []},
+                '/api/jcode-conversations': {'seats':[{'seat':seat,'state':'working','binding':
+                    'd' * 64 if config.rebound and config.rebound.exists() else binding,'model':node['model']}]},
                 '/api/jcode-conversations/' + seat: {'state': 'working', 'binding': binding, 'model': node['model'],
                                                      'canSend': True, 'messages': messages},
                 '/api/seat/model-catalog/node/operator-1': {'ok': True,'runtime':'jcode','seat': {'nodeId':'operator-1'},
@@ -111,10 +122,14 @@ class Core(BaseHTTPRequestHandler):
             stats['post'] += 1
             if path == action:
                 option = payload.get('optionId')
-                if stats['recorded'] or option not in ('smoke','full') or payload != {
+                expected = {
                     'qitemId':'task-1', 'verb':'answer', 'questionId':'scope', 'optionId':option,
                     'expectedRevision': revision, 'actorSession':'human@host', 'authority':'primary-user'
-                } or config.refuse:
+                }
+                if config.resolve:
+                    expected = {'qitemId':'task-1', 'verb':'resolve', 'decision':'Please run both tests.',
+                                'expectedRevision':revision, 'actorSession':'human@host', 'authority':'primary-user'}
+                if stats['recorded'] or (not config.resolve and option not in ('smoke','full')) or payload != expected or config.refuse:
                     return self.reply({'ok':False, 'detail':'The fixture revision changed.'}, 409)
                 stats['recorded'] += 1
                 lock.notify_all()
@@ -141,8 +156,25 @@ if __name__ == '__main__':
     parser.add_argument('--session', default='session_1')
     parser.add_argument('--drop',action='store_true')
     parser.add_argument('--refuse',action='store_true')
+    parser.add_argument('--edit', action='store_true')
+    parser.add_argument('--resolve', action='store_true')
+    parser.add_argument('--repair', action='store_true')
+    parser.add_argument('--rebound', type=Path)
+    parser.add_argument('--workflow', type=Path)
     parser.add_argument('--catalog', action='store_true')
     config = parser.parse_args()
+    if config.workflow:
+        workflow = json.loads(config.workflow.read_text())['instance']
+    if config.edit:
+        request['summary'] = 'Keep the proposed edit?'
+        request['body'] = 'src/cache.rs · Skip expired entries before lookup.'
+        request['humanQuestions'][0].update(question=request['summary'], options=[
+            {'id':'smoke', 'label':'Keep edit', 'recommended':True}, {'id':'full', 'label':'Request changes'}])
+    if config.resolve:
+        request.pop('humanQuestions')
+        request['summary'] = 'Which checks should run before merging?'
+    if config.repair:
+        request['tags'] = ['context-repair:fixture']
     if config.catalog:
         fixtures = Path(__file__).resolve().parents[1] / 'vendor/jcode-desktop-openrig/tests/fixtures'
         catalog = {path: json.loads((fixtures / (capture + '.json')).read_text()) for path, capture in {

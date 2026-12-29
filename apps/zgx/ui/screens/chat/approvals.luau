@@ -30,6 +30,14 @@ local function choose(state,label,multi)
     state:set(list)
 end
 
+local destinations = ui.shared("astra.voice.comments", {})
+local function pending(c,d)
+    local s=c.state:get()
+    local t=destinations:get()[s.token]
+    return t~=nil and t.source==d.source and (t.decision==d.stamp or t.stamp==d.stamp)
+        and (s.recording or s.j.transcribing or (s.j.transcript~=nil and t.clip==s.j.transcript_id))
+end
+
 -- Capture both the visible root and the actual owner before binding controls.
 -- Never substitute the current tab for the attachment that offered the choice.
 local function actions(c,d)
@@ -40,6 +48,7 @@ local function actions(c,d)
         ui.invoke("astra",{token=token,op="decision",arg=arg})
     end
     local function submit(value)
+        if pending(c,d) then return end
         value.id,value.stamp,value.revision = d.id,d.stamp,d.revision
         invoke({kind="decide",votes={value}})
     end
@@ -49,7 +58,7 @@ end
 -- Only explicit comment recording or selection claims a clip. The shared
 -- destination has no transcript or question text, and is never persisted.
 local VoicePreview = require("@app/screens/chat/voice_preview")
-local destinations = ui.shared("astra.voice.comments", {})
+local feedback = require("@app/screens/chat/feedback_voice")
 local function destination(s)
     local t=destinations:get()[s.token]
     if not t or not s.j then return nil end
@@ -60,6 +69,7 @@ end
 local function commentField(c,d,text,label,slot)
     local token=c.state:peek().token
     local id=d.stamp.."-"..slot
+    local fieldId="comment-"..id
     local function matches()
         local s=c.state:get()
         if token~=s.token or c.panel:get()~="Decision" then return false end
@@ -85,25 +95,24 @@ local function commentField(c,d,text,label,slot)
         local s=c.state:peek()
         if not supported() or s.recording or s.j.transcribing or s.j.transcript then return end
         assign((s.j.transcript_id or 0)+1)
-        c.fire("voice",{action="record"})
+        c.fire("voice",{action="record",field=fieldId,decision=d.stamp,source=d.source})
     end
     local function cancel()
         if not active() or not c.state:peek().recording then return end
-        c.fire("voice",{action="cancel"})
+        c.fire("voice",{action="cancel",field=fieldId})
         assign(nil)
     end
     ui.on_cleanup(function()
         local s=c.state:peek()
         local t=destinations:peek()[token]
         if token==s.token and t and t.stamp==d.stamp and t.slot==slot and s.recording then
-            c.fire("voice",{action="cancel"})
+            c.fire("voice",{action="cancel",field=fieldId})
             assign(nil)
         end
     end)
     return column(
-        ui.row {w_full=true,gap="$space.1",items="center",
-            ui.column {grow=1,basis=0,min_w=0,field(text,label,false,"comment-"..id)},
-            ui.show(function()
+        ds.TextField {value=text,placeholder=label,input_id="comment-"..id,w_full=true,
+            trailing=ui.show(function()
                 local s=c.state:get()
                 return supported() and not s.recording and not s.j.transcribing and not s.j.transcript
             end,function()
@@ -113,7 +122,7 @@ local function commentField(c,d,text,label,slot)
         },
         ui.show(function()return active() and c.state:get().recording end,function()
             return row(c.button("Finish recording",function()
-                if active() and c.state:peek().recording then c.fire("voice",{action="finish"}) end
+                if active() and c.state:peek().recording then c.fire("voice",{action="finish",field=fieldId}) end
             end,"secondary","finish-"..id),c.button("Cancel recording",cancel,"ghost","cancel-"..id))
         end),
         ui.show(function()
@@ -122,7 +131,10 @@ local function commentField(c,d,text,label,slot)
         end,function()
             return c.button("Review dictation here",function()
                 local s=c.state:peek()
-                if supported() and s.j.transcript and not destination(s) then assign(s.j.transcript_id) end
+                if supported() and s.j.transcript and not destination(s) then
+                    assign(s.j.transcript_id)
+                    c.fire("voice",{action="claim",field=fieldId,decision=d.stamp,source=d.source,clip=s.j.transcript_id})
+                end
             end,"ghost","select-"..id)
         end),
         ui.show(active,function()
@@ -186,7 +198,7 @@ local function inputState(inputs,key,initial)
     return state
 end
 
-local function widget(c,f,values,nodes,focus,stamp,inputs)
+local function widget(c,f,values,nodes,focus,d,inputs)
     local name=f.label..(if f.required then " *" else "")
     if f.kind=="toggle" then
         local checked=inputState(inputs,f.id,f.initial==true)
@@ -208,12 +220,13 @@ local function widget(c,f,values,nodes,focus,stamp,inputs)
     else
         local text=inputState(inputs,f.id,if f.initial~=nil then tostring(f.initial) else "")
         table.insert(nodes,title(name))
-        if f.kind=="multiline" then
-            table.insert(nodes,ds.TextArea {value=text,placeholder=f.label,rows=3,max_rows=10,w_full=true,
-                autofocus=focus,dictation=false})
-        else
-            table.insert(nodes,field(text,if f.kind=="number" then "Number" else f.label,focus,"decision-"..stamp.."-"..f.id))
-        end
+        local id="decision-"..d.stamp.."-"..f.id
+        local multiline=f.kind=="multiline"
+        local props={value=text,placeholder=if f.kind=="number" then "Number" else f.label,
+            input_id=id,rows=3,max_rows=10,w_full=true,autofocus=focus,dictation=false}
+        local spoken=(f.kind=="text" or multiline) and not feedback.sensitive(f.id.." "..f.label)
+        table.insert(nodes,if spoken then feedback.field(props,id,multiline,nil,{decision=d.stamp,source=d.source})
+            elseif multiline then ds.TextArea(props) else ds.TextField(props))
         values[f.id]=function()
             local raw=text:peek()
             if raw=="" then return nil end
@@ -246,7 +259,8 @@ local function positional(c,d,invoke,answers,nodes,inputs)
             end))
         end
         if q.allow_other then
-            table.insert(nodes,field(other,"Other answer"))
+            table.insert(nodes,feedback.field({value=other,w_full=true,placeholder="Other answer"},
+                "answer-"..d.stamp.."-"..i,false,nil,{decision=d.stamp,source=d.source}))
             local button=imageButton(c,d,invoke,i,nil)
             if button then table.insert(nodes,button) end
         end
@@ -276,6 +290,7 @@ local function direct(c,d,invoke,submit,first,inputs)
         local ref=ui.ref()
         refs[i]=ref
         local function pick()
+            if pending(c,d) then return end
             if d.kind=="computer_use" then confirming:set(choice)
             else submit({choice=choice,comment=comment:peek()}) end
         end
@@ -291,6 +306,7 @@ local function direct(c,d,invoke,submit,first,inputs)
         end
         table.insert(options,ds.Button {choice,label=choice,id=if first then "choice-"..i else "choice-"..d.stamp.."-"..i,
             ref=ref,tone="secondary",size="sm",w_full=true,on_click=pick,on_key=navigate,
+            disabled=function()return pending(c,d)end,
             on_mount=if first and i==1 then function(el)el:focus()end else nil})
         if d.kind=="routing" then
             if #choice>40 then table.insert(options,note(choice)) end
@@ -312,7 +328,7 @@ local function direct(c,d,invoke,submit,first,inputs)
                         local value=confirming:peek()
                         if value~="" then submit({choice=value,comment=comment:peek(),confirm_computer=true}) end
                         confirming:set("")
-                    end,"secondary","confirm-computer-decision")))
+                    end,"secondary","confirm-computer-decision",function()return pending(c,d)end)))
         end))
 end
 
@@ -384,7 +400,7 @@ local Decision=ui.component(function(p)
         else
             local values,answers={},{}
             if #d.fields>0 then
-                for i,f in ipairs(d.fields) do widget(c,f,values,nodes,first and i==1,d.stamp,inputs) end
+                for i,f in ipairs(d.fields) do widget(c,f,values,nodes,first and i==1,d,inputs) end
             else
                 positional(c,d,invoke,answers,nodes,inputs)
             end
@@ -401,11 +417,11 @@ local Decision=ui.component(function(p)
                     if next(fields) then response.fields=fields end
                 end
                 submit(response)
-            end,"accent","submit-"..d.stamp))
+            end,"accent","submit-"..d.stamp,function()return pending(c,d)end))
         end
         table.insert(nodes,imageList(c,d,invoke,now))
         if d.kind=="question" then
-            table.insert(nodes,c.button("Decline",function()submit({decline=true})end))
+            table.insert(nodes,c.button("Decline",function()submit({decline=true})end,nil,nil,function()return pending(c,d)end))
         end
     end
     return card(table.unpack(nodes))
@@ -443,7 +459,7 @@ local Review=ui.component(function(p)
     end
     local allow,deny=all("allow_once"),all("deny")
     local function complete()
-        for i=1,#items do if selected:get()[i]==nil then return false end end
+        for i=1,#items do if selected:get()[i]==nil or pending(c,items[i]) then return false end end
         return true
     end
     return card(title("Review "..#items.." tool approvals"),
@@ -485,9 +501,11 @@ function M.decisions(c)
             return column(c.button("Review "..#group.items.." together",function()open:toggle()end,"secondary"),
                 ui.show(function()return open:get()end,function()return Review {c=c,items=group.items}end))
         end,function(group)return group.key end),
-        each(function()return c.j().decisions end,function(d,_,now)
-            return Decision {d=d,c=c,now=now}
-        end,function(d)return d.stamp..tostring(d.blocked)end))
+        ui.presence(function()return c.state:get().token end,function()
+            return each(function()return c.j().decisions end,function(d,_,now)
+                return Decision {d=d,c=c,now=now}
+            end,function(d)return (d.source or "").."/"..d.stamp..tostring(d.blocked)end)
+        end))
     }
 end
 

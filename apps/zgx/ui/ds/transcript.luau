@@ -65,6 +65,7 @@ export type Props = {
 	beside: (() -> number?)?,
 	keep: State<Anchor?>?,
 	first_visible: State<string?>?,
+	visible_rows: State<{ string }>?,
 	compact: (() -> boolean)?,
 	measure: (number | () -> number)?,
 	side: number?,
@@ -91,7 +92,7 @@ export type TranscriptFind = {
 export type Draft = { id: string, text: string, part: string?, part_text: string?, thought: string?, thought_text: string? }
 export type Block = {
 	id: string,
-	kind: "text" | "tools" | "jcode_tool" | "work" | "visual" | "display_failed" | "images" | "delegated",
+	kind: "text" | "tools" | "jcode_tool" | "jcode_surface" | "rig_decision" | "work" | "visual" | "display_failed" | "images" | "delegated",
 	text: string?,
 	images: { { id: string, path: string, name: string? } }?,
 	path: string?,
@@ -694,6 +695,12 @@ end
 
 local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, draft: State<Draft>?, view: View?, aside: boolean?, sub_key: string?): Node
 	local function block(b: Block, brow: State<Block>): Node
+		if b.kind == "jcode_surface" then
+			return require("@app/screens/chat/surfaces").render(brow)
+		end
+		if b.kind == "rig_decision" then
+			return require("@app/screens/chat/rig_decision").render(b)
+		end
 		if b.kind == "jcode_tool" then
 			return require("@app/screens/chat/tool_result").render(brow)
 		end
@@ -1802,13 +1809,17 @@ local function Transcript(props: Props): Node
 		local best: any = nil
 		local stable: any = nil
 		local user_visible = false
-		if not at_end:peek() or props.first_visible then
+		local visible: { string }? = if props.visible_rows then {} else nil
+		if not at_end:peek() or props.first_visible or visible then
 			for id, r in rows do
 				local row = r.outer:peek()
 				if row and row.y and row.height and row.y + row.height > el.y then
 					local item = { id = id, y = row.y, index = r.index:peek() }
 					if not best or row.y < best.y then best = item end
-					if r.m.role == "user" and row.y < el.y + el.height - foot() then user_visible = true end
+					if row.y < el.y + el.height - foot() then
+						if r.m.role == "user" then user_visible = true end
+						if visible and row.height > 0 then table.insert(visible, id) end
+					end
 					-- A tool at the top can disappear in Clean chat. Keep the
 					-- first visible turn's text at its original screen position.
 					local block = r.m.blocks and r.m.blocks[1]
@@ -1816,6 +1827,18 @@ local function Transcript(props: Props): Node
 						and (not stable or row.y < stable.y) then stable = item end
 				end
 			end
+		end
+		if props.visible_rows and visible then
+			-- Report only changes of membership, independent of recycled list order.
+			table.sort(visible)
+			local old = props.visible_rows:peek()
+			local changed = #visible ~= #old
+			if not changed then
+				for i, id in visible do
+					if id ~= old[i] then changed = true break end
+				end
+			end
+			if changed then props.visible_rows:set(visible) end
 		end
 		-- A pinned prompt can remain visible at the live edge without changing
 		-- the saved reading position or covering a newer prompt.
@@ -2177,6 +2200,9 @@ local function Transcript(props: Props): Node
 			rows[m.id] = nil
 		end)
 		local function pt(): number
+			if m.blocks and m.blocks[1] and m.blocks[1].kind == "rig_decision" then
+				return 8
+			end
 			if m.role == "wake" then
 				return 0
 			end
@@ -2265,6 +2291,7 @@ local function Transcript(props: Props): Node
 							set_hover("")
 						end
 					end,
+				if not mine and (m :: any).trace_owner then require("@app/screens/chat/trace/view").row(state) else nil,
 				if m.role == "switch" then seam(m)
 					elseif m.role == "wake" then ui.column {
 						w_full = true,
@@ -2292,6 +2319,7 @@ local function Transcript(props: Props): Node
 						},
 						strip(m, state, hovered, nil),
 						waiting_line(state, props.on_retry, props.turn_state),
+						if (m :: any).trace_owner then require("@app/screens/chat/trace/view").row(state) else nil,
 					}
 					else reply(m, state, props.draft, hovered, props.compact, { blocks = blocks, reply_action = props.reply_action, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
 			},
@@ -2435,6 +2463,7 @@ local function Transcript(props: Props): Node
 		freeze_budget = 0
 		ui.batch(function()
 			if props.first_visible then props.first_visible:set(nil) end
+			if props.visible_rows then props.visible_rows:set({}) end
 			at_end:set(not restoring)
 			placing:set(restoring)
 			held:set { id = "", h = 0 }

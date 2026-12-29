@@ -23,6 +23,8 @@ use tempfile::tempdir;
 
 use super::Workspace;
 
+pub(crate) mod remote;
+
 fn owner(root: &Path) -> Workspace {
     let mut panel = Workspace::default();
     panel.bind("mac", "same-id", root.to_str().unwrap(), true, None, &[]);
@@ -31,6 +33,10 @@ fn owner(root: &Path) -> Workspace {
 
 fn act(panel: &mut Workspace, name: &str, value: &str) {
     panel.dispatch(name, value);
+    wait_for(panel, name);
+}
+
+fn wait_for(panel: &mut Workspace, name: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while panel.view.busy {
         assert!(Instant::now() < deadline, "timeout in {name}");
@@ -446,6 +452,10 @@ fn sdk_peer() -> JcodeClient {
 }
 
 fn sdk_source(label: &'static str) -> JcodeClient {
+    sdk_source_with(label, None)
+}
+
+fn sdk_source_with(label: &'static str, remote: Option<remote::Store>) -> JcodeClient {
     let (client, mut server) = UnixStream::pair().unwrap();
     thread::spawn(move || {
         let mut reader = BufReader::new(server.try_clone().unwrap());
@@ -455,8 +465,13 @@ fn sdk_source(label: &'static str) -> JcodeClient {
                     runtime_identity: None,
                     version: API_VERSION_MAJOR,
                     server: "fixture".into(),
-                    capabilities: vec!["session_files".into(), "file_references".into()],
+                    capabilities: if remote.is_some() {
+                        remote::capabilities()
+                    } else {
+                        vec!["session_files".into(), "file_references".into()]
+                    },
                 },
+                request if remote.is_some() => remote::respond(remote.as_ref().unwrap(), request),
                 ApiRequest::FindFiles { session_id, .. } => ApiEvent::Files {
                     session_id,
                     paths: vec![format!("{label}.rs")],
@@ -474,7 +489,11 @@ fn sdk_source(label: &'static str) -> JcodeClient {
                             } else {
                                 FileReferenceKind::Text
                             },
-                            path,
+                            path: if path == "foreign.rs" {
+                                "/another/project.rs".into()
+                            } else {
+                                path
+                            },
                             line: None,
                         })
                         .collect(),
@@ -628,6 +647,113 @@ fn sdk_reads_attached_host_and_rejects_wrong_session_and_late_replies() {
     assert_eq!(panel.view.text, "local");
     assert!(panel.view.editable);
     assert!(panel.view.files.is_empty());
+}
+
+#[test]
+fn guide_validates_file_range_and_rejects_stale_dismissal() {
+    let root = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    let file = root.path().join("code.rs");
+    let source = "first\nsecond 🧭\nthird";
+    fs::write(&file, source).unwrap();
+    fs::write(outside.path().join("secret"), "private").unwrap();
+    fs::write(root.path().join("data.bin"), b"no\0text").unwrap();
+    fs::write(root.path().join("image.png"), png_data(20)).unwrap();
+    symlink(outside.path(), root.path().join("link")).unwrap();
+    let mut panel = owner(root.path());
+    for (path, from, to) in [
+        ("code.rs", 0, 1),
+        ("code.rs", 3, 1),
+        ("../secret", 1, 1),
+        ("/another/code.rs", 1, 1),
+        (".Git/config", 1, 1),
+        ("code\n.rs", 1, 1),
+    ] {
+        assert!(panel.reveal_code(path, from, to).is_err());
+        assert!(!panel.view.busy && panel.view.highlight.is_none());
+    }
+    for (path, last) in [
+        ("code.rs", 4),
+        ("link/secret", 1),
+        ("data.bin", 1),
+        ("image.png", 1),
+    ] {
+        panel.reveal_code(path, 1, last).unwrap();
+        wait_for(&mut panel, "refuse");
+        assert!(!panel.view.error.is_empty());
+        assert!(panel.view.highlight.is_none() && panel.view.text.is_empty());
+    }
+    panel.reveal_code(file.to_str().unwrap(), 2, 3).unwrap();
+    wait_for(&mut panel, "guide");
+    let h = panel.view.highlight.as_ref().unwrap();
+    assert_eq!((h.start, h.end, h.path.as_str()), (2, 3, "code.rs"));
+    assert_eq!(panel.view.text, source);
+    let old = h.id.clone();
+    panel.reveal_code("code.rs", 1, 1).unwrap();
+    wait_for(&mut panel, "second");
+    panel.dispatch("dismiss_highlight", &old);
+    let fresh = panel.view.highlight.as_ref().unwrap().id.clone();
+    assert_ne!(old, fresh);
+    panel.dispatch("dismiss_highlight", &fresh);
+    assert!(panel.view.highlight.is_none());
+    assert_eq!(panel.view.text, source);
+}
+
+#[test]
+fn guide_revocation_drops_only_the_guide_and_preserves_a_users_read() {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("code.rs"), "yes").unwrap();
+    let mut panel = owner(root.path());
+    panel.reveal_code("code.rs", 1, 1).unwrap();
+    panel.cancel_reveal();
+    assert!(!panel.view.busy && panel.view.highlight.is_none() && panel.view.text.is_empty());
+    panel.dispatch("open", "code.rs");
+    assert!(panel.reveal_code("code.rs", 1, 1).is_err());
+    panel.cancel_reveal();
+    wait_for(&mut panel, "own");
+    assert_eq!(panel.view.text, "yes");
+    assert!(panel.view.highlight.is_none());
+    panel.reveal_code("code.rs", 1, 1).unwrap();
+    panel.bind("other", "different", "/", false, None, &[]);
+    panel.poll();
+    assert!(panel.view.highlight.is_none() && panel.view.text.is_empty());
+    assert!(panel.reveal_code("code.rs", 1, 1).is_err());
+}
+
+#[test]
+fn guide_remote_reads_only_the_authorized_path_and_context_stays_read_only() {
+    let root = tempdir().unwrap();
+    let canonical = root.path().canonicalize().unwrap();
+    let cwd = canonical.to_str().unwrap();
+    let file = canonical.join("code.rs");
+    fs::write(&file, "local").unwrap();
+    let mut panel = Workspace::default();
+    panel.bind(
+        "other",
+        "same-id",
+        cwd,
+        false,
+        Some(sdk_source("remote")),
+        &["session_files".into(), "file_references".into()],
+    );
+    for path in ["wrong", "image.png", "foreign.rs"] {
+        panel.reveal_code(path, 1, 1).unwrap();
+        wait_for(&mut panel, "foreign");
+        assert!(!panel.view.error.is_empty());
+        assert!(panel.view.highlight.is_none() && panel.view.text.is_empty());
+    }
+    panel.reveal_code(file.to_str().unwrap(), 1, 1).unwrap();
+    wait_for(&mut panel, "remote");
+    assert_eq!(panel.view.text, "remote");
+    assert!(!panel.view.editable && panel.view.highlight.is_some());
+    panel.bind_context("other", "same-id", cwd, None);
+    panel.reveal_code("code.rs", 1, 1).unwrap();
+    wait_for(&mut panel, "context");
+    assert!(!panel.view.editable && panel.view.highlight.is_some());
+    assert_eq!(panel.view.text, "local");
+    act(&mut panel, "save", "blocked");
+    assert!(!panel.view.error.is_empty());
+    assert_eq!(fs::read_to_string(file).unwrap(), "local");
 }
 
 #[test]

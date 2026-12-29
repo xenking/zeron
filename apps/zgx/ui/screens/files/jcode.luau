@@ -9,6 +9,7 @@ local started = ui.state("jcode.files.started", 0)
 local M = {}
 local queue = {}
 local pending = nil
+local prepared = nil
 
 local function allowed(s)
 	local w = s.workspace
@@ -82,11 +83,11 @@ local function pump(s)
 	end
 	if not action then return pending.start(w) end
 	if w.error ~= "" then return complete(nil, w.error) end
-	if s.notice and s.notice ~= "" and s.notice ~= pending.notice and action == "save" then
+	if s.notice and s.notice ~= "" and s.notice ~= pending.notice and (action == "save" or action == "allow_edit") then
 		return complete(nil, s.notice)
 	end
 	local changed = if action == "files" or action == "toggle" then w.tree_revision ~= pending.tree
-		elseif action == "open" then w.document_revision ~= pending.doc
+		elseif action == "open" or action == "allow_edit" then w.document_revision ~= pending.doc
 		elseif action == "save" then w.notice == "Saved" and w.text == pending.value
 		elseif action == "reveal" then w.notice == "Revealed in Finder" or pending.busy
 		else pending.busy
@@ -128,9 +129,17 @@ local function listing(target, dir, w)
 		truncated = w.notice ~= "", entries = entries })
 end
 
-local function read(target, path)
-	return request(target, function()
-		send("open", path, function(w)
+local function guide(s)
+	local w = s.workspace
+	if not allowed(s) or not s.ade or s.ade.granted ~= true then return nil end
+	local h = w.highlight
+	if h and h.path == w.path then return h end
+	return nil
+end
+
+local function read(target, path, offer)
+	return request(target, function(w)
+		local function opened(w)
 			if w.path ~= path and w.path ~= w.cwd .. "/" .. path then
 				return complete(nil, "File response did not match the selected path")
 			end
@@ -138,14 +147,31 @@ local function read(target, path)
 				path = path, checkout = target.device, text = w.text, size = #w.text,
 				hash = tostring(w.document_revision), encoding = "utf8", here = false,
 				readonly = if w.editable then nil else "readOnly",
+				edit_offer = w.edit_offer,
+				edit_host = if w.edit_offer then w.host else nil,
 			})
-		end)
+		end
+		-- The broker has just read and validated this exact document. Reuse
+		-- it once, so a remote attachment needs only one SDK round trip.
+		local h = guide(desktop:peek())
+		if offer then
+			if w.path ~= path or w.edit_offer ~= offer or desktop:peek().j.read_only then
+				return complete(nil, "This file changed. Reopen it to request editing.")
+			end
+			return send("allow_edit", offer, opened, path)
+		end
+		if h and h.id == prepared and h.path == path then
+			prepared = nil
+			return opened(w)
+		end
+		send("open", path, opened)
 	end)
 end
 
 local function write(target, edit)
 	return request(target, function(w)
-		if not w.local_owner or edit.checkout ~= target.device or type(edit.base) ~= "string" then
+		if (not w.local_owner and not w.remote_edit) or desktop:peek().j.read_only
+			or edit.checkout ~= target.device or type(edit.base) ~= "string" then
 			return complete(nil, "Read-only attachment")
 		end
 		local function save(now)
@@ -173,9 +199,83 @@ local function unsupported()
 	end }
 end
 
+local function may_comment(target)
+	local s = desktop:get()
+	return matches(target, s) and not s.j.read_only and s.draft and not s.draft.uncertain
+end
+
+local function comment(target, view, draft, value, context)
+	local ds = require("@ds")
+	local voice = require("@app/screens/chat/feedback_voice")
+	local chat = require("@app/screens/chat/jcode")
+	local path = draft:peek().path
+	local slot = "review-" .. view.id .. "-" .. path .. "-" .. tostring(draft:peek().line)
+	local function locked()
+		local current, doc = draft:get(), view.doc:get()
+		return not may_comment(target) or not current or current.path ~= path or not doc or doc.path ~= path
+	end
+	local function clear()
+		draft:set(nil)
+		value:set("")
+	end
+	local function unavailable()
+		return locked() or voice.pending(slot) or not string.find(value:get(), "%S")
+	end
+	local function append()
+		if unavailable() then return end
+		local body = string.match(value:peek(), "^%s*(.-)%s*$") or ""
+		if chat.append_review(target.device, target.chat, path, draft:peek().line, body) then clear() end
+	end
+	return ds.InlineBlock {
+		inset = context.inset, joined = context.joined, reveal = context.reveal,
+		ds.Text { function()
+			local note = draft:get()
+			return if note then note.path .. ":" .. tostring(note.line) else ""
+		end, literal = true, style = "caption", tone = "secondary", truncate = true },
+		voice.field({ id = "code-review-body", value = value, placeholder = "Review comment",
+			rows = 2, max_rows = 5, w_full = true, size = "sm", disabled = locked, dictation = false },
+			slot, true, locked),
+		ui.row { items = "center", justify = "end", gap = "$space.1",
+			ds.Button { "Cancel", id = "code-review-cancel", tone = "ghost", size = "sm", on_click = clear },
+			ds.Button { "Add to draft", id = "code-review-add", tone = "secondary", size = "sm",
+				disabled = unavailable, on_click = append },
+		},
+	}
+end
+
 function M.install()
 	if api.jcode then return end
 	api.jcode = true
+	api.comment, api.may_comment = comment, may_comment
+	local route = require("@app/screens/shell/route")
+	local shown = nil
+	ui.effect(function()
+		local s = desktop:get()
+		local h = guide(s)
+		if not h or shown == h.id or route.current:get().session ~= s.workspace.session then return end
+		local target = { device = s.token, chat = s.workspace.session, root = s.workspace.cwd }
+		ui.after(0, function()
+			local now = desktop:peek()
+			local active = guide(now)
+			if not active or active.id ~= h.id or shown == h.id or not matches(target, now)
+				or route.current:peek().session ~= target.chat then return end
+			shown, prepared = h.id, h.id
+			require("@app/screens/panel").open_file(target.chat, h.path)
+		end)
+	end)
+	api.guide = function(target, path)
+		local s = desktop:get()
+		local h = guide(s)
+		if h and matches(target, s) and (not path or h.path == path) then return h, s.workspace.text end
+		return nil
+	end
+	api.dismiss_guide = function(target, id)
+		local s = desktop:peek()
+		local h = guide(s)
+		if not h or h.id ~= id or not matches(target, s) then return end
+		ui.invoke("astra", { token = s.token, op = "workspace",
+			arg = { action = "dismiss_highlight", value = id, root = target.root } })
+	end
 	paths.target_of = function(_, session)
 		local chat = control.value(session)
 		local id = if type(chat) == "table" then chat.id else chat

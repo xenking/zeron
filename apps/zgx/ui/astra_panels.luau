@@ -163,8 +163,15 @@ local Pastes=require("@app/screens/chat/pastes")
 local Results=require("@app/screens/chat/results")
 local QueueItem=ui.component(function(p)
     local c,item=p.c,p.item
+    local feedback=require("@app/screens/chat/feedback_voice")
+    local slot="queue-"..item.id
+    local owner=c.state:peek().token
+    local function pending()
+        return owner~=c.state:get().token or feedback.pending(slot)
+    end
     local body=ui.use_state(item.text)
     local function action(kind,args)
+        if pending() then return end
         local a=args or {}
         a.id=item.id c.cmd(kind,a)
     end
@@ -180,15 +187,15 @@ local QueueItem=ui.component(function(p)
     return card(title(label..(if item.attachments>0 then " · "..item.attachments.." attached" else "")),
         if item.skill then line(item.skill) else nil,
         if item.media then line(table.concat(item.media," · ")) else nil,
-        ds.TextArea {value=body,rows=2,max_rows=6,w_full=true},
+        feedback.field({value=body,rows=2,max_rows=6,w_full=true},slot,true,nil,{queue=item.id}),
         Pastes.previews(c,body,function()return item.pastes end),
-        row(c.button("Save",function()action("edit",{text=body:peek()})end,"secondary"),
-            c.button(if item.editing then "Resume" else "Hold",function()action("hold",{editing=not item.editing})end),
-            ds.Button {"Send now",size="sm",tone="ghost",disabled=function()return c.j().rollout~=nil end,
+        row(c.button("Save",function()action("edit",{text=body:peek()})end,"secondary","queue-save-"..item.id,pending),
+            c.button(if item.editing then "Resume" else "Hold",function()action("hold",{editing=not item.editing})end,nil,nil,pending),
+            ds.Button {"Send now",size="sm",tone="ghost",disabled=function()return pending() or c.j().rollout~=nil end,
                 on_click=function()action("interrupt")end},
             c.button("↑",function()move(true)end),c.button("↓",function()move(false)end)),
-        row(c.button("Steer",function()action("mode",{mode="steer"})end),c.button("Delay",function()action("mode",{mode="after_yield"})end),
-            c.button("Remove",function()action("remove")end,"danger")))
+        row(c.button("Steer",function()action("mode",{mode="steer"})end,nil,nil,pending),c.button("Delay",function()action("mode",{mode="after_yield"})end,nil,nil,pending),
+            c.button("Remove",function()action("remove")end,"danger",nil,pending)))
 end)
 
 local function topics(c)
@@ -308,7 +315,7 @@ function M.view(c)
             ui.switch(c.panel,{
                 Hosts=function()return hosts(c)end, Models=function()return models(c)end,
                 Routing=function()return routes.routing(c)end, Cache=function()return routes.cache(c,formatted)end,
-                Topics=function()return topics(c)end,
+                Topics=function()return topics(c)end, Usage=function()return routes.usage(c)end,
                 Context=function()return context(c)end,Results=function()return results(c)end,
                 Swarm=function()return swarm(c)end,Todos=function()return swarm(c)end,Skills=function()return skills.panel(c)end,
                 Mode=function()return skills.panel(c)end,Tools=function()return skills.tools(c)end,
@@ -349,8 +356,10 @@ function M.view(c)
                     c.button(function()return "Next message  ·  "..(({send="Send",queue="Queue",steer="Steer",after_yield="After turn"})[c.mode:get()] or "Send")end,function()
                         c.mode:set(({send="queue",queue="steer",steer="after_yield",after_yield="send"})[c.mode:peek()] or "send")
                     end,"secondary"),line(function()return if #c.j().queue==0 then "No queued messages" else "Server queue" end),
-                        each(function()return c.j().queue end,function(item)return QueueItem {c=c,item=item}end,
-                            function(r)return r.id..r.mode..tostring(r.editing)..r.text..table.concat(r.media or {},",") end))
+                    ui.presence(function()return c.state:get().token end,function()
+                        return each(function()return c.j().queue end,function(item)return QueueItem {c=c,item=item}end,
+                            function(r)return r.id..r.mode..tostring(r.editing)..r.text..table.concat(r.media or {},",") end)
+                    end))
                 end,
             },function()
                 return column(line(function()

@@ -44,7 +44,15 @@ export type Account = {
 	disabled: boolean?,
 }
 export type AccountGroup = { name: string, add: string?, on_add: (() -> ())? }
+export type Browser = {
+	width: () -> number,
+	frame: (list: Node, source: State<string?>, starred: string, close: () -> ()) -> Node,
+	pick: (model: string, source: string) -> boolean,
+	enabled: (model: string, source: string) -> boolean,
+	selected: (source: string?) -> boolean,
+}
 export type Props = {
+	browser: Browser?,
 	accounts: ((harness: string, model: string, provider: string?) -> { Account }?)?,
 	account_group: ((harness: string, provider: string?) -> AccountGroup?)?,
 	on_account: ((harness: string, id: string) -> ())?,
@@ -107,6 +115,7 @@ local function read(given: any): any
 end
 
 return ui.component(function(props: Props): Node
+	local browser = props.browser
 	local function harness_list(): { Harness }
 		local raw = read(props.harnesses) :: { Harness }
 		local n = #raw
@@ -212,6 +221,7 @@ return ui.component(function(props: Props): Node
 		end
 		return out
 	end)
+	local tab = ui.use_state(nil :: string?)
 	local function shown_id(): string?
 		local v = props.model:get()
 		if v == nil and props.default_model then
@@ -241,10 +251,13 @@ return ui.component(function(props: Props): Node
 		end
 		return e
 	end
-	local shown_model = ui.use_state(shown_id())
+	local function in_source(): string?
+		return if browser and not browser.selected(tab:get()) then nil else shown_id()
+	end
+	local shown_model = ui.use_state(in_source())
 	local shown_level = ui.use_state(shown_effort())
 	ui.effect(function()
-		local v = shown_id()
+		local v = in_source()
 		if shown_model:peek() ~= v then
 			shown_model:set(v)
 		end
@@ -290,7 +303,6 @@ return ui.component(function(props: Props): Node
 		now[value] = if now[value] then nil else true
 		favorites:set(now)
 	end
-	local tab = ui.use_state(nil :: string?)
 	local expanded = ui.use_state(false)
 	local function viewed(): string
 		local t = tab:get()
@@ -311,7 +323,7 @@ return ui.component(function(props: Props): Node
 
 	ui.effect(function()
 		local m = current()
-		if not m or not m.efforts or #m.efforts == 0 or props.model:get() == nil then
+		if browser or not m or not m.efforts or #m.efforts == 0 or props.model:get() == nil then
 			return
 		end
 		local e = props.effort:peek()
@@ -331,13 +343,14 @@ return ui.component(function(props: Props): Node
 			table.insert(out, {
 				value = m.value,
 				label = m.label,
-				disabled = m.disabled,
+				disabled = m.disabled or (browser ~= nil and not browser.enabled(m.value, viewed())),
 				description = m.reason,
 				mark = m.mark or (if agent then agent.mark else nil),
 				svg = if agent then agent.icon else nil,
 				svg_seed = m.harness,
-				hint = if m.provider then m.provider.name else nil,
-				hint_when_found = nil,
+				hint = if browser and m.label ~= m.value then m.value .. (if m.provider then " · " .. m.provider.name else "")
+					elseif m.provider then m.provider.name else nil,
+				hint_when_found = browser ~= nil and m.mark ~= nil,
 			})
 		end
 		return out
@@ -422,7 +435,7 @@ return ui.component(function(props: Props): Node
 			end,
 		}
 		return ui.show(function(): boolean
-			return lit() or starred(item.value)
+			return browser ~= nil or lit() or starred(item.value)
 		end, IconButton(button))
 	end
 
@@ -816,6 +829,7 @@ return ui.component(function(props: Props): Node
 		roll_in_panel = true,
 		label = props.label or locale.t("ds.model_picker.model") :: any,
 		search = function(): string
+			if browser then return locale.s("ds.model_picker.search_all") end
 			if viewed() == STARRED then
 				return locale.s("ds.model_picker.search_starred")
 			end
@@ -829,7 +843,13 @@ return ui.component(function(props: Props): Node
 			local m = by_id:get()[item.value]
 			return m ~= nil and (m.harness == viewed() or (m.sources ~= nil and table.find(m.sources, viewed()) ~= nil))
 		end,
-		trailing_item = star,
+		trailing_item = if browser then function(item, lit)
+			return ui.row { items = "center", gap = "$space.1",
+				ui.show(function() return shown_model:get() == item.value end,
+					Icon { name = "check", size = 13, color = "$text.primary" }),
+				star(item,lit),
+			}
+		end else star,
 		empty = function(q: string): Dropdown.Empty
 			local agent = agents:get()[viewed()]
 			if q == "" then
@@ -862,6 +882,12 @@ return ui.component(function(props: Props): Node
 		end,
 		keep_open = true,
 		on_choose = function(v: string)
+			if browser then
+				if not browser.pick(v, viewed()) and props.on_model then props.on_model(v) end
+				-- The host owns the checkmark, including deferred or rejected changes.
+				shown_model:set(in_source())
+				return
+			end
 			if props.on_model then props.on_model(v) else props.model:set(v) end
 			expanded:set(false)
 			tab:set(nil)
@@ -876,10 +902,13 @@ return ui.component(function(props: Props): Node
 			end
 			return false
 		end,
-		width = 300,
+		width = if browser then browser.width else 300,
+		frame = if browser then function(list, close)
+			return browser.frame(list, tab, STARRED, close)
+		end else nil,
 		open_with = props.open_with,
 		showing = props.showing,
-		head = ui.scroll_x {
+		head = if browser then nil else ui.scroll_x {
 			theme = { zeron = { icon_button = { radius = corner } } },
 			w_full = true,
 			h = 36,
@@ -896,7 +925,7 @@ return ui.component(function(props: Props): Node
 				agent_tabs,
 			},
 		},
-		extra = ui.column {
+		extra = if browser then nil else ui.column {
 			w_full = true,
 			gap = "$zeron.list.gap",
 			theme = { radius = { md = corner, sm = control.nest(corner, "$zeron.space.hair") } },

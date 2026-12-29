@@ -1,6 +1,7 @@
 -- Only the active parent gets this inline card. Its text field never writes
 -- through to the main composer's draft or queue.
 local ds = require("@ds")
+local voice = require("@app/screens/chat/feedback_voice")
 
 return ui.component(function(p)
     local function card()
@@ -29,7 +30,7 @@ return ui.component(function(p)
                 p.command("side",data)
             end
             local function follow()
-                if not ready() or not string.find(body:peek(),"%S") then return end
+                if not ready() or voice.pending("side-"..id) or not string.find(body:peek(),"%S") then return end
                 act("follow",{turn=#card().turns,text=body:peek()})
             end
             local last = #current.turns
@@ -81,13 +82,14 @@ return ui.component(function(p)
                 ui.show(function()return ready() and not card().unconfirmed end,function()
                     return ui.show(writing,function()
                         return ui.row {w_full=true,items="center",gap="$space.2",
-                            ds.TextField {input_id="side-question",name="Follow-up",placeholder="Ask a follow-up",
+                            voice.field({input_id="side-question",name="Follow-up",placeholder="Ask a follow-up",
                                 grow=1,value=body,size="sm",autofocus=true,on_key=function(e)
                                     if e.key=="Enter" and not e.shift then follow() return true end
                                     if e.key=="Escape" then writing:set(false) return true end
                                     return false
-                                end},
-                            ds.Button {"Send",id="side-send",size="sm",tone="secondary",on_click=follow},
+                                end},"side-"..id,false),
+                            ds.Button {"Send",id="side-send",size="sm",tone="secondary",on_click=follow,
+                                disabled=function() return voice.pending("side-"..id) end},
                             ds.Button {"Cancel",size="sm",tone="ghost",on_click=function()writing:set(false)end}}
                     end,function()
                         return ui.row {w_full=true,items="center",gap="$space.2",

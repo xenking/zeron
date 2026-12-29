@@ -3,7 +3,7 @@ use super::*;
 // Keep the workspace receipt envelope separate from the message and clipboard.
 // An arbitrary tool output beginning with "edit" is not a file operation.
 impl Row {
-    pub(crate) fn file_receipt(&self) -> String {
+    fn file_receipt_name(&self) -> Option<&str> {
         let tool = &self.detail["tool"];
         let name = tool["name"]
             .as_str()
@@ -14,10 +14,33 @@ impl Row {
             && tool["is_error"] != true
             && let Some(name @ ("edit" | "write" | "apply_patch")) = name
         {
-            format!("{name}\n{}", self.text)
+            Some(name)
         } else {
-            String::new()
+            None
         }
+    }
+
+    pub(super) fn has_file_receipt(&self) -> bool {
+        if self.file_receipt_name().is_none() {
+            return false;
+        }
+        // Offer Turn diff only for a complete recorded patch. The workspace
+        // revalidates all receipts and its attachment when the user opens it.
+        let Some((_, raw)) = self.text.rsplit_once("\n\nFile diff:\n```diff\n") else {
+            return false;
+        };
+        let Some(patch) = raw.trim_end().strip_suffix("```") else {
+            return false;
+        };
+        let mut lines = patch.lines();
+        lines.next().is_some_and(|line| line.starts_with("--- "))
+            && lines.next().is_some_and(|line| line.starts_with("+++ "))
+    }
+
+    pub(crate) fn file_receipt(&self) -> String {
+        self.file_receipt_name()
+            .map(|name| format!("{name}\n{}", self.text))
+            .unwrap_or_default()
     }
 }
 
@@ -145,6 +168,7 @@ impl Worker {
     }
 
     pub(super) fn saved(&mut self, message: sdk::HistoryMessage) -> Row {
+        let trace_origin = trace::Origin::for_row(&message);
         let role = message
             .author
             .as_ref()
@@ -214,6 +238,9 @@ impl Worker {
             role,
             text,
             timestamp_ms: message.timestamp_ms,
+            trace: None,
+            trace_origin,
+            history_trace: None,
             detail,
             live: false,
         }
@@ -222,6 +249,7 @@ impl Worker {
     pub(super) fn history(&mut self, earlier: bool) -> Result {
         let id = self.id()?.to_owned();
         let mut preceding = Vec::new();
+        let mut metadata = Vec::new();
         let (messages, images, before) = if self.client.supports("bounded_history_v1") {
             let cursor = if earlier {
                 Some(
@@ -235,6 +263,16 @@ impl Worker {
             };
             let page = if self.view.clean {
                 self.client.get_clean_history_page(&id, cursor.clone())
+            } else if self
+                .client
+                .supports(sdk::api::history_trace::HISTORY_TRACE_CAPABILITY)
+            {
+                self.client
+                    .get_history_page_with_trace(&id, cursor.clone())
+                    .map(|loaded| {
+                        metadata = loaded.traces;
+                        loaded.page
+                    })
             } else {
                 self.client.get_history_page(&id, cursor.clone())
             }
@@ -246,6 +284,7 @@ impl Worker {
                     .as_ref()
                     .is_some_and(|v| self.session.cursor_history.contains(v))
                 {
+                    self.view.trace.gap("Repeated history cursor");
                     return Err("Invalid repeated history cursor".into());
                 }
             }
@@ -274,12 +313,14 @@ impl Worker {
         // and before a user row may be relabelled as an agent or coordinator.
         let images = history_images::by_row(&messages, images);
         let mut unique = HashSet::new();
+        let mut metadata = metadata.into_iter();
         let mut rows: Vec<Row> = messages
             .into_iter()
             .zip(images)
             .map(|(m, images)| {
                 let mut row = self.saved(m);
                 row.images = images;
+                row.history_trace = metadata.next().flatten().map(Arc::new);
                 row
             })
             .filter(|r| unique.insert(r.id.clone()))
@@ -303,10 +344,15 @@ impl Worker {
             let overlap = (1..=rows.len().min(live.len()))
                 .rev()
                 .find(|&n| {
-                    rows[rows.len() - n..]
-                        .iter()
-                        .zip(&live)
-                        .all(|(a, b)| a.role == b.role && a.text == b.text)
+                    rows[rows.len() - n..].iter().zip(&live).all(|(a, b)| {
+                        if a.role == "tool" {
+                            // Parallel calls can return identical bytes.
+                            a.trace_call_id()
+                                .is_some_and(|id| b.trace_call_id() == Some(id))
+                        } else {
+                            a.role == b.role && a.text == b.text
+                        }
+                    })
                 })
                 .unwrap_or(0);
             live.drain(..overlap);
@@ -317,6 +363,7 @@ impl Worker {
         self.session.before = before;
         self.view.earlier = self.session.before.is_some();
         self.view.rows = rows;
+        self.trace_history();
         Ok(())
     }
 
@@ -333,6 +380,7 @@ impl Worker {
             },
         };
         self.view.running = true;
+        let anchor = key.clone();
         if replace && text.is_empty() {
             self.view.rows.retain(|r| !r.live || r.id != key);
         } else if let Some(row) = self
@@ -356,6 +404,7 @@ impl Worker {
                 ..Row::default()
             });
         }
+        self.trace_answer(&anchor);
     }
 
     fn tool(&mut self, call_id: String) -> &mut Row {
@@ -391,6 +440,8 @@ impl Worker {
                     self.view.speed = None;
                     self.view.speed_options.clear();
                     self.view.account = None;
+                    self.view.serving_account = None;
+                    self.view.auth_method = None;
                     self.view.provider = None;
                 }
                 self.view.pending_model = None;
@@ -404,10 +455,22 @@ impl Worker {
 
     pub(super) fn event(&mut self, event: ApiEvent) {
         use ApiEvent::*;
+        let inspect = self.trace_event(&event);
         let Some(id) = self.view.session_id.as_deref() else {
             return;
         };
         match event {
+            AppletState {
+                session_id,
+                snapshot,
+            } if session_id == id && !self.private => {
+                self.view.surfaces = self.session.surfaces.replace(
+                    id,
+                    snapshot,
+                    self.view.rows.last().map(|row| row.id.as_str()),
+                    self.view.read_only,
+                );
+            }
             SkillAdvice { session_id, advice } if session_id == id => {
                 self.view.skill_context.advice = advice;
             }
@@ -618,6 +681,7 @@ impl Worker {
             } if session_id == id => {
                 self.session.observed_turn = None;
                 self.append("user", content);
+                self.trace_accepted();
             }
             AgentMessage {
                 session_id,
@@ -724,6 +788,7 @@ impl Worker {
                 model,
                 reasoning_effort,
                 account_label,
+                auth_method,
                 ..
             } if session_id == id => {
                 self.view.model = model;
@@ -734,6 +799,12 @@ impl Worker {
                 } else {
                     account_label
                 };
+                self.view.auth_method = if self.private || self.view.read_only {
+                    None
+                } else {
+                    auth_method
+                };
+                self.view.resolve_account();
             }
             ModelSwitch {
                 session_id,
@@ -790,6 +861,9 @@ impl Worker {
                 self.view.background = json!(snapshot);
             }
             _ => self.decision(event),
+        }
+        if let Some((call_id, done)) = inspect {
+            self.trace_tool_result(&call_id, done);
         }
     }
 }

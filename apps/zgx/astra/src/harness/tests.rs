@@ -49,6 +49,21 @@ fn fixture(
                         writeln!(stream, "{rejection}").unwrap();
                         continue;
                     }
+                    if host == "surfaces" {
+                        let view = jcode_applet_types::compile_express(
+                            r#"root = ReviewChange("Check", "Patch", "f42")"#,
+                        )
+                        .unwrap();
+                        let event = json!({"v":1,"ev":"applet_state","session_id":"same","snapshot":{"instances":[{
+                            "id":"review","applet":"jcode.agent",
+                            "scope":{"kind":"session","session_id":"same"},
+                            "placement":{"kind":"inline","session_id":"same","anchor":{"kind":"end"}},
+                            "document":{"title":"Review","revision":7,"view":view,"state":{"version":"one"}}
+                        }]}});
+                        writeln!(stream, "{event}").unwrap();
+                        let other = json!({"v":1,"ev":"applet_state","session_id":"unrelated","snapshot":{}});
+                        writeln!(stream, "{other}").unwrap();
+                    }
                     if host == "egress" {
                         for event in [
                             json!({"v":1,"ev":"connection_phase","session_id":"same","phase":"waiting for egress proxy 'test': timed out"}),
@@ -73,6 +88,7 @@ fn fixture(
                 "get_queued_prompts" => {
                     json!({"ev":"queued_prompts","session_id":"same","prompts":[{"client_id":"p","content":"later","mode":"after_yield"}]})
                 }
+                "applet_action" if host == "surfaces" => json!({"ev":"ok"}),
                 "ask_response" | "detach_session" => json!({"ev":"ok"}),
                 "retry_egress" => {
                     let next = json!({"v":1,"ev":"connection_phase","session_id":"same","phase":"retrying (2/4)"});
@@ -139,6 +155,54 @@ fn open(
     });
     assert_eq!(h.view.rows[0].text, host);
     (h, server)
+}
+
+#[test]
+fn surfaces_harness_binds_click_to_session_and_sends_exactly_one_typed_action() {
+    for read_only in [true, false] {
+        let (mut h, server) = open("surfaces", false, read_only);
+        until(&mut h, |v| v.surfaces.len() == 1);
+        let card = json!(h.view.surfaces[0]);
+        let command = || {
+            serde_json::from_value::<Command>(json!({
+                "kind":"surface", "session":"same", "card":card["id"], "revision":"7",
+                "control":card["view"]["children"][2]["control"], "values":{"note":"Ready"}
+            }))
+            .unwrap()
+        };
+        if read_only {
+            assert_eq!(card["disabled"], true);
+            assert!(h.dispatch(command()).is_err());
+        } else {
+            h.dispatch(command()).unwrap();
+            h.dispatch(command()).unwrap();
+            until(&mut h, |v| {
+                v.error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("current card"))
+            });
+        }
+        h.disconnect();
+        assert!(h.view.surfaces.is_empty());
+        let trace = server.join().unwrap();
+        assert_eq!(trace[0]["supports_applets"], true);
+        assert_ne!(trace[0]["supports_inline_html"], true);
+        let actions = trace
+            .iter()
+            .filter(|v| v["req"] == "applet_action")
+            .collect::<Vec<_>>();
+        assert_eq!(actions.len(), usize::from(!read_only));
+        if let Some(action) = actions.first() {
+            assert_eq!(action["session_id"], "same");
+            assert_eq!(action["instance"], "review");
+            assert_eq!(action["source_key"], "approve");
+            assert_eq!(
+                action["action"],
+                json!({"action":"review.approve","args":{"change_id":"f42"}})
+            );
+            assert_eq!(action["state"], json!({"note":"Ready","version":"one"}));
+        }
+    }
 }
 
 #[test]
@@ -360,13 +424,9 @@ fn bound_host_is_checked_before_catalog_and_seats_do_not_list() {
     until(&mut h, |view| !view.rows.is_empty());
     assert!(h.client().is_none());
     h.disconnect();
-    assert!(
-        !server
-            .join()
-            .unwrap()
-            .iter()
-            .any(|r| r["req"] == "list_sessions")
-    );
+    let trace = server.join().unwrap();
+    assert_ne!(trace[0]["supports_applets"], true);
+    assert!(!trace.iter().any(|r| r["req"] == "list_sessions"));
 }
 
 #[test]

@@ -343,7 +343,8 @@ function M.back()
                     ui.text {title,literal=true,min_w=0,truncate=true,text_size="$font.size.sm",color="$text.secondary"}},
                 ui.div {grow=1,min_w=0},
                 ui.show(function()return state:get().managed==true end,function()
-                    return ds.Text {"OpenRig",style="caption",tone="secondary"}
+                    return ds.Button { "Workflow trace", id="hud-workflow", size="xs", tone="ghost",
+                        on_click=function()require("@app/screens/chat/trace/view").workflow()end }
                 end)},
             ui.div {h=1,w_full=true,bg="$zeron.inset.edge"}}
     end)

@@ -76,6 +76,8 @@ return function(props: Props): Node
 			w_full = true, h_full = true, min_w = 0, min_h = 0,
 			require("@app/screens/chat/swarm").back(),
 			require("@app/screens/chat/project_header")(),
+			require("@app/screens/chat/trace/view").navigation(),
+			require("@app/screens/shell/agent_controls").offer(),
 			ui.column { w_full = true, grow = 1, basis = 0, min_h = 0, relative = true, body },
 		}
 	end
@@ -156,6 +158,11 @@ return function(props: Props): Node
 	splits.place(pane, function(): any
 		return if grouped() then box_of(splits.focused:get()) else splits.WHOLE
 	end)
+	local trace = if jcode then require("@app/screens/chat/trace/view") else nil
+	local function expanded_trace(): boolean
+		return trace ~= nil and trace.expanded()
+	end
+	if jcode then pane.opacity = function() return if expanded_trace() then 0 else 1 end end
 	pane.rounded = "$zeron.inset.radius"
 	pane.border = 1
 	pane.border_color = "#00000000"
@@ -177,7 +184,7 @@ return function(props: Props): Node
 		opacity = card_shown,
 	}
 	pane.pointer_events = function(): any
-		return if grouped() then "none" else "auto"
+		return if grouped() or expanded_trace() then "none" else "auto"
 	end
 	ui.effect(function()
 		local on = home() and not on_plugin() and appearance.showing:get() ~= "none"
@@ -1118,7 +1125,8 @@ return function(props: Props): Node
         end
         local function jcode_pane(): Node
             return ui.show(focused, function(): Node
-                return headed(ui.show(function()
+                return ui.column { w_full=true, h_full=true, opacity=function()return if expanded_trace() then 0 else 1 end,
+                    headed(ui.show(function()
                     local s=ui.shared("astra",{} :: any):get()
                     return s.pane==id and s.j.online and s.j.session_id~=nil
                 end, function()
@@ -1127,7 +1135,7 @@ return function(props: Props): Node
                     end)
                 end,function()
                     return ui.div {w_full=true,h_full=true}
-                end))
+                end)) }
             end,function()
                 return require("@app/screens/chat/peer")(id)
             end)
@@ -1470,6 +1478,14 @@ return function(props: Props): Node
 	local landing_ids = ui.computed(function(): { string }
 		return if splits.dragging:get() and not expanded() then members:get() else {}
 	end)
+	local function trace_layer(): Node
+		local layer: ContainerProps = { pointer_events = "none", rounded = "$zeron.inset.radius", overflow = "hidden",
+			trace.overlay() }
+		splits.place(layer, function()
+			return if grouped() then box_of(splits.focused:get()) else splits.WHOLE
+		end)
+		return ui.column(layer)
+	end
 	local split_area = ui.row {
 		grow = 1,
 		min_w = 0,
@@ -1525,6 +1541,7 @@ return function(props: Props): Node
 			},
 			page_card,
 			ui.column(pane),
+			if jcode then trace_layer() else nil,
 			ui.div {
 				absolute = true,
 				left = 0,

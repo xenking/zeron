@@ -184,6 +184,7 @@ impl Worker {
             self.view.delivery = "Accepted".into();
             self.view.retry_ready = false;
             self.append("user", sent.text);
+            self.trace_accepted();
             self.session.observed_turn = self
                 .view
                 .rows
@@ -443,6 +444,7 @@ impl Worker {
             self.bound(session, false, stream);
             self.apply_draft_route(route)?;
         }
+        self.check_session_pin()?;
         self.active()?;
         if let Some(name) = pin {
             self.pin_skill(name, true)?;

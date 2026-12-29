@@ -15,6 +15,7 @@ use std::{
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Value as Lua};
 
+mod ade;
 mod btw;
 mod catalog;
 mod citations;
@@ -25,11 +26,16 @@ mod machine_state;
 mod machines;
 mod recovery;
 mod search;
+mod tracing;
+mod voice;
 use search::Search;
 
 struct Tab {
+    feedback: Option<voice::Field>,
     pane: String,
     recovery: Option<recovery::Recovery>,
+    trace: tracing::Pane,
+    ade: ade::Agent,
     reveal_memory: bool,
     host: Host,
     target: Option<String>,
@@ -77,6 +83,9 @@ impl Tab {
         Ok(())
     }
     fn end_connection(&mut self) {
+        self.feedback = None;
+        self.revoke_agent();
+        self.trace.detach();
         self.reveal_memory = false;
         // Only the old worker could acknowledge this write. Keep the durable
         // uncertain flag, text and attachments until the user checks history.
@@ -253,6 +262,7 @@ impl Tab {
 
 pub(crate) struct Desktop {
     store: Store,
+    control: ade::Control,
     layout: layout::Layout,
     host_focus: std::collections::HashMap<String, String>,
     visible: Vec<String>,
@@ -270,6 +280,7 @@ pub(crate) struct Desktop {
     rig: Rig,
     rig_origin: Option<String>,
     recording: Option<Recording>,
+    role_voice: Option<voice::RoleClip>,
     notice: String,
     dirty: bool,
     jump: u64,
@@ -287,6 +298,7 @@ impl Desktop {
         .with_executors(settings.seat_routes)?;
         let mut app = Self {
             store,
+            control: Default::default(),
             layout: Default::default(),
             host_focus: Default::default(),
             visible: vec![],
@@ -304,6 +316,7 @@ impl Desktop {
             rig,
             rig_origin: None,
             recording: None,
+            role_voice: None,
             notice: String::new(),
             dirty: true,
             jump: 0,
@@ -316,6 +329,14 @@ impl Desktop {
     }
     fn focus(&mut self, idx: usize) {
         if idx != self.active {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                tab.ade.pause();
+                tab.workspace.cancel_reveal();
+                tab.trace.blur(
+                    &tab.harness.view.trace,
+                    self.rig.workflow().map(|w| &w.journal),
+                );
+            }
             // Leaving and returning to this tab must also cancel a pending seat jump.
             self.rig_origin = None;
             for tab in &mut self.tabs {
@@ -323,6 +344,7 @@ impl Desktop {
             }
         }
         self.recording = None;
+        self.role_voice = None;
         self.active = idx;
         let selected = &self.tabs[idx];
         self.host_focus
@@ -411,8 +433,11 @@ impl Desktop {
         let key = host.key();
         self.next += 1;
         let mut tab = Tab {
+            feedback: None,
             pane,
             recovery: None,
+            trace: Default::default(),
+            ade: Default::default(),
             reveal_memory: false,
             host,
             target,
@@ -477,11 +502,31 @@ impl Desktop {
         let mut dirty = std::mem::take(&mut self.dirty);
         let rig_changed = self.rig.poll();
         dirty |= rig_changed;
+        if rig_changed {
+            let current = self.rig_origin.as_deref() == Some(&self.tab().token())
+                && self.active_flow().is_some();
+            if self.rig.apply_location(current) {
+                self.rig_origin = None;
+                self.tabs[self.active].trace.viewing_flow = false;
+            }
+            self.bind_flow();
+        }
         if let Some((identity, id)) = self.rig.take_open() {
-            if self.rig_origin.take().as_deref() == Some(self.tab().token().as_str())
-                && let Err(error) = self.seat(identity, id)
-            {
-                self.notice = error;
+            if self.rig_origin.take().as_deref() == Some(self.tab().token().as_str()) {
+                let source = self.active_flow().map(|_| self.tab().id);
+                match self.seat(identity, id) {
+                    Err(error) => self.notice = error,
+                    Ok(()) => {
+                        if let Some(source) = source {
+                            if let Some(origin) = self.tabs.iter_mut().find(|t| t.id == source) {
+                                origin.trace.viewing_flow = false;
+                            }
+                            if source != self.tab().id {
+                                self.tabs[self.active].trace.return_flow = Some(source);
+                            }
+                        }
+                    }
+                }
             }
             dirty = true;
         }
@@ -497,6 +542,7 @@ impl Desktop {
                     self.notice = error;
                 }
                 if i == self.active
+                    && self.role_voice.is_none()
                     && (!tab.harness.view.online || tab.managed || tab.harness.view.read_only)
                 {
                     self.recording = None;
@@ -516,6 +562,18 @@ impl Desktop {
                 }
             }
         }
+        let tab = &self.tabs[self.active];
+        let session = &tab.harness.view;
+        let owner = if tab.managed && session.online && session.session_id == tab.target {
+            session
+                .host_id
+                .clone()
+                .zip(session.session_id.clone())
+                .map(|(host, native)| (tab.token(), host, native))
+        } else {
+            None
+        };
+        dirty |= self.rig.follow_decisions(owner);
         if !self.image_names.is_empty()
             && let Some(host) = &self.image_host
         {
@@ -529,6 +587,8 @@ impl Desktop {
                 false
             });
         }
+        dirty |= self.poll_control();
+        dirty |= self.poll_voice();
         dirty |= self.poll_restore();
         if dirty && let Err(e) = self.save_layout() {
             self.notice = e;
@@ -602,6 +662,14 @@ impl Desktop {
     }
 
     fn decision_action(&mut self, arg: &Value) -> Result<(), String> {
+        if self
+            .tab()
+            .feedback
+            .as_ref()
+            .is_some_and(|f| f.blocks_decision(arg))
+        {
+            return Err("Finish or discard dictation for this answer first.".into());
+        }
         let index = self
             .tabs
             .iter()
@@ -730,6 +798,14 @@ impl Desktop {
             let t=group.iter().find(|t|t.id==tab.id).copied().unwrap_or(group[0]);
             let view=&t.harness.view;
             let title=if view.online {t.target.as_ref().and_then(|id|view.catalog.iter().find(|r|r.id==*id)).map(|r|r.title.as_str()).or(t.target.as_deref()).unwrap_or_else(||t.draft_title())}else if t.target.is_none(){t.draft_title()}else{"Offline"};
+            let seat_title = view.session_id.as_deref()
+                .filter(|id| t.managed && view.online && t.target.as_deref() == Some(*id)
+                    && (title.trim().is_empty() || title == *id))
+                .map(|id| self.rig.role(view.host_id.as_deref().unwrap_or_default(), id)
+                    .map(crate::rig::SessionRole::chat_name)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| "Agent chat".into()));
+            let title=seat_title.as_deref().unwrap_or(title);
             let waiting=group.iter().map(|g|g.harness.view.decisions.len()).sum::<usize>();
             let here=t.host.session_scope()==tab.host.session_scope();
             let cwd=if here && !t.managed { view.working_dir.as_deref().or_else(||t.target.is_none().then_some(t.draft.cwd.as_str())) }else{None};
@@ -812,12 +888,24 @@ impl Desktop {
                     seat_by_session.insert(id, role);
                 }
             }
+            // Only replace an empty title or the raw fallback ID on a verified
+            // managed seat. Keep every named session and the stored catalog intact.
+            for row in harness["catalog"].as_array_mut().into_iter().flatten() {
+                if let Some(id) = row["id"].as_str()
+                    && let Some(role) = seat_by_session.get(id)
+                    && row["title"]
+                        .as_str()
+                        .is_none_or(|s| s.trim().is_empty() || s == id)
+                {
+                    row["title"] = json!(role.chat_name());
+                }
+            }
         }
-        json!({"return_tab":self.return_tab(tab),"seat_by_session":seat_by_session,"folders":tab.folder_view(),"places":self.places(),"pane":tab.pane,"peers":self.peers(),"workspace_tokens":workspace_tokens,"root":root,"search":self.search.view(),"bookmark_key":tab.key(),"token":tab.token(),"id":tab.id,"name":tab.host.name,"tabs":tabs,
+        json!({"ade":self.agent_view(),"return_tab":self.return_tab(tab),"seat_by_session":seat_by_session,"folders":tab.folder_view(),"places":self.places(),"pane":tab.pane,"peers":self.peers(),"workspace_tokens":workspace_tokens,"root":root,"search":self.search.view(),"bookmark_key":tab.key(),"token":tab.token(),"id":tab.id,"name":tab.host.name,"tabs":tabs,
             "machine_list":self.machine_list(),"hosts":self.hosts.iter().map(|h|&h.name).collect::<Vec<_>>(),"j":harness,
             "new_draft":tab.target.is_none() && tab.harness.view.session_id.is_none(),
             "reveal_memory":tab.reveal_memory,"can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":draft,"rig":self.rig.view(),"workspace":tab.workspace.view,
-            "notice":self.notice,"recording":self.recording.is_some(),"jump":self.jump})
+            "notice":self.notice,"recording":self.recording.is_some(),"rig_voice":self.role_voice_view(),"jump":self.jump})
     }
     fn invoke(&mut self, payload: &Lua) -> Result<(), String> {
         // Bitmap userdata is opaque to JSON. Keep it in memory for this action only.
@@ -844,10 +932,24 @@ impl Desktop {
             return Err("View changed. Please try again.".into());
         }
         let op = event["op"].as_str().ok_or("Unknown action")?;
+        if op == "ade" {
+            return self.agent_ui(&event["arg"]);
+        }
+        if op == "trace" {
+            if let Err(error) = self.trace_action(&event["arg"]) {
+                self.tabs[self.active].trace.notice = Some(error);
+            }
+            return Ok(());
+        }
         if op == "decision" {
             self.notice.clear();
             self.dirty = true;
             return self.decision_action(&event["arg"]);
+        }
+        if op == "rig_voice" {
+            self.dirty = true;
+            self.notice.clear();
+            return self.role_dictation(&event["arg"]);
         }
         let arg = &event["arg"];
         let text = |key: &str| arg[key].as_str().unwrap_or_default();
@@ -1354,47 +1456,12 @@ impl Desktop {
                 tab.draft.uncertain = false;
                 tab.edited = Some(Instant::now());
             }
-            "voice" => match text("action") {
-                "settings"
-                    if matches!(tab.host.profile, Profile::ThisMac { .. })
-                        && self.recording.is_none()
-                        && !tab.harness.view.transcribing =>
-                {
-                    tab.harness.dispatch(Command::VoiceSettings {
-                        backend: arg["backend"].as_str().map(str::to_owned),
-                        expected: arg["expected"].as_str().map(str::to_owned),
-                    })?;
-                }
-                "record"
-                    if tab.harness.view.online
-                        && self.recording.is_none()
-                        && !tab.harness.view.transcribing
-                        && tab.harness.view.transcript.is_none()
-                        && tab
-                            .harness
-                            .view
-                            .capabilities
-                            .iter()
-                            .any(|s| s == "transcribe_v1") =>
-                {
-                    self.recording = Some(Recording::start().map_err(|e| e.to_string())?);
-                }
-                "finish" => {
-                    let wav = self
-                        .recording
-                        .take()
-                        .ok_or("Not recording")?
-                        .finish()
-                        .map_err(|e| e.to_string())?;
-                    tab.harness.dispatch(Command::Transcribe { wav })?;
-                    // Keep Enter blocked until the worker publishes its first update.
-                    tab.harness.view.transcribing = true;
-                }
-                "cancel" => self.recording = None,
-                _ => return Err("Dictation is unavailable on this host.".into()),
-            },
+            "voice" => self.dictation(arg)?,
             "command" if text("kind") == "side" => tab.side_action(arg, &self.rig)?,
             "command" => {
+                if tab.feedback.as_ref().is_some_and(|f| f.blocks_queue(arg)) {
+                    return Err("Finish dictation for this queued message first.".into());
+                }
                 let command: Command = serde_json::from_value(arg.clone())
                     .map_err(|_| "Unsupported Jcode operation")?;
                 // Native inspectors send Details. Resolve a draft catalog on
@@ -1449,6 +1516,22 @@ impl Desktop {
                     tab.edited = Some(Instant::now());
                 }
             }
+            "rig"
+                if text("action") != "show"
+                    && self
+                        .rig
+                        .view()
+                        .decision_owner
+                        .as_ref()
+                        .is_some_and(|owner| {
+                            *owner != tab.token()
+                                || !tab.managed
+                                || !tab.harness.view.online
+                                || tab.harness.view.session_id != tab.target
+                        }) =>
+            {
+                return Err("This OpenRig request changed.".into());
+            }
             "rig" => match text("action") {
                 "show" => {
                     let tab = self.tab();
@@ -1470,8 +1553,28 @@ impl Desktop {
                     }
                     self.rig.click(text("id"));
                 }
-                "confirm" => self.rig.confirm(text("id"), text("value")),
-                "cancel" => self.rig.cancel(),
+                "confirm" => {
+                    if self
+                        .role_voice
+                        .as_ref()
+                        .is_some_and(|clip| clip.prompt == text("id"))
+                    {
+                        return Err("Finish or cancel dictation before confirming.".into());
+                    }
+                    self.rig.confirm(text("id"), text("value"));
+                }
+                "cancel" => {
+                    if self
+                        .rig
+                        .view()
+                        .prompt
+                        .as_ref()
+                        .is_some_and(|p| p.id == text("id"))
+                    {
+                        self.clear_role_voice();
+                        self.rig.cancel();
+                    }
+                }
                 _ => return Err("Unknown Core action".into()),
             },
             "workspace" => {
@@ -1606,6 +1709,10 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost, store: Store) -> Resul
         "astra",
         Lua::from_json(&app.borrow().state().to_string()).ok_or("Cannot publish initial view")?,
     );
+    let trace = host.shared(
+        "astra.trace",
+        app.borrow_mut().trace_update(true).unwrap_or(Lua::Nil),
+    );
     let immediate = shared.clone();
     let listener = Rc::downgrade(&app);
     host.action("astra", move |payload| {
@@ -1635,12 +1742,15 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost, store: Store) -> Resul
             zgx::timer::sleep(Duration::from_millis(33)).await;
             let Some(app) = state.upgrade() else { break };
             let mut desk = app.borrow_mut();
-            if desk.poll() {
-                let data = desk.state();
-                drop(desk);
-                if let Some(value) = Lua::from_json(&data.to_string()) {
-                    shared.set(value);
-                }
+            let changed = desk.poll();
+            let frame = desk.trace_update(changed);
+            let data = changed.then(|| desk.state());
+            drop(desk);
+            if let Some(value) = data.and_then(|v| Lua::from_json(&v.to_string())) {
+                shared.set(value);
+            }
+            if let Some(frame) = frame {
+                trace.set(frame);
             }
         }
     });

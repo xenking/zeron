@@ -129,7 +129,13 @@ class Handler(socketserver.StreamRequestHandler):
 
     def stream(self, session):
         self.reply(session, 'Checking the project files.')
-        queued.wait(45)
+        if getattr(options, 'manual_review', False):
+            # A draft-only second pane cannot trigger queue_prompt.
+            while not (options.root / 'release-review').exists():
+                if self.done.wait(0.02) or self.session is not session:
+                    return
+        else:
+            queued.wait(45)
         if self.done.wait(0.18) or self.session is not session:
             return
         self.reply(session, 'Updated src.rs and ran the check.')
@@ -283,6 +289,7 @@ if __name__ == '__main__':
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--host', default='fixture-one')
     parser.add_argument('--no-delay', action='store_true')
+    parser.add_argument('--manual-review', action='store_true')
     parser.add_argument('--hold-a', type=float, default=12)
     parser.add_argument('--ack-delay', type=float, default=0)
     parser.add_argument('--reject-model', choices=MODELS)

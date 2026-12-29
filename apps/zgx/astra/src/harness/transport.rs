@@ -67,7 +67,11 @@ impl Profile {
     }
 
     pub(super) fn dial(&self) -> Result<JcodeClient> {
-        let client = self.open_transport()?;
+        self.dial_with_applets(false)
+    }
+
+    pub(super) fn dial_with_applets(&self, enabled: bool) -> Result<JcodeClient> {
+        let client = self.open_transport(enabled && !matches!(self, Self::Private { .. }))?;
         let frame = client.request(ApiRequest::Ping).map_err(reason)?;
         if frame.v != api::API_VERSION_MAJOR || !matches!(frame.event, ApiEvent::Pong) {
             return Err("Expected a Harness v1 pong".into());
@@ -88,7 +92,7 @@ impl Profile {
         {
             return Err("This connection cannot restore Desktop tabs.".into());
         }
-        let peer = self.open_transport().map_err(|error| {
+        let peer = self.open_transport(false).map_err(|error| {
             if error == PAIR_REVOKED {
                 PAIR_REVOKED
             } else {
@@ -108,10 +112,11 @@ impl Profile {
             .map_err(|_| "Could not read Desktop tabs from this machine.".into())
     }
 
-    fn open_transport(&self) -> Result<JcodeClient> {
+    fn open_transport(&self, supports_applets: bool) -> Result<JcodeClient> {
         let mut options = ConnectOptions {
             client_name: format!("astra-zgx/{}", env!("CARGO_PKG_VERSION")),
             ensure_runtime: false,
+            supports_applets,
             request_timeout: Some(Duration::from_secs(15)),
             ..ConnectOptions::default()
         };
@@ -181,6 +186,7 @@ impl Profile {
                 // No local runtime, password prompts, installation or host-key enrollment.
                 JcodeClient::connect_ssh(sdk::SshConnectOptions {
                     client_name: options.client_name,
+                    supports_applets,
                     request_timeout: options.request_timeout,
                     connect_timeout: Duration::from_secs(15),
                     ..sdk::SshConnectOptions::new(alias)
@@ -310,6 +316,17 @@ fn can_discover(socket: &Path) -> bool {
         && socket.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
+const SDK_REVISION: &str = "e798ad33a0c7afda8375fe3ae414274ef7b1dfaf";
+const PREVIOUS_BUNDLE: &str = "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261";
+fn bundle_revisions() -> [&'static str; 4] {
+    [
+        SDK_REVISION,
+        &SDK_REVISION[..9],
+        PREVIOUS_BUNDLE,
+        &PREVIOUS_BUNDLE[..9],
+    ]
+}
+
 fn bundle_endpoint(
     base: &Path,
     companion: &Path,
@@ -321,7 +338,20 @@ fn bundle_endpoint(
     if target.binary_path != companion {
         return Err("Unexpected Jcode Desktop companion path".into());
     }
-    target.git_hash = Some("e8f1d4c4436a2ee5a9d5822a08016c7c74eba261".into());
+    // A hardened bundle stamps the full revision; a normal dev build uses
+    // its short form. A previous Zeron client can still have its bridge up.
+    // Only try the next known name when the first path does not exist. Never
+    // bypass a stale, untrusted or unverifiable endpoint. open_transport checks
+    // the file, the peer process and Hello against the selected exact target.
+    for hash in bundle_revisions() {
+        target.git_hash = Some(hash.into());
+        let socket = sdk::bundle_bridge::bundle_bridge_socket(base, &target);
+        match socket.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            _ => return Ok((socket, target)),
+        }
+    }
+    target.git_hash = Some(SDK_REVISION.into());
     let socket = sdk::bundle_bridge::bundle_bridge_socket(base, &target);
     Ok((socket, target))
 }
@@ -330,6 +360,11 @@ fn bundle_endpoint(
 struct Versioned<T>(T);
 
 impl<T: Transport> Transport for Versioned<T> {
+    #[cfg(unix)]
+    fn local_socket(&self) -> Option<&std::os::unix::net::UnixStream> {
+        self.0.local_socket()
+    }
+
     fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
         self.0.shutdown_handle()
     }
@@ -714,8 +749,27 @@ for line in sys.stdin:
             client
                 .runtime_identity
                 .as_ref()
-                .is_some_and(|r| r.git_hash == "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261")
+                .is_some_and(|r| bundle_revisions().contains(&r.git_hash.as_str()))
         );
+    }
+
+    #[test]
+    fn previous_bundle_is_used_only_when_the_new_endpoint_is_absent() {
+        use std::os::unix::{fs::symlink, net::UnixListener};
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("api.sock");
+        let executable = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let (current, mut old) = bundle_endpoint(&base, &executable).unwrap();
+        old.git_hash = Some(PREVIOUS_BUNDLE.to_owned());
+        let previous = sdk::bundle_bridge::bundle_bridge_socket(&base, &old);
+        let _listener = UnixListener::bind(&previous).unwrap();
+        let (endpoint, identity) = bundle_endpoint(&base, &executable).unwrap();
+        assert_eq!(endpoint, previous);
+        assert_eq!(identity.git_hash.as_deref(), Some(PREVIOUS_BUNDLE));
+        symlink(temp.path().join("missing"), &current).unwrap();
+        let (invalid, _) = bundle_endpoint(&base, &executable).unwrap();
+        assert_eq!(invalid, current);
+        assert!(owned_socket(&invalid).is_err());
     }
 
     #[test]

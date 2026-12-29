@@ -42,6 +42,12 @@ class Handler(socketserver.StreamRequestHandler):
         parts = ['I checked the workspace and started the acceptance run.',
                  ' The existing session is still active.',
                  ' You can review the pending request in Inbox.']
+        if options.review:
+            parts = ['I checked the cache and ran the lookup tests.']
+            if options.review == 'long':
+                parts.append('\n\n' + '\n'.join(
+                    f'- Case {n}: expired entries were skipped.' for n in range(1, 36)))
+            parts.append('\n\nAll checks passed. The proposed change is ready for review.')
         if options.label:
             parts[0] = options.label + ' · ' + parts[0]
         for chunk in parts:
@@ -226,6 +232,7 @@ if __name__ == '__main__':
     parser.add_argument('--history-image')
     parser.add_argument('--session', default='session_1')
     parser.add_argument('--finish-after', type=float, default=0)
+    parser.add_argument('--review', choices=('short', 'long'))
     parser.add_argument('--label', default='')
     parser.add_argument('--slow-query')
     parser.add_argument('--delay-seconds', type=float, default=5)

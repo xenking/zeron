@@ -80,7 +80,7 @@ export type Props = {
 	plan: State<boolean>?,
 	model: State<string?>,
 	on_model: ((id: string) -> ())?,
-	toolbar: ((side: string, width: () -> number, picker: (((Dropdown.Menu) -> Node)?) -> Node) -> Node)?,
+	toolbar: ((side: string, width: () -> number, picker: (((Dropdown.Menu) -> Node)?, ModelPicker.Browser?) -> Node) -> Node)?,
 	effort: State<string?>,
 	fast: State<boolean>?,
 	options: State<{ [string]: string }>?,
@@ -1298,8 +1298,9 @@ return ui.component(function(props: Props): Node
 	end)
 
 	local model = ui.presence(side, function(at: string): Node
-		local function picker(trigger: ((Dropdown.Menu) -> Node)?): Node
+		local function picker(trigger: ((Dropdown.Menu) -> Node)?, browser: ModelPicker.Browser?): Node
 			return ModelPicker {
+				browser = browser,
 				trigger = trigger,
 				start_expanded = props.toolbar ~= nil,
 				model = props.model,

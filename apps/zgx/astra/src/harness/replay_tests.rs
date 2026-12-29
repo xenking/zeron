@@ -39,7 +39,15 @@ fn page(request: &Value) -> Value {
     }
     json!({"ev":"history_page","session_id":"s","fragments":parts,"before":(start>0).then(||(start+1).to_string())})
 }
-fn exercise(test: impl FnOnce(&mut Worker)) -> Vec<Value> {
+pub(super) fn exercise(test: impl FnOnce(&mut Worker)) -> Vec<Value> {
+    exercise_pages(false, page, test)
+}
+
+pub(super) fn exercise_pages(
+    trace_capability: bool,
+    serve: impl Fn(&Value) -> Value + Send + 'static,
+    test: impl FnOnce(&mut Worker),
+) -> Vec<Value> {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("test");
     let listener = UnixListener::bind(&path).unwrap();
@@ -54,10 +62,19 @@ fn exercise(test: impl FnOnce(&mut Worker)) -> Vec<Value> {
             let req: Value = serde_json::from_str(&line).unwrap();
             let mut response = match req["req"].as_str().unwrap() {
                 "hello" => {
-                    json!({"ev":"hello_ok","version":1,"server":"synthetic","capabilities":["bounded_history_v1","clean_history_v1","history_row_ids","background_tasks_v1"]})
+                    let mut capabilities = vec![
+                        "bounded_history_v1",
+                        "clean_history_v1",
+                        "history_row_ids",
+                        "background_tasks_v1",
+                    ];
+                    if trace_capability {
+                        capabilities.push("history_trace_v1");
+                    }
+                    json!({"ev":"hello_ok","version":1,"server":"synthetic","capabilities":capabilities})
                 }
                 "cancel_rollout" => json!({"ev":"ok"}),
-                "get_history_page" => page(&req),
+                "get_history_page" => serve(&req),
                 "watch_background_tasks" => {
                     json!({"ev":"background_tasks","session_id":"s","snapshot":{
                         "tasks":[{"task_id":"t","label":"Build","status":"failed","started_at":"2020-01-01","stalled":false,"can_cancel":false,"duration_secs":2.1,"exit_code":7}],

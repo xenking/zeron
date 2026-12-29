@@ -20,23 +20,31 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod decisions;
 mod panel;
+mod trace;
+pub(crate) use trace::WorkflowTrace;
 #[cfg(test)]
 mod tests;
 
 #[derive(Default, Clone, PartialEq, Eq, Serialize)]
 pub struct View {
     pub section: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_owner: Option<String>,
     pub inspecting: bool,
     pub busy: bool,
     pub notice: String,
     pub rows: Vec<Row>,
     pub prompt: Option<Prompt>,
+    pub workflow_scope: Option<String>,
 }
 
 #[derive(Default, Clone, PartialEq, Eq, Serialize)]
 pub struct Row {
     pub depth: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<decisions::Card>,
     pub label: String,
     pub status: String,
     pub detail: String,
@@ -51,6 +59,8 @@ pub struct Row {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct WorkTag {
     tab: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instance: Option<String>,
     owner: Option<String>,
 }
 
@@ -71,6 +81,8 @@ pub struct Button {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct Prompt {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inline: Option<String>,
     pub title: String,
     pub effect: String,
     pub input: String,
@@ -157,11 +169,13 @@ impl Seat {
 enum Operation {
     Open(Seat),
     Inspect(WorkKey),
+    Trace(trace::Entry),
     OpenOwner(WorkKey, Seat),
     Conversation(Seat),
     Preview(String, Arc<build::Entry>),
     Back,
     Decision {
+        seat: Option<Box<Seat>>,
         host: String,
         target: HostTarget,
         item: Arc<Item>,
@@ -220,6 +234,7 @@ impl Operation {
         };
         Some(Prompt {
             id: next_id(),
+            inline: None,
             title: panel::safe(&title),
             effect: panel::safe(&effect),
             input: input.into(),
@@ -227,7 +242,13 @@ impl Operation {
         })
     }
 
-    fn execute(self, base: &str, text: &str, valid: &AtomicBool) -> Result<String, String> {
+    fn execute(
+        self,
+        base: &str,
+        text: &str,
+        valid: &AtomicBool,
+        routes: &[Executor],
+    ) -> Result<String, String> {
         let check = || {
             if valid.load(Ordering::Acquire) {
                 Ok(())
@@ -238,12 +259,17 @@ impl Operation {
         check()?;
         match self {
             Self::Decision {
+                seat,
                 host,
                 target,
                 item,
                 offered,
             } => {
-                let snapshot = core::fetch_inventory(base, true);
+                let snapshot = if let Some(seat) = seat {
+                    decisions::recheck(base, &seat, &item, routes)?
+                } else {
+                    core::fetch_inventory(base, true)
+                };
                 if !panel::can_decide(&snapshot, &item)
                     .is_some_and(|(h, t)| h == host && t == &target)
                     || !item.actions().contains(&offered)
@@ -313,11 +339,52 @@ pub(crate) struct SessionRole {
     role: String,
     status: Option<String>,
 }
+
+impl SessionRole {
+    pub(crate) fn trace_name(&self) -> String {
+        self.label(false)
+    }
+
+    pub(crate) fn chat_name(&self) -> String {
+        self.label(true)
+    }
+
+    fn label(&self, compact: bool) -> String {
+        let clean = |text: &str| {
+            crate::trace::safe(text.trim(), 96)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let mut role = clean(&self.role);
+        let mut seat = clean(&self.seat);
+        if compact && !role.is_empty() {
+            if let Some((local, rig)) = seat.split_once('@')
+                && !rig.is_empty()
+                && (local == role || local.strip_suffix("-agent") == Some(role.as_str()))
+            {
+                seat = rig.to_owned();
+            }
+            if let Some(initial) = role.get_mut(..1) {
+                initial.make_ascii_uppercase();
+            }
+        }
+        if role.is_empty() || role.eq_ignore_ascii_case(&seat) {
+            seat
+        } else if seat.is_empty() {
+            role
+        } else {
+            format!("{role} · {seat}")
+        }
+    }
+}
+
 type RoleMap = BTreeMap<String, BTreeMap<String, SessionRole>>;
 type Inventory = (BTreeSet<(String, String)>, BTreeSet<String>, RoleMap);
 
 #[derive(Default)]
 struct Page {
+    trace_index: trace::Index,
     routes: Arc<[Executor]>,
     rows: Vec<Row>,
     actions: BTreeMap<String, Operation>,
@@ -331,6 +398,7 @@ struct Page {
 enum Detail {
     #[default]
     List,
+    Decisions(String, String),
     Work(WorkKey),
     Conversation(Seat),
     Preview(String, Arc<build::Entry>),
@@ -382,6 +450,8 @@ impl Subscription {
 
 enum Reply {
     Page(Page),
+    Trace(Result<Box<WorkflowTrace>, String>),
+    Locate(Result<Seat, String>),
     Open(Result<Seat, String>),
     Write(Result<String, String>),
 }
@@ -406,6 +476,11 @@ impl Drop for Job {
     }
 }
 
+enum FleetFocus {
+    Chat(String, String),
+    Execution(Box<Seat>),
+}
+
 pub struct Rig {
     routes: Arc<[Executor]>,
     base: Option<String>,
@@ -422,7 +497,10 @@ pub struct Rig {
     job: Option<Job>,
     writing: Arc<AtomicBool>,
     open: Option<(String, String)>,
-    focus: Option<(String, String)>,
+    location: Option<Box<Seat>>,
+    focus: Option<FleetFocus>,
+    workflow: Option<Box<WorkflowTrace>>,
+    trace_focus: Option<trace::Entry>,
     last_read: Instant,
     refresh: bool,
 }
@@ -470,7 +548,10 @@ impl Rig {
             job: None,
             writing: Arc::default(),
             open: None,
+            location: None,
             focus: None,
+            workflow: None,
+            trace_focus: None,
             last_read: Instant::now(),
             refresh: false,
         }
@@ -559,14 +640,33 @@ impl Rig {
         self.open.take()
     }
 
+    /// The requesting tab must still own Trace after the asynchronous check.
+    /// Keep the entire seat for the independent Fleet inventory read.
+    pub(crate) fn apply_location(&mut self, current: bool) -> bool {
+        let Some(seat) = self.location.take() else {
+            return false;
+        };
+        if !current || self.workflow.is_none() {
+            return false;
+        }
+        self.show("Fleet");
+        self.focus = Some(FleetFocus::Execution(seat));
+        true
+    }
+
     pub fn show(&mut self, section: &str) {
         self.show_for(section, None);
     }
 
     pub fn show_for(&mut self, section: &str, seat: Option<(String, String)>) {
-        self.focus = seat.filter(|_| section == "Fleet");
+        self.workflow = None;
+        self.trace_focus = None;
+        self.focus = seat
+            .filter(|_| section == "Fleet")
+            .map(|(host, session)| FleetFocus::Chat(host, session));
         self.cancel();
         self.open = None;
+        self.location = None;
         self.detail = Detail::List;
         self.actions.clear();
         self.job = None;
@@ -619,6 +719,10 @@ impl Rig {
 
     fn read(&mut self, busy: bool) {
         self.refresh = false;
+        if let Some(flow) = &self.workflow {
+            self.read_trace(flow.entry.clone(), busy, false);
+            return;
+        }
         let section = self.view.section.clone();
         self.view.inspecting = matches!(self.detail, Detail::Work(_) | Detail::Preview(..));
         let detail = self.detail.clone();
@@ -629,12 +733,18 @@ impl Rig {
     }
 
     pub fn click(&mut self, id: &str) {
-        if self.view.busy || self.prompt.is_some() {
+        if self.view.busy || self.prompt.is_some() || self.workflow.is_some() {
             return;
         }
         let Some(op) = self.actions.get(id).cloned() else {
             return;
         };
+        let card = self
+            .view
+            .rows
+            .iter()
+            .find(|row| row.actions.iter().any(|a| a.id == id))
+            .and_then(|row| row.decision.as_ref());
         self.view.notice.clear();
         match op {
             Operation::Open(seat) => {
@@ -644,6 +754,10 @@ impl Rig {
                 return;
             }
             Operation::Inspect(key) => self.detail = Detail::Work(key),
+            Operation::Trace(entry) => {
+                self.read_trace(entry, true, true);
+                return;
+            }
             Operation::OpenOwner(key, seat) => {
                 self.start(true, false, move |base, _| {
                     Reply::Open(key.check(&base, &seat).map(|_| seat))
@@ -653,8 +767,17 @@ impl Rig {
             Operation::Conversation(seat) => self.detail = Detail::Conversation(seat),
             Operation::Preview(host, entry) => self.detail = Detail::Preview(host, entry),
             Operation::Back => self.detail = Detail::List,
+            Operation::Decision { .. } if card.is_some_and(|c| c.direct) => {
+                self.submit(op, String::new());
+                return;
+            }
             _ => {
                 self.view.prompt = op.prompt();
+                if let Some(prompt) = &mut self.view.prompt
+                    && card.is_some()
+                {
+                    prompt.inline = Some(id.to_owned());
+                }
                 self.prompt = Some(op);
                 return;
             }
@@ -682,13 +805,20 @@ impl Rig {
         let Some(op) = self.prompt.take() else {
             return;
         };
+        self.submit(op, text.to_owned());
+    }
+
+    fn submit(&mut self, op: Operation, input: String) {
         self.view.prompt = None;
         self.actions.clear();
-        self.view.rows.clear();
-        self.view.notice = "Rechecking the current offer…".into();
-        let input = text.to_owned();
+        // Keep the now-disabled row in place while Core verifies the revision.
+        if !matches!(op, Operation::Decision { .. }) {
+            self.view.rows.clear();
+        }
+        self.view.notice.clear();
+        let routes = self.routes.clone();
         self.start(true, true, move |base, valid| {
-            Reply::Write(op.execute(&base, &input, valid))
+            Reply::Write(op.execute(&base, &input, valid, &routes))
         });
     }
 
@@ -715,17 +845,38 @@ impl Rig {
             changed = true;
             self.view.notice = "Offer changed. Review the current selection.".into();
         }
-        if let Some((identity, native)) = &self.focus {
+        if let Some(focus) = &self.focus {
             // Never pick the first seat when aliases map to the same executor.
-            let mut matches = page.rows.iter_mut().filter(|r| r.actions.iter().any(|a| {
-                matches!(page.actions.get(&a.id), Some(Operation::Open(seat))
-                    if &seat.native == native
-                    && executor(&self.routes, &seat.host, seat.endpoint.as_deref()) == Some(identity))
-            }));
+            let mut matches = page.rows.iter_mut().filter(|r| {
+                r.actions.iter().any(|a| {
+                    let Some(Operation::Open(seat)) = page.actions.get(&a.id) else {
+                        return false;
+                    };
+                    match focus {
+                        FleetFocus::Chat(identity, native) => {
+                            &seat.native == native
+                                && executor(&self.routes, &seat.host, seat.endpoint.as_deref())
+                                    == Some(identity)
+                        }
+                        FleetFocus::Execution(expected) => seat == expected.as_ref(),
+                    }
+                })
+            });
             if let Some(row) = matches.next()
                 && matches.next().is_none()
             {
                 row.focused = true;
+            } else if matches!(focus, FleetFocus::Execution(_)) {
+                self.focus = None;
+                self.view.notice = "Execution changed or unavailable. Return to Trace.".into();
+                changed = true;
+            }
+        }
+        if let Some(entry) = &self.trace_focus {
+            for row in &mut page.rows {
+                row.focused = row.actions.iter().any(|button| {
+                    matches!(page.actions.get(&button.id), Some(Operation::Trace(key)) if entry.matches_return(key))
+                });
             }
         }
         // Preserve opaque handles and focus if a read returns the same set of offered actions.
@@ -784,6 +935,8 @@ impl Rig {
                     }
                     .into();
                     self.job = None;
+                    self.workflow = None;
+                    self.view.workflow_scope = None;
                     self.replace(Page::default());
                     return true;
                 }
@@ -793,6 +946,14 @@ impl Rig {
             self.job = None;
             match reply {
                 Reply::Page(page) => changed |= self.replace(page),
+                Reply::Trace(result) => {
+                    self.receive_trace(result);
+                    changed = true;
+                }
+                Reply::Locate(Ok(seat)) => {
+                    self.location = Some(Box::new(seat));
+                    return true;
+                }
                 Reply::Open(Ok(seat)) => {
                     if let Some(identity) =
                         executor(&self.routes, &seat.host, seat.endpoint.as_deref())
@@ -802,7 +963,7 @@ impl Rig {
                         self.view.notice = "No trusted executor profile for this seat.".into();
                     }
                 }
-                Reply::Open(Err(err)) => {
+                Reply::Open(Err(err)) | Reply::Locate(Err(err)) => {
                     self.view.notice = err;
                     self.refresh = true;
                 }
@@ -824,7 +985,9 @@ impl Rig {
         if let Some(events) = &self.events {
             let elapsed = self.last_read.elapsed();
             let interval = match (&self.detail, self.view.section.as_str()) {
+                _ if self.workflow.is_some() => 10,
                 (Detail::Conversation(_), _) => 2,
+                (Detail::Decisions(..), _) => 10,
                 (Detail::List, "Inbox" | "Needs" | "Fleet" | "Chat") => 10,
                 _ => 60,
             };

@@ -1,6 +1,7 @@
 //! Per-attachment workbench. The UI can submit gestures, never a transport,
 //! checkout root, shell program or permission. Rebinding retires the old mailbox.
 use std::{
+    collections::HashSet,
     fs::File,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
@@ -20,13 +21,21 @@ mod files;
 mod git;
 mod terminal;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use files::{Document, FileRow};
 pub(crate) use files::{MAX_IMAGE, image_type};
 pub(crate) use git::overview::{Overview, Root};
 use git::{Change, Comparison, Status};
 use terminal::Shell;
+
+#[derive(Serialize)]
+pub(crate) struct Highlight {
+    pub id: String,
+    pub path: String,
+    pub start: u32,
+    pub end: u32,
+}
 
 #[derive(Default, Serialize)]
 pub struct WorkspaceView {
@@ -36,6 +45,7 @@ pub struct WorkspaceView {
     pub local_owner: bool,
     pub context_only: bool,
     pub can_browse: bool,
+    pub remote_edit: bool,
     pub busy: bool,
     pub notice: String,
     pub error: String,
@@ -51,6 +61,10 @@ pub struct WorkspaceView {
     pub text: String,
     pub image: String,
     pub editable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit_offer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) highlight: Option<Highlight>,
 
     pub branch: String,
     pub head: String,
@@ -65,7 +79,11 @@ pub struct WorkspaceView {
 pub struct Workspace {
     pub view: WorkspaceView,
     binding: Option<Arc<Binding>>,
+    // A human opts in for a specific session file. Never saved in a draft,
+    // restored on reconnect, or shared between tabs with the same path.
+    approved: HashSet<String>,
     pending: Option<Receiver<Result<Update>>>,
+    revealing: bool,
     search: Option<String>,
     terminal: Option<Shell>,
 }
@@ -105,6 +123,8 @@ struct Binding {
     client: Option<JcodeClient>,
     remote_files: bool,
     remote_refs: bool,
+    remote_git: bool,
+    remote_edit: bool,
     retired: AtomicBool,
 }
 
@@ -163,8 +183,9 @@ enum Update {
         rows: Vec<FileRow>,
         clipped: bool,
     },
-    Document(Document),
+    Document(Document, Option<Highlight>),
     Saved(String),
+    RemoteRefused,
     Revealed,
     Git(Status),
     Comparison(Comparison),
@@ -218,6 +239,9 @@ impl Workspace {
         };
         let remote_files = supports("session_files");
         let remote_refs = supports("file_references");
+        let remote = !local_owner && !context_only && Path::new(cwd).is_absolute();
+        let remote_git = remote && supports(jcode_sdk::api::SESSION_GIT_HEAD);
+        let remote_edit = remote && remote_files && supports(jcode_sdk::api::SESSION_FILE_REPLACE);
         self.view = WorkspaceView {
             host: host.into(),
             session: session.into(),
@@ -225,6 +249,7 @@ impl Workspace {
             local_owner,
             context_only,
             can_browse: local_owner || context_only || remote_files,
+            remote_edit,
             ..Default::default()
         };
         self.binding = Some(Arc::new(Binding {
@@ -236,12 +261,41 @@ impl Workspace {
             client,
             remote_files,
             remote_refs,
+            remote_git,
+            remote_edit,
             retired: AtomicBool::new(false),
         }));
     }
 
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Keep the very same authenticated attachment on the background worker.
+    /// A remote HEAD tells us nothing about status, index or context folders.
+    pub(crate) fn remote_head(&self) -> Option<impl FnOnce() -> Overview + Send + use<>> {
+        let binding = self.binding.as_ref()?;
+        if !binding.remote_git || binding.current().is_err() {
+            return None;
+        }
+        let source = Arc::clone(binding);
+        Some(move || {
+            let mut root = Root::new(&source.cwd.to_string_lossy(), true);
+            root.available = true;
+            if let Ok(client) = source.remote()
+                && let Ok((branch, head)) = client.session_git_head(&source.session)
+                && source.current().is_ok()
+            {
+                root.git = true;
+                root.head_only = true;
+                root.branch = branch.unwrap_or_default();
+                root.head = head;
+            }
+            Overview {
+                roots: vec![root],
+                ..Default::default()
+            }
+        })
     }
 
     /// View the server's tool receipts for a specific turn. No filesystem or
@@ -286,15 +340,58 @@ impl Workspace {
         git::receipts(id, rows)
     }
 
-    pub fn dispatch(&mut self, action: &str, value: &str) {
+    /// The desktop broker verifies the active grant before calling this.
+    /// Return after queueing the read. Only a successful, scoped text read
+    /// publishes a location to the native Files pane.
+    pub(crate) fn reveal_code(&mut self, path: &str, start: u32, end: u32) -> Result<(), String> {
+        if !self.view.can_browse || self.view.session.is_empty() {
+            return Err("This attachment has no file access.".into());
+        }
+        if start == 0 || end < start || path.chars().any(char::is_control) {
+            return Err("Choose a file and a valid line range.".into());
+        }
+        let path = relative(Path::new(&self.view.cwd), path).map_err(|e| e.to_string())?;
+        let highlight = Highlight {
+            id: uuid::Uuid::new_v4().to_string(),
+            path: path.into(),
+            start,
+            end,
+        };
+        self.start("open", path, Some(highlight))
+            .map_err(|e| e.to_string())?;
+        self.revealing = true;
+        self.view.highlight = None;
         self.view.error.clear();
         self.view.notice.clear();
-        if let Err(error) = self.start(action, value) {
+        Ok(())
+    }
+
+    pub(crate) fn cancel_reveal(&mut self) {
+        self.view.highlight = None;
+        if self.revealing {
+            // Retire this mailbox without disturbing a user's save or read.
+            self.revealing = false;
+            self.pending = None;
+            self.view.busy = false;
+            self.search = None;
+        }
+    }
+
+    pub fn dispatch(&mut self, action: &str, value: &str) {
+        if action == "dismiss_highlight" {
+            if self.view.highlight.as_ref().is_some_and(|h| h.id == value) {
+                self.view.highlight = None;
+            }
+            return;
+        }
+        self.view.error.clear();
+        self.view.notice.clear();
+        if let Err(error) = self.start(action, value, None) {
             self.view.error = format!("{error:#}");
         }
     }
 
-    fn start(&mut self, action: &str, value: &str) -> Result<()> {
+    fn start(&mut self, action: &str, value: &str, highlight: Option<Highlight>) -> Result<()> {
         let binding = Arc::clone(self.binding.as_ref().context("Workspace disconnected")?);
         binding.current()?;
         if binding.context_only {
@@ -326,6 +423,17 @@ impl Workspace {
             self.pending.is_none(),
             "Workspace busy, try again when ready"
         );
+        if action == "allow_edit" {
+            ensure!(
+                binding.remote_edit && self.view.edit_offer.as_deref() == Some(value),
+                "The file changed. Reopen it to request editing."
+            );
+            self.approved.insert(self.view.path.clone());
+            self.view.edit_offer = None;
+            self.view.editable = true;
+            self.view.document_revision += 1;
+            return Ok(());
+        }
 
         // A scan or diff can outlive the directory name it started from.
         let source = Arc::clone(&binding);
@@ -370,16 +478,37 @@ impl Workspace {
             }
             "open" => {
                 let path = value.to_owned();
-                Box::new(move || binding.open(&path).map(Update::Document))
+                Box::new(move || {
+                    let mut doc = binding.open(&path)?;
+                    if let Some(hint) = &highlight {
+                        ensure!(
+                            relative(&binding.cwd, &doc.path)? == hint.path
+                                && doc.image.is_empty()
+                                && !doc.text.contains('\0'),
+                            "Choose a text file from the current workspace."
+                        );
+                        ensure!(
+                            doc.text.split('\n').nth(hint.end as usize - 1).is_some(),
+                            "The requested lines are outside this file."
+                        );
+                        doc.path.clone_from(&hint.path);
+                    }
+                    Ok(Update::Document(doc, highlight))
+                })
             }
             "save" => {
-                ensure!(self.view.editable, "Document is read-only");
+                ensure!(
+                    self.view.editable
+                        && (binding.local_owner || self.approved.contains(&self.view.path)),
+                    "Document is read-only"
+                );
                 let path = self.view.path.clone();
                 let original = self.view.text.clone();
                 let text = value.to_owned();
-                Box::new(move || {
-                    binding.save(&path, &original, &text)?;
-                    Ok(Update::Saved(text))
+                Box::new(move || match binding.save(&path, &original, &text) {
+                    Ok(()) => Ok(Update::Saved(text)),
+                    Err(_) if !binding.local_owner => Ok(Update::RemoteRefused),
+                    Err(err) => Err(err),
                 })
             }
             "reveal" => {
@@ -427,6 +556,7 @@ impl Workspace {
                             update,
                             Update::Files { .. }
                                 | Update::Expanded { .. }
+                                | Update::Document(_, Some(_))
                                 | Update::Git(_)
                                 | Update::Comparison(_)
                         )
@@ -454,6 +584,7 @@ impl Workspace {
         {
             self.pending = None;
             self.view.busy = false;
+            self.revealing = false;
             changed = true;
             match result {
                 Ok(Ok(update)) => self.apply(update),
@@ -508,19 +639,37 @@ impl Workspace {
                     view.notice = "Directory listing truncated".into();
                 }
             }
-            Update::Document(doc) => {
+            Update::Document(doc, highlight) => {
                 view.document_revision += 1;
+                if highlight.is_some() || view.path != doc.path || view.text != doc.text {
+                    view.highlight = highlight;
+                }
                 view.path = doc.path;
                 view.text = doc.text;
                 view.image = doc.image;
                 view.editable = doc.editable && !view.context_only;
+                view.edit_offer = None;
+                if view.remote_edit {
+                    if !view.editable {
+                        self.approved.remove(&view.path);
+                    } else if !self.approved.contains(&view.path) {
+                        view.editable = false;
+                        view.edit_offer = Some(uuid::Uuid::new_v4().to_string());
+                    }
+                }
                 if !view.editable {
                     view.notice = "Read-only preview".into();
                 }
             }
             Update::Saved(text) => {
+                view.highlight = None;
                 view.text = text;
                 view.notice = "Saved".into();
+            }
+            Update::RemoteRefused => {
+                self.approved.remove(&view.path);
+                view.editable = false;
+                view.error = "Save not confirmed. Your edits are still here.".into();
             }
             Update::Revealed => view.notice = "Revealed in Finder".into(),
             Update::Git(status) => {

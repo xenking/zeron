@@ -1,4 +1,4 @@
-# Zeron Jcode 0.3.0 for macOS
+# Zeron Jcode 0.4.0 for macOS
 
 This fork runs Zeron's desktop interface against an existing Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -62,7 +62,8 @@ Choose a session in the sidebar or a project for a new draft. Only send
 to a server and model you intend to use. The server owns execution, queues,
 permissions and transcript history. Disconnecting drops the active history
 from the view. Check the server history before dismissing an uncertain send.
-A managed seat opens in read-only mode. Answer its OpenRig requests in Inbox.
+A managed seat opens in read-only mode. Eligible OpenRig requests have
+actions in the chat. Inbox lists pending requests across seats.
 
 | Action | Shortcut or menu |
 | --- | --- |
@@ -73,7 +74,9 @@ A managed seat opens in read-only mode. Answer its OpenRig requests in Inbox.
 | Toggle Files, save an edited file | ⌘E, ⌘S |
 | Terminal | ⌘J, then Start terminal in an owned local checkout |
 | Message navigation and bookmark | ⌥⌘↑, ⌥⌘↓ and ⌥⌘B |
+| [Session trace](TRACE.md) | ⌥⌘T or the clock in the chat header |
 | History and recorded patches | Jcode → Turn results and diffs |
+| [Agent controls](AGENT-CONTROL.md) | Jcode → Agent controls |
 | Hide the current panel | ⌘. |
 | Voice and Jcode preferences | ⌘, |
 
@@ -84,7 +87,9 @@ A managed seat opens in read-only mode. Answer its OpenRig requests in Inbox.
   draft. It sends the path as context with the next message. Removing
   a folder only updates future messages. Click a branch or the change
   count to choose a repository. The main working folder stays unchanged.
-* Choose the model and available effort and speed below the composer.
+* Choose a source, model, effort and speed below the composer. Select
+  **Routing & limits** to inspect the active route and available limit windows.
+  Refresh balances explicitly. A missing limit is unknown.
   The server creates a session on first send. If it rejects a setting,
   review the held draft and choose an available route before sending.
 * Right-click a tab to open it beside the active conversation. The
@@ -93,7 +98,8 @@ A managed seat opens in read-only mode. Answer its OpenRig requests in Inbox.
   offline. Connect to load the sessions and their pending questions.
 * Click a chat title to rename it. The sidebar menu also lets you move
   chats to a collection. **Active** shows work in progress and requests
-  that need a reply. Agent rows include a role name and icon.
+  that need a reply. Branches connect agents to their visible parent.
+  Each agent row has a role name and icon.
 * Click the agent count below a reply to open linked work. In OpenRig
   **Work**, filter by owner and state. Inspect a workflow to open the
   current executor. **Back to Fleet** returns to that seat when it can
@@ -118,6 +124,10 @@ A managed seat opens in read-only mode. Answer its OpenRig requests in Inbox.
   reads local MCP configuration and cached schema data. Explicit refresh
   and resource requests may start the configured server. Review its
   command and the resource before enabling it or attaching bytes.
+* Expand an [interactive reply](SURFACES.md) in place to inspect details.
+  Use the microphone inside a feedback field to dictate into that field.
+  Review the text before submitting. Closing the field invalidates its
+  recording target.
 * Click the microphone again to finish recording. Review the transcript
   inside the composer and choose Insert or discard it. Inserting text
   leaves the draft unsent. **Settings → Voice** changes the shared Jcode
@@ -168,10 +178,12 @@ and relaunch the app. For local development only,
 ## Limits
 
 This is a test build. Check the selected host and session before a write.
-Remote Git, remote PTY and remote file replacement are unavailable.
-Extra context folders allow inspection, including local Git diffs.
-Editing, staging and terminal access require an owned local working
-folder. A restored terminal panel starts a new shell only on request.
+[Remote file editing and branch information](REMOTE-FILES.md) depend
+on separate grants from the attached Jcode bridge. The stock server
+can still open supported remote previews. Extra context folders allow
+inspection, including local Git diffs. Staging and terminal access
+require an owned local working folder. A restored terminal panel
+starts a new shell only on request.
 Local file replacement checks the loaded version and preserves mode bits. It
 does not transfer extended attributes or ACLs. Capabilities and the
 effective account, limits and model come from the running server.

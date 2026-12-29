@@ -15,7 +15,14 @@ local M = { display_mode = mode.buttons }
 local rail_visible = ui.persist("chat.jcode.user_rail", true)
 
 local function projected(s)
-	return mode.rows(s.j, s.bookmark_key)
+	local raw = mode.rows(s.j, s.bookmark_key)
+	if #(s.j.surfaces or {}) == 0 then return raw end
+	local byId, aligned = {}, {}
+	for _, row in ipairs(raw) do byId[row.id] = row end
+	for i, row in ipairs(store.messages:get()) do
+		aligned[i] = byId[row.id] or {id=row.id, role="surface", detail={hidden=true}}
+	end
+	return aligned
 end
 
 local function current()
@@ -124,6 +131,40 @@ local function earlier(instance, s, rows, kind, remaining)
 	ui.invoke("astra", { token = s.token, op = "command", arg = { kind = "earlier" } })
 end
 
+-- A trace link is a row identity, never a search by text or ordinal.
+function M.present_card(token, card)
+	local s = current()
+	if not s or s.token ~= token or not active or active.which() ~= s.j.session_id then return false end
+	local key = token .. "/surface/" .. card
+	local i = store.messages:index_of("id",key)
+	local list = active.list:peek()
+	if not i or not list then return false end
+	list:scroll_to_row(i,{align="start"})
+	ui.shared("astra.show.card",""):set(key)
+	return true
+end
+
+function M.reveal(token, jump, remaining)
+	local s = current()
+	if not s or s.token ~= token or not active or active.which() ~= s.j.session_id then return end
+	local rows = store.messages:peek()
+	for i, item in ipairs(projected(s)) do
+		if item.id == jump.row and rows[i] and rows[i].id == jump.row and not private(item) then
+			active.pending = nil
+			if jump.kind == "result" or jump.kind == "turn_diff" then
+				require("@app/screens/chat/tool_result").reveal(token, jump.row, jump.kind)
+			end
+			go(s,i,jump.row)
+			return true
+		end
+	end
+	for _, raw in ipairs(s.j.rows) do if raw.id == jump.row then return end end
+	if jump.kind == "message" and not active.pending then
+		earlier(active,s,rows,"trace",remaining or 8)
+		if active.pending then active.pending.jump = jump end
+	end
+end
+
 local function resume(instance)
 	local request = instance.pending
 	if not request then return end
@@ -140,6 +181,7 @@ local function resume(instance)
 	if s.j.rows[1].id == request.source and s.j.earlier then return end
 	instance.pending = nil
 	if request.kind == "prefetch" then return end
+	if request.kind == "trace" then M.reveal(s.token, request.jump, request.remaining) return end
 	for i, row in ipairs(rows) do
 		if row.id ~= request.head then continue end
 		local target = if request.kind == "row" then i - 1 else previous(s, rows, i, request.kind == "turn")

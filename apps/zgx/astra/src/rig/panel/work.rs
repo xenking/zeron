@@ -75,7 +75,7 @@ impl WorkKey {
         }
     }
 
-    fn seat(&self, fleet: &Fleet, name: &str) -> Option<Seat> {
+    pub(in crate::rig) fn seat(&self, fleet: &Fleet, name: &str) -> Option<Seat> {
         if name.trim().is_empty() {
             return None;
         }
@@ -124,17 +124,17 @@ impl Page {
     ) {
         row.work = Some(WorkTag {
             tab,
+            instance: (tab == "Workflows" && jcode_desktop_openrig::work::trace::instance_id(&id))
+                .then(|| safe(&id)),
             owner: name.map(safe),
         });
-        self.offer(
-            &mut row,
-            "Inspect",
-            Operation::Inspect(WorkKey {
-                host: host.into(),
-                tab,
-                id,
-            }),
-        );
+        let item = WorkKey {
+            host: host.into(),
+            tab,
+            id,
+        };
+        self.offer(&mut row, "Inspect", Operation::Inspect(item.clone()));
+        self.work_trace(&mut row, &item, None);
         self.rows.push(row);
     }
 
@@ -165,7 +165,8 @@ impl Page {
 
     pub(super) fn inspect(&mut self, base: &str, key: &WorkKey) {
         self.back(&format!("{} / {}", key.host, key.tab));
-        let work = fetch_work(base);
+        let (index, work) = trace::Index::catalog(base);
+        self.trace_index = index;
         let Some((mut row, name)) = key.resolve(&work) else {
             self.issue("This work item is no longer uniquely available.");
             return;
@@ -190,6 +191,7 @@ impl Page {
         } else {
             row.detail.push_str(" · No single current owner.");
         }
+        self.work_trace(&mut row, key, None);
         self.rows.push(row);
     }
 }
@@ -249,12 +251,15 @@ mod tests {
             })
             .unwrap();
         let mut rig = Rig::init(None);
-        rig.focus = Some(("another-executor".into(), seat.native.clone()));
+        rig.focus = Some(FleetFocus::Chat(
+            "another-executor".into(),
+            seat.native.clone(),
+        ));
         rig.replace(page);
         assert!(!rig.view().rows.iter().any(|row| row.focused));
         let mut page = Page::default();
         page.fleet(&fleet);
-        rig.focus = Some((seat.host.clone(), seat.native.clone()));
+        rig.focus = Some(FleetFocus::Chat(seat.host.clone(), seat.native.clone()));
         rig.replace(page);
         assert_eq!(rig.view().rows.iter().filter(|row| row.focused).count(), 1);
         let host = fleet

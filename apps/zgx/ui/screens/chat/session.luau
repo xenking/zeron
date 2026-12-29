@@ -240,6 +240,7 @@ local function Session(id: Id?): Node
 						offset = offset,
 						keep = shared.anchor,
 						first_visible = first,
+						visible_rows = if jcode then shared.visible else nil,
 						session = shared.shown,
 						was_at_end = function(id: string): boolean?
 							return if entering and entering.id == id then entering.at_end else nil

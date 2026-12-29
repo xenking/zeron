@@ -94,11 +94,14 @@ impl Page {
         self.rows.push(Row::new(depth, label, status, detail));
     }
 
-    fn offer(&mut self, row: &mut Row, label: &str, operation: Operation) {
+    pub(super) fn offer(&mut self, row: &mut Row, label: &str, operation: Operation) {
         let id = next_id();
         let is_link = matches!(
             operation,
-            Operation::Open(_) | Operation::OpenOwner(..) | Operation::Conversation(_)
+            Operation::Open(_)
+                | Operation::OpenOwner(..)
+                | Operation::Conversation(_)
+                | Operation::Trace(_)
         );
         self.actions.insert(id.clone(), operation);
         row.actions.push(Button {
@@ -160,7 +163,14 @@ impl Page {
         self.roles = Some(roles);
     }
 
-    fn link(&mut self, row: &mut Row, fleet: &Fleet, target: &HostTarget, id: &str) {
+    fn link(
+        &mut self,
+        row: &mut Row,
+        fleet: &Fleet,
+        target: &HostTarget,
+        id: &str,
+        show_trace: bool,
+    ) {
         if let Some(seat) = Seat::resolve(fleet, target, id) {
             if executor(&self.routes, &seat.host, seat.endpoint.as_deref()).is_some() {
                 self.offer(row, "Open Jcode", Operation::Open(seat.clone()));
@@ -169,7 +179,10 @@ impl Page {
                     .push_str(" · Separate execution host. Use Core for this conversation.");
             }
             if seat.name.is_some() {
-                self.offer(row, "Conversation", Operation::Conversation(seat));
+                self.offer(row, "Conversation", Operation::Conversation(seat.clone()));
+            }
+            if show_trace {
+                self.seat_trace(row, &seat);
             }
         } else {
             row.detail
@@ -231,7 +244,7 @@ impl Page {
                         ]);
                         let mut row = Row::new(3, &s.logical_id, s.status.as_deref(), &detail);
                         if let Some(id) = &s.jcode_session_id {
-                            self.link(&mut row, fleet, &host.target, id);
+                            self.link(&mut row, fleet, &host.target, id, true);
                         } else if s.runtime == Some(Runtime::Jcode) {
                             row.detail.push_str(" · No verified Jcode session.");
                         }
@@ -295,21 +308,18 @@ impl Page {
             );
             let mut row = Row::new(0, &label, item.state.as_deref(), &detail);
             if let Some(link) = &item.session {
-                self.link(&mut row, &snap.fleet, &link.target, &link.native_id);
+                self.link(&mut row, &snap.fleet, &link.target, &link.native_id, false);
             }
             if let Some((host, target)) = can_decide(snap, item) {
-                let shared = Arc::new(item.clone());
-                for action in item.actions() {
-                    self.offer(
-                        &mut row,
-                        action.label(),
-                        Operation::Decision {
-                            host: host.into(),
-                            target: target.clone(),
-                            item: shared.clone(),
-                            offered: action.clone(),
-                        },
-                    );
+                row.decision = decisions::Card::new(item);
+                self.offers(&mut row, host, target, item, None);
+                if let ItemId::Queue { item: packet, .. } = &item.id {
+                    let source = WorkKey {
+                        host: item.id.host_id().into(),
+                        tab: "Queue",
+                        id: packet.clone(),
+                    };
+                    self.work_trace(&mut row, &source, Some(host));
                 }
             } else if !item.actions().is_empty() {
                 row.detail
@@ -339,7 +349,7 @@ impl Page {
                 );
                 match seat.access {
                     chat::Access::Native { target, session_id } => {
-                        self.link(&mut row, fleet, target, session_id)
+                        self.link(&mut row, fleet, target, session_id, true)
                     }
                     chat::Access::Relay { recipient, reason } => {
                         row.detail = safe(reason.explanation());
@@ -572,6 +582,12 @@ impl Page {
                 Operation::Model(seat.clone(), choice),
             );
         }
+        if let Ok((work, origin)) =
+            core::work::trace::Origin::one_host(base, &seat.machine, &seat.host)
+        {
+            self.trace_index = trace::Index::new(&work, &[origin]);
+            self.seat_trace(&mut row, seat);
+        }
         self.rows.push(row);
         for msg in chat.messages {
             self.add(1, &msg.role, None, &msg.text);
@@ -620,6 +636,7 @@ pub(super) fn load(base: &str, section: &str, detail: &Detail, routes: Arc<[Exec
         ..Default::default()
     };
     match detail {
+        Detail::Decisions(host, native) => page.decisions(base, host, native),
         Detail::Conversation(seat) => {
             if let Err(err) = page.conversation(base, seat) {
                 page.issue(&err);
@@ -633,7 +650,11 @@ pub(super) fn load(base: &str, section: &str, detail: &Detail, routes: Arc<[Exec
             }
         }
         Detail::List => match section {
-            "Work" => page.work(core::work::fetch_work(base)),
+            "Work" => {
+                let (index, work) = trace::Index::catalog(base);
+                page.trace_index = index;
+                page.work(work);
+            }
             "Build" => page.build(build::fetch_build(base)),
             _ => {
                 let mut snap = match section {
@@ -647,6 +668,11 @@ pub(super) fn load(base: &str, section: &str, detail: &Detail, routes: Arc<[Exec
                     managed::resolve_executors(&mut snap.fleet);
                 }
                 page.identify(&snap.fleet);
+                if matches!(section, "Fleet" | "Chat" | "Inbox" | "Needs")
+                    && !snap.fleet.hosts.is_empty()
+                {
+                    page.trace_index = trace::Index::catalog(base).0;
+                }
                 if let Some(err) = &snap.error {
                     page.issue(err);
                 }

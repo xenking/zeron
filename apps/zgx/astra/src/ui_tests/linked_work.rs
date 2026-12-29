@@ -159,7 +159,23 @@ fn compact_model_names_leave_picker_ids_and_unknown_ids_intact() {
     );
     app.click("#composer-model");
     app.frames(26);
-    assert!(app.texts().iter().any(|line| line == "claude-opus-4-6"));
+    assert!(app.tree().contains("option \"Opus 4.6"), "{}", app.tree());
+    let search = app
+        .tree()
+        .lines()
+        .find(|l| l.contains("textbox") && l.contains("focused"))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
+    app.fill(&search, "claude-opus-4-6");
+    app.frames(20);
+    assert!(
+        app.tree().contains("option \"Opus 4.6 claude-opus-4-6"),
+        "{}",
+        app.tree()
+    );
     app.keys("Escape");
     app.frames(22);
     s["j"]["pending_model"] = json!("gpt-5.4");

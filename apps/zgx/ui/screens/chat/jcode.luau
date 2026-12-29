@@ -11,6 +11,7 @@ local Button = require("@ds/button")
 local M = {}
 local desktop = ui.shared("astra", {})
 local panel = ui.shared("astra.panel", "")
+local voiceTargets = ui.shared("astra.voice.comments", {})
 local installed = false
 local shared, store, route
 local token, previous, submitting, auto_queue
@@ -128,6 +129,18 @@ function M.sync(mode)
 		skill = M.skill:peek(), pinned = M.pinned:peek() })
 end
 
+-- A file comment is a draft edit. Keep the ordinary composer responsible
+-- for persistence, attachments, quoting, and the eventual Send gesture.
+function M.append_review(owner, session, path, line, body)
+	local s = desktop:peek()
+	if submitting or not previous or not editable(s) or not s.j.online
+		or s.token ~= owner or s.j.session_id ~= session or body == "" then return false end
+	local before = M.text:peek()
+	local separator = if before == "" then "" else "\n\n"
+	M.text:set(before .. separator .. "Review " .. path .. ":" .. tostring(line) .. "\n" .. body)
+	return true
+end
+
 local skillAdapter = { state = desktop, cmd = command, cwd = M.cwd, text = M.text, skill = M.skill, pinned = M.pinned }
 local slash = {
     ["/voice"] = "Voice",
@@ -224,11 +237,15 @@ function M.messages(j, owner, scope, passive)
 			and body and string.find(body, "%S")
 		messages[i] = { id = row.id, role = if mine then "user" else "assistant", text = body,
 			copy = if copyable then body else nil,
-			turn_label = if role == "assistant" then Results.turn(detail) else nil,
+			trace = if not passive and not detail.hidden then row.trace else nil, trace_owner = if not passive then owner else nil,
+			turn_label = if role == "assistant" and not row.trace then Results.turn(detail) else nil,
 			dictated = if mine then row.dictated else nil,
 			attachments = attachments, blocks = blocks,
 			streaming = streaming, model = if streaming then j.model else nil }
 		if role == "assistant" then reply = messages[i] end
+	end
+	if j.surfaces and #j.surfaces > 0 then
+		require("@app/screens/chat/surfaces").attach(messages, rows, j, owner, passive)
 	end
 	return messages, live, reply
 end
@@ -258,6 +275,13 @@ local function transcript(s)
 		}
 		local reply
 		messages, live, reply = M.messages(j, owner, s.bookmark_key)
+		if owner and s.managed and s.rig and s.rig.decision_owner == owner then
+			for _, request in ipairs(s.rig.rows or {}) do
+				local key = owner .. "/decision/" .. request.actions[1].id
+				local block = { id = key, kind = "rig_decision", request = request, owner = owner }
+				table.insert(messages, { id = key, role = "assistant", text = "", blocks = { block } })
+			end
+		end
 		if reply and owner and not s.managed and not j.read_only then
 			reply.reply_owner = owner
 		end
@@ -517,27 +541,6 @@ function M.controls(session_id, model_open, slide)
 				command("set_model", { model = id })
 			end
 		end,
-		accounts = function(_, selected)
-			local s = desktop:get()
-			if not s.j or not writable(s) or not s.j.session_id or s.j.pending_model or not s.j.online then return {} end
-			return Routes.picker(s.j, selected)
-		end,
-		account_group = function()
-			local s = desktop:get()
-			if not s.j or not writable(s) or not s.j.online then return nil end
-			if not s.j.session_id or s.j.pending_model or not table.find(s.j.capabilities or {}, "routing_v1") then return nil end
-			if #Routes.picker(s.j, s.j.model) == 0 then return nil end
-			return { name = "Jcode", add = "Auto account", on_add = function()
-				if allowed() and not desktop:peek().j.pending_model then command("route") end
-			end }
-		end,
-		on_account = function(_, account)
-			local s = desktop:peek()
-			if not allowed() or not s.j.session_id or s.j.pending_model then return end
-			for _, r in ipairs(Routes.picker(s.j, model:peek())) do
-				if r.id == account and r.can_switch then command("route", { account = account }) return end
-			end
-		end,
 		model_label = function()
 			local j = desktop:get().j
 			return j and (j.pending_model or j.model) or "Jcode"
@@ -580,7 +583,10 @@ function M.controls(session_id, model_open, slide)
 		on_remove_cargo = function(id) if editable(desktop:peek()) then fire("remove_file", { path = id }) end end,
 		on_files = M.attach_files,
 		on_paste_image = paste_image,
-		dictating = ui.computed(function() return desktop:get().recording == true end),
+		dictating = ui.computed(function()
+			local s = desktop:get()
+			return s.recording == true and not voiceTargets:get()[s.token] and not (s.rig_voice and s.rig_voice.clip)
+		end),
         draft_preview = ui.column {w_full=true,
             modes.picker,
             ui.show(modes.has_skill,function()
@@ -611,8 +617,13 @@ function M.controls(session_id, model_open, slide)
 		on_dictate = function()
 			local s = desktop:peek()
 			if not allowed() then M.show("Hosts") return end
-			if s.j.transcript or s.j.transcribing then return end
+			if s.j.transcript or s.j.transcribing or (s.rig_voice and s.rig_voice.clip) or (s.recording and voiceTargets:peek()[s.token]) then return end
 			if not table.find(s.j.capabilities or {}, "transcribe_v1") then M.show("Voice") return end
+			if not s.recording and voiceTargets:peek()[s.token] then
+				local targets = table.clone(voiceTargets:peek())
+				targets[s.token] = nil
+				voiceTargets:set(targets)
+			end
 			fire("voice", { action = if s.recording then "finish" else "record" })
 		end,
 		on_cancel_dictation = function() fire("voice", { action = "cancel" }) end,

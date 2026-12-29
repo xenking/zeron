@@ -20,6 +20,8 @@ struct Slot {
     focused_on_host: bool,
     #[serde(default)]
     full_history: bool,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    trace: Value,
 }
 
 impl Tab {
@@ -68,6 +70,7 @@ impl Desktop {
                 slot.pane.clone(),
             )?;
             self.tabs[self.active].harness.full_history = slot.full_history;
+            self.tabs[self.active].trace.restore(&slot.trace);
         }
         // insert() gives focus to each leaf during reconstruction. Restore
         // per-machine focus only after the complete set has been validated.
@@ -123,6 +126,7 @@ impl Desktop {
                     target: t.target.clone(),
                     managed: t.managed,
                     full_history: t.harness.full_history,
+                    trace: t.trace.bookmark(),
                 })
                 .collect(),
             focus: self.tab().pane.clone(),

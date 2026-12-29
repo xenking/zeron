@@ -1,14 +1,13 @@
 use super::*;
 
 // The operator marks the next fault in the server's disposable directory.
-// The same application command and confirmation pass through the normal UI.
+// Trigger the change after display, before the one-shot answer rechecks its offer.
 fn fault(ui: &mut Window, alpha: &Path, marker: &str) {
     show(ui, "Inbox");
     assert_eq!(buttons(ui, "Smoke test").len(), 1);
-    selected(ui, "Smoke test", 0);
-    ui.settle(|d| d.rig.view().prompt.is_some());
     fs::write(alpha.join(marker), "trigger").unwrap();
-    ui.app.click("#astra-rig-confirm");
+    selected(ui, "Smoke test", 0);
+    assert!(ui.desk.borrow().rig.view().prompt.is_none());
     ui.settle(|d| !d.rig.view().busy && d.rig.view().prompt.is_none());
 }
 

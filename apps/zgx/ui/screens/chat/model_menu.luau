@@ -1,0 +1,195 @@
+-- Compose the account column around Zeron's native model list. The list
+-- retains keyboard search, favorites, scrolling, placement and focus.
+local ds = require("@ds")
+local Accounts = require("@app/screens/chat/accounts")
+local Routes = require("@app/screens/chat/routes")
+local M = {}
+
+local inks = {
+	none = "$text.tertiary", minimal = "$text.secondary", low = "#79a6ee",
+	medium = "$success", high = "$warning", xhigh = "#e47b49", max = "$danger",
+	persistent = "$accent", swarm = "$accent", ["swarm-deep"] = "$accent",
+}
+
+local function level(value)
+	if value == "extra_high" or value == "extra-high" then return "xhigh" end
+	if value == "off" then return "none" end
+	return value or "default"
+end
+
+function M.icon(value)
+	local key = level(value)
+	return if inks[key] then "effort-" .. key else "lightbulb-minimalistic"
+end
+
+function M.ink(value)
+	return inks[level(value)] or "$text.secondary"
+end
+
+function M.name(value)
+	if level(value) == "xhigh" then return "Extra high" end
+	return string.upper(string.sub(value, 1, 1)) .. string.sub(value, 2)
+end
+
+local function rule()
+	return ui.div { w_full = true, h = 1, bg = "$border.subtle", shrink = 0 }
+end
+
+local function levels(c)
+	local function speed() return c.j().speed == "fast" end
+	local function has_speed()
+		local values = Routes.speeds(c.j())
+		return table.find(values, "fast") ~= nil and table.find(values, "standard") ~= nil
+	end
+	local function choices() return Routes.efforts(c.j()) end
+	return ui.show(function() return #choices() > 0 or has_speed() end, function()
+		return ui.column { w_full = true, rule(),
+			ui.row { w_full = true, p = "$space.1", gap = "$space.1", items = "center",
+				ui.each(ui.computed(choices), function(value)
+					local function selected() return (c.j().effort or "default") == value end
+					local name = M.name(value)
+					return ds.Button {
+						label = "Effort · " .. name, tooltip = name, size = "sm", px = "$space.2",
+						tone = "ghost", gap = "$space.1", role = "radio", checked = selected,
+						bg = function() return if selected() then "$zeron.menu.selected" else "#00000000" end,
+						on_click = function()
+							if not selected() and table.find(choices(), value) then c.cmd("effort", { effort = value }) end
+						end,
+						ds.Icon { name = M.icon(value), size = 16, color = M.ink(value) },
+						ui.show(selected, ui.text { name, color = "$text.primary" }),
+					}
+				end, { key = function(v) return v end, direction = "row", flex_wrap = true, items = "center", gap = 2, grow = 1, basis = 0, min_w = 0 }),
+				ui.show(has_speed, function()
+					return ds.Button {
+						id = "model-picker-fast", label = "Fast mode", tooltip = function() return if speed() then "Use standard speed" else "Use fast speed" end,
+						role = "switch", checked = speed, size = "sm", icon = true, tone = "ghost",
+						on_click = function()
+							if has_speed() then c.cmd("speed", {mode = if speed() then "standard" else "fast"}) end
+						end,
+						ds.Icon { name = function() return if speed() then "fast-tier-bold" else "fast-tier" end,
+							color = function() return if speed() then "$warning" else "$text.secondary" end, size = 16 },
+					}
+				end),
+			},
+		}
+	end)
+end
+
+local function sources(c, current, starred)
+	local search = ui.use_state("")
+	local function matching()
+		local items = {}
+		local needle = string.lower(search:get())
+		for _, v in ipairs(Routes.catalog(c.j()).harnesses) do
+			local item = if v.id == "jcode" then {id = v.id, label = "All", glyph = "list"} else v
+			if string.find(string.lower(item.label .. " " .. (item.provider or "")), needle, 1, true) then
+				table.insert(items, item)
+			end
+			if v.id == "jcode" and string.find("favorites", needle, 1, true) then
+				table.insert(items, { id = starred, label = "Favorites", glyph = "star" })
+			end
+		end
+		return items
+	end
+	return ui.column { w = 184, p = "$space.1", gap = "$space.1", shrink = 0,
+		ds.TextField { value = search, placeholder = "Sources", input_id = "model-sources", icon = "search",
+			clearable = true, escape_clears = true, w_full = true, size = "sm" },
+		ui.scroll { w_full = true, max_h = 246, fade = {8, 8}, fade_overflow = true,
+			ui.each(ui.computed(matching), function(initial, _, item)
+				local function here() return (current:get() or "jcode") == initial.id end
+				local function name() return item:get().label end
+				local function left() return item:get().left end
+				return ds.Button {
+					role = "tab", selected = here, label = name, size = "sm", w_full = true, tone = "ghost",
+					justify = "start", gap = "$space.2", px = "$space.2",
+					tooltip = function()
+						local v = item:get()
+						return if v.account then v.provider .. " · " .. name() .. " · " .. Accounts.method(v.method) else name()
+					end,
+					bg = function() return if here() then "$zeron.menu.selected" else "#00000000" end,
+					on_click = function() current:set(initial.id) end,
+					if initial.mark then ds.Mark { name = initial.mark, bare = true, size = 15 }
+						else ds.Icon { name = initial.glyph or "routing", size = 15 },
+					ui.text { name, literal = true, truncate = true, grow = 1, min_w = 0, color = "$text.primary" },
+					ui.text { function() return Accounts.percent(left()) end, color = function() return Accounts.tone(left()) end,
+						text_size = "$font.size.sm", shrink = 0 },
+				}
+			end, { key = function(v) return v.id end, gap = 2, w_full = true }),
+		},
+	}
+end
+
+local function account_route(j, id, source)
+	for _, r in ipairs(j.routes or {}) do
+		if r.model == id and r.available and r.account and Accounts.source(j, r) == source then return r end
+	end
+	return nil
+end
+
+function M.browser(c)
+	local function selected(source)
+		if not source or string.sub(source, 1, 8) ~= "account/" then return true end
+		local j = c.j()
+		local r = account_route(j, j.pending_model or j.model, source)
+		if not r then return false end
+		if j.pending_account then
+			return j.pending_account == r.account and j.pending_provider == r.provider and j.pending_api_method == r.api_method
+		end
+		if j.route_pin then return Accounts.source(j, j.route_pin) == source end
+		return Accounts.serving(j,r.account) and r.provider == j.provider
+	end
+	local function enabled(id, source)
+		local j = c.j()
+		if j.route_pin and j.route_pin.scope == "server" and j.model ~= id then return false end
+		if string.sub(source, 1, 8) == "account/" then
+			return Accounts.can_pick(j) and account_route(j, id, source) ~= nil
+		end
+		return not j.route_pin or j.model == id
+	end
+	return {
+		width = function()
+			local size = ui.window and ui.window.size and ui.window.size:get()
+			return math.min(564, (size and size.width or 760) - 24)
+		end,
+		enabled = enabled,
+		selected = selected,
+		pick = function(id, source)
+			if not enabled(id, source) then return true end
+			if string.sub(source, 1, 8) ~= "account/" then return false end
+			local j = c.j()
+			local r = account_route(j, id, source)
+			if r then c.cmd("route", Accounts.request(j, r)) end
+			return true
+		end,
+		frame = function(list, source, starred, close)
+			return ui.column { w_full = true,
+				ui.row { w_full = true, items = "stretch",
+					sources(c, source, starred),
+					ui.div { w = 1, bg = "$border.subtle", shrink = 0 },
+					ui.column { grow = 1, min_w = 0, basis = 0, list,
+						ui.show(function() return selected(source:get()) end, function() return levels(c) end) },
+				},
+				ui.show(c.can_route, function()
+					return ui.column { w_full = true, rule(),
+						ui.div { w_full = true, p = "$space.1",
+							ds.Button { id = "model-picker-account", label = "Routing & limits", tone = "ghost",
+								w_full = true, justify = "start", gap = "$space.2", size = "sm",
+								on_click = function()
+									close()
+									c.open_routes:add(1)
+								end,
+								ds.Icon { name = "routing", size = 15 },
+								ui.text { "Routing & limits", color = "$text.primary" },
+								ui.div { grow = 1 },
+								ui.text { function() return Accounts.state(c.j()) end, max_w = 250, truncate = true },
+								ds.Icon { name = "alt-arrow-right", size = 12 },
+							},
+						},
+					}
+				end),
+			}
+		end,
+	}
+end
+
+return M

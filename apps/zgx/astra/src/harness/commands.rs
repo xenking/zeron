@@ -14,6 +14,30 @@ impl Worker {
             return Err("Account information requires a writable attachment".into());
         }
         match command {
+            Surface(intent) => {
+                // A patch or withdrawal may have arrived while waiting for the click.
+                for i in 0..256 {
+                    let Some(event) = self
+                        .events
+                        .as_ref()
+                        .and_then(|s| s.next_timeout(Duration::ZERO))
+                    else {
+                        break;
+                    };
+                    self.event(event);
+                    if i == 255 {
+                        return Err("The conversation is updating. Review the latest card.".into());
+                    }
+                }
+                self.active()?;
+                let session = self.id()?.to_owned();
+                let result = self
+                    .session
+                    .surfaces
+                    .respond(&self.client, &session, intent);
+                self.view.surfaces = self.session.surfaces.cards();
+                result?;
+            }
             Refresh => {
                 if !self.private {
                     self.catalog()?;
@@ -143,6 +167,7 @@ impl Worker {
                         {
                             return Err("Mismatched task output.".into());
                         }
+                        self.trace_tasks(&snapshot);
                         self.session.output_task = task_id;
                         self.view.background = json!(snapshot);
                     }
@@ -170,6 +195,8 @@ impl Worker {
                         .any(|r| &r.id == id && !r.live && (!enabled || r.role != "tool"))
                 });
                 let previous = mem::replace(&mut self.view.clean, enabled);
+                let trace = mem::take(&mut self.view.trace);
+                let tracker = mem::take(&mut self.session.trace);
                 let rows = mem::take(&mut self.view.rows);
                 self.view
                     .rows
@@ -190,6 +217,8 @@ impl Worker {
                 });
                 if let Err(error) = result {
                     self.view.clean = previous;
+                    self.view.trace = trace;
+                    self.session.trace = tracker;
                     self.view.rows = rows;
                     self.view.earlier = cursor.is_some();
                     self.session.before = cursor;
@@ -302,19 +331,37 @@ impl Worker {
             | Interrupt { .. }
             | Reorder { .. }
             | RetryQueue { .. } => self.mutate_queue(command)?,
+            RefreshAccountUsage => self.refresh_account_usage()?,
             Models => {
                 self.models()?;
                 self.view.routing = Value::Null;
-                if self.client.supports(sdk::ROUTING_CAPABILITY) && self.view.session_id.is_some() {
+                if self.view.session_id.is_some() && self.client.supports(sdk::ROUTE_PIN_CAPABILITY)
+                {
+                    self.refresh_pin()?;
+                }
+                if self.client.supports(sdk::ROUTING_CAPABILITY) {
                     self.view.routing = json!(self.client.routing_view().map_err(reason)?);
+                    self.view.resolve_account();
                 }
             }
-            SetModel { .. } | CancelModel | Effort { .. } | Speed { .. }
+            Route { .. }
+                if !self.client.supports(sdk::ROUTE_PIN_CAPABILITY)
+                    || !self.client.supports("runtime_info") =>
+            {
+                // Legacy Pin is inherited by child sessions. Never write a
+                // broader policy as a substitute for this session's route.
+                return Err("Update Jcode to select an account for this chat.".into());
+            }
+            SetModel { .. } | CancelModel | Effort { .. } | Speed { .. } | Route { .. }
                 if self.view.session_id.is_none() =>
             {
                 return self.view.draft_choice(command);
             }
             SetModel { model } => {
+                self.check_session_pin()?;
+                if self.view.route_pin.is_some() {
+                    return Err("Review the pinned route before changing the model.".into());
+                }
                 if !self.view.models.contains(&model)
                     || (self.view.routes.iter().any(|r| r.model == model)
                         && !self
@@ -349,27 +396,26 @@ impl Worker {
                 self.view.route_blocked = false;
             }
             Effort { effort } => {
+                self.ensure_pin_setting(false)?;
                 if self.view.pending_model.is_some()
                     || !self.view.routes.iter().any(|r| {
                         r.available
                             && self.view.model.as_ref() == Some(&r.model)
-                            && self.view.provider.as_ref() == Some(&r.provider)
+                            && self.view.matches_provider(&r.provider)
                             && r.account.as_ref().is_none_or(|account| {
-                                self.view.account.as_ref().is_some_and(|label| {
-                                    account == label
-                                        || *account == format!("{}:{label}", r.provider)
-                                }) || (self.view.account.is_none()
-                                    && self
-                                        .view
-                                        .routes
-                                        .iter()
-                                        .filter(|other| {
-                                            other.available
-                                                && other.model == r.model
-                                                && other.provider == r.provider
-                                        })
-                                        .count()
-                                        == 1)
+                                self.view.serving_account.as_ref() == Some(account)
+                                    || (self.view.account.is_none()
+                                        && self
+                                            .view
+                                            .routes
+                                            .iter()
+                                            .filter(|other| {
+                                                other.available
+                                                    && other.model == r.model
+                                                    && other.provider == r.provider
+                                            })
+                                            .count()
+                                            == 1)
                             })
                             && r.reasoning_efforts
                                 .as_ref()
@@ -381,32 +427,37 @@ impl Worker {
                 self.client
                     .set_reasoning_effort(self.id()?, &effort)
                     .map_err(reason)?;
-                self.view.effort = Some(effort);
+                if self.view.route_pin.is_some() {
+                    self.runtime_info()?;
+                    if self.view.effort.as_ref() != Some(&effort) {
+                        self.view.route_blocked = true;
+                        return Err(
+                            "Prompt held. Jcode did not confirm effort. Review this route.".into(),
+                        );
+                    }
+                } else {
+                    self.view.effort = Some(effort);
+                }
             }
             Speed { mode } => {
+                self.ensure_pin_setting(mode == api::SpeedMode::Standard)?;
                 if self.view.pending_model.is_some() || !self.view.speed_available(mode) {
                     return Err("Speed unavailable for this account".into());
                 }
                 self.id()?;
                 self.view.speed = Some(self.client.set_speed_mode(mode).map_err(reason)?);
-            }
-            Route { account } => {
-                self.supports(sdk::ROUTING_CAPABILITY)?;
-                if let Some(label) = account.as_deref()
-                    && (self.view.pending_model.is_some()
-                        || !self.view.routes.iter().any(|r| {
-                            r.available
-                                && Some(&r.model) == self.view.model.as_ref()
-                                && r.account.as_deref() == Some(label)
-                        }))
-                {
-                    return Err("Choose an available account offered by this server".into());
+                if self.view.speed != Some(mode) {
+                    self.view.route_blocked = true;
+                    return Err("Prompt held. The server selected a different speed.".into());
                 }
-                self.view.status = self
-                    .client
-                    .routing_intent(self.id()?, sdk::RoutingIntentAction::Pin { account })
-                    .map_err(reason)?;
             }
+            Route {
+                account,
+                model,
+                observed_model,
+                provider,
+                api_method,
+            } => self.session_account(account, model, observed_model, provider, api_method)?,
             Details { panel } => self.details(&panel)?,
             SkillCatalog { cwd } => self.skill_catalog(cwd.as_deref())?,
             PinSkill { name, enabled } => self.pin_skill(name, enabled)?,
@@ -464,6 +515,10 @@ impl Worker {
                 self.view.voice = Some(crate::voice::settings(backend, expected)?);
             }
             DismissTranscript => {
+                // Drop only this delivery channel. Audio already submitted to
+                // the configured provider may still be processed there.
+                self.session.voice = None;
+                self.view.transcribing = false;
                 self.view.transcript = None;
             }
             SetGrant {
@@ -537,10 +592,13 @@ impl Worker {
         self.view.model = info.model;
         self.view.provider = info.provider;
         self.view.account = info.account_label;
+        self.view.auth_method = info.auth_method;
         self.view.effort = info.reasoning_effort;
         self.view.speed = Some(info.speed_mode);
         self.view.speed_options = info.speed_options;
         self.view.routes = info.routes;
+        self.usage_catalog();
+        self.view.resolve_account();
         Ok(())
     }
 
@@ -565,7 +623,9 @@ impl Worker {
                 .map(|r| r.model.clone())
                 .collect();
             self.view.model = current;
+            self.view.default_model = self.view.model.clone();
             self.view.routes = routes;
+            self.usage_catalog();
             self.view.draft_choices();
         }
         Ok(())
@@ -694,6 +754,14 @@ impl Worker {
                 self.view.routing = json!(self.client.routing_view().map_err(reason)?);
                 self.view.routing.clone()
             }
+            "usage" => {
+                // The old RuntimeCommand::Usage fetches from providers when
+                // its cache is cold. Opening an inspector is a read only.
+                if self.view.routing.is_null() && self.client.supports(sdk::ROUTING_CAPABILITY) {
+                    self.view.routing = json!(self.client.routing_view().map_err(reason)?);
+                }
+                self.view.cached_usage()
+            }
             "topics" => {
                 let parent = self.id()?.to_owned();
                 self.load_topics(&parent)?;
@@ -708,11 +776,10 @@ impl Worker {
                 json!(self.client.list_tools(self.id()?).map_err(reason)?)
             }
             "cache" if self.client.supports(sdk::USAGE_STATS_CAPABILITY) => self.cache_report()?,
-            "context" | "usage" | "cache" | "swarm" => {
+            "context" | "cache" | "swarm" => {
                 self.supports("runtime_commands")?;
                 let command = match panel {
                     "context" => RuntimeCommand::Context,
-                    "usage" => RuntimeCommand::Usage,
                     "swarm" => RuntimeCommand::Swarm,
                     _ => RuntimeCommand::Cache,
                 };

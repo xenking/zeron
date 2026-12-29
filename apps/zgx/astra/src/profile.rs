@@ -1,6 +1,7 @@
 //! Only the operator's local profile can grant a route to another host.
 pub(crate) mod catalog;
 mod machines;
+mod workspace_preferences;
 use crate::harness::Profile;
 use anyhow::{Context, Result, ensure};
 pub(crate) use machines::{Machines, Remote};

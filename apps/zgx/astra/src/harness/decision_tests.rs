@@ -224,6 +224,34 @@ fn computer_consent_is_local_explicit_single_and_bound_to_the_presenting_connect
 }
 
 #[test]
+fn surfaces_ask_express_remains_a_validated_ask_response() {
+    let trace = fixture(true, |w| {
+        let mut request = ask("feedback", 9);
+        request["questions"] = json!([]);
+        let body = jcode_applet_types::compile_express(
+            r#"root = Input("note","Comment",{"field":{"label":"Feedback","required":true}})"#,
+        )
+        .unwrap();
+        request["body"] = json!(body);
+        event(w, request);
+        assert!(w.view.surfaces.is_empty());
+        assert_eq!(w.view.decisions[0].fields[0]["id"], "note");
+        let answer = |w: &Worker, fields| Vote {
+            choice: None,
+            fields: Some(fields),
+            ..vote(w, "ask:feedback", "")
+        };
+        assert!(w.decide(vec![answer(w, BTreeMap::new())]).is_err());
+        let fields = [("note".into(), json!("Keep it simple"))].into();
+        w.decide(vec![answer(w, fields)]).unwrap();
+    });
+    assert_eq!(trace.len(), 1);
+    assert_eq!(trace[0]["req"], "ask_response");
+    assert_eq!(trace[0]["response"]["revision"], 9);
+    assert_eq!(trace[0]["response"]["fields"]["note"], "Keep it simple");
+}
+
+#[test]
 fn native_fields_and_images_are_scoped_to_the_question_and_explicit_answer() {
     let trace = fixture(true, |w| {
         let mut request = ask("form", 7);

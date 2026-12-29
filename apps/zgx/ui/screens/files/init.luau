@@ -145,7 +145,7 @@ local function notice(w: Workspace): Node
 			on_dismiss = dismiss,
 			actions = {
 				{
-					label = ui.t("common.try_again"),
+					label = if (api :: any).jcode and not (w.target :: any).owner then "Reopen" else ui.t("common.try_again"),
 					primary = true,
 					on_click = function()
 						local retry = w.retry
@@ -165,9 +165,26 @@ local function notice(w: Workspace): Node
 end
 
 local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): Node
-	local draft = ui.state(`files_comment:{v.id}`, nil :: { path: string, line: number, editing: string? }?)
-	local draft_text = ui.state(`files_comment_text:{v.id}`, "")
+	local comment_key = if (api :: any).jcode then `{w.key}:{w.target.chat}:{v.id}` else v.id
+	local draft = ui.state(`files_comment:{comment_key}`, nil :: { path: string, line: number, editing: string? }?)
+	local draft_text = ui.state(`files_comment_text:{comment_key}`, "")
 	local reveal_line = ui.state(`files_reveal:{v.id}`, nil :: any)
+	local jcode = (api :: any).jcode
+	if jcode then
+		-- Revalidate an already-open buffer only when it has no pending edits.
+		-- Changes in an unsaved buffer always belong to the user.
+		local checked: string? = nil
+		ui.effect(function()
+			local d = v.doc:get()
+			if not d or d.state ~= "ready" then return end
+			local h, body = (api :: any).guide(w.target, d.path)
+			if not h or h.id == checked then return end
+			checked = h.id
+			if not v.dirty:peek() and not w.saving[d.path] and d.text ~= body then
+				Workspace.open(v, d.path)
+			end
+		end)
+	end
 	ui.effect(function()
 		local want = Workspace.lines:get()[v.id]
 		local d = v.doc:get()
@@ -318,7 +335,19 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 				end),
 			},
 			doc = v.doc,
-			readonly = (api :: any).jcode and not (w.target :: any).owner,
+			guide = if jcode then function(path: string)
+				return (api :: any).guide(w.target, path)
+			end else nil,
+			on_dismiss_guide = if jcode then function(id: string)
+				(api :: any).dismiss_guide(w.target, id)
+			end else nil,
+			defer_save = jcode,
+			on_allow_edit = if jcode then function(path: string, offer: string)
+				local d = v.doc:peek()
+				if d and d.path == path and d.edit_offer == offer then
+					Workspace.open(v, path, offer)
+				end
+			end else nil,
 			drafts = w.drafts,
 			places = w.places,
 			root = w.name,
@@ -355,6 +384,9 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 				local d = v.doc:peek()
 				local path = if d then d.path else ""
 				if b.kind == "draft" then
+					if jcode then
+						return (api :: any).comment(w.target, v, draft, draft_text, c)
+					end
 					return ds.InlineComposer {
 						inset = c.inset,
 						joined = c.joined,
@@ -401,9 +433,11 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 					},
 				}
 			end,
-			on_add_block = if not (api :: any).jcode and comments.available()
+			on_add_block = if (jcode and (api :: any).may_comment(w.target)) or (not jcode and comments.available())
 				then function(line: number)
 					local d = v.doc:peek()
+					if jcode and (not (api :: any).may_comment(w.target) or draft:peek()
+						or (d and string.find(d.path, "%c"))) then return end
 					if d then
 						draft_text:set("")
 						draft:set({ path = d.path, line = line })

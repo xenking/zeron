@@ -301,11 +301,12 @@ dependencies = [
 
 [[package]]
 name = "astra"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "block2 0.6.2",
+ "chrono",
  "core-foundation 0.10.1",
  "cpal",
  "hound",
@@ -3149,7 +3150,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 [[package]]
 name = "jcode-agent-runtime"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "jcode-session-types",
  "thiserror 1.0.69",
@@ -3159,7 +3160,7 @@ dependencies = [
 [[package]]
 name = "jcode-applet-types"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "serde",
  "serde_json",
@@ -3168,7 +3169,7 @@ dependencies = [
 [[package]]
 name = "jcode-auth-types"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "serde",
 ]
@@ -3176,7 +3177,7 @@ dependencies = [
 [[package]]
 name = "jcode-azure-auth"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "azure_core",
@@ -3186,7 +3187,7 @@ dependencies = [
 [[package]]
 name = "jcode-background-types"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "serde",
 ]
@@ -3194,7 +3195,7 @@ dependencies = [
 [[package]]
 name = "jcode-base"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -3281,7 +3282,7 @@ dependencies = [
 [[package]]
 name = "jcode-batch-types"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "jcode-message-types",
  "serde",
@@ -3290,7 +3291,7 @@ dependencies = [
 [[package]]
 name = "jcode-build-meta"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "jcode-env",
 ]
@@ -3298,7 +3299,7 @@ dependencies = [
 [[package]]
 name = "jcode-build-support"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3317,7 +3318,7 @@ dependencies = [
 [[package]]
 name = "jcode-compaction-core"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "base64 0.22.1",
  "fontdue",
@@ -3330,7 +3331,7 @@ dependencies = [
 [[package]]
 name = "jcode-config-types"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "jcode-env",
  "jcode-message-types",
@@ -3342,7 +3343,7 @@ dependencies = [
 [[package]]
 name = "jcode-core"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "chrono",
  "jcode-env",
@@ -3368,7 +3369,7 @@ dependencies = [
 [[package]]
 name = "jcode-env"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "dirs",
  "tokio",
@@ -3377,7 +3378,7 @@ dependencies = [
 [[package]]
 name = "jcode-gateway-types"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "futures-util",
  "serde",
@@ -3388,7 +3389,7 @@ dependencies = [
 [[package]]
 name = "jcode-harness-api"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "jcode-applet-types",
  "jcode-background-types",
@@ -3408,7 +3409,7 @@ dependencies = [
 [[package]]
 name = "jcode-harness-api-server"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3423,6 +3424,7 @@ dependencies = [
  "jcode-transport",
  "libc",
  "rusqlite",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3432,7 +3434,7 @@ dependencies = [
 [[package]]
 name = "jcode-import-core"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "chrono",
  "hex",
@@ -3444,7 +3446,7 @@ dependencies = [
 [[package]]
 name = "jcode-logging"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "chrono",
  "jcode-core",
@@ -3457,7 +3459,7 @@ dependencies = [
 [[package]]
 name = "jcode-memory-types"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "chrono",
  "rand 0.9.5",
@@ -3468,7 +3470,7 @@ dependencies = [
 [[package]]
 name = "jcode-message-types"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "chrono",
  "serde",
@@ -3478,7 +3480,7 @@ dependencies = [
 [[package]]
 name = "jcode-plan"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "serde",
 ]
@@ -3486,7 +3488,7 @@ dependencies = [
 [[package]]
 name = "jcode-protocol"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "jcode-applet-types",
  "jcode-background-types",
@@ -3506,7 +3508,7 @@ dependencies = [
 [[package]]
 name = "jcode-provider-antigravity"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "chrono",
  "jcode-env",
@@ -3519,7 +3521,7 @@ dependencies = [
 [[package]]
 name = "jcode-provider-bedrock"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3542,7 +3544,7 @@ dependencies = [
 [[package]]
 name = "jcode-provider-copilot"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "jcode-message-types",
  "jcode-schema-dialect",
@@ -3553,7 +3555,7 @@ dependencies = [
 [[package]]
 name = "jcode-provider-core"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3583,7 +3585,7 @@ dependencies = [
 [[package]]
 name = "jcode-provider-env"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "jcode-core",
@@ -3596,7 +3598,7 @@ dependencies = [
 [[package]]
 name = "jcode-provider-gemini"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "jcode-env",
@@ -3610,7 +3612,7 @@ dependencies = [
 [[package]]
 name = "jcode-provider-metadata"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "url",
 ]
@@ -3618,7 +3620,7 @@ dependencies = [
 [[package]]
 name = "jcode-provider-openai"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3638,7 +3640,7 @@ dependencies = [
 [[package]]
 name = "jcode-provider-openrouter"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3658,7 +3660,7 @@ dependencies = [
 [[package]]
 name = "jcode-render-core"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "pulldown-cmark 0.12.2",
  "serde",
@@ -3668,7 +3670,7 @@ dependencies = [
 [[package]]
 name = "jcode-routing-meters"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "chrono",
  "jcode-routing-policy",
@@ -3678,7 +3680,7 @@ dependencies = [
 [[package]]
 name = "jcode-routing-policy"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "serde",
 ]
@@ -3686,7 +3688,7 @@ dependencies = [
 [[package]]
 name = "jcode-schema-dialect"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "jcode-env",
  "serde",
@@ -3696,7 +3698,7 @@ dependencies = [
 [[package]]
 name = "jcode-sdk"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3733,7 +3735,7 @@ dependencies = [
 [[package]]
 name = "jcode-selfdev-types"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3745,7 +3747,7 @@ dependencies = [
 [[package]]
 name = "jcode-session-types"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "chrono",
  "jcode-message-types",
@@ -3759,7 +3761,7 @@ dependencies = [
 [[package]]
 name = "jcode-side-panel-types"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "serde",
 ]
@@ -3767,7 +3769,7 @@ dependencies = [
 [[package]]
 name = "jcode-storage"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "jcode-core",
@@ -3781,7 +3783,7 @@ dependencies = [
 [[package]]
 name = "jcode-sys"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -3792,7 +3794,7 @@ dependencies = [
 [[package]]
 name = "jcode-task-types"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "chrono",
  "jcode-message-types",
@@ -3803,7 +3805,7 @@ dependencies = [
 [[package]]
 name = "jcode-telemetry-core"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "jcode-provider-core",
@@ -3813,7 +3815,7 @@ dependencies = [
 [[package]]
 name = "jcode-terminal-image"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "base64 0.22.1",
  "jcode-env",
@@ -3822,7 +3824,7 @@ dependencies = [
 [[package]]
 name = "jcode-terminal-launch"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "jcode-env",
@@ -3831,7 +3833,7 @@ dependencies = [
 [[package]]
 name = "jcode-todo-policy"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "chrono",
  "jcode-logging",
@@ -3844,7 +3846,7 @@ dependencies = [
 [[package]]
 name = "jcode-tool-core"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3858,7 +3860,7 @@ dependencies = [
 [[package]]
 name = "jcode-tool-types"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "serde",
  "serde_json",
@@ -3867,7 +3869,7 @@ dependencies = [
 [[package]]
 name = "jcode-transport"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "hex",
  "jcode-sys",
@@ -3879,7 +3881,7 @@ dependencies = [
 [[package]]
 name = "jcode-usage-types"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode?rev=e8f1d4c4436a2ee5a9d5822a08016c7c74eba261#e8f1d4c4436a2ee5a9d5822a08016c7c74eba261"
+source = "git+https://github.com/xenking/jcode?rev=e798ad33a0c7afda8375fe3ae414274ef7b1dfaf#e798ad33a0c7afda8375fe3ae414274ef7b1dfaf"
 dependencies = [
  "serde",
 ]

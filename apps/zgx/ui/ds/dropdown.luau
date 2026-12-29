@@ -22,6 +22,7 @@ export type Item = {
 	svg: string?,
 	svg_seed: string?,
 	icon: Icon.Name?,
+	icon_color: string?,
 	hue: string?,
 	project: string?,
 	src: string?,
@@ -77,7 +78,9 @@ export type Props = {
 	on_escape: (() -> boolean)?,
 	head: Node?,
 	extra: Node?,
-	width: number?,
+	width: (number | () -> number)?,
+	frame: ((list: Node, close: () -> ()) -> Node)?,
+	description_item: ((item: Item) -> Node?)?,
 	trigger: ((menu: Menu) -> Node)?,
 	submenu: boolean?,
 	corridor: Menu.Corridor?,
@@ -137,7 +140,7 @@ local function tile(item: Item): Node
 		return Tile { label = item.label, hue = item.hue, src = item.src, emoji = item.emoji, size = 18, project = item.project }
 	end
 	if item.icon then
-		return Menu.glyph(item.icon)
+		return Menu.glyph(item.icon, item.icon_color)
 	end
 	if item.svg then
 		return ui.div {
@@ -1189,7 +1192,7 @@ return ui.component(function(props: Props): Node
 										weight = "$font.weight.medium",
 										color = "$text.primary",
 									},
-								ui.text {
+								(if props.description_item then props.description_item(item) else nil) or ui.text {
 									item.description,
 									literal = true,
 									text_size = "$font.size.sm",
@@ -1498,7 +1501,11 @@ return ui.component(function(props: Props): Node
 						end
 					end
 				end
-				return ui.column(col)
+				local list = ui.column(col)
+				if props.frame then
+					return props.frame(list, function() open:set(false) end)
+				end
+				return list
 			end
 			if props.search == false then
 				return finish {

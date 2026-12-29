@@ -57,23 +57,26 @@ return ui.component(function(props)
 		end
 		return ui.column { w_full = true, px = "$space.4", pt = "$space.3", gap = "$space.3",
 			ui.show(function() return words() ~= "" end, preview, function()
-				return ds.Text { "Transcribing…", tone = "secondary", style = "caption" }
+				return ui.row { w_full = true, items = "center", gap = "$space.2",
+					ds.Text { "Transcribing…", tone = "secondary", style = "caption", grow = 1 },
+					ds.Button { "Discard result", id = "voice-discard-pending", size = "sm", tone = "ghost",
+						tooltip = "The voice provider may still process the sent audio.",
+						on_click = function() if active() then props.command("dismiss_transcript") end end },
+				}
 			end),
 			ui.div { w_full = true, h = 1, bg = "$zeron.composer.edge" },
 		}
 	end)
 	if not props.panel then return inline end
-	-- A dismissed result advances the transcript ID. A failed recording does
-	-- not, so also release a pending destination on its error notification.
+	-- A discarded or interrupted recording never produces a transcript ID.
+	-- Release the old owner when this attachment next publishes idle state.
 	ui.effect(function()
 		local s = props.state:get()
 		local t = destinations:peek()[s.token]
 		if not t or not s.j or s.recording or s.j.transcribing or s.j.transcript then return end
-		if t.clip <= (s.j.transcript_id or 0) or s.j.error or (s.notice and s.notice ~= "") then
-			local nextTargets = table.clone(destinations:peek())
-			nextTargets[s.token] = nil
-			destinations:set(nextTargets)
-		end
+		local nextTargets = table.clone(destinations:peek())
+		nextTargets[s.token] = nil
+		destinations:set(nextTargets)
 	end)
 	local function pending()
 		local t = target()
@@ -87,17 +90,19 @@ return ui.component(function(props)
 	-- comment audio to a prompt or to a different revision of the question.
 	return ui.column { w_full = true, inline,
 		ui.show(function()
-			return target() ~= nil and props.state:get().j.transcript ~= nil
+			local t, j = target(), props.state:get().j
+			return t ~= nil and (j.transcript ~= nil or (j.transcribing and (not t.feedback or t.closed)))
 				and (not pending() or props.panel:get() ~= "Decision")
 		end, function()
 			return ui.row { w_full = true, items = "center", gap = "$space.2", px = "$space.3",
-				ds.Text { function() return if pending() then "Dictated comment" else "Request closed" end,
+				ds.Text { function() return if pending() then "Dictated comment" elseif (target() or {}).feedback then "Feedback field closed" else "Request closed" end,
 					style = "caption", tone = "secondary", grow = 1 },
 				ui.show(pending, function()
 					return ds.Button { "Review comment", id = "review-voice-comment", size = "sm", tone = "secondary",
 						on_click = function() if pending() then props.panel:set("Decision") end end }
 				end),
-				ds.Button { "Discard", size = "sm", tone = "ghost", id = "discard-voice-comment",
+				ds.Button { function() return if props.state:get().j.transcribing then "Discard result" else "Discard" end,
+					size = "sm", tone = "ghost", id = "discard-voice-comment",
 					on_click = function()
 						if target() and props.active() then props.command("dismiss_transcript") end
 					end },

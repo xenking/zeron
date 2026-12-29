@@ -1,6 +1,7 @@
 -- The active label comes from the runtime. The default key, the next
 -- routing decision and a pending model change are independent facts.
 local ds=require("@ds")
+local Accounts=require("@app/screens/chat/accounts")
 local M={}
 local favorites=ui.persist("jcode.models.favorites",{})
 local hidden=ui.persist("jcode.models.hidden",{})
@@ -40,10 +41,7 @@ local function usage(meters)
     for _,v in ipairs(meters or {}) do table.insert(list,window(v)) end
     return if #list>0 then table.concat(list,"\n") else "Quota unknown"
 end
-local function serving(j,account)
-    if not account or not j.account then return false end
-    return account==j.account or (j.provider and account==j.provider..":"..j.account)
-end
+local serving=Accounts.serving
 local function summary(j)
     local route=j.route_decision or {}
     local result={(if not j.session_id then j.pending_model else nil) or j.model or "Choose a model"}
@@ -51,19 +49,9 @@ local function summary(j)
     if route.account then table.insert(result,"Next · "..route.account.." · "..(route.reason or "")) end
     if route.pending then table.insert(result,"Pending account · "..route.pending) end
     for _,warning in ipairs(route.warnings or {}) do table.insert(result,warning) end
-    return table.concat(result,"\n")
+    return Accounts.mask(table.concat(result,"\n"))
 end
-local function meterData(j,account)
-    local routing=j.routing or {}
-    for _,group in ipairs(routing.api_keys or {}) do
-        for _,key in ipairs(group.keys or {}) do
-            if key.account==account and key.windows then return key.windows end
-        end
-    end
-    for _,entry in ipairs(routing.accounts or {}) do
-        if entry.id==account then return entry.windows end
-    end
-end
+local meterData=Accounts.windows
 local function meters(j,account)
     return usage(meterData(j,account))
 end
@@ -72,7 +60,7 @@ end
 -- only the settings supported by every eligible account for the draft.
 function M.efforts(j)
     if not j.session_id then return j.draft_efforts or {} end
-    if j.pending_model then return {} end
+    if j.pending_model or not Accounts.tunable(j) then return {} end
     local match, count = nil, 0
     for _, r in ipairs(j.routes or {}) do
         if r.available and r.model == j.model and r.provider == j.provider then
@@ -86,7 +74,7 @@ end
 
 function M.speeds(j)
     local modes = {}
-    if j.session_id and j.pending_model then return modes end
+    if j.session_id and (j.pending_model or not Accounts.tunable(j)) then return modes end
     for _, option in ipairs(j.speed_options or {}) do
         if option.availability == "available" then table.insert(modes, option.mode) end
     end
@@ -101,13 +89,13 @@ local marks = {
     anthropic="provider-anthropic", openai="provider-openai", gemini="provider-gemini",
     google="provider-gemini", openrouter="provider-openrouter", xai="provider-xai", deepseek="provider-deepseek",
 }
--- Only the compact toolbar uses these names. Routing, picker entries and
--- tooltips always keep the exact ID, including provider prefixes and dates.
+-- Friendly names are for display only. Search, routing and favorites keep exact IDs.
 local compact = {
     ["claude-opus-4-5"]="Opus 4.5", ["claude-opus-4-6"]="Opus 4.6", ["claude-opus-4-8"]="Opus 4.8",
     ["claude-opus-5"]="Opus 5", ["claude-opus-5-5"]="Opus 5.5", ["claude-opus-5-6"]="Opus 5.6",
     ["claude-sonnet-4-6"]="Sonnet 4.6", ["claude-sonnet-5-5"]="Sonnet 5.5", ["claude-sonnet-5-6"]="Sonnet 5.6",
     ["claude-haiku-4-5"]="Haiku 4.5", ["claude-haiku-5-5"]="Haiku 5.5",
+    ["gemini-3.1-pro"]="Gemini 3.1 Pro",
     ["gpt-5"]="GPT-5", ["gpt-5.4"]="GPT-5.4", ["gpt-5.5"]="GPT-5.5", ["gpt-5.6"]="GPT-5.6",
     ["gpt-5.3-codex"]="GPT-5.3 Codex", ["gpt-5.6-sol"]="GPT-5.6 Sol", ["gpt-5.6-terra"]="GPT-5.6 Terra",
 }
@@ -145,7 +133,7 @@ function M.blocked(j)
     if not reason and not j.session_id and j.pending_model and #(j.models or {})>0 and not table.find(j.models,id) then
         return "Saved model unavailable · "..id
     end
-    return reason
+    return if reason then Accounts.mask(reason) else nil
 end
 
 function M.catalog(j)
@@ -156,19 +144,25 @@ function M.catalog(j)
     for _, route in ipairs(j.routes or {}) do
         local group = routes[route.model] or {sources={}}
         routes[route.model] = group
+        if group.provider == nil then group.provider=route.provider
+        elseif group.provider ~= route.provider then group.provider=false end
         if route.available then
             if not group.available then group.sources={} end
             group.available=true
         elseif group.available then
             continue
         elseif route.detail and route.detail~="" then
-            group.reason=route.detail
+            group.reason=Accounts.mask(route.detail)
         end
         if not route.provider then continue end
-        local key = "provider/" .. route.provider
+        local key = Accounts.source(j,route)
         if not table.find(group.sources, key) then table.insert(group.sources, key) end
         if not providers[key] then
-            providers[key] = {id=key, label=route.provider, mark=M.mark(route.provider), tab_label=route.provider}
+            local account = if Accounts.exact(j) then route.account else nil
+            local name = if account then Accounts.short(account) else route.provider
+            providers[key] = {id=key, label=name, mark=M.mark(route.provider), tab_label=name,
+                account=account, provider=route.provider, method=route.api_method,
+                left=if account then Accounts.remaining(meterData(j,account)) else nil}
             table.insert(sources, providers[key])
         end
     end
@@ -182,14 +176,15 @@ function M.catalog(j)
         local group = routes[id]
         if seen[id] then continue end
         seen[id] = true
-        local item = {value=id, label=id, harness="jcode", sources=if group then group.sources else {}, disabled=not M.can_switch(j)}
+        local item = {value=id, label=M.model_label(id), harness="jcode", sources=if group then group.sources else {}, disabled=not M.can_switch(j)}
         if (group and not group.available) or (id==current and blocked) then
             item.disabled, item.reason = true, (group and group.reason) or blocked or "Model unavailable"
         end
-        if #item.sources == 1 then
-            local source = providers[item.sources[1]]
-            item.provider = {id=source.id, name=source.label}
-            item.mark = source.mark
+        local provider = if group then group.provider else nil
+        if #item.sources == 1 then provider = providers[item.sources[1]].provider end
+        if provider then
+            item.provider = {id=provider, name=provider}
+            item.mark = M.mark(provider,id)
         end
         if id == current and not item.reason then
             item.fast = table.find(speeds, "standard") ~= nil and table.find(speeds, "fast") ~= nil
@@ -206,7 +201,7 @@ function M.catalog(j)
         table.insert(models, item)
     end
     local harnesses = {{id="jcode", label="Jcode", auto=false, tab_label="All"}}
-    if #sources > 1 then
+    if #sources > 1 or (sources[1] and sources[1].account) then
         for _, source in ipairs(sources) do table.insert(harnesses, source) end
     end
     return {state="ready", complete=true, models=models, harnesses=harnesses}
@@ -233,7 +228,7 @@ end
 function M.picker(j,model)
     local rows,seen={},{}
     local routing,choice=j.routing or {},j.route_decision or {}
-    local canPin=table.find(j.capabilities or {},"routing_v1")~=nil and not j.pending_model
+    local canPin=Accounts.can_pick(j)
     local function add(id,windows,default)
         local row=seen[id]
         if not row then
@@ -252,8 +247,17 @@ function M.picker(j,model)
     for _,r in ipairs(j.routes or {}) do
         if not r.account then continue end
         local row=add(r.account)
+        row.provider = row.provider or r.provider
         if r.model==model then
+            row.offered=true
             if r.available then
+                if row.route and (row.route.provider~=r.provider or row.route.api_method~=r.api_method) then
+                    local other=table.clone(row)
+                    row.ambiguous,other.ambiguous=true,true
+                    table.insert(rows,other)
+                    row=other
+                end
+                row.route,row.provider=r,r.provider
                 row.available,row.info=true,r.detail
             elseif r.detail and r.detail~="" then
                 row.reason=r.detail
@@ -265,16 +269,26 @@ function M.picker(j,model)
         end
     end
     for _,row in ipairs(rows) do
-        local first=row.windows and row.windows[1]
-        local cap=first and (first.limit or (if first.unit=="percent" then 100 else nil))
-        row.used=if cap and cap>0 and first.used then math.clamp(first.used/cap,0,1) else nil
+        row.windows=Accounts.windows(j,row.account)
+        row.left=Accounts.remaining(row.windows)
+        row.used=if row.left then 1-row.left else nil
+        row.name=Accounts.short(row.account)
+        if row.ambiguous and row.route then row.name ..= " · "..Accounts.method(row.route.api_method) end
+        row.key=if row.route then Accounts.source(j,row.route).."/"..row.id else "unavailable/"..row.id
+        local pin=j.route_pin
+        row.pinned=if pin then pin.account==row.id and row.route and pin.api_method==row.route.api_method
+                    and pin.provider==row.route.provider
+            else j.pending_account==row.id and row.route and j.pending_provider==row.route.provider
+                    and j.pending_api_method==row.route.api_method
         row.active=serving(j,row.id)
-        row.plan=if row.id==choice.pending then "Pending" elseif row.active then "Serving" elseif row.id==choice.account then "Next" else nil
+        row.plan=if row.id==choice.pending then "Pending"
+            elseif row.pinned and pin and pin.scope=="server" then "Server"
+            elseif row.active then "In use" elseif row.id==choice.account then "Next" else nil
         row.can_switch=row.available and canPin
         row.disabled=not row.can_switch
         local info=if row.id==choice.account then choice.reason else row.info
-        row.reason=if not row.available then hold(row,model) else nil
-        row.detail=row.reason or (if info and info~="" then info.." · " else "")..usage(row.windows)
+        row.reason=if not row.available then Accounts.mask(hold(row,model)) else nil
+        row.detail=row.reason or Accounts.mask((if info and info~="" then info.." · " else "")..usage(row.windows))
     end
     return rows
 end
@@ -286,38 +300,75 @@ local function activeMeters(j)
     return "Quota unknown"
 end
 local function action(c,r)
-    return ui.show(function()return r.account~=nil and c.j().session_id~=nil and c.has("routing_v1") end,function()
+    return ui.show(function()return r.account~=nil and c.j().session_id~=nil and Accounts.exact(c.j()) end,function()
         local function disabled()
             local j=c.j()
-            return not r.available or j.pending_model~=nil or (r.model~=nil and r.model~=j.model)
+            return not Accounts.can_pick(j) or not r.available or (r.model~=nil and r.model~=j.model)
         end
         return ds.Button {"Use account",label="Use account",disabled=disabled,size="sm",tone="ghost",
             on_click=function()
                 local now=c.j()
                 if disabled() then return end
                 for _,row in ipairs(M.picker(now,now.model)) do
-                    if row.id==r.account and row.can_switch then c.cmd("route",{account=r.account}) return end
+                    local route = row.route
+                    if route and row.can_switch and row.id==r.account and
+                        (not r.key or row.key==r.key) and (not r.api_method or
+                            (route.provider==r.provider and route.api_method==r.api_method)) then
+                        c.cmd("route",Accounts.request(now,route))
+                        return
+                    end
                 end
             end}
     end)
 end
 
+function M.usage(c)
+    local list = ui.computed(function()
+        local j, rows = c.j(), {}
+        for _, a in ipairs(M.picker(j,j.model)) do
+            if a.windows and #a.windows>0 then table.insert(rows,a) end
+        end
+        return rows
+    end)
+    return column(
+        ui.show(function()return #list:get()==0 end,function()
+            return text(function()
+                local j=c.j()
+                if not j.session_id then return "Open a session to see usage." end
+                local d=j.details or {}
+                return if d.command=="usage" and d.message then d.message else "No cached limits."
+            end)
+        end),
+        ui.each(list,function(a,_,current)
+            local mark=M.mark(a.provider)
+            return column(
+                row(if mark then ds.Mark {name=mark,bare=true,size=15} else nil,
+                    ds.Text {function()return current:get().name end, grow=1, min_w=0, truncate=true,
+                        style="body",weight="$font.weight.medium"},
+                    ui.show(function()return current:get().active end,function()return ds.Icon {name="check",size=14} end)),
+                Accounts.meters(function()return current:get() end))
+        end,{w_full=true,gap="$space.3",key=function(a)return a.key end}),
+        Accounts.refresh(c,"usage-refresh"))
+end
+
 function M.routing(c)
     return column(title(function()return summary(c.j())end),
-        row(c.button("Auto account",function()c.cmd("route",{})end),
+        row(ui.show(function()return Accounts.can_pick(c.j())end,function()
+                return c.button("Auto account",function()if Accounts.can_pick(c.j())then c.cmd("route",{})end end)
+            end),
             c.button("Refresh",function()c.cmd("models")end)),
         ui.show(function()return #((c.j().routing or {}).problems or {})>0 end,function()
-            return text(function()return table.concat((c.j().routing or {}).problems or {},"\n")end)
+            return text(function()return Accounts.mask(table.concat((c.j().routing or {}).problems or {},"\n"))end)
         end),
         each(function()local j=c.j() return M.picker(j,j.model)end,function(a,_,now)
             return ui.row {w_full=true,items="start",py="$space.2",gap="$space.2",
                 ui.column {grow=1,min_w=0,basis=0,gap="$space.1",
                     title(function()
-                        return a.account..(if now:get().active then " · Serving" elseif now:get().default then " · Default" else "")
+                        return Accounts.mask(a.account)..(if now:get().active then " · Serving" elseif now:get().default then " · Default" else "")
                     end),
                     text(function()local v=now:get() return v.reason or usage(v.windows)end)},
                 action(c,a)}
-        end,function(a)return a.account.."/"..tostring(a.can_switch)end),
+        end,function(a)return a.key.."/"..tostring(a.can_switch)end),
         each(function()return (c.j().routing or {}).budgets or {} end,function(a,_,now)
             return column(title(a.name.." · "..a.scope), text(function()return window(now:get())end))
         end,function(a)return a.scope.."/"..a.name end))
@@ -395,7 +446,7 @@ function M.models(c)
                         local data=now:get()
                         local usageInfo=data.usage or {}
                         local used=usageInfo.last_used_unix_secs or usageInfo.last_selected_unix_secs
-                        return (data.account or data.provider or "").." · "..(data.detail or "")..
+                        return Accounts.mask(data.account or data.provider or "").." · "..Accounts.mask(data.detail or "")..
                             (if used then "\nLast used · "..date(used) else "")
                     end),
                     row(c.button(function()return if favorites:get()[key(r)] then "Unstar" else "Star" end,

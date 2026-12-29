@@ -1,0 +1,234 @@
+//! The applet tool, SDK, native controls and transcription adapter are real.
+//! The model, audio source and speech recognition endpoint are fixtures.
+use super::*;
+use std::{env, fs, path::Path};
+
+#[path = "feedback_fields.rs"]
+mod feedback_fields;
+
+const SESSION: &str = "session_surface_guide_0001";
+
+fn settle(w: &mut Window, base: &Path, ready: impl Fn(&crate::harness::View) -> bool) {
+    observe(w, base, |view| {
+        assert!(view.decisions.is_empty(), "Unexpected approval");
+        ready(view)
+    });
+}
+
+fn observe(w: &mut Window, base: &Path, ready: impl Fn(&crate::harness::View) -> bool) {
+    w.settle(|d| {
+        if let Ok(message) = fs::read_to_string(base.join("failure")) {
+            panic!("Scripted provider failed: {message}");
+        }
+        let view = &d.tab().harness.view;
+        assert!(view.error.is_none(), "{:?}", view.error);
+        ready(view)
+    });
+    w.app.frames(20);
+    assert_eq!(w.app.error(), None);
+}
+
+#[track_caller]
+fn click(w: &mut Window, target: &str) {
+    assert!(
+        w.app.find(target).is_some(),
+        "Missing {target}: {:?}",
+        w.app.texts()
+    );
+    w.app.click(target);
+    w.app.frames(16);
+    assert_eq!(w.app.error(), None);
+}
+
+#[test]
+#[ignore = "requires the private daemon, bridge and loopback provider in fixtures/applet.py"]
+fn isolated_applet_review() {
+    review(false)
+}
+
+#[test]
+#[ignore = "requires the embedded Jcode bridge and loopback speech endpoint in fixtures/applet.py"]
+fn isolated_applet_feedback_wav() {
+    review(true)
+}
+
+// Only substitute the microphone. Keep the real voice controls, Harness
+// command, SDK channel, provider upload and asynchronous transcript delivery.
+fn synthetic_take(w: &mut Window, sample: i16, expected: &'static str) {
+    let service = Rc::downgrade(&w.desk);
+    let state = w.app.host.shared("astra", Lua::Nil);
+    let owner = RefCell::new(None);
+    w.app.host.replace_action("astra", move |payload| {
+        let service = service.upgrade().unwrap();
+        let mut desk = service.borrow_mut();
+        let event: Value = serde_json::from_str(&payload.to_json()).unwrap();
+        if event["op"] != "voice" {
+            desk.invoke(&payload).unwrap();
+            return;
+        }
+        assert_eq!(event["token"], desk.tab().token());
+        let field = event["arg"]["field"].as_str().unwrap();
+        assert!(
+            field.starts_with(expected),
+            "Unexpected voice field {field}"
+        );
+        if expected == "surface/" {
+            assert!(field.ends_with("/1/note"));
+        }
+        let recording = match event["arg"]["action"].as_str() {
+            Some("record") => {
+                assert!(owner.replace(Some(field.to_owned())).is_none());
+                true
+            }
+            Some("finish") => {
+                assert_eq!(owner.take().as_deref(), Some(field));
+                let wav = crate::voice::wav16(&[sample; 4800], 48_000).unwrap();
+                let active = desk.active;
+                let h = &mut desk.tabs[active].harness;
+                h.dispatch(Command::Transcribe { wav }).unwrap();
+                h.view.transcribing = true;
+                false
+            }
+            action => panic!("unexpected voice action {action:?}"),
+        };
+        let mut view = desk.state();
+        view["recording"] = json!(recording);
+        drop(desk);
+        state.set(Lua::from_json(&view.to_string()).unwrap());
+    });
+    click(w, r#"role:button "Dictate feedback""#);
+    click(w, r#"role:button "Finish dictation""#);
+    assert!(w.app.find(r#"role:button "Discard result""#).is_some());
+}
+
+fn window(voice: bool) -> (Window, PathBuf, Value) {
+    let base = PathBuf::from(env::var_os("ASTRA_APPLET_HOME").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(base.starts_with("/private/tmp") && base.ends_with("lab-applet"));
+    assert_eq!(
+        fs::read_to_string(base.join(".allow-astra-applet")).unwrap(),
+        "synthetic-only"
+    );
+    assert_eq!(env::var("JCODE_TEST_SESSION").unwrap(), "1");
+    assert_eq!(jcode_sdk::user_jcode_home(), base.join("client"));
+    let socket = base.join("runtime/verified.sock");
+    assert_eq!(socket.canonicalize().unwrap(), socket);
+    assert_eq!(jcode_sdk::api_socket_path(), socket);
+    let pid = |key| env::var(key).unwrap().parse::<u32>().unwrap();
+    let daemon = pid("ASTRA_APPLET_PID");
+    let api = pid("ASTRA_API_PID");
+    assert_ne!(api, daemon);
+    let dialog: Value =
+        serde_json::from_slice(&fs::read(base.join("dialog.json")).unwrap()).unwrap();
+    let mut desk = Desktop::new(Store::open(base.join("profile")).unwrap()).unwrap();
+    desk.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    desk.hosts[0].profile = Profile::Local { socket };
+    desk.tabs[0].host = desk.hosts[0].clone();
+    desk.tabs[0].target = Some(SESSION.into());
+    desk.tabs[0].connect();
+    let mut w = Window::new(desk);
+    settle(&mut w, &base, |view| {
+        view.online && view.session_id.as_deref() == Some(SESSION)
+    });
+    let client = w.desk.borrow().tab().harness.client().unwrap();
+    assert_eq!(client.runtime_identity.as_ref().unwrap().pid, api);
+    assert_eq!(client.local_session_daemon().unwrap().0, daemon);
+    if voice {
+        assert!(client.supports("transcribe_v1"));
+    }
+    (w, base, dialog)
+}
+
+fn review(voice: bool) {
+    let (mut w, base, dialog) = window(voice);
+    let draft = dialog["draft"].as_str().unwrap();
+    let client = w.desk.borrow().tab().harness.client().unwrap();
+    w.app.fill("#draft", dialog["review"].as_str().unwrap());
+    w.app.frames(10);
+    click(&mut w, "#send");
+    settle(&mut w, &base, |view| view.surfaces.len() == 1);
+    let first = json!(w.desk.borrow().tab().harness.view.surfaces[0]);
+    assert_eq!(first["revision"], "1");
+    assert_eq!(first["anchor"]["call_id"], "call_surface_mount");
+    assert!(w.app.texts().join("\n").contains("Separate drafts"));
+    w.capture("surface-live-inline");
+    w.app.fill("#draft", draft);
+    settle(&mut w, &base, |v| v.surfaces.len() == 1);
+    click(&mut w, r#"role:tab "Changes""#);
+    click(&mut w, r#"role:button "Expand report""#);
+    assert!(w.app.texts().join("\n").contains("desktop.rs"));
+    w.capture("surface-live-expand");
+    click(&mut w, r#"role:button "Close report""#);
+    click(&mut w, r#"role:button "Request changes""#);
+    let field = r#"role:textbox "Review note""#;
+    if voice {
+        synthetic_take(&mut w, 1000, "surface/");
+        // Unmount before the next desktop poll can deliver this result.
+        click(&mut w, r#"role:button "Cancel""#);
+        assert!(w.app.find(field).is_none());
+        settle(&mut w, &base, |v| {
+            v.transcript.as_deref() == Some("Old review only.")
+        });
+        assert!(w.app.find("#voice-append").is_none());
+        assert!(!w.app.tree().contains("Old review only."));
+        assert_eq!(w.app.text("#draft"), draft);
+        w.capture("surface-live-voice-closed");
+        click(&mut w, "#discard-voice-comment");
+        settle(&mut w, &base, |v| v.transcript.is_none() && !v.transcribing);
+        click(&mut w, r#"role:button "Request changes""#);
+        w.app.type_text(field, dialog["typed"].as_str().unwrap());
+        synthetic_take(&mut w, 2000, "surface/");
+        w.capture("surface-live-voice-waiting");
+        settle(&mut w, &base, |v| {
+            v.transcript_id == 2 && v.transcript.is_none() && !v.transcribing
+        });
+        assert_eq!(w.app.text("#draft"), draft);
+        assert_eq!(w.desk.borrow().tab().draft.text, draft);
+    } else {
+        w.app.type_text(field, dialog["note"].as_str().unwrap());
+    }
+    w.app.frames(12);
+    assert_eq!(w.app.text(field), dialog["note"].as_str().unwrap());
+    assert!(!base.join("received").exists());
+    w.capture("surface-live-note");
+    assert_eq!(
+        w.app.find(r#"role:button "Dictate feedback""#).is_some(),
+        client.supports("transcribe_v1")
+    );
+    click(&mut w, r#"role:button "Request changes""#);
+    settle(&mut w, &base, |v| {
+        base.join("saved").is_file()
+            && !v.running
+            && v.surfaces.len() == 1
+            && json!(v.surfaces[0])["revision"] == "2"
+            && v.rows
+                .iter()
+                .any(|r| r.text.contains("I will keep the original draft"))
+    });
+    assert!(base.join("received").exists());
+    assert!(
+        w.app
+            .texts()
+            .join("\n")
+            .contains("Your note is saved with this review.")
+    );
+    assert!(w.app.find(r#"role:button "Request changes""#).is_none());
+    assert_eq!(w.desk.borrow().tab().draft.text, draft);
+    w.capture("surface-live-saved");
+
+    // Ask for a withdrawal on the same connection without replacing the unsent draft.
+    client
+        .send_message(SESSION, dialog["close"].as_str().unwrap(), vec![], None)
+        .unwrap();
+    settle(&mut w, &base, |v| {
+        base.join("withdrawn").is_file()
+            && !v.running
+            && v.surfaces.is_empty()
+            && v.rows.iter().any(|r| r.text.contains("Review dismissed."))
+    });
+    assert!(w.app.find(r#"role:button "Expand report""#).is_none());
+    assert_eq!(w.desk.borrow().tab().draft.text, draft);
+    w.capture("surface-live-withdrawn");
+    fs::write(base.join("ok"), b"").unwrap();
+}

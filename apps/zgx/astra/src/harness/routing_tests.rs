@@ -1,10 +1,17 @@
 //! Contract tests for the actual SDK with a private synthetic peer. No
 //! provider, login, account pool, saved history or network service is used.
 use super::*;
+mod accounts;
+mod menu;
+mod usage;
 use std::{
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixListener,
 };
+
+fn route(account: Option<&str>) -> Command {
+    serde_json::from_value(json!({"kind":"route","account":account})).unwrap()
+}
 
 fn runtime() -> Value {
     json!({"ev":"runtime_info","session_id":"root","provider":"native","model":"primary","account_label":"serving",
@@ -27,13 +34,13 @@ fn runtime() -> Value {
 fn routing() -> Value {
     json!({"mode":"auto","paid":"off","accounts":[
         {"id":"native:serving","kind":"credits","on_limit":"ask","windows":[
-            {"window":"month","unit":"credits","limit":100.0,"used":12.0,"resets_at":1800000000}]},
+            {"window":"month","unit":"credits","limit":100.0,"used":12.0,"resets_at":4103700000_i64}]},
         {"id":"native:expired","kind":"subscription","on_limit":"block"}
     ],"api_keys":[{"provider":"native","keys":[
         {"account":"native:default","label":"default","source":"stored","active":true,"routed":true,
-            "windows":[{"window":"5h","unit":"percent","used":50.0,"resets_at":1800000000}]},
+            "windows":[{"window":"5h","unit":"percent","used":50.0,"resets_at":4103700000_i64}]},
         {"account":"native:serving","label":"serving","source":"stored","active":false,"routed":true,
-            "windows":[{"window":"month","unit":"credits","limit":100.0,"used":12.0,"resets_at":1800000000}]}
+            "windows":[{"window":"month","unit":"credits","limit":100.0,"used":12.0,"resets_at":4103700000_i64}]}
     ]}]})
 }
 fn breakdown() -> Value {
@@ -52,6 +59,13 @@ fn stats() -> Value {
 }
 
 fn exercise(run: impl FnOnce(&mut Worker)) -> Vec<Value> {
+    exercise_with(|_| None, run)
+}
+
+fn exercise_with(
+    mut intercept: impl FnMut(&Value) -> Option<Value> + Send + 'static,
+    run: impl FnOnce(&mut Worker),
+) -> Vec<Value> {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("routes");
     let listener = UnixListener::bind(&path).unwrap();
@@ -62,60 +76,70 @@ fn exercise(run: impl FnOnce(&mut Worker)) -> Vec<Value> {
         for line in BufReader::new(out.try_clone().unwrap()).lines() {
             let Ok(line) = line else { break };
             let req: Value = serde_json::from_str(&line).unwrap();
-            let mut reply = match req["req"].as_str().unwrap() {
-                "hello" => json!({"ev":"hello_ok","version":1,"server":"test","capabilities":[
+            let mut reply = if let Some(reply) = intercept(&req) {
+                reply
+            } else {
+                match req["req"].as_str().unwrap() {
+                    "hello" => json!({"ev":"hello_ok","version":1,"server":"test","capabilities":[
                     "sessions","routing_v1","runtime_info","queued_model_switch_v1","runtime_commands",
                     "usage_stats","session_context_breakdown","session_shake_tools","draft_model_catalog"]}),
-                "list_draft_models" => json!({"ev":"draft_models","current":"primary","routes":[
-                    {"model":"primary","provider":"native","api_method":"native","available":true,
-                    "detail":"Direct","reasoning_efforts":["medium","max"],
-                    "speed_options":[{"mode":"standard","availability":"available"},
-                        {"mode":"fast","availability":"available"}]},
-                    {"model":"deferred","provider":"native","api_method":"native","available":true,
-                    "detail":"Queued"},
-                    {"model":"blocked","provider":"native","api_method":"native","available":false,
-                    "detail":"Unavailable"}
-                ]}),
-                "create_session" => json!({"ev":"attached","session":{"session_id":"root",
+                    "list_draft_models" => {
+                        json!({"ev":"draft_models","current":"primary","routes":[
+                            {"model":"primary","provider":"native","api_method":"native","available":true,
+                            "detail":"Direct","reasoning_efforts":["medium","max"],
+                            "speed_options":[{"mode":"standard","availability":"available"},
+                                {"mode":"fast","availability":"available"}]},
+                            {"model":"deferred","provider":"native","api_method":"native","available":true,
+                            "detail":"Queued"},
+                            {"model":"blocked","provider":"native","api_method":"native","available":false,
+                            "detail":"Unavailable"}
+                        ]})
+                    }
+                    "create_session" => json!({"ev":"attached","session":{"session_id":"root",
                     "working_dir":req["working_dir"],"status":"idle"}}),
-                "send_message" => {
-                    trace.push(req);
-                    continue;
+                    "send_message" => {
+                        trace.push(req);
+                        continue;
+                    }
+                    "list_models" => {
+                        json!({"ev":"models","session_id":"root","models":["primary","claude-5.6","blocked"],"current":"primary"})
+                    }
+                    "list_sessions" => json!({"ev":"sessions","sessions":[],"workers":{}}),
+                    "ping" => json!({"ev":"pong"}),
+                    "get_runtime_info" => runtime(),
+                    "get_routing_view" => json!({"ev":"routing_view","view":routing()}),
+                    "routing_intent" => {
+                        json!({"ev":"routing_status","text":"Pinned for this session"})
+                    }
+                    "set_model" if req["model"] == "primary" => {
+                        json!({"ev":"model_switch","session_id":"root","model":"primary","state":"applied"})
+                    }
+                    "set_model" => {
+                        json!({"ev":"model_switch","session_id":"root","model":req["model"],"state":"queued"})
+                    }
+                    "cancel_pending_model" | "set_reasoning_effort" => json!({"ev":"ok"}),
+                    "set_speed_mode" => {
+                        json!({"ev":"speed_mode_changed","session_id":"root","speed_mode":req["speed_mode"],"speed_options":[]})
+                    }
+                    "session_context_breakdown" => breakdown(),
+                    "set_compaction_threshold" => {
+                        json!({"ev":"compaction_threshold_changed","session_id":"root","effective_threshold":6000})
+                    }
+                    "compact" => {
+                        json!({"ev":"compacted","session_id":"root","message":"Scheduled"})
+                    }
+                    "session_shake_tools" => {
+                        let stats = json!({"outputs_elided":3,"estimated_tokens_saved":100});
+                        let result = if req["action"]["kind"] == "preview" {
+                            json!({"kind":"preview","confirmation":"approved","cache_at_risk":true,"stats":stats})
+                        } else {
+                            json!({"kind":"applied","stats":stats,"measurement":{"before_tokens":1000,"after_tokens":935}})
+                        };
+                        json!({"ev":"shake_tools","session_id":"root","result":result})
+                    }
+                    "get_usage_stats" => json!({"ev":"usage_stats","stats":stats()}),
+                    other => panic!("Unexpected request: {other}"),
                 }
-                "list_models" => {
-                    json!({"ev":"models","session_id":"root","models":["primary","claude-5.6","blocked"],"current":"primary"})
-                }
-                "list_sessions" => json!({"ev":"sessions","sessions":[],"workers":{}}),
-                "ping" => json!({"ev":"pong"}),
-                "get_runtime_info" => runtime(),
-                "get_routing_view" => json!({"ev":"routing_view","view":routing()}),
-                "routing_intent" => json!({"ev":"routing_status","text":"Pinned for this session"}),
-                "set_model" if req["model"] == "primary" => {
-                    json!({"ev":"model_switch","session_id":"root","model":"primary","state":"applied"})
-                }
-                "set_model" => {
-                    json!({"ev":"model_switch","session_id":"root","model":req["model"],"state":"queued"})
-                }
-                "cancel_pending_model" | "set_reasoning_effort" => json!({"ev":"ok"}),
-                "set_speed_mode" => {
-                    json!({"ev":"speed_mode_changed","session_id":"root","speed_mode":req["speed_mode"],"speed_options":[]})
-                }
-                "session_context_breakdown" => breakdown(),
-                "set_compaction_threshold" => {
-                    json!({"ev":"compaction_threshold_changed","session_id":"root","effective_threshold":6000})
-                }
-                "compact" => json!({"ev":"compacted","session_id":"root","message":"Scheduled"}),
-                "session_shake_tools" => {
-                    let stats = json!({"outputs_elided":3,"estimated_tokens_saved":100});
-                    let result = if req["action"]["kind"] == "preview" {
-                        json!({"kind":"preview","confirmation":"approved","cache_at_risk":true,"stats":stats})
-                    } else {
-                        json!({"kind":"applied","stats":stats,"measurement":{"before_tokens":1000,"after_tokens":935}})
-                    };
-                    json!({"ev":"shake_tools","session_id":"root","result":result})
-                }
-                "get_usage_stats" => json!({"ev":"usage_stats","stats":stats()}),
-                other => panic!("Unexpected request: {other}"),
             };
             reply["v"] = json!(1);
             reply["reply_to"] = req["id"].clone();
@@ -199,34 +223,18 @@ fn serving_key_and_route_effort_never_follow_default_or_proxy() {
             })
             .is_err()
         );
-        assert!(
-            w.command(Command::Route {
-                account: Some("native:expired".into())
-            })
-            .is_err()
-        );
-        assert!(
-            w.command(Command::Route {
-                account: Some("unknown".into())
-            })
-            .is_err()
-        );
+        assert!(w.command(route(Some("native:expired"))).is_err());
+        assert!(w.command(route(Some("unknown"))).is_err());
         // A route offered only for another model cannot pin this turn.
         w.view.routes.push(
             serde_json::from_value(json!({"model":"other","provider":"native",
             "api_method":"native","account":"native:other","available":true,"detail":"Secondary"}))
             .unwrap(),
         );
-        assert!(
-            w.command(Command::Route {
-                account: Some("native:other".into())
-            })
-            .is_err()
-        );
-        w.command(Command::Route {
-            account: Some("native:serving".into()),
-        })
-        .unwrap();
+        assert!(w.command(route(Some("native:other"))).is_err());
+        // This peer has only routing_v1. Its Pin policy also covers children.
+        assert!(w.command(route(Some("native:serving"))).is_err());
+        assert!(w.command(route(None)).is_err());
         event(
             w,
             json!({"ev":"routing_decision","session_id":"root","account":"native:default",
@@ -249,13 +257,7 @@ fn serving_key_and_route_effort_never_follow_default_or_proxy() {
             .count(),
         1
     );
-    assert_eq!(
-        trace
-            .iter()
-            .filter(|q| q["req"] == "routing_intent")
-            .count(),
-        1
-    );
+    assert!(!trace.iter().any(|q| q["req"] == "routing_intent"));
     assert!(trace.iter().all(|q| q["req"] != "set_model"));
 }
 
@@ -272,7 +274,7 @@ fn observer_cannot_inspect_or_change_accounts() {
             );
         }
         assert!(w.command(Command::Models).is_err());
-        assert!(w.command(Command::Route { account: None }).is_err());
+        assert!(w.command(route(None)).is_err());
         event(
             w,
             json!({"ev":"model_info","session_id":"root","model":"primary","account_label":"sensitive"}),
@@ -457,7 +459,7 @@ mod native {
             app.frames(8);
             let contents = app.texts().join("\n");
             assert!(
-                contents.contains("Auto account") && contents.contains("88 left / 100"),
+                !contents.contains("Auto account") && contents.contains("88 left / 100"),
                 "{contents}"
             );
             assert!(!trace.borrow().iter().any(|r| matches!(
@@ -697,6 +699,10 @@ mod native {
             app.keys("Escape");
             app.frames(24);
             state["j"]["running"] = json!(false);
+            state["j"]["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .extend([json!("runtime_info"), json!("route_pin_v1")]);
             publish(app, state);
             app.click("#composer-routing");
             app.frames(22);
@@ -836,14 +842,14 @@ mod native {
     }
 
     #[test]
-    fn configured_accounts_explain_holds_and_only_the_offered_account_can_be_pinned() {
+    fn legacy_accounts_explain_holds_without_changing_descendant_policy() {
         window(|app, state, trace| {
             models(state);
             state["j"]["route_decision"] = Value::Null;
             state["j"]["routing"]["accounts"] = json!([
                 {"id":"native:expired"}, {"id":"native:retry"}, {"id":"native:limit",
                     "windows":[{"window":"1w","unit":"percent","used":25},
-                               {"window":"5h","unit":"credits","limit":40,"used":40,"resets_at":1800000000}]},
+                               {"window":"5h","unit":"credits","limit":40,"used":40,"resets_at":4103700000_i64}]},
                 {"id":"native:other"}, {"id":"native:ready"}
             ]);
             state["j"]["routing"]["api_keys"] = json!([]);
@@ -878,12 +884,13 @@ mod native {
                     .filter(|e| e["arg"]["kind"] == "route")
                     .map(|e| e["arg"]["account"].clone())
                     .collect();
-                if name == "ready" {
-                    assert_eq!(pinned, [json!("native:ready")]);
-                } else {
-                    assert!(pinned.is_empty(), "{pinned:?}");
-                }
+                // Older intent APIs affect descendants. Inspect without pinning.
+                assert!(
+                    pinned.is_empty(),
+                    "Legacy route changed for {name}: {pinned:?}"
+                );
             }
+            app.keys("Escape");
             app.frames(20);
             assert!(app.host.run_command("models"));
             app.frames(16);
@@ -1245,6 +1252,7 @@ fn draft_uses_explicit_options_before_sending_on_the_new_connection() {
         ops,
         [
             "list_draft_models",
+            "get_routing_view",
             "list_draft_models",
             "create_session",
             "set_model",
@@ -1255,12 +1263,12 @@ fn draft_uses_explicit_options_before_sending_on_the_new_connection() {
             "send_message"
         ]
     );
-    assert_eq!(trace[2]["working_dir"], "/project-a");
-    assert_eq!(trace[3]["model"], "primary");
-    assert_eq!(trace[4]["effort"], "max");
-    assert_eq!(trace[5]["speed_mode"], "standard");
-    assert_eq!(trace[8]["session_id"], "root");
-    assert_eq!(trace[8]["content"], "First A");
+    assert_eq!(trace[3]["working_dir"], "/project-a");
+    assert_eq!(trace[4]["model"], "primary");
+    assert_eq!(trace[5]["effort"], "max");
+    assert_eq!(trace[6]["speed_mode"], "standard");
+    assert_eq!(trace[9]["session_id"], "root");
+    assert_eq!(trace[9]["content"], "First A");
 }
 
 #[test]
@@ -1292,19 +1300,30 @@ fn unavailable_draft_or_stale_choice_never_creates_a_session() {
             effort: "max".into(),
         })
         .unwrap();
-        w.command(Command::SetModel {
-            model: "deferred".into(),
-        })
-        .unwrap();
+        assert!(
+            w.command(Command::SetModel {
+                model: "deferred".into(),
+            })
+            .unwrap_err()
+            .contains("Review effort")
+        );
         assert!(w.view.effort.is_none() && w.view.speed.is_none());
+        assert!(w.view.route_blocked);
+        assert!(w.command(first_prompt()).is_err());
+        w.command(Command::CancelModel).unwrap();
         w.view.pending_model = Some("blocked".into());
         assert!(w.command(first_prompt()).is_err());
+        w.command(Command::CancelModel).unwrap();
         w.view.pending_model = Some("primary".into());
         w.view.effort = Some("unavailable".into());
         assert!(w.command(first_prompt()).is_err());
         assert!(w.view.session_id.is_none());
     });
-    assert!(trace.iter().all(|q| q["req"] == "list_draft_models"));
+    assert!(
+        trace
+            .iter()
+            .all(|q| q["req"] == "list_draft_models" || q["req"] == "get_routing_view")
+    );
 }
 
 #[test]

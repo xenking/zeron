@@ -137,6 +137,11 @@ impl HostTarget {
         &self.alias
     }
 
+    /// The approved origin includes the scheme and port. Never project it into UI.
+    pub fn origin(&self) -> Option<&str> {
+        self.url.as_ref().map(Url::as_str)
+    }
+
     pub fn endpoint(&self) -> Option<&str> {
         self.url.as_ref().and_then(Url::host_str)
     }

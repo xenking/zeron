@@ -18,51 +18,15 @@ local sections = {
 	{ value = "Terminals", label = "Terminal views" },
 }
 
-local Confirmation = ui.component(function(props)
-	local prompt = props.prompt
-	local answer = ui.use_state("")
-	local function cancel()
-		props.fire("rig", { action = "cancel", id = prompt.id })
-	end
-	local function confirm()
-		props.fire("rig", { action = "confirm", id = prompt.id, value = answer:peek() })
-	end
-	return ui.column {
-		w_full = true, gap = "$space.3", py = "$space.2", pr = "$space.2",
-		ds.Text { prompt.title, style = "heading", w_full = true, wrap = true },
-		ds.Text { prompt.effect, tone = "secondary", w_full = true, wrap = true },
-		ds.TextArea {
-			value = answer, label = prompt.input, rows = 2, max_rows = 5, w_full = true,
-			autofocus = true, dictation = false,
-			on_key = function(e)
-				if e.key == "Escape" then
-					cancel()
-					return true
-				end
-				return false
-			end,
-		},
-		ui.row {
-			w_full = true, justify = "end", gap = "$space.2",
-			ds.Button { "Cancel", label = "Cancel", id = "astra-rig-cancel", size = "sm", tone = "ghost", on_click = cancel },
-			ds.Button {
-				"Confirm", id = "astra-rig-confirm", label = "Confirm", tone = "primary", size = "sm",
-				disabled = function()
-					return prompt.required and not string.find(answer:get(), "%S")
-				end,
-				on_click = confirm,
-			},
-		},
-	}
-end)
+local decision = require("@app/screens/chat/rig_decision")
 
 local function statusColor(status)
 	local value = string.lower(status)
-	if value == "ok" or value == "running" or value == "online" then
+	if value == "ok" or value == "running" or value == "active" or value == "online" then
 		return "$zeron.tone.success.ink"
-	elseif value == "pending" or value == "waiting" or value == "parked" then
+	elseif value == "pending" or value == "waiting" or value == "blocked" or value == "parked" then
 		return "$zeron.tone.warning.ink"
-	elseif value == "unavailable" or value == "error" or value == "offline" then
+	elseif value == "unavailable" or value == "error" or value == "failed" or value == "offline" then
 		return "$danger"
 	end
 	return "$text.tertiary"
@@ -88,6 +52,10 @@ local function visibleRows(rows, query, accept)
 		if include[index] then
 			local first = (row.actions or {})[1]
 			local key = if first then first.id else `{index}/{row.depth}/{row.label}`
+			if row.work and row.actions[2] then key ..= "/" .. row.actions[2].id end
+			if row.decision then
+				for _, a in ipairs(row.actions) do key ..= "/" .. a.id end
+			end
 			table.insert(result, { key = key, row = row, branch = {} })
 		end
 	end
@@ -122,7 +90,10 @@ end
 local Panel = ui.component(function(props)
 	local state, fire, panel = props.state, props.fire, props.panel
 	local function view()
-		return state:get().rig or {}
+		local r = state:get().rig or {}
+		-- When the inspector mounts, the last chat state can still own a
+		-- text field. Wait for the panel's own read before mounting controls.
+		return if r.decision_owner then {} else r
 	end
 	local selected = ui.use_state("Fleet")
 	local filter = ui.use_state("")
@@ -175,6 +146,7 @@ local Panel = ui.component(function(props)
 	local function close()
 		panel:set("")
 	end
+	local restoredWork = nil
 	ui.effect(function()
 		local section = view().section
 		if section and section ~= "" and section ~= selected:peek() then
@@ -184,6 +156,24 @@ local Panel = ui.component(function(props)
 			allSeats:set(false)
 			tab:set("Queue")
 		end
+		-- Restore the Work tab once per selected action. A background read
+		-- must not undo a later manual tab change or clear a new filter.
+		local target = nil
+		if workList() then
+			for _, row in ipairs(view().rows or {}) do
+				if row.focused and row.work and row.actions[1] then
+					target = row.actions[1].id
+					if restoredWork ~= target then
+						clearSearch()
+						owner:set("")
+						phase:set("")
+						tab:set(row.work.tab)
+					end
+					break
+				end
+			end
+		end
+		restoredWork = target
 	end)
 	ui.effect(function()
 		tab:get()
@@ -192,10 +182,14 @@ local Panel = ui.component(function(props)
 		clearSearch()
 	end)
 	local function confirming()
-		return type(view().prompt) == "table" and view().prompt.id ~= nil
+		local p = view().prompt
+		return type(p) == "table" and p.id ~= nil and p.inline == nil
 	end
 	local function busy()
 		return view().busy == true
+	end
+	local function editing()
+		return view().prompt ~= nil
 	end
 	local rows = ui.computed(function()
 		local function accept(row)
@@ -217,12 +211,26 @@ local Panel = ui.component(function(props)
 	end)
 
 	local function render(item, _, now)
+		if item.row.decision then
+			return ui.column {
+				w_full = true, py = "$space.1",
+				decision.card(state, item.row, fire),
+			}
+		end
 		local function current()
 			return now:get().row
 		end
 		local function detail()
 			local row = current()
-			if row.work then return row.work.owner or "No single owner" end
+			if row.work then
+				local name = row.work.owner or "No single owner"
+				local instance = row.work.instance
+				if instance then
+					local short = if #instance > 8 then "…" .. string.sub(instance, -8) else instance
+					return name .. "  ·  " .. short
+				end
+				return name
+			end
 			return row.detail or ""
 		end
 		local function status()
@@ -238,31 +246,50 @@ local Panel = ui.component(function(props)
 		local actions = ui.computed(function() return current().actions or {} end)
 		if item.row.work or item.row.category then
 			local action = item.row.actions[1]
-			return ui.button {
-				id = "astra-rig-action-" .. action.id, label = function() return current().label end,
-				w_full = true, items = "center", gap = "$space.2", cursor = "pointer", rounded = "$radius.md",
-				hover = { bg = "$zeron.field.hover" }, disabled = busy,
-				relative = true, py = "$space.2", pr = "$space.1", pl = ui.raw(step * depth, "align with the tree branches"),
-				on_click = function() fire("rig", { action = "click", id = action.id }) end,
-				branches(depth, now, step),
-				ui.column {
-					grow = 1, min_w = 0, gap = "$space.1",
-					ds.Text { function() return current().label end, weight = "$font.weight.medium", w_full = true, wrap = true },
-					ds.Text { detail, tone = "secondary", style = "caption", w_full = true, truncate = true },
+			local extra = item.row.actions[2]
+			local function active()
+				return current().focused == true
+			end
+			local function background()
+				return if active() then "$zeron.tone.accent.wash" else "#00000000"
+			end
+			return ui.row {
+				w_full = true, min_w = 0, items = "center", gap = "$space.1",
+				on_mount = function(el)
+					if item.row.focused then ui.after(0, function() el:scroll_into_view { block = "nearest" } end) end
+				end,
+				ui.button {
+					id = "astra-rig-action-" .. action.id, label = function() return current().label end,
+					grow = 1, basis = 0, min_w = 0, items = "center", gap = "$space.2", cursor = "pointer",
+					rounded = "$radius.md", bg = background, hover = { bg = "$zeron.field.hover" }, disabled = busy,
+					relative = true, py = "$space.2", pr = "$space.1", pl = ui.raw(step * depth, "align with the tree branches"),
+					on_click = function() fire("rig", { action = "click", id = action.id }) end,
+					branches(depth, now, step),
+					ui.column {
+						grow = 1, basis = 0, min_w = 0, gap = "$space.1",
+						ds.Text { function() return current().label end, weight = "$font.weight.medium", w_full = true, wrap = true },
+						ds.Text { detail, tone = "secondary", style = "caption", w_full = true, truncate = true },
+					},
+					ui.text { status, literal = true, text_size = "$font.size.xs", max_w = 98, truncate = true,
+						color = function() return statusColor(status()) end },
+					ds.Icon { name = "alt-arrow-right", size = 14 },
 				},
-				ds.Text { status, tone = "secondary", style = "caption", max_w = 110, wrap = true },
-				ds.Icon { name = "alt-arrow-right", size = 14 },
+				if extra then ds.Button {
+					extra.label, id = "astra-rig-action-" .. extra.id, label = extra.label, size = "sm", tone = "ghost",
+					disabled = busy, on_click = function() fire("rig", { action = "click", id = extra.id }) end,
+				} else nil,
 			}
 		end
 		local function button(action)
 			local function disabled()
-				return busy() or confirming()
+				return busy() or editing()
 			end
 			local function click()
 				fire("rig", { action = "click", id = action.id })
 			end
 			local id = "astra-rig-action-" .. action.id
-			local icon = if string.find(action.label, "Open Jcode", 1, true) then "arrow-up-right" else "chat-round-line"
+			local icon = if action.label == "Trace" then "clock-circle"
+				elseif string.find(action.label, "Open Jcode", 1, true) then "arrow-up-right" else "chat-round-line"
 			local link = action.is_link
 			if link and selected:peek() == "Inbox" then
 				return ds.IconButton {
@@ -328,13 +355,14 @@ local Panel = ui.component(function(props)
 					ui.div { grow = 1 },
 					ds.IconButton {
 						id = "astra-rig-filter", icon = "search", size = "sm", label = "Filter", lit = searching,
-						disabled = function() return view().inspecting == true end,
+						disabled = function() return view().inspecting == true or editing() end,
 						on_click = function()
 							if searching:peek() then clearSearch() else searching:set(true) end
 						end,
 					},
 					ds.IconButton {
-						id = "astra-rig-refresh", icon = "refresh", size = "sm", label = "Refresh", disabled = busy,
+						id = "astra-rig-refresh", icon = "refresh", size = "sm", label = "Refresh",
+						disabled = function() return busy() or editing() end,
 						on_click = function() fire("rig", { action = "show", value = selected:peek() }) end,
 					},
 				}
@@ -369,7 +397,7 @@ local Panel = ui.component(function(props)
 				on_click = function() allSeats:set(true) end,
 			}
 		end),
-		ui.show(function() return searching:get() and not confirming() and not view().inspecting end, function()
+		ui.show(function() return searching:get() and not editing() and not view().inspecting end, function()
 			return ds.SearchField {
 				value = filter, placeholder = "Filter this section", name = "Filter this section",
 				size = "sm", w_full = true, autofocus = true,
@@ -380,7 +408,7 @@ local Panel = ui.component(function(props)
 			}
 		end),
 		ds.Divider {},
-		ui.show(busy, ds.Text { "Checking Core…", style = "caption", tone = "secondary" }),
+		ui.show(function() return busy() and #rows:get() == 0 end, ds.Text { "Checking Core…", style = "caption", tone = "secondary" }),
 		ui.show(function() return (view().notice or "") ~= "" end, ds.Text {
 			function() return view().notice or "" end,
 			style = "caption", wrap = true, w_full = true, tone = "secondary",
@@ -389,7 +417,7 @@ local Panel = ui.component(function(props)
 			id = "astra-rig-scroll", grow = 1, min_h = 0, w_full = true,
 			ui.column {
 				w_full = true, pr = "$space.1",
-				ui.each(prompts, function(p) return Confirmation { prompt = p, fire = fire } end, {
+				ui.each(prompts, function(p) return decision.Confirmation { prompt = p, fire = fire } end, {
 					key = function(p) return p.id end, w_full = true,
 				}),
 				ui.show(function() return not confirming() end, function()

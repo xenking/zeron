@@ -31,8 +31,8 @@ local function show(name)
 end
 function M.work() show("Work") end
 function M.fleet() show("Fleet") end
-local function button(label, fn, tone, id)
-    return ds.Button {label,id=id,size="sm",tone=tone or "ghost",on_click=fn}
+local function button(label, fn, tone, id, disabled)
+    return ds.Button {label,id=id,size="sm",tone=tone or "ghost",on_click=fn,disabled=disabled}
 end
 local function open(id)
     fire("open",{id=id})
@@ -141,7 +141,10 @@ local function project(s)
         projects=projects,projects_ready=true,chats=chats,archived=archived,children=children,
         places=s.places or {pinned={},sections={}},places_ready=true})
 end
+local Trace = require("@app/screens/chat/trace/view")
 function M.install()
+    Trace.install()
+    require("@app/screens/shell/agent_controls").install(show)
     chat.install()
     require("@app/screens/files/jcode").install()
     route.launched:set(true)
@@ -190,7 +193,7 @@ function M.install()
     end)
     ui.effect(function()
         local name=panel:get()
-        if previous=="OpenRig" and name~="OpenRig" then fire("rig",{action="show",value=""}) end
+        if previous=="OpenRig" and name~="OpenRig" and not Trace.work_visible() then fire("rig",{action="show",value=""}) end
         if name~="" and previous=="" then require("@app/screens/shell/fit").panel_opened(false) end
         previous=name
         if name=="OpenRig" and not sectionRequested and state:peek().rig.section=="" then fire("rig",{action="show",value="Fleet"}) end
@@ -234,6 +237,7 @@ function M.install()
     command("hosts","Connections","cmd+shift+h",function()show("Hosts")end)
     command("fleet","Fleet","cmd+shift+f",function()show("Fleet")end)
     command("inbox","Inbox","cmd+shift+i",function()show("Inbox")end)
+    command("agent-controls","Agent controls…",nil,function()route.settings("agent-controls")end)
     command("voice","Voice settings…",nil,function()route.settings("voice")end)
     command("models","Jcode models",nil,function()show("Models")end)
     command("cache","Cache usage",nil,function()show("Cache")end)
@@ -241,7 +245,12 @@ function M.install()
     command("workers","Workers",nil,function()show("Swarm")end)
     command("changes","Git changes",nil,function()show("Git")end)
     command("files","Workspace",nil,function()show("Files")end)
-    command("dismiss","Dismiss inspector","cmd+.",function()show("")end)
+    command("dismiss","Dismiss inspector","cmd+.",function()
+        if not Trace.key({key="Escape"}) then show("") end
+    end)
+    command("session-trace","Session trace","cmd+alt+t",function()
+        if j().session_id then fire("trace",{action="open_session"}) end
+    end)
     command("close","Detach from Jcode",nil,function()fire("close")end)
     command("theme","Next appearance",nil,function()
         local scheme=require("@app/screens/shell/appearance").scheme

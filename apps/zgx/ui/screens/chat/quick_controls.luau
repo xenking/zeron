@@ -13,16 +13,16 @@ local function chip(id, label, click, ...)
 	}
 end
 
-local function name(value)
-	return string.upper(string.sub(value, 1, 1)) .. string.sub(value, 2)
-end
+local Menu = require("@app/screens/chat/model_menu")
+local routing = require("@app/screens/chat/account_menu")
+local name = Menu.name
 
 local function effort(c)
 	local function choices()
 		local j, list = c.j(), {}
 		for _, value in ipairs(Routes.efforts(j)) do
 			table.insert(list, { value = "effort/" .. value, label = name(value),
-				icon = if j.effort == value then "check" else "lightbulb-minimalistic" })
+				icon = Menu.icon(value), icon_color = Menu.ink(value), tag = if j.effort == value then "✓" else nil })
 		end
 		for _, value in ipairs(Routes.speeds(j)) do
 			table.insert(list, { value = "speed/" .. value, label = name(value),
@@ -38,7 +38,8 @@ local function effort(c)
 			label = "Effort & speed", value = value, items = choices, search = false, width = 195,
 			placement = c.place, keep_open = true,
 			trigger = function(menu)
-				return chip("composer-effort", hint, menu.toggle, ds.Icon { name = function() return if #Routes.efforts(c.j()) == 0 then "fast-tier" else "lightbulb-minimalistic" end, size = 15 },
+				return chip("composer-effort", hint, menu.toggle, ds.Icon { name = function() return if #Routes.efforts(c.j()) == 0 then "fast-tier" else Menu.icon(c.j().effort) end, size = 15,
+					color = function() return Menu.ink(c.j().effort) end },
 					ui.show(function() return c.width() >= 416 end, ui.text { label, max_w = 70, truncate = true }))
 			end,
 			on_choose = function(key)
@@ -49,58 +50,6 @@ local function effort(c)
 					c.cmd("effort", { effort = option })
 				elseif kind == "speed" and j.speed ~= option and table.find(Routes.speeds(j), option) then
 					c.cmd("speed", { mode = option })
-				end
-			end,
-		}
-	end)
-end
-
-local function routing(c)
-	local function accounts()
-		local j = c.j()
-		return if j.session_id and not j.pending_model then Routes.picker(j, j.model) else {}
-	end
-	local function choices()
-		local j, list = c.j(), {}
-		if j.pending_model or j.route_blocked then
-			if not j.session_id then
-				table.insert(list, { value = "reset", label = "Use server defaults", icon = "restart" })
-			elseif j.pending_model and c.has("queued_model_switch_v1") then
-				table.insert(list, { value = "reset", label = "Cancel switch", icon = "close",
-					description = "Next turn · " .. j.pending_model })
-			end
-		end
-		local rows = accounts()
-		if #rows > 0 and c.has("routing_v1") then
-			table.insert(list, { value = "auto", label = "Auto account", icon = "restart" })
-		end
-		for _, item in ipairs(rows) do
-			table.insert(list, { value = "account/" .. item.id, label = item.email, private = true,
-				description = item.detail, tag = item.plan, disabled = not item.can_switch })
-		end
-		return list
-	end
-	local function label()
-		local j = c.j()
-		if j.pending_model and j.session_id then return "Next turn · " .. j.pending_model end
-		return "Routing & usage"
-	end
-	return ui.show(function() return #choices() > 0 end, function()
-		return Dropdown {
-			label = "Routing & usage", value = ui.use_state(nil), items = choices, search = false,
-			width = 313, placement = c.place,
-			trigger = function(menu)
-				return chip("composer-routing", label, menu.toggle,
-					ds.Icon { name = function() return if c.j().session_id and c.j().pending_model then "clock-circle" else "git-merge" end, size = 15 })
-			end,
-			on_open = function() if c.j().session_id then c.cmd("models") end end,
-			on_choose = function(value)
-				for _, choice in ipairs(choices()) do
-					if choice.value ~= value or choice.disabled then continue end
-					if value == "reset" then c.cmd("cancel_model")
-					elseif value == "auto" then c.cmd("route")
-					else c.cmd("route", {account = string.sub(value, 9)}) end
-					return
 				end
 			end,
 		}
@@ -126,6 +75,7 @@ local function model(c, picker)
 	local function mark()
 		local j = c.j()
 		if j.session_id and j.provider then return Routes.mark(j.provider, j.model) end
+		if j.pending_provider then return Routes.mark(j.pending_provider, j.pending_model) end
 		local id = if j.session_id then j.model else j.pending_model or j.model
 		local provider
 		for _, row in ipairs(j.routes or {}) do
@@ -148,7 +98,7 @@ local function model(c, picker)
 			ui.show(function() return c.j().speed == "fast" end, ds.Icon { name = "fast-tier", size = 13 }),
 			ds.Icon { name = "alt-arrow-down", size = 11 },
 		}
-	end)
+	end, Menu.browser(c))
 end
 
 return function(adapter, modes, allowed, show)
@@ -185,7 +135,7 @@ return function(adapter, modes, allowed, show)
 						or j().prompt_tokens ~= nil or j().budget ~= nil or #Routes.efforts(j()) > 0 or #Routes.speeds(j()) > 0
 				end, ui.div { w = 1, h = 13, mx = "$zeron.space.hair", bg = "$border.strong" }),
 				chip("composer-host", host, hosts, ds.Icon { name = "monitor", size = 15 }),
-				routing(c),
+				routing(c, chip),
 				ui.show(function() return j().session_id ~= nil or has("draft_model_catalog") end, function()
 					return model(c, picker)
 				end),

@@ -79,6 +79,8 @@ fn role_labels_require_one_verified_seat_on_the_selected_executor() {
     let role = rig.role(&host, &session).unwrap();
     assert_eq!(role.role, "operator");
     assert_eq!(role.seat, "operator@kernel");
+    assert_eq!(role.chat_name(), "Operator · kernel");
+    assert_eq!(role.trace_name(), "operator · operator@kernel");
     rig.replace(Page::default()); // Visiting Work does not clear a valid role.
     assert!(rig.role(&host, &session).is_some());
 
