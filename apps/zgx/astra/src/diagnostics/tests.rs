@@ -70,6 +70,15 @@ fn only_static_codes_are_logged_and_interleaved_repeats_are_summarized() {
 }
 
 #[test]
+fn section_names_are_never_taken_from_a_request() {
+    for code in ["fleet", "inbox", "work"] {
+        assert!(allowed("rig", code));
+        assert!(!allowed("ui", code));
+    }
+    assert!(!allowed("rig", "private-name"));
+}
+
+#[test]
 fn clear_preserves_opt_out_and_unrelated_files_across_restarts() {
     let (_tmp, path) = profile();
     let log = Diagnostics::new(path.clone());

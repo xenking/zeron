@@ -252,7 +252,11 @@ impl Desktop {
             return Ok(());
         }
         if op == "preferences" {
+            let had_error = self.control.settings.has_error();
             if self.control.settings.observe(&self.store, &arg["values"])? {
+                if !had_error && self.control.settings.has_error() {
+                    self.diagnostics.event("settings", "failed", None, 1);
+                }
                 for tab in &mut self.tabs {
                     if tab.ade.proposal().is_some() {
                         tab.ade.pending = None;

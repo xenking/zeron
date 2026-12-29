@@ -9,6 +9,22 @@ fn classify(event: &Value) -> Option<Tag> {
     let arg = &event["arg"];
     let action = arg["action"].as_str().unwrap_or_default();
     Some(match event["op"].as_str()? {
+        "diagnostics" if action == "panel" => match arg["value"].as_str()? {
+            "Hosts" => ("host", "open"),
+            "Files" => ("files", "open"),
+            "Git" => ("git", "open"),
+            "Terminal" => ("terminal", "open"),
+            "Queue" => ("queue", "open"),
+            "Decision" => ("decision", "open"),
+            "Settings" => ("settings", "open"),
+            "Results" => ("tool", "open"),
+            "Topics" | "Swarm" | "Todos" => ("session", "open"),
+            "Cache" | "Context" | "Routing" | "Usage" => ("model", "open"),
+            "Skills" | "Tools" | "Mode" => ("ui", "open"),
+            "" => ("ui", "close"),
+            // Models and OpenRig have their own actions. Never log a raw name.
+            _ => return None,
+        },
         "connect" => ("host", "connect"),
         "disconnect" => ("host", "disconnect"),
         "reconnect" => ("host", "reconnect"),
@@ -49,6 +65,9 @@ fn classify(event: &Value) -> Option<Tag> {
         },
         "rig" => match action {
             "show" if arg["value"] == "" => ("rig", "close"),
+            "show" if arg["value"] == "Fleet" => ("rig", "fleet"),
+            "show" if arg["value"] == "Inbox" => ("rig", "inbox"),
+            "show" if arg["value"] == "Work" => ("rig", "work"),
             "show" => ("rig", "open"),
             "confirm" => ("rig", "send"),
             "cancel" => ("rig", "cancel"),
@@ -92,6 +111,14 @@ impl Desktop {
             .enabled()
             .then(|| classify(&event))
             .flatten();
+        if event["op"] == "diagnostics" && event["arg"]["action"] == "panel" {
+            if let Some((area, code)) = tag
+                && event["token"].as_str() == Some(self.tab().token().as_str())
+            {
+                self.diagnostics.event(area, code, None, 1);
+            }
+            return Ok(());
+        }
         let result = self.act_with_image(event, image);
         if let Some((area, code)) = tag {
             let code = if result.is_ok() { code } else { "denied" };
@@ -288,6 +315,10 @@ mod tests {
         let mut app = Desktop::new(Store::open(path.clone()).unwrap()).unwrap();
         app.diagnostics = Diagnostics::new(path.clone());
         let token = app.tab().token();
+        app.act(
+            json!({"op":"diagnostics","token":"stale","arg":{"action":"panel","value":"Hosts"}}),
+        )
+        .unwrap();
         let private = "private-draft /tmp/private-file example@host.test";
         for _ in 0..20 {
             app.act(json!({"op":"draft","token":token,"arg":{"text":private}}))
@@ -325,6 +356,16 @@ mod tests {
             "secret-operation",
         ] {
             assert!(classify(&json!({"op":op,"arg":{"text":"private draft"}})).is_none());
+        }
+        assert!(
+            classify(&json!({"op":"diagnostics","arg":{"action":"panel","value":"private-path"}}))
+                .is_none()
+        );
+        for (section, code) in [("Fleet", "fleet"), ("Inbox", "inbox"), ("Work", "work")] {
+            assert_eq!(
+                classify(&json!({"op":"rig","arg":{"action":"show","value":section}})),
+                Some(("rig", code))
+            );
         }
         for (op, action) in [
             ("trace", "query"),

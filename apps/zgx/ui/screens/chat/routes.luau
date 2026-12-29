@@ -13,13 +13,13 @@ local function title(label)
     return ds.Text {label,style="body",weight="$font.weight.semibold",wrap=true,w_full=true}
 end
 local function column(...)
-    return ui.column {w_full=true,gap=6,...}
+    return ui.column {w_full=true,gap="$zeron.space.tight",...}
 end
 local function row(...)
-    return ui.row {w_full=true,flex_wrap=true,gap=4,items="center",...}
+    return ui.row {w_full=true,flex_wrap=true,gap="$space.1",items="center",...}
 end
 local function each(get,build,key)
-    return ui.each(ui.computed(get),build,{key=key,gap=5,w_full=true})
+    return ui.each(ui.computed(get),build,{key=key,gap="$space.1",w_full=true})
 end
 local function date(t)
     if type(t)~="number" then return "unknown" end
@@ -433,8 +433,8 @@ function M.models(c)
             c.button(function()return if showHidden:get() then "Hide excluded" else "Show hidden" end,function()showHidden:toggle()end)),
         ds.TextField {value=q,placeholder="Find a model",input_id="route-search",w_full=true,autofocus=true,
             on_key=function(e)if e.key=="Escape" then c.show("") return true end return false end},
-        ui.row {gap=8,w_full=true,items="start",
-            ui.column {w=112,gap=4,each(sources,function(name)
+        ui.row {gap="$space.2",w_full=true,items="start",
+            ui.column {w=112,gap="$space.1",each(sources,function(name)
                 return c.button(name,function()provider:set(name)end,"secondary")
             end,function(name)return name end)},
             -- The inspector already scrolls. A second scroll view kept the

@@ -168,6 +168,15 @@ function M.install()
     route.new_chat(nil,nil,true)
     require("@app/screens/shell/activity").on:set(false)
     local old,previous,lastJump=nil,"",0
+    -- These panel changes can happen entirely in the shell, without a server command.
+    local lastPanel = ""
+    ui.effect(function()
+        local name = if route.current:get().name == "settings" then "Settings" else panel:get()
+        if name == lastPanel then return end
+        lastPanel = name
+        local log = state:peek().diagnostics
+        if log and log.enabled then fire("diagnostics", {action="panel", value=name}) end
+    end)
     local selected,decision,lastTab=nil,nil,nil
     ui.effect(function()
         local c=route.chat:get()

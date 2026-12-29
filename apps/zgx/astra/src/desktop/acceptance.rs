@@ -395,6 +395,48 @@ fn native_diagnostics_settings_toggles_clears_and_does_not_connect() {
 }
 
 #[test]
+fn diagnostics_cover_panel_changes_without_replaying_a_command_or_clearing_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let profile = tmp.path().join("profile");
+    let mut desk = Desktop::new(Store::open(profile.clone()).unwrap()).unwrap();
+    desk.diagnostics = crate::diagnostics::Diagnostics::new(profile.clone());
+    let ui = Window::new(desk);
+    ui.desk.borrow_mut().notice = "existing notice".into();
+    for name in [
+        "hosts",
+        "hosts",
+        "dismiss",
+        "files",
+        "dismiss",
+        "changes",
+        "dismiss",
+        "shell.settings",
+    ] {
+        assert!(ui.app.host.run_command(name));
+        ui.app.frames(24);
+        assert_eq!(ui.app.error(), None);
+    }
+    assert_eq!(ui.desk.borrow().notice, "existing notice");
+    assert!(!ui.desk.borrow().tab().harness.view.online);
+    drop(ui);
+    let log = profile.join("diagnostics/events.jsonl");
+    let events = std::fs::read_to_string(log).unwrap_or_default();
+    let rows: Vec<Value> = events
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    for area in ["host", "files", "git", "settings"] {
+        let opens = rows
+            .iter()
+            .filter(|r| r["area"] == area && r["code"] == "open")
+            .map(|r| r["samples"].as_u64().unwrap())
+            .sum::<u64>();
+        assert_eq!(opens, 1, "{area} panel count in {events}");
+    }
+    assert!(!events.contains("existing notice"));
+}
+
+#[test]
 fn native_shell_home() {
     let tmp = tempfile::tempdir().unwrap();
     let desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();

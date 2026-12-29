@@ -116,6 +116,9 @@ impl Settings {
         self.external = None;
         self.error = self.refresh_disk(store).err();
     }
+    pub(super) fn has_error(&self) -> bool {
+        self.error.is_some()
+    }
     pub(super) fn needs_review(&self) -> bool {
         self.error.is_some() || self.external.is_some() || self.apply.is_some()
     }

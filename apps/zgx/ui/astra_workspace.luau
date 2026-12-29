@@ -60,7 +60,7 @@ local function fileTree(c)
 	end
 	FileTree.finish(model)
 	if #w.files == 0 then
-		return ui.div { p = 8, hint(if w.query == "" then "No visible files" else "No matches") }
+		return ui.div { p = "$space.2", hint(if w.query == "" then "No visible files" else "No matches") }
 	end
 	c.folds:set(expanded)
 	return FileTree {
@@ -115,9 +115,9 @@ local function editor(c)
 		wrap = true, grow = 1, min_h = 0, w_full = true,
 	}
 	return ui.column {
-		w_full = true, h_full = true, min_h = 0, gap = 5,
+		w_full = true, h_full = true, min_h = 0, gap = "$space.1",
 		ui.row {
-			w_full = true, items = "center", gap = 6, shrink = 0,
+			w_full = true, items = "center", gap = "$zeron.space.tight", shrink = 0,
 			ds.FadeText { w.path, grow = 1, min_w = 0, text_size = "$font.size.sm", color = "$text.primary" },
 			if w.local_owner then button("Finder", function() c.send("reveal", w.path) end, "ghost") else nil,
 			if w.editable then ui.show(c.dirty, button("Discard", function()
@@ -143,9 +143,9 @@ local function files(c)
 		end)
 	end
 	return ui.column {
-		w_full = true, h_full = true, gap = 6, min_h = 0,
+		w_full = true, h_full = true, gap = "$zeron.space.tight", min_h = 0,
 		ui.row {
-			w_full = true, items = "center", gap = 6, shrink = 0,
+			w_full = true, items = "center", gap = "$zeron.space.tight", shrink = 0,
 			ds.TextField {
 				value = c.search, icon = "search", placeholder = "Search file paths", clearable = true,
 				size = "sm", grow = 1, on_commit = function(value) c.send("files", value) end,
@@ -183,10 +183,10 @@ local function gitList(c)
 			local view = if staged then "staged" else "diff"
 			local action = if staged then "unstage" else "stage"
 			return ui.row {
-				items = "center", w_full = true, h = 28, gap = 4, shrink = 0,
+				items = "center", w_full = true, h = 28, gap = "$space.1", shrink = 0,
 				ds.Text { if staged then "Index" else file.status, style = "mono", tone = "secondary", w = 42 },
 				ui.button {
-					label = "Compare " .. file.path, grow = 1, min_w = 0, h = 26, px = 4, py = 0,
+					label = "Compare " .. file.path, grow = 1, min_w = 0, h = 26, px = "$space.1", py = 0,
 					rounded = "$radius.sm", bg = "#00000000", hover = { bg = "$hover" },
 					on_click = function() c.send(view, file.path) end,
 					ds.FadeText { label, grow = 1, text_size = "$font.size.sm", color = "$text.primary" },
@@ -206,9 +206,9 @@ end
 local function history(c)
 	local w = c.peek()
 	return ui.column {
-		w_full = true, h_full = true, min_h = 0, gap = 6,
+		w_full = true, h_full = true, min_h = 0, gap = "$zeron.space.tight",
 		ui.row {
-			w_full = true, items = "center", gap = 6, shrink = 0,
+			w_full = true, items = "center", gap = "$zeron.space.tight", shrink = 0,
 			ds.Text { "Turn diff", style = "heading", grow = 1 },
 			if w.local_owner or remoteChanges(w) then button("View checkout", function() c.send("git", "") end) else nil,
 		},
@@ -235,9 +235,9 @@ local function git(c)
 		end
 	end)
 	return ui.column {
-		h_full = true, w_full = true, min_h = 0, gap = 6,
+		h_full = true, w_full = true, min_h = 0, gap = "$zeron.space.tight",
 		ui.row {
-			w_full = true, shrink = 0, items = "center", gap = 4,
+			w_full = true, shrink = 0, items = "center", gap = "$space.1",
 			ds.FadeText { function()
 				local now = c.view()
 				return now.branch .. "  " .. string.sub(now.head, 1, 8)
@@ -256,7 +256,7 @@ local function git(c)
 			return if now.basis ~= "" then tostring(now.comparison_revision) else nil
 		end, function()
 			return ui.column {
-				w_full = true, h_full = true, gap = 6, min_h = 0,
+				w_full = true, h_full = true, gap = "$zeron.space.tight", min_h = 0,
 				hint(c.peek().basis),
 				ui.column { w_full = true, grow = 1, min_h = 0, diffContent { raw = c.peek().diff } },
 			}
@@ -269,13 +269,13 @@ local function terminal(c)
 	return ui.presence(function() return if c.view().terminal_open then "open" else "closed" end, function(key)
 		if key == "closed" then
 			return ui.row {
-				w_full = true, items = "center", gap = 6,
+				w_full = true, items = "center", gap = "$zeron.space.tight",
 				button("Start terminal", function() c.send("terminal", "") end, "primary", "astra-terminal-start"),
 				ds.Text { "Local shell", style = "caption", tone = "tertiary" },
 			}
 		end
 		return ui.column {
-			w_full = true, h_full = true, min_h = 0, gap = 8,
+			w_full = true, h_full = true, min_h = 0, gap = "$space.2",
 			ui.host_view {
 				name = "jcode-terminal", id = "astra-terminal-surface",
 				w_full = true, grow = 1, min_h = 0, overflow = "hidden",
@@ -352,10 +352,10 @@ local workspace = ui.component(function(props)
 		end)
 	end)
 	return ui.column {
-		id = "astra-workspace", w_full = true, h_full = true, min_w = 0, min_h = 0, gap = 8, p = 10,
+		id = "astra-workspace", w_full = true, h_full = true, min_w = 0, min_h = 0, gap = "$space.2", p = "$zeron.space.snug",
 		overflow = "hidden", bg = "$surface.base",
 		ui.row {
-			w_full = true, items = "center", gap = 6, shrink = 0,
+			w_full = true, items = "center", gap = "$zeron.space.tight", shrink = 0,
 			ds.Segmented {
 				value = panel, fill = true, label = "Workspace panel",
 				options = { { value = "Files", label = "Files" }, { value = "Git", label = "Git" },
@@ -363,7 +363,7 @@ local workspace = ui.component(function(props)
 			},
 		},
 		ui.row {
-			w_full = true, items = "center", gap = 6, shrink = 0,
+			w_full = true, items = "center", gap = "$zeron.space.tight", shrink = 0,
 			ds.FadeText { function() return (if view().context_only then "Context · Read only" else view().host) .. "  ·  " .. view().cwd end,
 				grow = 1, text_size = "$font.size.sm", color = "$text.secondary" },
 		},

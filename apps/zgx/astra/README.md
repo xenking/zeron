@@ -1,4 +1,4 @@
-# Zeron Jcode 0.4.1 for macOS
+# Zeron Jcode 0.4.2 for macOS
 
 This fork runs Zeron's desktop interface against an existing Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -190,6 +190,8 @@ errors. Gesture times measure local dispatch. Connection and running-state
 times measure the transitions the window observed. A send or choice records
 an attempt, never a server receipt. For call details use the chat trace.
 
+Switches between work panels and settings record a fixed category only.
+Fleet, Inbox and Work have separate codes. Typing and rendering stay silent.
 Repeated codes within five seconds share one summary with a sample count
 and maximum duration. A bounded queue can drop events under load. Closing
 the window drains it. A hard kill can lose the most recent events. A second
