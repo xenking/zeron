@@ -12,9 +12,11 @@ jobs:
           persist-credentials: false
       - run: python3 scripts/ci/check-astra.py
   client:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 90
     env:
+      # The app icon needs the Xcode 26 asset compiler.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
