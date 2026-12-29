@@ -389,7 +389,12 @@ enum InventoryState {
     Incomplete,
 }
 
-fn inventory_state(fleet: &Fleet, ids: &BTreeSet<String>, required: bool) -> InventoryState {
+fn inventory_state(
+    fleet: &Fleet,
+    ids: &BTreeSet<String>,
+    selected: &str,
+    required: bool,
+) -> InventoryState {
     for id in ids {
         let mut hosts = fleet
             .hosts
@@ -402,14 +407,26 @@ fn inventory_state(fleet: &Fleet, ids: &BTreeSet<String>, required: bool) -> Inv
                 InventoryState::Standalone
             };
         };
-        if hosts.next().is_some()
-            || host.error.is_some()
-            || !host
-                .rigs
-                .as_ref()
-                .is_some_and(|rigs| rigs.iter().all(|rig| rig.pods.is_some()))
-        {
+        let Some(rigs) = &host.rigs else {
             return InventoryState::Incomplete;
+        };
+        if hosts.next().is_some() || host.error.is_some() {
+            return InventoryState::Incomplete;
+        }
+        for rig in rigs {
+            let Some(pods) = &rig.pods else {
+                return InventoryState::Incomplete;
+            };
+            // Other IDs here are only the configured origins of this executor.
+            // Their /nodes can carry a nativeRef without its execution endpoint.
+            if id != selected
+                && pods
+                    .iter()
+                    .flat_map(|p| &p.seats)
+                    .any(|s| s.route_error.is_some())
+            {
+                return InventoryState::Incomplete;
+            }
         }
     }
     InventoryState::Complete
@@ -662,13 +679,14 @@ impl Rig {
                 .map(|r| r.host_id.clone()),
         );
         let (tx, rx) = mpsc::sync_channel(1);
-        self.lookup.insert(id.to_owned(), rx);
+        let selected = id.to_owned();
+        self.lookup.insert(selected.clone(), rx);
         thread::spawn(move || {
             let mut fleet = core::fetch_hud_fleet(&base, &ids).unwrap_or_default();
-            let state = inventory_state(&fleet, &ids, required);
             if !routes.is_empty() {
                 managed::resolve_executors(&mut fleet);
             }
+            let state = inventory_state(&fleet, &ids, &selected, required);
             let mut page = Page {
                 routes,
                 ..Default::default()

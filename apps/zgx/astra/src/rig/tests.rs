@@ -28,18 +28,18 @@ fn only_local_operator_origins_can_be_primary() {
 fn empty_inventory_is_authoritative_but_gaps_and_duplicate_hosts_are_not() {
     let mut fleet = Fleet::fixture();
     let host = fleet.hosts[0].self_host_id.clone().unwrap();
-    let mut ids = BTreeSet::from([host]);
+    let mut ids = BTreeSet::from([host.clone()]);
     fleet.hosts[0].rigs = Some(Vec::new());
-    assert!(inventory_state(&fleet, &ids, false) == InventoryState::Complete);
+    assert!(inventory_state(&fleet, &ids, &host, false) == InventoryState::Complete);
     let original = fleet.hosts[0].clone();
     fleet.hosts.push(original);
-    assert!(inventory_state(&fleet, &ids, false) == InventoryState::Incomplete);
+    assert!(inventory_state(&fleet, &ids, &host, false) == InventoryState::Incomplete);
     fleet.hosts.pop();
     ids.insert("missing-origin".into());
-    assert!(inventory_state(&fleet, &ids, false) == InventoryState::Incomplete);
+    assert!(inventory_state(&fleet, &ids, &host, false) == InventoryState::Incomplete);
     ids = BTreeSet::from(["standalone".into()]);
-    assert!(inventory_state(&fleet, &ids, false) == InventoryState::Standalone);
-    assert!(inventory_state(&fleet, &ids, true) == InventoryState::Incomplete);
+    assert!(inventory_state(&fleet, &ids, "standalone", false) == InventoryState::Standalone);
+    assert!(inventory_state(&fleet, &ids, "standalone", true) == InventoryState::Incomplete);
 }
 
 #[test]
@@ -395,6 +395,11 @@ impl Peer {
                 "/api/seat/held-messages/operator%40kernel?limit=100&offset=0" => {
                     json!({"truncated":false,"items":[]})
                 }
+                "/api/jcode-conversations" if mode == 15 => {
+                    status = "503 Service Unavailable";
+                    json!({})
+                }
+                "/api/jcode-conversations" if mode == 16 => json!({"seats":[]}),
                 "/api/jcode-conversations" => {
                     json!({"seats":[{"seat":"operator@kernel","state":"working","binding":"c".repeat(64),
                     "endpoint":if mode==7{Some("separate")}else{None}}]})
@@ -454,6 +459,39 @@ fn decide(rig: &mut Rig) {
     rig.confirm(&id, "test");
     rig.confirm(&id, "test");
     settle(rig);
+}
+
+fn check_executor_inventory(fixture: &Fixture, route: &Executor) {
+    let origin = &route.host_id;
+    let worker = &route.executor_host_id;
+    let local = BTreeSet::from([origin.clone()]);
+    let both = BTreeSet::from([origin.clone(), worker.clone()]);
+    // Core's nodes response identifies session_1, but only the conversations
+    // summary says whether it runs locally or on the separate machine.
+    for (mode, complete) in [(15, false), (16, false), (0, true), (7, true)] {
+        fixture.peer.mode.store(mode, Ordering::SeqCst);
+        let mut fleet = core::fetch_hud_fleet(&fixture.base, &local).unwrap();
+        let mut executor = fleet.hosts[0].clone();
+        executor.self_host_id = Some(worker.clone());
+        executor.rigs = Some(Vec::new());
+        fleet.hosts.push(executor);
+        managed::resolve_executors(&mut fleet);
+        assert!(inventory_state(&fleet, &local, origin, true) == InventoryState::Complete);
+        assert_eq!(
+            inventory_state(&fleet, &both, worker, true) == InventoryState::Complete,
+            complete,
+            "presence mode {mode}"
+        );
+        let mut page = Page {
+            routes: vec![route.clone()].into(),
+            ..Default::default()
+        };
+        page.identify(&fleet);
+        assert_eq!(
+            page.managed.contains(&(worker.clone(), "session_1".into())),
+            mode == 7
+        );
+    }
 }
 
 #[test]
@@ -573,6 +611,7 @@ fn synthetic_core_checks_action_identity_refresh_failure_and_single_delivery() {
         endpoint: "separate".into(),
         executor_host_id: "host2".into(),
     };
+    check_executor_inventory(&fixture, &route);
     assert!(
         Rig::new(&fixture.base)
             .unwrap()
