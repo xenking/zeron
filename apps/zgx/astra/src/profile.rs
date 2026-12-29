@@ -118,7 +118,7 @@ pub(crate) fn lock_pairing(path: &Path) -> Result<(File, bool)> {
 }
 
 impl Store {
-    pub(crate) fn queue_markers(&self) -> PathBuf {
+    pub(crate) fn directory(&self) -> PathBuf {
         self.0.clone()
     }
 

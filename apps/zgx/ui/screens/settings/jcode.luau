@@ -72,6 +72,36 @@ function M.voice()
 	}
 end
 
+local function diagnostics()
+	local enabled = ui.state("jcode.diagnostics", (state:peek().diagnostics or {}).enabled == true)
+	local function apply(action, value)
+		ui.invoke("astra", { token = state:peek().token, op = "diagnostics", arg = { action = action, value = value } })
+	end
+	ui.effect(function()
+		local status = state:get().diagnostics or {}
+		if not status.busy then enabled:set(status.enabled == true) end
+	end)
+	return ds.Settings.Group {
+		ds.Settings.Row {
+			label = "Local diagnostics",
+			description = "Events and timings only. Up to 512 KB on this Mac.",
+			control = ui.show(function() return (state:get().diagnostics or {}).ready == true end, function()
+				return ui.row { gap = "$space.2", items = "center",
+					ds.Button { "Show in Finder", size = "sm", tone = "ghost", on_click = function() apply("show") end },
+					ds.Button { "Clear", id = "clear-diagnostics", size = "sm", tone = "ghost", on_click = function() apply("clear") end },
+					ds.Switch { value = enabled, label = "Local diagnostics", on_change = function(on) apply("enabled", on) end },
+				}
+			end, function() return ds.Text { "Unavailable", tone = "secondary" } end),
+		},
+		ui.show(function()
+			local status = state:get().diagnostics or {}
+			return status.ready and status.error
+		end, function()
+			return ds.Text { "Couldn’t update the local log.", tone = "danger" }
+		end),
+	}
+end
+
 function M.workspace()
 	local function entry(label, target, description)
 		return ds.Settings.Row { label = label, description = description, on_click = function()
@@ -104,6 +134,7 @@ function M.workspace()
 				entry("Usage", "Usage"), entry("Cache", "Cache"),
 			},
 		},
+		ds.Settings.Section { title = "Diagnostics", diagnostics() },
 	}
 end
 

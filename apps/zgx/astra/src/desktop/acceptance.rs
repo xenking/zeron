@@ -368,6 +368,33 @@ mod navigation;
 mod projects;
 
 #[test]
+fn native_diagnostics_settings_toggles_clears_and_does_not_connect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let profile = tmp.path().join("profile");
+    let mut desk = Desktop::new(Store::open(profile.clone()).unwrap()).unwrap();
+    desk.diagnostics = crate::diagnostics::Diagnostics::new(profile.clone());
+    assert!(desk.diagnostics.enabled());
+    desk.diagnostics.event("app", "start", None, 1);
+    let mut ui = Window::new(desk);
+    assert!(ui.app.host.run_command("shell.settings"));
+    ui.app.frames(36);
+    ui.app.click(r#"role:tab "Jcode""#);
+    ui.app.frames(36);
+    assert_eq!(ui.app.error(), None);
+    ui.capture("diagnostics");
+    ui.app.click(r#"role:switch "Local diagnostics""#);
+    ui.settle(|d| !d.diagnostics.busy() && !d.diagnostics.enabled());
+    ui.app.click("#clear-diagnostics");
+    ui.settle(|d| !d.diagnostics.busy());
+    assert!(!ui.desk.borrow().tab().harness.view.online);
+    assert!(ui.desk.borrow().notice.is_empty());
+    drop(ui);
+    assert!(!crate::diagnostics::Diagnostics::new(profile.clone()).enabled());
+    let log = profile.join("diagnostics/events.jsonl");
+    assert!(std::fs::read(log).unwrap_or_default().is_empty());
+}
+
+#[test]
 fn native_shell_home() {
     let tmp = tempfile::tempdir().unwrap();
     let desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();

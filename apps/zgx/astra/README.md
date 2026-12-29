@@ -175,6 +175,26 @@ restarts. Pair the device again, update the token in the private profile
 and relaunch the app. For local development only,
 `ASTRA_DEBUG_LOOPBACK=1` also permits HTTP on a literal loopback IP.
 
+## Local diagnostics
+
+To investigate a problem, open **Settings → Jcode → Local diagnostics → Show
+in Finder**. The journal is on by default in this build. Turn it off here to
+keep the setting across restarts. **Clear** removes both segments while
+preserving the setting. No records are sent anywhere.
+
+Inside the private profile, `diagnostics/events.jsonl` and the older
+`events.1.jsonl` each hold up to 256 KiB. The journal records UTC epoch
+milliseconds, build version, fixed event codes, counts and elapsed times.
+It omits keystrokes, messages, audio, paths, identities, tokens and raw
+errors. Gesture times measure local dispatch. Connection and running-state
+times measure the transitions the window observed. A send or choice records
+an attempt, never a server receipt. For call details use the chat trace.
+
+Repeated codes within five seconds share one summary with a sample count
+and maximum duration. A bounded queue can drop events under load. Closing
+the window drains it. A hard kill can lose the most recent events. A second
+writer or unsafe directory leaves diagnostics unavailable without blocking chat.
+
 ## Limits
 
 This is a test build. Check the selected host and session before a write.

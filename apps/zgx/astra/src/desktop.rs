@@ -19,6 +19,7 @@ mod ade;
 mod btw;
 mod catalog;
 mod citations;
+mod diagnostics;
 mod display;
 mod folders;
 mod layout;
@@ -31,6 +32,7 @@ mod voice;
 use search::Search;
 
 struct Tab {
+    activity: diagnostics::Activity,
     feedback: Option<voice::Field>,
     pane: String,
     recovery: Option<recovery::Recovery>,
@@ -95,6 +97,7 @@ impl Tab {
         self.folders = folders::Folders::default();
     }
     fn connect(&mut self) {
+        self.activity.connecting();
         self.recovery = None;
         self.end_connection();
         self.pending = self.target.is_some();
@@ -276,6 +279,8 @@ impl Tab {
 }
 
 pub(crate) struct Desktop {
+    diagnostics: crate::diagnostics::Diagnostics,
+    diagnostics_pending: bool,
     store: Store,
     control: ade::Control,
     layout: layout::Layout,
@@ -312,6 +317,8 @@ impl Desktop {
         })
         .with_executors(settings.seat_routes)?;
         let mut app = Self {
+            diagnostics: crate::diagnostics::Diagnostics::disabled(),
+            diagnostics_pending: false,
             store,
             control: Default::default(),
             layout: Default::default(),
@@ -449,6 +456,7 @@ impl Desktop {
         let key = host.key();
         self.next += 1;
         let mut tab = Tab {
+            activity: Default::default(),
             feedback: None,
             pane,
             recovery: None,
@@ -460,7 +468,7 @@ impl Desktop {
             managed,
             return_to: None,
             pending: false,
-            harness: Harness::with_queue_markers(self.store.queue_markers(), key),
+            harness: Harness::with_queue_markers(self.store.directory(), key),
             workspace: Workspace::default(),
             folders: folders::Folders::default(),
             draft: Draft::default(),
@@ -516,6 +524,10 @@ impl Desktop {
     }
     fn poll(&mut self) -> bool {
         let mut dirty = std::mem::take(&mut self.dirty);
+        if self.diagnostics_pending && !self.diagnostics.busy() {
+            self.diagnostics_pending = false;
+            dirty = true;
+        }
         let rig_changed = self.rig.poll();
         dirty |= rig_changed;
         if rig_changed {
@@ -565,13 +577,18 @@ impl Desktop {
                 }
                 dirty = true;
             }
-            dirty |= tab.workspace.poll();
+            let workspace_changed = tab.workspace.poll();
+            dirty |= workspace_changed;
+            if changed || rig_changed || workspace_changed {
+                tab.observe(&self.diagnostics, &self.rig);
+            }
             dirty |= tab.poll_folders(i == self.active || self.visible.contains(&tab.pane));
             if tab
                 .edited
                 .is_some_and(|e| e.elapsed() > Duration::from_millis(180))
             {
                 if let Err(error) = tab.save(&self.store) {
+                    self.diagnostics.event("draft", "failed", None, 1);
                     self.notice = error;
                     tab.edited = Some(Instant::now());
                     dirty = true;
@@ -921,7 +938,7 @@ impl Desktop {
                 }
             }
         }
-        json!({"ade":self.agent_view(),"return_tab":self.return_tab(tab),"seat_by_session":seat_by_session,"folders":tab.folder_view(),"places":self.places(),"pane":tab.pane,"peers":self.peers(),"workspace_tokens":workspace_tokens,"root":root,"search":self.search.view(),"bookmark_key":tab.key(),"token":tab.token(),"id":tab.id,"name":tab.host.name,"tabs":tabs,
+        json!({"diagnostics":self.diagnostics.status(),"ade":self.agent_view(),"return_tab":self.return_tab(tab),"seat_by_session":seat_by_session,"folders":tab.folder_view(),"places":self.places(),"pane":tab.pane,"peers":self.peers(),"workspace_tokens":workspace_tokens,"root":root,"search":self.search.view(),"bookmark_key":tab.key(),"token":tab.token(),"id":tab.id,"name":tab.host.name,"tabs":tabs,
             "machine_list":self.machine_list(),"hosts":self.hosts.iter().map(|h|&h.name).collect::<Vec<_>>(),"j":harness,
             "new_draft":tab.target.is_none() && tab.harness.view.session_id.is_none(),
             "reveal_memory":tab.reveal_memory,"can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":draft,"rig":self.rig.view(),"workspace":tab.workspace.view,
@@ -934,14 +951,14 @@ impl Desktop {
             Some(_) => return Err("Invalid clipboard image".into()),
             None => None,
         };
-        self.act_with_image(
+        self.logged_action(
             serde_json::from_str(&payload.to_json()).unwrap_or_default(),
             image,
         )
     }
     #[cfg(test)]
     fn act(&mut self, event: Value) -> Result<(), String> {
-        self.act_with_image(event, None)
+        self.logged_action(event, None)
     }
     fn act_with_image(
         &mut self,
@@ -952,11 +969,15 @@ impl Desktop {
             return Err("View changed. Please try again.".into());
         }
         let op = event["op"].as_str().ok_or("Unknown action")?;
+        if op == "diagnostics" {
+            return self.diagnostic_action(&event["arg"]);
+        }
         if op == "ade" {
             return self.agent_ui(&event["arg"]);
         }
         if op == "trace" {
             if let Err(error) = self.trace_action(&event["arg"]) {
+                self.diagnostics.event("trace", "failed", None, 1);
                 self.tabs[self.active].trace.notice = Some(error);
             }
             return Ok(());
@@ -1439,6 +1460,7 @@ impl Desktop {
                 tab.draft.uncertain = true;
                 tab.edited = Some(Instant::now());
                 if let Err(error) = tab.save(&self.store) {
+                    self.diagnostics.event("draft", "failed", None, 1);
                     tab.draft.uncertain = false;
                     return Err(error);
                 }
@@ -1723,8 +1745,15 @@ fn install_history_images(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
     });
 }
 
-pub fn install(cx: &mut WindowContext, host: &ScriptHost, store: Store) -> Result<(), String> {
-    let app = Rc::new(RefCell::new(Desktop::new(store)?));
+pub fn install(
+    cx: &mut WindowContext,
+    host: &ScriptHost,
+    store: Store,
+    diagnostics: crate::diagnostics::Diagnostics,
+) -> Result<(), String> {
+    let mut desktop = Desktop::new(store)?;
+    desktop.diagnostics = diagnostics;
+    let app = Rc::new(RefCell::new(desktop));
     install_history_images(host, &app);
     let desk = Rc::downgrade(&app);
     Workspace::install_terminal(move |rt| {
@@ -1767,9 +1796,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost, store: Store) -> Resul
             zgx::timer::sleep(Duration::from_millis(33)).await;
             let Some(app) = state.upgrade() else { break };
             let mut desk = app.borrow_mut();
+            let start = Instant::now();
             let changed = desk.poll();
             let frame = desk.trace_update(changed);
             let data = changed.then(|| desk.state());
+            if start.elapsed() >= Duration::from_millis(100) {
+                desk.diagnostics
+                    .event("ui", "slow", Some(start.elapsed().as_millis() as u64), 1);
+            }
             drop(desk);
             if let Some(value) = data.and_then(|v| Lua::from_json(&v.to_string())) {
                 shared.set(value);
@@ -1779,7 +1813,10 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost, store: Store) -> Resul
             }
         }
     });
-    cx.on_closed(move || drop(app));
+    cx.on_closed(move || {
+        app.borrow().diagnostics.event("app", "close", None, 1);
+        drop(app);
+    });
     Ok(())
 }
 

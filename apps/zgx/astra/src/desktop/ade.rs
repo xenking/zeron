@@ -433,6 +433,10 @@ impl Desktop {
             .as_ref()
             .and_then(|ep| ep.messages.try_recv().ok())
         {
+            let read_only = matches!(
+                &message.request.request.action,
+                Action::State { .. } | Action::List {}
+            );
             let result = if Instant::now() >= message.expiry {
                 refused("Desktop request expired.")
             } else {
@@ -441,6 +445,11 @@ impl Desktop {
                     Err(error) => refused(&error),
                 }
             };
+            let ok = matches!(&result, Reply::Ok { .. });
+            if !read_only || !ok {
+                self.diagnostics
+                    .event("ade", if ok { "success" } else { "denied" }, None, 1);
+            }
             let _ = message.reply.send(result);
             changed |= self.dirty;
         }

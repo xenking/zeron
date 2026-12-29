@@ -13,6 +13,7 @@ mod mermaid;
 mod system_sound;
 
 mod desktop;
+mod diagnostics;
 mod harness;
 mod profile;
 mod rig;
@@ -82,6 +83,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn window(cx: &mut WindowContext, path: PathBuf) {
     let store = desktop::profile_store();
+    let log = match &store {
+        Ok((store, _)) => diagnostics::Diagnostics::new(store.directory()),
+        Err(_) => diagnostics::Diagnostics::disabled(),
+    };
+    log.event("app", "start", None, 1);
+    let weak = log.downgrade();
+    let prior = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |details| {
+        if let Some(log) = weak.upgrade() {
+            log.event("app", "crash", None, 1);
+        }
+        prior(details);
+    }));
     let host = ScriptHost::new(&cx.ui.runtime, path);
     // ZGX settings, tab preferences and bookmark IDs follow the same
     // owner-only profile as drafts, including when testing a second host.
@@ -111,11 +125,13 @@ fn window(cx: &mut WindowContext, path: PathBuf) {
     host.window_zoom(&cx.ui);
     host.shared("platform", "macos");
     mermaid::install(&host, None);
-    if let Err(err) = store.and_then(|(store, _)| desktop::install(cx, &host, store)) {
+    if let Err(err) = store.and_then(|(store, _)| desktop::install(cx, &host, store, log.clone())) {
+        log.event("app", "failed", None, 1);
         eprintln!("Zeron Jcode: {err}");
         host.shared("startup_error", err.as_str());
     }
     if let Err(error) = host.reload() {
+        log.event("ui", "failed", None, 1);
         eprintln!("Zeron Jcode interface failed to load: {error}");
     }
     let mut menus = Vec::<AppMenu>::new();
