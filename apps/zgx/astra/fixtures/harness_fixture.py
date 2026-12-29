@@ -62,26 +62,94 @@ class Handler(socketserver.StreamRequestHandler):
             snippet=snippet, highlights=[], timestamp_ms=1
         )], messages=[], indexed_sessions=1, truncated=False)
 
+    def side(self, packet):
+        request, tag = packet['req'], packet['id']
+        sid = packet.get('session_id')
+        if request == 'fork_side_question' and self.session == sid == options.session:
+            fork = dict(topic, parent_session_id='other') if options.side_fault == 'owner' else topic
+            self.send('side_question_forked', tag, topic=fork)
+        elif request == 'list_side_questions' and packet.get('parent_session_id') == options.session:
+            self.send('side_questions', tag, topics=[topic] if history else [])
+        elif request == 'get_side_question_history' and sid == child:
+            self.send('history', tag, session_id=child, messages=history)
+        elif sid != child:
+            return False
+        elif request == 'attach_session':
+            self.session = child
+            self.send('attached', tag, pending_ask_ids=[], session=dict(
+                session_id=child, title='Side question', status='idle', working_dir=directory,
+                parent_session_id=options.session))
+        elif request == 'send_message' and self.session == child:
+            question = packet['content']
+            assert packet.get('system_reminder') and not question.startswith('/')
+            answer = 'Second reply' if history else 'First reply'
+            history.extend([dict(role='user',content=question),dict(role='assistant',content=answer)])
+            if options.side_fault != 'missing-ack' and not (options.side_fault == 'missing-follow-ack' and len(history) > 2):
+                self.send('message_accepted', session_id=child)
+            self.send('text_delta', session_id=child, message_id='answer', text=answer)
+            self.send('turn_done', session_id=child, success=True)
+        elif request == 'get_history_page':
+            records=[json.dumps(dict(message=msg, images=[])) for msg in history]
+            self.send('history_page', tag, session_id=child, fragments=[
+                dict(index=i, start=0, total=len(t), text=t) for i,t in enumerate(records)], before=None)
+        elif request == 'get_queued_prompts':
+            self.send('queued_prompts', tag, session_id=child, prompts=[])
+        elif request in ('promote_side_question', 'detach_session'):
+            self.send('ok', tag)
+        else:
+            self.send('error', tag, code='permission_denied', message='Unsupported topic command')
+        return True
+
     def handle(self):
+        prior = None
         for line in self.rfile:
             packet = json.loads(line)
             request = packet['req']
+            first_read = prior == 'hello'
+            prior = request
             tag = packet['id']
             with counters_lock:
                 counts[request] += 1
                 print(request, counts[request], flush=True)
+            if options.side_trace:
+                with options.side_trace.open('a') as out:
+                    out.write(json.dumps(dict(req=request, session=packet.get('session_id'))) + '\n')
+                if self.side(packet):
+                    continue
             session = dict(session_id=options.session, title='Operator · Workspace checks',
                            status='running', working_dir=directory)
             if options.label:
                 session['title'] = options.label + ' · Workspace checks'
+            if getattr(options, 'renamed', None):
+                session['title'] = options.renamed
             if request == 'hello':
                 self.send('hello_ok', tag, version=1, server='fixture/1',
                           capabilities=['sessions', 'streaming', 'queued_prompts', 'text_framing',
                                         'session_search', 'bounded_history_v1', 'clean_history_v1',
                                         'history_row_ids', 'openrig_self_host_id=' + options.host]
-                               + (['file_attachments_v1'] if options.attachments else []))
+                               + (['desktop_state_v1'] if options.desktop_tabs else [])
+                               + (['file_attachments_v1'] if options.attachments else [])
+                               + (['side_questions_v1'] if options.side_trace else []))
             elif request == 'ping':
                 self.send('pong', tag)
+            elif request == 'desktop_state_get' and options.desktop_tabs:
+                if not first_read or self.session or packet.get('space') != 'desktop':
+                    self.send('error', tag, code='permission_denied', message='Dedicated desktop reads only')
+                    continue
+                panels = ['live', 'compose', 'unknown', 'invalid']
+                docs = {
+                    'layout': dict(rows=[[dict(panel=p, width=0.5) for p in panels]]),
+                    'focus': dict(panel='live', row=0),
+                    'panel/live': dict(kind='session', session_id=options.session),
+                    'panel/compose': dict(kind='compose', working_dir=directory),
+                    'draft/compose': dict(text='Private fixture text', cursor=3),
+                    'panel/unknown': dict(kind='session', session_id='unlisted'),
+                    'panel/invalid': dict(kind='compose'),
+                    'draft/invalid': dict(text='Do not import', unknown_field=True),
+                }
+                self.send('desktop_state', tag, space='desktop', rev=5,
+                          entries=[dict(key=key, rev=5, value=dict(v=1, **value))
+                                   for key, value in docs.items()])
             elif request == 'list_sessions':
                 self.send('sessions', tag, sessions=[session], workers={})
             elif request == 'search_sessions':
@@ -93,6 +161,9 @@ class Handler(socketserver.StreamRequestHandler):
                     self.search(*args)
             elif packet.get('session_id') != options.session:
                 self.send('error', tag, code='unknown_session', message='Fixture session only')
+            elif request == 'rename_session' and options.allow_rename and self.session == options.session:
+                options.renamed = packet['title']
+                self.send('ok', tag)
             elif request == 'attach_session':
                 self.session = options.session
                 self.send('session_recovery', session_id=self.session, continuation_message='',
@@ -147,7 +218,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--socket', type=pathlib.Path, required=True)
     parser.add_argument('--host', default='fixture-host')
+    parser.add_argument('--side-trace', type=pathlib.Path)
+    parser.add_argument('--side-fault', choices=('owner', 'missing-ack', 'missing-follow-ack'))
+    parser.add_argument('--allow-rename', action='store_true')
     parser.add_argument('--attachments', action='store_true')
+    parser.add_argument('--desktop-tabs', action='store_true')
     parser.add_argument('--history-image')
     parser.add_argument('--session', default='session_1')
     parser.add_argument('--finish-after', type=float, default=0)
@@ -158,6 +233,11 @@ if __name__ == '__main__':
     os.umask(0o077)
     counts = collections.Counter()
     queue = []
+    if options.side_trace:
+        options.side_trace.touch(exist_ok=False)
+        history, child = [], 'side-1'
+        topic = dict(session_id=child, parent_session_id=options.session, message_start=3,
+                     created_at_ms=1710000000000)
     image_id = 'img_' + 'a' * 32
     counters_lock = threading.Lock()
     with tempfile.TemporaryDirectory(prefix='astra-ui-') as directory:

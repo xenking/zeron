@@ -6,6 +6,11 @@ under its MIT license. The license text is included in
 `apps/zgx/astra/vendor/jcode-desktop-openrig/LICENSE`. The fork adapts the
 client to distinguish saved model selections from changes to a running seat.
 
+The macOS fork uses the MIT-licensed ZGX terminal renderer. Its
+`zgx-alacritty-terminal` and `zgx-vte` dependencies are distributed under
+the Apache License, Version 2.0, reproduced below. The ZGX license is
+included in `apps/zgx/astra/ZGX-LICENSE`.
+
 Zeron bundles the following syntax-highlighting components. Unless noted otherwise, their parsers and queries are consumed from the pinned Rust crates listed in `Cargo.lock`. The Kotlin highlight query is maintained as Zeron source code and is not attributed to the grammar crate.
 
 | Component | Version | License | Source |

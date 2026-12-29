@@ -22,8 +22,9 @@ mod tests;
 
 use files::{Document, FileRow};
 pub(crate) use files::{MAX_IMAGE, image_type};
+pub(crate) use git::overview::{Overview, Root};
 use git::{Change, Comparison, Status};
-use terminal::Terminal;
+use terminal::Shell;
 
 #[derive(Default, Serialize)]
 pub struct WorkspaceView {
@@ -31,6 +32,7 @@ pub struct WorkspaceView {
     pub session: String,
     pub cwd: String,
     pub local_owner: bool,
+    pub context_only: bool,
     pub can_browse: bool,
     pub busy: bool,
     pub notice: String,
@@ -54,7 +56,6 @@ pub struct WorkspaceView {
     pub basis: String,
     pub diff: String,
 
-    pub terminal: String,
     pub terminal_open: bool,
 }
 
@@ -64,13 +65,14 @@ pub struct Workspace {
     binding: Option<Arc<Binding>>,
     pending: Option<Receiver<Result<Update>>>,
     search: Option<String>,
-    terminal: Option<Terminal>,
+    terminal: Option<Shell>,
 }
 
 struct Binding {
     session: String,
     cwd: PathBuf,
     local_owner: bool,
+    context_only: bool,
     client: Option<JcodeClient>,
     remote_files: bool,
     remote_refs: bool,
@@ -93,6 +95,10 @@ impl Binding {
         ensure!(self.cwd.is_absolute(), "No absolute working directory");
         let root = self.cwd.canonicalize().context("Workspace unavailable")?;
         ensure!(root.is_dir(), "Workspace is not a directory");
+        ensure!(
+            !self.context_only || root == self.cwd,
+            "Context folder changed. Choose it again."
+        );
         Ok(root)
     }
 
@@ -121,7 +127,7 @@ enum Update {
     Revealed,
     Git(Status),
     Comparison(Comparison),
-    Terminal(Terminal),
+    Terminal(zgx::terminal::TerminalOptions),
 }
 
 impl Workspace {
@@ -134,6 +140,29 @@ impl Workspace {
         session: &str,
         cwd: &str,
         local_owner: bool,
+        client: Option<JcodeClient>,
+        capabilities: &[String],
+    ) {
+        self.bind_root(host, session, cwd, local_owner, false, client, capabilities);
+    }
+
+    pub(crate) fn bind_context(
+        &mut self,
+        host: &str,
+        session: &str,
+        cwd: &str,
+        client: Option<JcodeClient>,
+    ) {
+        self.bind_root(host, session, cwd, false, true, client, &[]);
+    }
+
+    fn bind_root(
+        &mut self,
+        host: &str,
+        session: &str,
+        cwd: &str,
+        local_owner: bool,
+        context_only: bool,
         client: Option<JcodeClient>,
         capabilities: &[String],
     ) {
@@ -153,13 +182,15 @@ impl Workspace {
             session: session.into(),
             cwd: cwd.into(),
             local_owner,
-            can_browse: local_owner || remote_files,
+            context_only,
+            can_browse: local_owner || context_only || remote_files,
             ..Default::default()
         };
         self.binding = Some(Arc::new(Binding {
             session: session.into(),
             cwd: PathBuf::from(cwd),
-            local_owner,
+            local_owner: local_owner || context_only,
+            context_only,
             client,
             remote_files,
             remote_refs,
@@ -178,6 +209,7 @@ impl Workspace {
         id: &str,
         rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
     ) {
+        let result = self.recorded_diff(id, rows);
         let view = &mut self.view;
         view.diff.clear();
         view.basis.clear();
@@ -185,21 +217,31 @@ impl Workspace {
         view.error.clear();
         view.comparison_revision += 1;
         view.historical = true;
-        if self
-            .binding
-            .as_ref()
-            .is_none_or(|b| b.current().is_err() || (!b.local_owner && b.client.is_none()))
-        {
-            view.error = "Workspace disconnected or restricted".into();
-            return;
-        }
-        match git::receipts(id, rows) {
+        match result {
             Ok(comparison) => {
                 view.diff = comparison.diff;
                 view.basis = comparison.basis;
             }
             Err(reason) => view.error = reason.to_string(),
         }
+    }
+
+    /// Inspect in-memory receipts without changing a Git panel or starting IO.
+    pub(crate) fn recorded_diff<'a>(
+        &self,
+        id: &str,
+        rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+    ) -> Result<Comparison> {
+        let binding = self
+            .binding
+            .as_ref()
+            .context("Workspace disconnected or restricted")?;
+        ensure!(
+            binding.local_owner || binding.client.is_some(),
+            "Workspace disconnected or restricted"
+        );
+        binding.current()?;
+        git::receipts(id, rows)
     }
 
     pub fn dispatch(&mut self, action: &str, value: &str) {
@@ -213,20 +255,24 @@ impl Workspace {
     fn start(&mut self, action: &str, value: &str) -> Result<()> {
         let binding = Arc::clone(self.binding.as_ref().context("Workspace disconnected")?);
         binding.current()?;
-        if matches!(action, "input" | "interrupt" | "close_terminal") {
+        if binding.context_only {
+            ensure!(
+                matches!(
+                    action,
+                    "files" | "toggle" | "open" | "git" | "diff" | "staged"
+                ),
+                "Context folders are read-only."
+            );
+        }
+        if matches!(action, "focus_terminal" | "close_terminal") {
             ensure!(binding.local_owner, "Requires a verified local owner");
             if action == "close_terminal" {
                 self.terminal = None;
                 self.view.terminal_open = false;
-                self.view.terminal.clear();
-                return Ok(());
+            } else if let Some(term) = self.terminal.as_ref().and_then(Shell::controller) {
+                term.focus();
             }
-            let pty = self.terminal.as_mut().context("Terminal closed")?;
-            return if action == "input" {
-                pty.line(value)
-            } else {
-                pty.interrupt()
-            };
+            return Ok(());
         }
 
         if self.pending.is_some() && action == "files" {
@@ -323,12 +369,7 @@ impl Workspace {
                 if self.terminal.is_some() {
                     return Ok(());
                 }
-                Box::new(move || {
-                    let root = binding.owner_root()?;
-                    let terminal = Terminal::start(&root)?;
-                    binding.current()?;
-                    Ok(Update::Terminal(terminal))
-                })
+                Box::new(move || terminal::options(&binding.owner_root()?).map(Update::Terminal))
             }
             _ => bail!("Unknown workspace action"),
         };
@@ -365,14 +406,19 @@ impl Workspace {
                 self.dispatch("files", &query);
             }
         }
-        if let Some(terminal) = &mut self.terminal {
-            changed |= terminal.poll(&mut self.view.terminal);
-            if terminal.ended {
-                self.terminal = None;
-                self.view.terminal_open = false;
+        if let Some(term) = self.terminal.as_ref().and_then(Shell::controller)
+            && (term.exited().is_some() || term.is_closed() || term.backend().is_none())
+        {
+            if term.backend().is_none() && !term.is_closed() {
+                self.view.error = "The terminal could not start in this workspace.".into();
+            } else if let Some(code) = term.exited().filter(|&code| code != 0) {
+                self.view.error = format!("Shell exited with status {code}.");
+            } else {
                 self.view.notice = "Terminal exited".into();
-                changed = true;
             }
+            self.terminal = None;
+            self.view.terminal_open = false;
+            changed = true;
         }
         changed
     }
@@ -409,7 +455,7 @@ impl Workspace {
                 view.path = doc.path;
                 view.text = doc.text;
                 view.image = doc.image;
-                view.editable = doc.editable;
+                view.editable = doc.editable && !view.context_only;
                 if !view.editable {
                     view.notice = "Read-only preview".into();
                 }
@@ -435,9 +481,8 @@ impl Workspace {
                 view.diff = result.diff;
                 view.basis = result.basis;
             }
-            Update::Terminal(terminal) => {
-                self.terminal = Some(terminal);
-                view.terminal.clear();
+            Update::Terminal(options) => {
+                self.terminal = Some(Shell::new(options));
                 view.terminal_open = true;
             }
         }

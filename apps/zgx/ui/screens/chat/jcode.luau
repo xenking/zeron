@@ -7,9 +7,7 @@ local Lightbox = require("@ds/lightbox")
 local Routes = require("@app/screens/chat/routes")
 local Skills = require("@app/screens/chat/skills")
 local Quote = require("@ds/quote")
-local Dropdown = require("@ds/dropdown")
 local Button = require("@ds/button")
-local Icon = require("@ds/icon")
 local M = {}
 local desktop = ui.shared("astra", {})
 local panel = ui.shared("astra.panel", "")
@@ -132,6 +130,9 @@ function M.send()
 	if s.recording or s.j.transcribing or s.j.transcript or s.j.rollout then return false end
 	local text = words()
 	local target = slash[string.match(text, "^%s*(/[%a]+)%s*$") or ""]
+    if #s.draft.files==0 and (string.match(text,"^%s*/btw%s*$") or string.match(text,"^%s*btw%s*$")) then
+        target="Topics"
+    end
 	if target then
 		M.text:set("")
 		M.sync()
@@ -139,7 +140,7 @@ function M.send()
 		return false
 	end
 	local mode = M.mode:peek()
-	if s.j.running and mode == "send" then
+	if s.j.running and mode == "send" and not string.match(text,"^%s*/btw%s") then
 		mode = if table.find(s.j.capabilities or {}, "queued_prompt_fifo_v1") then "queue" else "after_yield"
 		auto_queue = true
 	end
@@ -149,10 +150,65 @@ function M.send()
 	return true
 end
 
+-- Live deltas use stream:<id>. The same message in a later history page
+-- carries its server ID. Prefer an exact match on a still-live tab.
+function M.restore_anchor(place)
+	local id = place.id
+	if type(id) ~= "string" or id:sub(1, 7) ~= "stream:" then return place end
+	local saved = id:sub(8)
+	local found = false
+	for _, row in ipairs(desktop:peek().j.rows or {}) do
+		if row.id == id then return place end
+		if row.id == saved and row.role == "assistant" then found = true end
+	end
+	return if found then { id = saved, dy = place.dy } else place
+end
+
 function M.scroll_key(id)
 	local s = desktop:get()
 	if not s.j or not s.j.online or id ~= s.j.session_id then return nil end
 	return s.bookmark_key
+end
+
+-- Live neighbours share the focused transcript's projection, without
+-- replacing the active composer, image owner or keyboard target.
+function M.messages(j, owner, scope)
+	local messages, live, reply = {}, { id = "", text = "" }, nil
+	local rows = require("@app/screens/chat/display_mode").rows(j, scope)
+	for i, row in ipairs(rows) do
+		local role = string.lower(row.role)
+		local mine = role == "user" or role == "human"
+		local body = if role == "tool" then Results.summary(row, (j.background or {}).tasks) else row.text
+		if not mine and role ~= "assistant" and role ~= "tool" then body = "**" .. row.role .. "**\n\n" .. body end
+		local streaming = j.running and row == j.rows[#j.rows] and role == "assistant"
+		if streaming then live = { id = row.id, text = body } end
+		local attachments, blocks
+		if role == "tool" then
+			blocks = { require("@app/screens/chat/tool_result").block(row, owner) }
+		end
+		if row.images and #row.images > 0 then
+			local pictures = {}
+			for n, item in ipairs(row.images) do
+				pictures[n] = if mine then { kind = "image", name = item.name, src = item.src }
+					else { id = row.id .. "." .. n, name = item.name, path = item.src }
+			end
+			if mine then attachments = pictures
+			else
+				blocks = blocks or { { id = row.id, kind = "text", text = body } }
+				table.insert(blocks, { id = row.id .. ".images", kind = "images", images = pictures })
+			end
+		end
+		local detail = row.detail or {}
+		local copyable = (mine or role == "assistant") and not streaming and not detail.hidden
+			and not detail.memory and not detail.command and not detail.tool and not detail.ask
+			and body and string.find(body, "%S")
+		messages[i] = { id = row.id, role = if mine then "user" else "assistant", text = body,
+			copy = if copyable then body else nil,
+			attachments = attachments, blocks = blocks,
+			streaming = streaming, model = if streaming then j.model else nil }
+		if role == "assistant" then reply = messages[i] end
+	end
+	return messages, live, reply
 end
 
 local picture_owner
@@ -178,80 +234,15 @@ local function transcript(s)
 			harness = "jcode", running = j.running, model = j.model, model_label = j.model,
 			effort = j.effort, context_tokens = j.prompt_tokens, context_window = j.budget,
 		}
-		for i, row in ipairs(j.rows or {}) do
-			local role = string.lower(row.role)
-			local mine = role == "user" or role == "human"
-			local body = if role == "tool" then Results.summary(row, (j.background or {}).tasks) else row.text
-			if not mine and role ~= "assistant" and role ~= "tool" then body = "**" .. row.role .. "**\n\n" .. body end
-			local streaming = j.running and i == #j.rows and role == "assistant"
-			if streaming then live = { id = row.id, text = body } end
-			local attachments, blocks
-			if row.images and #row.images > 0 then
-				local pictures = {}
-				for n, item in ipairs(row.images) do
-					pictures[n] = if mine then { kind = "image", name = item.name, src = item.src }
-						else { id = row.id .. "." .. n, name = item.name, path = item.src }
-				end
-				if mine then attachments = pictures
-				else
-					blocks = { { id = row.id, kind = "text", text = body },
-						{ id = row.id .. ".images", kind = "images", images = pictures } }
-				end
-			end
-			messages[i] = { id = row.id, role = if mine then "user" else "assistant", text = body,
-				attachments = attachments, blocks = blocks,
-				streaming = streaming, model = if streaming then j.model else nil }
+		local reply
+		messages, live, reply = M.messages(j, owner, s.bookmark_key)
+		if reply and owner and not s.managed and not j.read_only then
+			reply.reply_owner = owner
 		end
 	end
 	store.session:set(session)
 	store.messages:set(messages)
 	store.draft:set(live)
-end
-
-local function offersSpeed(j, mode)
-	for _, option in ipairs(j.speed_options or {}) do
-		if option.mode == mode and option.availability == "available" then return true end
-	end
-	return false
-end
-
-local function unavailable(j, model)
-	local listed = false
-	for _, r in ipairs(j.routes or {}) do
-		if r.model == model then
-			if r.available then return false end
-			listed = true
-		end
-	end
-	return listed
-end
-
-local function catalog(j)
-	local models, seen = {}, {}
-	for _, id in ipairs(j.models or {}) do
-		if seen[id] or unavailable(j, id) then continue end
-		seen[id] = true
-		local item = { value = id, label = id, harness = "jcode" }
-		if id == j.model and not j.pending_model and j.session_id and (j.speed == "standard" or j.speed == "fast") then
-			item.fast = offersSpeed(j, "standard") and offersSpeed(j, "fast")
-		end
-		if id == j.model and not j.pending_model and j.effort and j.session_id then
-			for _, r in ipairs(j.routes or {}) do
-				if r.available and r.model == id and r.provider == j.provider and r.reasoning_efforts
-                    and (not r.account or r.account == j.account or (j.account and r.account == r.provider..":"..j.account))
-					and table.find(r.reasoning_efforts, j.effort) then
-					item.effort, item.efforts = j.effort, {}
-					for _, effort in ipairs(r.reasoning_efforts) do
-						table.insert(item.efforts, { value = effort, label = effort })
-					end
-					break
-				end
-			end
-		end
-		table.insert(models, item)
-	end
-	store.catalog:set({ state = "ready", complete = true, models = models,
-		harnesses = { { id = "jcode", label = "Jcode", auto = false } } })
 end
 
 function M.install()
@@ -267,7 +258,7 @@ function M.install()
 		ui.batch(function()
 			draft(s)
 			transcript(s)
-			catalog(s.j)
+			store.catalog:set(Routes.catalog(s.j))
 		end)
 	end)
 	ui.effect(function()
@@ -310,96 +301,6 @@ local function paste_image()
 	return true
 end
 
-local skill_info = Skills.info
-
-local function context_trigger(disabled, side)
-	local chosen = ui.use_state(nil :: string?)
-	local opened_for
-	local function skills()
-		local j = desktop:get().j
-		return j and j.skills or {}
-	end
-	local function icon()
-		local pins = Skills.context(desktop:get().j).pinned or {}
-		local selected = pins[1] or (if M.pinned:get() then M.skill:get() else "")
-		if selected == "" then return "plus" end
-		for _, row in ipairs(skills()) do
-			local name, glyph = skill_info(row)
-			if name == selected then return glyph or "pin" end
-		end
-		local _, glyph = skill_info(selected)
-		return glyph or "pin"
-	end
-	local function label()
-		local name = M.skill:get()
-		local pins = Skills.context(desktop:get().j).pinned or {}
-		if #pins > 0 then
-			return table.concat(pins, ", ") .. " · Pinned" .. (if name ~= "" then " · Next prompt · " .. name else "")
-		end
-		if name == "" then return "Attach files or choose a skill" end
-		return name .. (if M.pinned:get() then " · Pinned" else " · Next prompt only")
-	end
-	return Dropdown {
-		value = chosen, label = "Jcode context", search = "Find a skill", width = 258,
-		placement = { side = side, align = "start", offset = 6 },
-		trigger = function(menu)
-			return Button {
-				id = "jcode-composer-menu", tone = "secondary", shape = "pill", size = "sm", icon = true,
-				label = label, tooltip = label, disabled = disabled, on_click = menu.toggle,
-				Icon { name = icon, size = 18 },
-			}
-		end,
-		on_open = function()
-			local j = desktop:peek().j
-			opened_for = token
-			if not j or not editable(desktop:peek()) then return end
-			Skills.refresh(skillAdapter)
-		end,
-		items = function()
-			local list = { { value = "attach", label = "Attach files…", icon = "paperclip" } }
-			local selected = M.skill:get()
-			if selected ~= "" then
-				local toggle = if M.pinned:get() then "Use once" else "Pin"
-				table.insert(list, { value = "pin", label = toggle .. " · " .. selected, icon = "pin" })
-				table.insert(list, { value = "clear", label = "Clear skill", icon = "close" })
-			end
-			table.insert(list, { value = "skills", label = "Browse skills…", icon = "magic-stick" })
-			table.insert(list, { value = "tools", label = "Tools & MCP", icon = "plug-circle" })
-			table.insert(list, { value = "voice", label = "Voice settings…", icon = "microphone" })
-			local seen = {}
-			for _, row in ipairs(skills()) do
-				local name, glyph, mode = skill_info(row)
-				if name and name ~= "" and not seen[name] then
-					seen[name] = true
-					table.insert(list, { value = "skill/" .. name, label = name,
-						icon = glyph or (if mode then "pin" else "magic-stick"),
-						tag = if Skills.pinned(desktop:get().j, name) then "Unpin" elseif mode then "Pin" else "Once" })
-				end
-			end
-			return list
-		end,
-		on_choose = function(value)
-			chosen:set(nil)
-			if opened_for ~= token or disabled() or not editable(desktop:peek()) or submitting then return end
-			if value == "attach" then M.attach()
-			elseif value == "skills" then M.show("Skills")
-			elseif value == "tools" then M.show("Tools")
-			elseif value == "voice" then M.show("Voice")
-			elseif value == "pin" and M.skill:peek() ~= "" then Skills.select(skillAdapter, M.skill:peek(), not M.pinned:peek())
-			elseif value == "clear" then M.skill:set("") M.pinned:set(false)
-			else
-				for _, row in ipairs(desktop:peek().j.skills or {}) do
-					local name, _, mode = skill_info(row)
-					if name and value == "skill/" .. name then
-						Skills.select(skillAdapter, name, mode or Skills.pinned(desktop:peek().j, name))
-						break
-					end
-				end
-			end
-		end,
-	}
-end
-
 local function notice()
 	local s = desktop:get()
 	local j = s.j
@@ -416,48 +317,35 @@ local function notice()
 			return { tone = "info", text = j.delivery, spinner = true }
 		end
 		return { tone = "warning", text = "Review delivery in history before sending again", action = "Reviewed" }
+	elseif Routes.blocked(j) then
+		return { tone = "warning", text = Routes.blocked(j), action = "Choose model" }
 	elseif j.egress then
 		return { tone = "warning", text = j.egress, action = "Retry" }
 	elseif j.error or (s.notice and s.notice ~= "") then
 		return { tone = "danger", text = j.error or s.notice }
 	elseif #(Skills.context(j).pending or {}) > 0 then
-		return { tone = "info", text = "Mode pending · " .. Skills.context(j).pending[1].name .. " · After this turn", action = "Skills" }
+		local change = Skills.context(j).pending[1]
+		return { tone = "info", text = (if change.enabled then "Pin " else "Unpin ") .. change.name .. " after this turn",
+			action = "Cancel change", id = change.name }
 	elseif Skills.context(j).advice and Skills.context(j).advice.suggestion and not Skills.context(j).advice.muted then
 		return { tone = "info", text = "Jcode recommends " .. Skills.context(j).advice.suggestion.skill, action = "Skills" }
 	end
 	return nil
 end
 
-local function leaf(path)
-	return string.match(path, "[^/]+/?$") or path
-end
-
 -- Supply the same design-system controls used by the native page with live data.
 function M.controls(session_id, model_open, slide)
 	local model = ui.state("jcode.model", nil)
 	local effort = ui.state("jcode.effort", nil)
-	local project = ui.state("jcode.project", "none")
-	local branch = ui.state("jcode.branch", nil)
 	local fast = ui.state("jcode.fast", false)
-	local reportedUnavailable, projectToken
-	local function projectView()
-		local s = desktop:get()
-		local w = s.workspace
-		if s.j and s.j.session_id and w and w.session == s.j.session_id and w.cwd == s.j.working_dir then return w end
-		return nil
-	end
-	local function currentProject()
-		local s = desktop:peek()
-		return s.token == projectToken and s.j and s.j.session_id and s.j.session_id == session_id:peek()
-	end
 	local function allowed()
 		local s = desktop:peek()
-		return editable(s) and s.j.online and s.j.session_id == session_id:peek()
+		return editable(s) and s.j.online and not submitting and s.j.session_id == session_id:peek()
 	end
 	local function can_send()
 		local s = desktop:get()
 		return editable(s) and s.j.online and s.j.session_id == session_id:get() and not submitting
-			and not s.recording and not s.j.transcribing and not s.j.transcript and not s.j.rollout
+			and not s.recording and not s.j.transcribing and not s.j.transcript and not s.j.rollout and not s.j.route_blocked and not Routes.blocked(s.j)
 			and #(Skills.context(s.j).pending or {}) == 0
 	end
 	ui.effect(function()
@@ -467,44 +355,28 @@ function M.controls(session_id, model_open, slide)
 		set(model, j.pending_model or j.model)
 		set(effort, j.effort)
 		set(fast, j.speed == "fast")
-		local chosen = j.pending_model or j.model
-		if chosen and j.online and editable(s) and unavailable(j, chosen) then
-			local key = s.token .. "/" .. chosen
-			if reportedUnavailable ~= key then
-				reportedUnavailable = key
-				M.show("Models")
-			end
-		else
-			reportedUnavailable = nil
-		end
-		local cwd = j.working_dir or M.cwd:get()
-		set(project, if cwd ~= "" then cwd else "none")
 	end)
 	ui.effect(function()
 		local speed = if fast:get() then "fast" else "standard"
 		local j = desktop:peek().j
-		if allowed() and j.session_id and j.speed and j.speed ~= speed and not j.pending_model
-			and model:peek() == j.model and offersSpeed(j, speed) then
+		if allowed() and (j.speed or "standard") ~= speed and model:peek() == (j.pending_model or j.model)
+			and table.find(Routes.speeds(j), speed) then
 			command("speed", { mode = speed })
-		end
-	end)
-	ui.effect(function()
-		local id = model:get()
-		local j = desktop:peek().j
-		if id and allowed() and id ~= (j.pending_model or j.model) and table.find(j.models, id) then
-			command("set_model", { model = id })
 		end
 	end)
 	ui.effect(function()
 		local value = effort:get()
 		local j = desktop:peek().j
-		if value and allowed() and j.session_id and j.effort and value ~= j.effort
-			and model:peek() == j.model and not j.pending_model then
+		if value and value ~= "default" and allowed() and value ~= j.effort
+			and model:peek() == (j.pending_model or j.model) and table.find(Routes.efforts(j), value) then
 			command("effort", { effort = value })
 		end
 	end)
 	ui.effect(function()
-		if model_open:get() and allowed() then command("models") end
+		if model_open:get() and allowed() then
+			local j = desktop:peek().j
+			if j.session_id or table.find(j.capabilities or {}, "draft_model_catalog") then command("models") end
+		end
 	end)
 	local picker_owner
 	ui.effect(function()
@@ -529,29 +401,13 @@ function M.controls(session_id, model_open, slide)
 		end
 	end)
 	ui.effect(function()
-		local chosen = project:get()
-		if allowed() and not session_id:peek() then
-			set(M.cwd, if chosen == "none" then "" else chosen)
-			set(route.new_chat_project, chosen)
-		end
+		local cwd = M.cwd:get()
+		if not session_id:get() then set(route.new_chat_project, if cwd == "" then "none" else cwd) end
 	end)
 	ui.effect(function()
 		local now = route.current:get()
 		if now.name ~= "session" and now.name ~= "home" then return end
 		shared.focus:add(1)
-	end)
-	local projects = ui.computed(function()
-		local s = desktop:get()
-		local list, seen = {}, {}
-		local function add(path)
-			if path and path ~= "" and not seen[path] then
-				seen[path] = true
-				table.insert(list, { value = path, label = leaf(path), description = path, plain = true })
-			end
-		end
-		add(M.cwd:get())
-		for _, item in ipairs((s.j and s.j.catalog) or {}) do add(item.working_dir) end
-		return list
 	end)
 	-- The original sidebar stores the chosen project until the host finishes
 	-- opening the new draft. Consume it only in that draft's own catalog.
@@ -564,16 +420,23 @@ function M.controls(session_id, model_open, slide)
 			route.take_project()
 			set(M.cwd, "")
 		else
-			for _, known in ipairs(projects:get()) do
-				if known.value == path then
-					route.take_project()
-					set(M.cwd, path)
-					break
-				end
+			local function choose(cwd)
+				if cwd ~= path then return false end
+				route.take_project()
+				set(M.cwd, path)
+				return true
+			end
+			if choose(M.cwd:get()) then return end
+			for _, t in ipairs(s.tabs or {}) do
+				if t.here and t.online and not t.managed and choose(t.cwd) then return end
+			end
+			for _, item in ipairs(s.j.catalog or {}) do
+				if choose(item.working_dir) then return end
 			end
 		end
 	end)
 	local alerts = ui.computed(notice)
+	local modes = require("@app/screens/chat/modes")(skillAdapter, allowed)
 	return {
 		editor_id = "draft", send_id = "send",
 		placeholder = ui.computed(function()
@@ -591,19 +454,32 @@ function M.controls(session_id, model_open, slide)
 			return writable(s) and s.j.running == true
 		end),
 		model = model, effort = effort, fast = fast,
+		on_model = function(id)
+			local j = desktop:peek().j
+			if not allowed() or not Routes.can_switch(j) or not Routes.available(j, id)
+				or not table.find(j.models, id) then return end
+			-- Choosing the reported default explicitly also pins it to a new draft.
+			if not j.session_id or j.route_blocked or id ~= (j.pending_model or j.model) then
+				command("set_model", { model = id })
+			end
+		end,
 		accounts = function(_, selected)
 			local s = desktop:get()
-			if not s.j or not writable(s) or not s.j.session_id or not s.j.online then return {} end
+			if not s.j or not writable(s) or not s.j.session_id or s.j.pending_model or not s.j.online then return {} end
 			return Routes.picker(s.j, selected)
 		end,
 		account_group = function()
 			local s = desktop:get()
 			if not s.j or not writable(s) or not s.j.online then return nil end
-			return { name = "Jcode", add = "Models, limits and routing…", on_add = function() M.show("Models") end }
+			if not s.j.session_id or s.j.pending_model or not table.find(s.j.capabilities or {}, "routing_v1") then return nil end
+			if #Routes.picker(s.j, s.j.model) == 0 then return nil end
+			return { name = "Jcode", add = "Auto account", on_add = function()
+				if allowed() and not desktop:peek().j.pending_model then command("route") end
+			end }
 		end,
 		on_account = function(_, account)
 			local s = desktop:peek()
-			if not allowed() or not s.j.session_id then return end
+			if not allowed() or not s.j.session_id or s.j.pending_model then return end
 			for _, r in ipairs(Routes.picker(s.j, model:peek())) do
 				if r.id == account and r.can_switch then command("route", { account = account }) return end
 			end
@@ -614,63 +490,28 @@ function M.controls(session_id, model_open, slide)
 		end,
 		harnesses = function() return store.catalog:get().harnesses end,
 		models = function() return store.catalog:get().models end,
-		usage = function()
-			local j = desktop:get().j
-			if not j or not (j.prompt_tokens or j.budget) then return nil end
-			return { tokens = j.prompt_tokens, window = j.budget }
-		end,
-		project = project, projects = projects, branch = branch, branches = {},
-		on_new_project = function() if editable(desktop:peek()) then fire("folder") end end,
-		project_id = "jcode-project",
-		on_project_open = function()
-			projectToken = desktop:peek().token
-			local w = projectView()
-			if w and w.local_owner and not w.busy and allowed() then
-				fire("workspace", { action = "git", value = "" })
-			end
-		end,
-		project_actions = {
-			{ icon = "git-branch", label = function()
-				local w = projectView()
-				if not w or w.head == "" then return "Git changes" end
-				return (if w.branch ~= "" then w.branch else "Detached") .. " · " .. string.sub(w.head, 1, 10)
-			end, shown = function() local w = projectView() return w ~= nil and w.local_owner end,
-				on_click = function() if currentProject() then M.show("Git") end end },
-			{ icon = "folder", label = "Open files",
-				shown = function() local w = projectView() return w ~= nil and w.can_browse end,
-				on_click = function() if currentProject() then M.show("Files") end end },
-			{ icon = "copy", label = "Copy project path",
-				shown = function() return (desktop:get().j.working_dir or "") ~= "" end,
-				on_click = function() if currentProject() then ui.clipboard.write(desktop:peek().j.working_dir) end end },
-			{ icon = "copy", label = "Copy branch",
-				shown = function() local w = projectView() return w ~= nil and (w.branch or "") ~= "" end,
-				on_click = function() local w = projectView() if currentProject() and w then ui.clipboard.write(w.branch) end end },
-			{ icon = "folder", label = "New chat in another folder…",
-				shown = function() return writable(desktop:get()) end,
-				on_click = function()
-					if not currentProject() or not allowed() then return end
-					local localOwner = desktop:peek().j.local_owner == true
-					fire("new", { choose_folder = localOwner })
-					if not localOwner then M.show("Hosts") end
-				end },
-		},
-		branch_fixed = function()
-			local s = desktop:get()
-			if not s.j or not s.j.session_id then return nil end
-			local cwd = s.j.working_dir
-			return { device = s.name, project = cwd and leaf(cwd), worktree = false,
-				name = projectView() and projectView().branch }
-		end,
+		toolbar = require("@app/screens/chat/quick_controls")(skillAdapter, modes, allowed, M.show),
 		mentions = Skills.mentions(skillAdapter, slash),
 		mention_enabled = function(trigger)
-			return (trigger == "/" or trigger == "$") and allowed() and not submitting
+			return (trigger == "/" or trigger == "$") and allowed() and not submitting and not modes.visible()
 		end,
 		on_mention = function(item)
 			if item.owner ~= token or not allowed() or submitting then return end
-			if item.target then M.show(item.target)
+			if item.target == "Mode" then M.text:set("/mode ")
+			elseif item.target then M.show(item.target)
 			else Skills.select(skillAdapter, item.value, item.pin) end
 		end,
+		on_editor_key = function(e)
+			if e.cmd and e.key == "/" and allowed() then
+				local j = desktop:peek().j
+				if j.session_id or table.find(j.capabilities or {}, "draft_model_catalog") then
+					return shared.open_model_picker()
+				end
+			end
+			return modes.key(e)
+		end,
 		on_send = function()
+			if modes.key({key="Enter"}) then return end
 			if allowed() and M.send() and not session_id:peek() then slide() end
 		end,
 		on_stop = function() M.interrupt(session_id:peek()) end,
@@ -681,14 +522,38 @@ function M.controls(session_id, model_open, slide)
             if handled then M.sync() end
             return handled
         end,
-        cargo = shared.cargo, on_attach = M.attach, context_trigger = context_trigger,
+        cargo = shared.cargo, on_attach = M.attach,
 		on_remove_cargo = function(id) if editable(desktop:peek()) then fire("remove_file", { path = id }) end end,
 		on_files = M.attach_files,
 		on_paste_image = paste_image,
 		dictating = ui.computed(function() return desktop:get().recording == true end),
-		draft_preview = require("@app/screens/chat/voice_preview") {
-			state = desktop, text = M.text, command = command, active = allowed, panel = panel,
-		},
+        draft_preview = ui.column {w_full=true,
+            modes.picker,
+            ui.show(modes.has_skill,function()
+                return ui.row {w_full=true,px="$space.3",pt="$space.2",gap="$space.1",items="center",flex_wrap=true,
+                    modes.skill}
+            end),
+            ui.show(function()
+                local s = desktop:get()
+                return s.j and s.j.online and writable(s) and panel:get() ~= "Decision"
+                    and s.j.decisions and s.j.decisions[1] ~= nil
+            end,function()
+                return ui.row {w_full=true,items="center",px="$space.3",py="$space.2",gap="$space.2",
+                    require("@ds/text") {function()
+                        local d = (desktop:get().j.decisions or {})[1]
+                        if not d then return "" end
+                        return (d.questions and d.questions[1] and d.questions[1].question) or d.title
+                    end,style="body",grow=1,min_w=0,truncate=true},
+                    Button {"Review",size="sm",on_click=function()M.show("Decision")end},
+                }
+            end),
+            require("@app/screens/chat/side_question") {
+                state=desktop,command=command,show=M.show,open=function(id) fire("open",{id=id}) end,
+            },
+            require("@app/screens/chat/voice_preview") {
+                state = desktop, text = M.text, command = command, active = allowed, panel = panel,
+            },
+        },
 		on_dictate = function()
 			local s = desktop:peek()
 			if not allowed() then M.show("Hosts") return end
@@ -729,6 +594,8 @@ function M.controls(session_id, model_open, slide)
 			elseif action == "Cancel wait" then command("cancel_rollout", { id = alert.id })
 			elseif action == "Reviewed" then fire("reviewed")
 			elseif action == "Retry" then command("retry_egress")
+			elseif action == "Choose model" then shared.open_model:add(1)
+			elseif action == "Cancel change" and allowed() then command("cancel_pin", { name = alert.id })
 			elseif action == "Skills" then M.show("Skills")
 			end
 		end,

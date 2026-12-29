@@ -1374,6 +1374,14 @@ local function Composer(): Node
 			focus = shared.focus,
 		}
 		for key, value in controls() do props[key] = value end
+		if jcode then
+			local state = ui.shared("astra", {} :: any)
+			return ui.show(function()
+				return state:get().managed == true
+			end, function()
+				return require("@app/screens/chat/managed")(state)
+			end, function() return ds.Composer(props) end)
+		end
 		return ds.Composer(props)
 	end
 

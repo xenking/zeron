@@ -4,14 +4,17 @@ local workspace = require("@app/astra_workspace")
 local panel = ui.state("panel", "Files")
 local owner = ui.state("owner", true)
 local history = ui.state("history", false)
+local folder = ui.state("folder", "/workspace")
+local context = ui.state("context", false)
+local disk = ui.state("disk", "fn sample() {}")
 local showImage = ui.state("showImage", false)
 local result = ui.state("result", "")
 local opened = ui.state("opened", false)
 local state = ui.computed(function()
   local w = {
     historical = history:get(), tree_revision = 1, document_revision = 1, git_revision = 1, comparison_revision = 1,
-    local_owner = owner:get(), host = "fixture", cwd = "/workspace", session = "sample", can_browse = true,
-    busy = false, notice = "", error = "", query = "", path = "a/b/file.rs", text = "fn sample() {}", image = "", editable = owner:get(),
+    local_owner = owner:get() and not context:get(), context_only = context:get(), host = "fixture", cwd = folder:get(), session = "sample", can_browse = true,
+    busy = false, notice = "", error = "", query = "", path = "a/b/file.rs", text = disk:get(), image = "", editable = owner:get() and not context:get(),
     files = { { label = "a/b", path = "a/b", expanded = true, depth = 0, dir = true }, { label = "file.rs", path = "a/b/file.rs", depth = 1, dir = false } },
     branch = "feature/demo", head = "abc123", basis = "Index to checkout", diff = "diff --git a/f b/f\n@@ -1 +1 @@\n-before\n+after\n",
     changes = { { path = "modified.rs", status = " M", old_path = "", staged = false, unstaged = true } },
@@ -24,7 +27,7 @@ local state = ui.computed(function()
   return {token=if owner:get() then "local" else "remote", workspace = w}
 end)
 local function fire(name, item)
-  result:set(item.action .. "/" .. item.value)
+  result:set(item.action .. "/" .. item.value .. "@" .. tostring(item.root) .. ":" .. tostring(item.path) .. "#" .. tostring(item.revision))
   if item.action == "terminal" then opened:set(true) end
 end
 return ui.column {

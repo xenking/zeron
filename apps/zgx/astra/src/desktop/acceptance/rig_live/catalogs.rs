@@ -104,3 +104,67 @@ pub(super) fn verify(ui: &mut Window, alpha: &Path, beta: &Path) {
     );
     fs::remove_file(beta.join("offline")).unwrap();
 }
+
+pub(super) fn verify_owner(ui: &mut Window, alpha: &Path, beta: &Path) {
+    let data = peer_data(alpha);
+    let expected = &data["sessions"][1];
+    assert_ne!(data["sessions"][0]["name"], expected["name"]);
+    ui.app.click("#fleet");
+    ui.settle(|d| d.rig.view().section == "Fleet" && !d.rig.view().busy);
+    ui.app.frames(32);
+    ui.app.click(r#"role:button "OpenRig section""#);
+    ui.app.frames(12);
+    ui.app.click("#select-option-5");
+    ui.settle(|d| d.rig.view().section == "Work" && !d.rig.view().busy);
+    ui.app.frames(18);
+    ui.app.click(r#"role:radio "Workflows""#);
+    ui.app.frames(16);
+    let row = buttons(ui, "Inspect")
+        .iter()
+        .position(|(title, _)| title == "fixture-check")
+        .unwrap();
+    selected(ui, "Inspect", row);
+    ui.settle(|d| d.rig.view().inspecting && !d.rig.view().busy);
+    verify_step(ui, &data, "active", "inspect");
+    assert!(
+        ui.desk
+            .borrow()
+            .rig
+            .view()
+            .rows
+            .iter()
+            .any(|r| r.detail.contains("Owner advisor-lead@kernel")
+                && r.detail.contains("Creator operator-agent@kernel"))
+    );
+    ui.capture("rig-two-host-owner");
+    ui.action("Open Jcode session");
+    ui.settle(|d| d.tab().harness.view.session_id.as_deref() == expected["sid"].as_str());
+    {
+        let d = ui.desk.borrow();
+        assert_eq!(d.tab().harness.view.host_id.as_deref(), Some("lab-alpha"));
+        assert!(d.tab().managed && d.tab().harness.view.read_only);
+    }
+    ui.app.frames(32);
+    ui.app.click("#fleet");
+    ui.settle(|d| d.rig.view().section == "Fleet" && !d.rig.view().busy);
+    ui.app.frames(36);
+    assert!(ui.app.tree().contains("Show all seats") && !ui.app.tree().contains("operator.agent"));
+    assert_eq!(
+        ui.desk
+            .borrow()
+            .rig
+            .view()
+            .rows
+            .iter()
+            .filter(|r| r.focused)
+            .map(|r| r.label.clone())
+            .collect::<Vec<_>>(),
+        ["advisor.lead"]
+    );
+    ui.capture("rig-two-host-return");
+    ui.app.click("#astra-rig-close");
+    ui.settle(|d| d.rig.view().section.is_empty());
+    assert!(ui.app.host.run_command("close"));
+    ui.settle(|d| d.tabs.len() == 1 && d.tab().target.is_none());
+    assert!(posts(alpha).is_empty() && posts(beta).is_empty());
+}

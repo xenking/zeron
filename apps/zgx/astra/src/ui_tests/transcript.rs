@@ -1,0 +1,240 @@
+//! Exercise the native shell's transcript and display controls.
+use super::*;
+
+fn publish(app: &mut TestApp, state: &Json) {
+    app.host
+        .shared("astra", Value::Nil)
+        .set(Value::from_json(&state.to_string()).unwrap());
+    app.frames(28);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn local_clean_keeps_live_text_errors_answers_and_expanded_results_in_their_chat() {
+    let Shell { mut app, actions } = shell(1320.);
+    let signal = app.host.shared("astra", Value::Nil);
+    let mut state: Json = serde_json::from_str(&signal.get().to_json()).unwrap();
+    let first_token = state["token"].clone();
+    state["bookmark_key"] = json!("first:current");
+    state["j"]["running"] = json!(true);
+    state["j"]["rows"] = json!([
+        {"id":"one","role":"user","text":"Inspect both projects"},
+        {"id":"complete","role":"tool","text":"The original result","detail":{"name":"read","complete":true}},
+        {"id":"bad","role":"tool","text":"A failed check","detail":{"name":"exec","failed":true}},
+        {"id":"question","role":"tool","text":"Approved","detail":{"name":"ask","ask":{"answer":"OK"}}},
+        {"id":"pending","role":"tool","text":"","detail":{"name":"wait","complete":false}},
+        {"id":"reply","role":"assistant","text":"A live answer"}
+    ]);
+    publish(&mut app, &state);
+    capture(&mut app, "transcript-full", 1320, HEIGHT as u32);
+    app.click("#tool-result-complete");
+    app.frames(8);
+    assert!(app.find("#tool-output-complete").is_some());
+    app.click("#transcript-clean");
+    app.frames(24);
+    assert!(app.find("#tool-result-complete").is_none());
+    capture(&mut app, "transcript-clean", 1320, HEIGHT as u32);
+    for id in ["bad", "question", "pending"] {
+        assert!(app.find(&format!("#tool-result-{id}")).is_some(), "{id}");
+    }
+    state["j"]["rows"][5]["text"] = json!("A live answer with the next chunk");
+    publish(&mut app, &state);
+    assert!(app.tree().contains("next chunk"));
+    assert!(app.host.run_command("results"));
+    app.frames(20);
+    assert!(app.texts().join("\n").contains("read · done"));
+    assert!(app.host.run_command("dismiss"));
+    app.frames(20);
+    assert_eq!(app.text("#draft"), "Keep this draft");
+    state["bookmark_key"] = json!("second:current");
+    state["token"] = json!("test-B");
+    publish(&mut app, &state);
+    assert!(app.find("#tool-result-complete").is_some());
+    assert!(app.find("#tool-output-complete").is_none());
+    state["bookmark_key"] = json!("first:current");
+    state["token"] = first_token;
+    publish(&mut app, &state);
+    assert!(app.find("#tool-result-complete").is_none());
+    app.click("#transcript-full");
+    app.frames(24);
+    assert!(app.find("#tool-result-complete").is_some());
+    assert!(app.find("#tool-output-complete").is_some());
+    assert!(app.texts().join("\n").contains("The original result"));
+    assert!(!actions.borrow().iter().any(|e| e["arg"]["kind"] == "clean"));
+}
+
+#[test]
+fn user_rail_projects_prompts_and_bookmarks_jump_to_rows_and_the_tail() {
+    let Shell { mut app, actions } = shell(1320.);
+    let signal = app.host.shared("astra", Value::Nil);
+    let mut state: Json = serde_json::from_str(&signal.get().to_json()).unwrap();
+    state["bookmark_key"] = json!("first:current");
+    state["j"]["rows"] = Json::Array(
+        (0..20)
+            .map(|i| {
+                json!({
+                    "id":format!("turn-{i}"),"role":if i % 2 == 0 {"user"} else {"assistant"},
+                    "text":format!("Turn {i} with enough content to scroll.")
+                })
+            })
+            .collect(),
+    );
+    publish(&mut app, &state);
+    assert!(app.find(r#"role:button "Message 2""#).is_none());
+    app.click(r#"role:button "Message 1""#);
+    app.frames(32);
+    let selected = app.host.shared("chat.jcode.selected_mark", Value::Nil);
+    assert!(selected.get().to_json().contains("/turn-0"));
+    // Cmd-click the rail without moving the transcript to the bookmark.
+    use zgx::input::{InputEvent, Modifiers, PointerButton};
+    let b = app.bounds(r#"role:button "Message 3""#);
+    let (x, y) = (b.x + b.width / 2., b.y + b.height / 2.);
+    let button = PointerButton::Primary;
+    let command = Modifiers {
+        meta: true,
+        ..Modifiers::default()
+    };
+    app.ui
+        .dispatch_with_modifiers(InputEvent::PointerDown { x, y, button }, command);
+    app.ui
+        .dispatch_with_modifiers(InputEvent::PointerUp { x, y, button }, command);
+    app.frames(12);
+    assert!(app.tree().contains("Bookmarked message 3"));
+    assert!(selected.get().to_json().contains("/turn-0"));
+    assert!(app.host.run_command("jcode.bookmark"));
+    app.frames(12);
+    assert!(app.tree().contains("Bookmarked message 1"));
+    capture(&mut app, "message-rail", 1320, HEIGHT as u32);
+    assert!(app.host.run_command("jcode.toggle_rail"));
+    app.frames(12);
+    assert!(app.find("#rail-end").is_none());
+    assert!(app.host.run_command("jcode.toggle_rail"));
+    app.frames(12);
+    assert!(app.tree().contains("Bookmarked message 1"));
+    app.click("#rail-end");
+    app.frames(32);
+    assert!(app.tree().contains("Turn 19 with enough"));
+    assert!(
+        !actions
+            .borrow()
+            .iter()
+            .any(|e| e["arg"]["kind"] == "earlier")
+    );
+}
+
+#[test]
+fn local_clean_preserves_reading_position_if_the_top_tool_disappears() {
+    let Shell { mut app, actions } = shell(1320.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    state["j"]["rows"] = Json::Array((0..12).flat_map(|i| [
+        json!({"id":format!("u{i}"),"role":"user","text":format!("Question {i}")}),
+        json!({"id":format!("t{i}"),"role":"tool","text":"Output","detail":{"name":"read","complete":true}}),
+        json!({"id":format!("check{i}"),"role":"tool","text":"Passed","detail":{"name":"test","complete":true}}),
+        json!({"id":format!("a{i}"),"role":"assistant","text":format!("Stable answer {i}")}),
+    ]).collect());
+    publish(&mut app, &state);
+    app.click(r#"role:button "Message 21""#);
+    app.frames(32);
+    let row = r#"~"Stable answer 5""#;
+    let tool = app.bounds("#tool-result-t5");
+    let top = app.bounds("#transcript").y;
+    app.scroll("#transcript", tool.y - top + 2.);
+    app.frames(40);
+    assert!(
+        app.find(row).is_some(),
+        "Before Clean: {}",
+        app.texts().join(" | ")
+    );
+    let before = app.bounds(row);
+    assert!(before.y > top && before.y < top + 120., "{before:?}");
+    let anchor = app.host.shared("chat.transcript.anchor", Value::Nil);
+    let start = anchor.get().to_json();
+    app.click("#transcript-clean");
+    app.frames(55);
+    assert!(
+        app.find(row).is_some(),
+        "After Clean: {start} -> {} · {:?}",
+        anchor.get().to_json(),
+        before
+    );
+    let after = app.bounds(row);
+    assert!((before.y - after.y).abs() < 3., "{before:?} {after:?}");
+    app.click("#transcript-full");
+    app.frames(55);
+    assert!(
+        app.find(row).is_some(),
+        "After Full: {}",
+        app.texts().join(" | ")
+    );
+    let restored = app.bounds(row);
+    assert!(
+        (before.y - restored.y).abs() < 3.,
+        "{before:?} {restored:?}"
+    );
+    assert!(!actions.borrow().iter().any(|e| e["arg"]["kind"] == "clean"));
+}
+
+#[test]
+fn local_clean_does_not_submit_or_replace_a_pending_decision() {
+    let Shell { mut app, actions } = shell(1380.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    state["j"]["decisions"] = json!([{
+        "owner":"current","source":state["token"],"stamp":"filter","kind":"question",
+        "id":"ask:q","revision":2,"title":"Choose a target","blocked":false,"groupable":false,
+        "questions":[],"choices":[],"images":[],
+        "fields":[{"id":"target","label":"Target","kind":"text","required":true}]
+    }]);
+    publish(&mut app, &state);
+    app.fill("#decision-filter-target", "Pending answer");
+    for _ in 0..2 {
+        assert!(app.host.run_command("clean"));
+        app.frames(16);
+        assert_eq!(app.text("#decision-filter-target"), "Pending answer");
+        assert_eq!(app.text("#draft"), "Keep this draft");
+        assert!(
+            !actions
+                .borrow()
+                .iter()
+                .any(|e| e["op"] == "decision" || e["op"] == "send")
+        );
+    }
+    app.click("#submit-filter");
+    app.frames(6);
+    let trace = actions.borrow();
+    let mut replies = trace.iter().filter(|e| e["op"] == "decision");
+    let vote = &replies.next().unwrap()["arg"]["votes"][0];
+    assert_eq!(vote["stamp"], "filter");
+    assert_eq!(vote["fields"]["target"], "Pending answer");
+    assert!(replies.next().is_none());
+}
+
+#[test]
+fn legacy_server_clean_waits_for_explicit_restore_and_only_on_supported_hosts() {
+    let Shell { mut app, actions } = shell(1320.);
+    let signal = app.host.shared("astra", Value::Nil);
+    let mut state: Json = serde_json::from_str(&signal.get().to_json()).unwrap();
+    state["j"]["clean"] = json!(true);
+    state["j"]["capabilities"] = json!([]);
+    publish(&mut app, &state);
+    assert!(app.host.run_command("clean"));
+    app.frames(20);
+    let requests = || {
+        actions
+            .borrow()
+            .iter()
+            .filter(|e| e["arg"]["kind"] == "clean")
+            .count()
+    };
+    assert_eq!(requests(), 0);
+    state["j"]["capabilities"] = json!(["bounded_history_v1"]);
+    publish(&mut app, &state);
+    assert_eq!(requests(), 0);
+    assert!(app.host.run_command("clean"));
+    app.frames(25);
+    assert_eq!(requests(), 1);
+    state["j"]["error"] = json!("Cannot load full history");
+    publish(&mut app, &state);
+    assert_eq!(requests(), 1);
+}

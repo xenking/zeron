@@ -35,8 +35,13 @@ end
 local function card(...)
     return ui.column {p="$space.3",w_full=true,gap="$space.2",rounded="$radius.lg",bg="$zeron.secondary.bg",...}
 end
-local function field(state,label,submit)
-    return ds.TextField {value=state,placeholder=label,w_full=true,on_commit=submit}
+local function field(state,label,submit,id)
+    -- TextField also commits on blur. Saving a profile must never dial it.
+    return ds.TextField {value=state,placeholder=label,w_full=true,input_id=id,
+        on_key=if submit then function(e)
+            if e.key=="Enter" then submit() return true end
+            return false
+        end else nil}
 end
 local approvals=require("@app/screens/chat/approvals")
 function M.decisions(c)
@@ -55,26 +60,49 @@ end
 
 local function hosts(c)
     local target,relays,id=ui.use_state(""),ui.use_state(""),ui.use_state("")
+    local alias,name=ui.use_state(""),ui.use_state("")
+    local function machines()return c.state:get().machine_list or {}end
+    local function ssh(save)
+        c.fire("ssh",{alias=alias:peek(),save=save})
+    end
+    local function iroh(save)
+        c.fire("iroh",{name=name:peek(),target=target:peek(),relays=relays:peek(),save=save})
+    end
     local function external()
         if id:peek()~="" then c.open(id:peek()) end
     end
     return column(card(
         title(function()return c.state:get().name end),
-        line(function()local j=c.j() return if j.status and j.status~="" then j.status elseif j.online then "Connected" else "Offline" end),
+        line(function()
+            local j=c.j()
+            local status=if j.status and j.status~="" then j.status elseif j.online then "Connected" else "Offline"
+            local transport=(j.machine or {}).transport
+            return if transport and transport~=c.state:get().name then transport.." · "..status else status
+        end),
         ui.show(function()return c.j().online end,function()
-            return row(c.button("Reconnect",function()c.fire("connect")end,"secondary"),
+            return row(c.button("Reconnect",function()c.fire("reconnect")end,"secondary"),
                 c.button("Disconnect",function()c.fire("disconnect")end))
         end,function()
             return row(c.button("Connect",function()c.fire("connect")end,"secondary"))
+        end),
+        ui.show(function()return (c.j().machine or {}).can_restore end,function()
+            return ui.show(function()return (c.j().machine or {}).restoring end,function()
+                return line("Reading Desktop tabs…")
+            end,function()
+                return row(c.button("Restore Desktop tabs",function()c.fire("restore_tabs")end,"secondary"))
+            end)
+        end),
+        ui.show(function()return (c.j().machine or {}).note~=nil end,function()
+            return line(function()return (c.j().machine or {}).note or ""end)
         end)),
-        each(function()return c.state:get().hosts end,function(name,index)
-            return ui.show(function()return c.state:get().name~=name end,function()
-                return row(c.button(name,function()c.fire("host",{index=index})end,"secondary"),
+        each(machines,function(machine,index,now)
+            return ui.show(function()return not now:get().current end,function()
+                return row(c.button(machine.name,function()c.fire("host",{index=index,key=machine.key})end,"secondary"),
                     ui.show(function()
                         local s=c.state:get()
                         return s.new_draft and s.draft.text~="" and not s.draft.uncertain
                     end,function()
-                        return c.button("Copy draft here",function()c.fire("host",{index=index,copy_text=true})end)
+                        return c.button("Copy draft here",function()c.fire("host",{index=index,key=machine.key,copy_text=true})end)
                     end))
             end)
         end),
@@ -89,17 +117,39 @@ local function hosts(c)
                 return column(field(id,"Session ID",external),row(c.button("Open session",external,"secondary")))
             end)
         end),
+        disclosure("Connect with SSH","ssh-settings",function()
+            return column(field(alias,"SSH alias or user@host",function()ssh(false)end,"ssh-alias"),
+                line("Uses your SSH config and trusted hosts. Jcode must already be installed."),
+                row(c.button("Connect with SSH",function()ssh(false)end,"secondary"),
+                    c.button("Save profile",function()ssh(true)end)))
+        end),
         disclosure("Connect with Iroh","iroh-settings",function()
-            return column(field(target,"Endpoint ID or ticket"),field(relays,"Relay URLs (optional)"),
+            return column(field(name,"Name (optional)"),field(target,"Endpoint ID or ticket"),field(relays,"Relay URLs (optional)"),
                 line("Uses your Jcode device and pairing permissions."),
-                row(c.button("Connect with Iroh",function()
-                    c.fire("iroh",{target=target:peek(),relays=relays:peek()}) target:set("")
-                end,"secondary")))
+                row(c.button("Connect with Iroh",function()iroh(false)end,"secondary"),
+                    c.button("Save profile",function()iroh(true)end)))
+        end),
+        disclosure("Default machine for new chats","machine-default",function()
+            return each(machines,function(machine,_,now)
+                return row(title(machine.name),
+                    ui.show(function()return now:get().default end,function()
+                        return line("Default")
+                    end,function()
+                        return c.button("Set default",function()c.fire("default_host",{key=machine.key})end,"secondary")
+                    end),
+                    ui.show(function()return now:get().saved and not now:get().default end,function()
+                        return c.button("Forget profile",function()c.fire("forget_host",{key=machine.key})end)
+                    end))
+            end,function(machine)return machine.key end)
         end),
         ui.show(function()return c.j().online end,function()
             return disclosure("Connection details","host-details",function()
                 return column(line(function()return c.j().revision or c.j().server or ""end),
-                    line(function()return table.concat(c.j().capabilities or {},", ")end))
+                    line(function()
+                        return if (c.j().machine or {}).can_restore
+                            then "Restore reads tabs and plain text drafts. Existing drafts stay local. Attached files and model settings are skipped."
+                            else "Desktop tab restore is unavailable on this connection."
+                    end),line(function()return table.concat(c.j().capabilities or {},", ")end))
             end)
         end))
 end
@@ -145,10 +195,16 @@ local function topics(c)
             return column(row(c.button("New side question",function()c.cmd("fork_topic")end,"secondary","new-side-question"),
                 c.button("Refresh",function()c.cmd("details",{panel="topics"})end)),
                 each(function()return c.j().topics or {} end,function(item)
-                    return card(title(item.session_id),
-                        c.button("Continue topic",function()
-                            if c.j().session_id==item.parent_session_id then c.open(item.session_id) end
-                        end,"secondary"))
+                    local owner=c.state:peek().token
+                    return card(title(function()return c.j().topic_titles[item.session_id] or "Untitled side question" end),
+                        row(c.button("View answer",function()
+                            if c.state:peek().token==owner and c.j().session_id==item.parent_session_id then
+                                c.cmd("side",{action="open",id=item.session_id})
+                                c.show("")
+                            end
+                        end,"secondary"), c.button("Continue topic",function()
+                            if c.state:peek().token==owner and c.j().session_id==item.parent_session_id then c.open(item.session_id) end
+                        end,"ghost")))
                 end,function(item)return c.state:get().token.."/"..item.session_id end))
         end,function()return line("Open a personal session on a server with side questions.")end))
 end
@@ -158,22 +214,14 @@ local function results(c)
         for _, row in ipairs(c.j().rows) do if memory(row) then return true end end
         return false
     end
-    local function clean() return c.has("clean_history_v1") and c.has("bounded_history_v1") end
     return column(
         Pastes.previews(c,c.text,function()return c.state:get().draft.pastes end),
         ui.show(anyMemory,function()
             return c.button(function()return if c.state:get().reveal_memory then "Hide memory contents" else "Reveal memory in this chat" end,
                 function()c.fire("memory_visibility",{visible=not c.state:peek().reveal_memory})end)
         end),
-        ui.show(function()return c.j().earlier or clean() end,function()
-            return row(
-                ui.show(function()return c.j().earlier end,function()
-                    return c.button("Load earlier",function()c.cmd("earlier")end)
-                end),
-                ui.show(clean,function()
-                    return c.button(function()return if c.j().clean then "Full history" else "Clean Chat" end,
-                        function()c.cmd("clean",{enabled=not c.j().clean})end)
-                end))
+        ui.show(function()return c.j().earlier end,function()
+            return c.button("Load earlier",function()c.cmd("earlier")end)
         end),
         Results.tasks(c),
         each(function()

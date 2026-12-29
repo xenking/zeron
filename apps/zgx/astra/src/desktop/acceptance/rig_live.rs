@@ -264,6 +264,7 @@ fn isolated_core_fleet_inbox_and_panels() {
     assert_eq!([posts(&alpha), posts(&beta)], before);
     assert!(ui.app.host.run_command("dismiss"));
     ui.settle(|d| d.rig.view().section.is_empty());
+    catalogs::verify_owner(&mut ui, &alpha, &beta);
     iroh::verify(&mut ui, &alpha, &beta);
     verify_inbox(&mut ui, &alpha, &beta);
     for section in [
@@ -494,6 +495,9 @@ fn verify_revocation(ui: &mut Window, alpha: &Path) {
 
     // Reconnect via the unmodified bridge while Core identity is unavailable.
     // This second, already-known managed seat has no private registration.
+    // Connect is idempotent for online panes. End the verified binding first.
+    event(ui, "disconnect", json!({})).unwrap();
+    ui.settle(|d| !d.tab().harness.view.online);
     let data = peer_data(alpha);
     let operator = data["sessions"]
         .as_array()
@@ -515,6 +519,22 @@ fn verify_revocation(ui: &mut Window, alpha: &Path) {
         ));
         assert!(desk.rig.was_managed_locally(operator));
         desk.tabs[0].host.profile = profile;
+    }
+    // The previous verified binding must fail closed when the bridge stops
+    // proving its identity. No session may be attached on the changed host.
+    event(ui, "connect", json!({})).unwrap();
+    ui.settle(|d| d.tab().harness.view.status == "Host changed");
+    {
+        let mut d = ui.desk.borrow_mut();
+        assert!(!d.tab().harness.view.online);
+        assert!(d.tab().harness.view.session_id.is_none());
+        assert_eq!(d.tab().host.self_host_id.as_deref(), Some("lab-alpha"));
+        // Model a freshly configured, identity-less local route. Core still
+        // remembers managed seats and must reject direct writable opens.
+        let mut fresh = d.hosts[0].clone();
+        fresh.profile = d.tab().host.profile.clone();
+        assert!(fresh.self_host_id.is_none());
+        d.tabs[0].host = fresh;
     }
     event(ui, "connect", json!({})).unwrap();
     ui.settle(|d| d.tab().harness.view.online && d.tab().harness.view.host_id.is_none());
@@ -604,4 +624,152 @@ fn openrig_inspector_filter_navigation_and_cleanup() {
         .into_json()
         .unwrap();
     assert_eq!(stats["post"], 0);
+}
+
+#[test]
+fn work_filters_current_owner_chat_and_exact_fleet_return() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let sock = tmp.path().join("api.sock");
+    let (_core, base) = peer("rig_fixture.py", &[]);
+    let (_harness, _) = peer("harness_fixture.py", &["--socket", sock.to_str().unwrap()]);
+    let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    desk.rig = Rig::new(&base).unwrap();
+    desk.hosts[0].profile = Profile::Local { socket: sock };
+    desk.tabs[0].host = desk.hosts[0].clone();
+    let mut ui = Window::new(desk);
+    ui.app.click("#connect");
+    ui.settle(|d| !d.tab().harness.view.catalog.is_empty());
+    ui.app.fill("#draft", "Keep the original task open");
+    ui.settle(|d| d.tab().draft.text == "Keep the original task open");
+    let main = ui.desk.borrow().tab().id;
+    ui.app.click("#fleet");
+    ui.settle(|d| d.rig.view().section == "Fleet" && !d.rig.view().busy);
+    ui.app.frames(32);
+    ui.app.click(r#"role:button "OpenRig section""#);
+    ui.app.frames(12);
+    ui.app.click("#select-option-5");
+    ui.settle(|d| d.rig.view().section == "Work" && !d.rig.view().busy);
+    ui.app.frames(12);
+    assert!(ui.app.tree().contains("Audit build inputs"));
+    ui.app.click(r#"role:button "Owner""#);
+    ui.app.frames(12);
+    ui.app.click("#select-option-2");
+    ui.app.frames(12);
+    let tree = ui.app.tree();
+    assert!(!tree.contains("Audit build inputs"));
+    assert!(tree.contains("Record the acceptance run"));
+    ui.app.click(r#"role:button "State""#);
+    ui.app.frames(12);
+    ui.app.click("#select-option-2");
+    ui.app.frames(12);
+    let tree = ui.app.tree();
+    assert!(!tree.contains("Record the acceptance run"));
+    assert!(tree.contains("Review the staged migration"));
+    ui.capture("rig-work-filtered");
+    let index = buttons(&ui, "Inspect")
+        .iter()
+        .position(|(title, _)| title == "Review the staged migration")
+        .unwrap();
+    selected(&mut ui, "Inspect", index);
+    ui.settle(|d| !d.rig.view().busy);
+    assert!(ui.app.tree().contains("Review the staged migration"));
+    ui.action("Back");
+    ui.settle(|d| !d.rig.view().busy);
+    assert!(!ui.app.tree().contains("Record the acceptance run"));
+    ui.app.click(r#"role:radio "Workflows""#);
+    ui.app.frames(12);
+    assert!(ui.app.tree().contains("gated-release"));
+    let index = buttons(&ui, "Inspect")
+        .iter()
+        .position(|(title, _)| title == "gated-release")
+        .unwrap();
+    selected(&mut ui, "Inspect", index);
+    ui.settle(|d| !d.rig.view().busy);
+    ui.capture("rig-work-owner");
+    assert!(
+        ui.desk
+            .borrow()
+            .rig
+            .view()
+            .rows
+            .iter()
+            .any(|row| row.detail.contains("Owner operator@kernel")
+                && row.detail.contains("Creator advisor@kernel")),
+        "{}",
+        ui.app.tree()
+    );
+    ui.action("Open Jcode session");
+    ui.settle(|d| {
+        d.tab().managed && d.tab().harness.view.session_id.as_deref() == Some("session_1")
+    });
+    assert!(ui.desk.borrow().tab().harness.view.read_only);
+    ui.app.frames(36);
+    ui.capture("rig-work-chat");
+    assert!(ui.app.find("#send").is_none());
+    assert!(ui.app.find("#draft").is_none());
+    assert_eq!(ui.desk.borrow().state()["return_tab"]["id"], main);
+    // The return affordance is bound to two live sessions on the same executor.
+    {
+        let mut d = ui.desk.borrow_mut();
+        let origin = d.tabs.iter().position(|t| t.id == main).unwrap();
+        let saved = d.tabs[origin]
+            .harness
+            .view
+            .host_id
+            .replace("foreign".into());
+        assert!(d.return_tab(d.tab()).is_none());
+        d.tabs[origin].harness.view.host_id = saved;
+        d.tabs[origin].harness.view.online = false;
+        assert!(d.return_tab(d.tab()).is_none());
+        d.tabs[origin].harness.view.online = true;
+        let selected = d.active;
+        let before = d.tabs[selected]
+            .harness
+            .view
+            .session_id
+            .replace("other".into());
+        assert!(d.return_tab(d.tab()).is_none());
+        d.tabs[selected].harness.view.session_id = before;
+        assert_eq!(d.state()["return_tab"]["id"], main);
+    }
+    ui.app.click("#back-to-fleet");
+    ui.settle(|d| d.rig.view().section == "Fleet" && !d.rig.view().busy);
+    ui.app.frames(36);
+    let tree = ui.app.tree();
+    assert!(
+        tree.contains("Test Mac")
+            && tree.contains("operator.agent")
+            && tree.contains("Show all seats")
+    );
+    ui.capture("rig-work-fleet");
+    ui.app.click(r#"role:button "Show all seats""#);
+    ui.app.frames(12);
+    assert!(!ui.app.tree().contains("Show all seats"));
+    assert!(ui.app.host.run_command("dismiss"));
+    ui.app.frames(30);
+    ui.app.click("#side-back");
+    ui.settle(|d| d.tab().id == main);
+    ui.app.frames(32);
+    assert_eq!(ui.app.text("#draft"), "Keep the original task open");
+    assert!(ui.app.find("#back-to-fleet").is_none());
+    ui.capture("rig-work-return");
+    // Start the route validation, move away and back before polling the reply.
+    ui.app.click("#fleet");
+    ui.settle(|d| d.rig.view().section == "Fleet" && !d.rig.view().busy);
+    ui.app.frames(30);
+    ui.action("Open Jcode");
+    {
+        let mut d = ui.desk.borrow_mut();
+        assert!(d.rig.view().busy);
+        let origin = d.active;
+        let seat = d.tabs.iter().position(|t| t.managed).unwrap();
+        d.focus(seat);
+        d.focus(origin);
+    }
+    ui.settle(|d| !d.rig.view().busy);
+    assert_eq!(ui.desk.borrow().tab().id, main);
+    assert_eq!(
+        ui.desk.borrow().tab().draft.text,
+        "Keep the original task open"
+    );
 }

@@ -73,6 +73,7 @@ export type Props = {
 	on_expand: (() -> ())?,
 	keep_open: boolean?,
 	on_choose: ((value: string) -> ())?,
+	on_alt_choose: ((value: string) -> ())?,
 	on_escape: (() -> boolean)?,
 	head: Node?,
 	extra: Node?,
@@ -537,7 +538,7 @@ return ui.component(function(props: Props): Node
 			action.on_click()
 		end
 	end
-	local function choose(v: string)
+	local function choose(v: string, alt: boolean?)
 		local n = string.match(v, "^action:(%d+)$")
 		if n then
 			run(tonumber(n) :: number)
@@ -550,7 +551,9 @@ return ui.component(function(props: Props): Node
 		end
 		ui.batch(function()
 			value:set(v)
-			if props.on_choose then
+			if alt and props.on_alt_choose then
+				props.on_alt_choose(v)
+			elseif props.on_choose then
 				props.on_choose(v)
 			end
 			if not props.keep_open then
@@ -1007,7 +1010,7 @@ return ui.component(function(props: Props): Node
 				elseif e.key == "Enter" then
 					local v = hi:peek()
 					if v then
-						choose(v)
+						choose(v, e.alt)
 					end
 					return true
 				elseif e.key == "Escape" and props.on_escape and props.on_escape() then
@@ -1115,6 +1118,7 @@ return ui.component(function(props: Props): Node
 					local item_label = item.label or ""
 					local r = row({
 						role = "option",
+						focus_on_press = if props.keep_open and props.search ~= false then false else nil,
 						label = if item.hint
 							then function(): string
 								return if hint_shown(item) then `{item_label} {item.hint}` else item_label

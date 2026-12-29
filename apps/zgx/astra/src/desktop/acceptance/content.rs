@@ -105,10 +105,8 @@ fn code_mode_summary_error_and_copy_contain_one_result() {
     wait(&mut ui, "2 calls");
     assert!(ui.app.tree().contains("1 failed"));
     assert!(!ui.app.tree().contains("exited 7"));
-    ui.app.host.run_command("results");
-    wait(&mut ui, "Show result");
     ui.app.frames(15);
-    ui.app.click(r#"role:button "Show result""#);
+    ui.app.click("#tool-result-row-1");
     ui.app.frames(16);
     wait(&mut ui, "Command failed");
     let tree = ui.app.tree();
@@ -225,6 +223,50 @@ fn compact_tool_background_job_time_differs_from_invocation_and_copy_is_only_tai
 }
 
 #[test]
+fn copy_message_uses_only_the_visible_text_of_a_chat_reply_or_prompt() {
+    for role in ["assistant", "user", "human"] {
+        let mut ui = content(
+            "Visible text",
+            role,
+            json!({"stats":{"test_metadata":"internal-field"}}),
+        );
+        ui.app.frames(24);
+        ui.app.hover(r##"#transcript >> "Visible text""##);
+        ui.app.frames(24);
+        assert_eq!(
+            ui.app.tree().matches("button \"Copy message\"").count(),
+            1,
+            "{}",
+            ui.app.tree()
+        );
+        ui.app.click(r#"role:button "Copy message""#);
+        assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), "Visible text");
+        assert_eq!(ui.app.error(), None);
+    }
+}
+
+#[test]
+fn copy_message_is_absent_on_commands_memory_and_empty_replies() {
+    for (role, text, detail) in [
+        ("command", "Do not copy", Value::Null),
+        ("assistant", "Command output", json!({"command":"check"})),
+        (
+            "assistant",
+            "Private",
+            json!({"memory":{"action":"recalled"}}),
+        ),
+        ("assistant", "  ", Value::Null),
+    ] {
+        let mut ui = content(text, role, detail);
+        ui.app.frames(24);
+        ui.app.hover("#transcript >> .message-assistant");
+        ui.app.frames(24);
+        assert!(!ui.app.tree().contains("button \"Copy message\""), "{role}");
+        assert_eq!(ui.app.error(), None);
+    }
+}
+
+#[test]
 fn compact_tool_regular_messages_do_not_show_wire_metadata() {
     let mut ui = content(
         "Ready",
@@ -238,4 +280,87 @@ fn compact_tool_regular_messages_do_not_show_wire_metadata() {
     assert!(!ui.app.tree().contains("Show arguments"));
     ui.app.click(r#"role:button "Copy result""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), "Ready");
+}
+
+#[test]
+fn inline_failure_opens_only_its_turn_and_returns_to_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Desktop::new(Store::open(dir.path().join("profile")).unwrap()).unwrap();
+    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    let tab = &mut d.tabs[0];
+    tab.target = Some("chat".into());
+    tab.draft.text = "unfinished response".into();
+    let chat = &mut tab.harness.view;
+    chat.online = true;
+    chat.session_id = tab.target.clone();
+    chat.status = "Idle".into();
+    tab.workspace.bind(
+        "local",
+        "chat",
+        dir.path().to_str().unwrap(),
+        true,
+        None,
+        &[],
+    );
+    tab.workspace.view.basis = "existing staged comparison".into();
+    let mut append = |id: &str, role: &str, text: &str, detail| {
+        let mut row = crate::harness::Row::default();
+        row.id = id.into();
+        row.role = role.into();
+        row.text = text.into();
+        row.detail = detail;
+        chat.rows.push(row);
+    };
+    for id in ["first", "second"] {
+        append(id, "user", "Update the demo", Value::Null);
+        append(
+            &format!("edit-{id}"),
+            "tool",
+            &format!(
+                "Saved\n\nFile diff:\n```diff\n--- src.rs\n+++ src.rs\n@@ -1 +1 @@\n-old\n+changed-{id}\n```"
+            ),
+            json!({"tool":{"id":id, "name":"edit"}}),
+        );
+        append(
+            &format!("check-{id}"),
+            "tool",
+            &format!("output-{id}"),
+            json!({"name":"exec","error":format!("failure-{id}"),"failed":true,"complete":true,
+                  "tokens":{"arguments":4,"result":12}}),
+        );
+    }
+    let mut ui = Window::make(d, true);
+    ui.app.frames(26);
+    assert!(!ui.app.tree().contains("failure-second"));
+    let hit = ui.app.bounds("#tool-result-check-second");
+    assert!(hit.width < 140. && hit.y > 0. && hit.y < 846.);
+    ui.app.click("#tool-result-check-second");
+    wait(&mut ui, "failure-second");
+    assert!(!ui.app.tree().contains("output-first"));
+    ui.app.frames(25);
+    let before = ui.app.bounds("#tool-result-check-second");
+    ui.capture("tool-failure");
+    ui.app.click(r#"role:button "Turn diff""#);
+    wait(&mut ui, "changed-second");
+    assert!(!ui.app.tree().contains("changed-first"));
+    assert_eq!(
+        ui.desk.borrow().tab().workspace.view.basis,
+        "existing staged comparison"
+    );
+    ui.capture("tool-turn-diff");
+    ui.app.click(r#"role:button "Back to result""#);
+    wait(&mut ui, "output-second");
+    ui.app.frames(25);
+    let restored = ui.app.bounds("#tool-result-check-second");
+    assert!(
+        (before.y - restored.y).abs() <= 1.,
+        "before {before:?}, after {restored:?}"
+    );
+    assert!(!ui.app.tree().contains("changed-second"));
+    assert_eq!(ui.desk.borrow().tab().draft.text, "unfinished response");
+    ui.app.click(r#"role:button "Copy result""#);
+    assert_eq!(
+        ui.app.desktop.as_ref().unwrap().clipboard(),
+        "output-second"
+    );
 }

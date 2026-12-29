@@ -39,12 +39,16 @@ export type Session = {
 	id: string,
 	title: string,
 	summary: string?,
+	role_icon: Icon.Name?,
+	role_color: string?,
 	status: status.Kind?,
 	time: (number | string)?,
 	agent: Mark.Name?,
 	device: string?,
 	branch: string?,
 	subagents: number?,
+	parent: string?,
+	depth: number?,
 	pr: PullRequest?,
 	created: (number | string)?,
 	shelf: string?,
@@ -100,6 +104,8 @@ export type Props = {
 	on_page: ((page: any) -> ())?,
 	on_archive: ((id: string) -> ())?,
 	waiting_first: boolean?,
+	active_only: State<boolean>?,
+	catalog_bar: ((() -> number, State<boolean>) -> Node)?,
 	activity: State<boolean>?,
 	on_activity_settings: (() -> ())?,
 	on_user: (() -> ())?,
@@ -852,6 +858,7 @@ return ui.component(function(props: Props): Node
 		return props.jump_hints ~= nil and props.jump_hints() and not railed()
 	end
 	local function detail(s: Session, by: Organize): string
+		if props.catalog_bar then return s.summary or "" end
 		local p = project_of(s.id)
 		local where = SessionRow.detail(if p then p.name else nil, s.device, s.branch, by, details.location:get(), details.branch:get())
 		if not s.summary then return where end
@@ -1063,7 +1070,15 @@ return ui.component(function(props: Props): Node
 		end
 	end
 	local function agent(s: Session, strong: () -> boolean, cur: (() -> Session)?): Node
-		return SessionRow.mark(cur or now_of(s), strong)
+		local current = cur or now_of(s)
+		if not props.catalog_bar then return SessionRow.mark(current, strong) end
+		return ui.show(function() return current().role_icon ~= nil or not current().agent end, function()
+			return Icon {
+				name = function() return current().role_icon or "chat-round-line" end,
+				color = function() return current().role_color or "$text.tertiary" end,
+				size = 15,
+			}
+		end, function() return SessionRow.mark(current, strong) end)
 	end
 	local function session_glyph(s: Session, strong: () -> boolean, row: (() -> Session)?): Node
 		local cur = row or now_of(s)
@@ -1195,8 +1210,8 @@ return ui.component(function(props: Props): Node
 		local second = SessionRow.second_line(function(): string
 			return detail(cur(), by_here:get())
 		end, function(): boolean
-			return details.branch:get() and cur().branch ~= nil
-		end, second_line, fades)
+			return not props.catalog_bar and details.branch:get() and cur().branch ~= nil
+		end, second_line, fades, function() return cur().role_color or "$text.tertiary" end)
 		local function is_open(): boolean
 			return selected:get() == s.id or in_split(s.id)
 		end
@@ -1276,6 +1291,7 @@ return ui.component(function(props: Props): Node
 			end, strong, nil)
 		)
 		local function tiled(): string?
+			if cur().role_icon then return nil end
 			if not details.project_icon:get() or SessionRow.groups_by(by_here:get(), "project") then
 				return nil
 			end
@@ -1331,17 +1347,14 @@ return ui.component(function(props: Props): Node
 			h = function(): number
 				return session_h(cur(), by_here:get())
 			end,
-			indent = if place and place.tree_of
-				then function(): number
-					local t = (place.tree_of :: () -> Tree?)()
-					return if t then gutter(t) else 0
-				end
-				elseif place and place.tree then function(): number
-					return gutter(place.tree :: Tree)
-				end
-				else nil,
+			indent = function(): number
+				if not place or in_flyout or railed() or (props.active_only and props.active_only:get()) then return 0 end
+				local tree = if place.tree_of then place.tree_of() else place.tree
+				return (if tree then gutter(tree) else 0) + 12 * math.min(5,cur().depth or 0)
+			end,
 			leads = function(): boolean
-				return details.harness:get()
+				if props.catalog_bar and not railed() and tiled() then return false end
+				return cur().role_icon ~= nil or details.harness:get()
 			end,
 			wide = in_flyout,
 			hovered = hovered,
@@ -1390,6 +1403,7 @@ return ui.component(function(props: Props): Node
 			end,
 			current = if mark.state and not in_flyout then is_open else nil,
 			on_click = function(e: ClickEvent)
+				if editing() then return end
 				if markable() and e.shift then
 					mark.through(s.id, e.cmd)
 					return
@@ -1650,7 +1664,28 @@ return ui.component(function(props: Props): Node
 				return order[a.id] < order[b.id]
 			end)
 		end
-		return sorted
+		-- Sort top-level sessions as usual. A child stays in its own
+		-- section when its parent is filtered out, pinned or collected.
+		local children: { [string]: {Session} } = {}
+		for _, s in sorted do
+			local parent=s.parent
+			if parent and order[parent] then
+				children[parent]=children[parent] or {}
+				table.insert(children[parent],s)
+			end
+		end
+		if next(children)==nil then return sorted end
+		local nested: { Session } = {}
+		local seen: { [string]: boolean } = {}
+		local function add(s: Session)
+			if seen[s.id] then return end
+			seen[s.id] = true
+			table.insert(nested,s)
+			for _, child in children[s.id] or {} do add(child) end
+		end
+		for _, s in sorted do if not s.parent or not order[s.parent] then add(s) end end
+		for _, s in sorted do add(s) end
+		return nested
 	end
 	local function by_recency(groups: { Group }): { Group }
 		local made = sort:peek() == "created"
@@ -2461,6 +2496,30 @@ return ui.component(function(props: Props): Node
 			return { items = items, at = at, counts = counts }
 		end
 
+		local function catalog()
+			local count = 0
+			for _, s in index:get().everything do
+				if waiting(s) or s.status == "working" then count += 1 end
+			end
+			add({ kind = "catalog", key = "catalog", place = "regular", chain = {}, n = count, base = title_h })
+		end
+		if props.active_only and props.active_only:get() then
+			catalog()
+			local needs, working = {}, {}
+			for _, s in index:get().everything do
+				if waiting(s) then table.insert(needs, s)
+				elseif s.status == "working" then table.insert(working, s) end
+			end
+			local function bucket(title: string, rows: { Session })
+				add({ kind = "caption", key = title, place = "regular", chain = {}, title = title, base = title_h })
+				sessions_rows("regular", rows, "none", {}, "regular")
+			end
+			if #needs > 0 then bucket("Needs you", needs) end
+			if #working > 0 then bucket("Working", working) end
+			if #needs + #working == 0 then bucket("No active chats on this machine.", {}) end
+			return finish()
+		end
+
 		local pins = sessions_of(p.pinned)
 		local function zoned(chain: { Fold }, for_drag: boolean): { Fold }
 			if for_drag and dnd.zone then
@@ -2585,7 +2644,11 @@ return ui.component(function(props: Props): Node
 		end
 		local gf = fold.groups()
 		local count = if by == "none" then #listed(gs[1].sessions) else #gs + #empties
-		add({ kind = "title", key = "title:groups", place = "regular", chain = {}, title = title, n = count, fold = fold.groups, open = fold.groups_open, base = title_h })
+		if props.catalog_bar then
+			catalog()
+		else
+			add({ kind = "title", key = "title:groups", place = "regular", chain = {}, title = title, n = count, fold = fold.groups, open = fold.groups_open, base = title_h })
+		end
 		if gf.present then
 			local base = { gf }
 			local function emit_group(g: Group, chain: { Fold }, only_peeks: boolean, outer: (() -> number)?)
@@ -3339,17 +3402,12 @@ return ui.component(function(props: Props): Node
 				return { compact_slot = SLOT + gap_after, room_h = room_h, items = nil }
 			end
 			local s = sh:get()
-			local show_loc = details.location:get()
-			local show_br = details.branch:get()
 			local ix = index:get()
 			local out = table.create(#s.items, 0) :: { number }
 			for i, it in s.items do
 				if it.kind == "session" then
 					local sess = it.s :: Session
-					local stored = ix.archived[sess.id]
-					local proj = ix.project_of[sess.id] or (if stored and stored.project then ix.by_project[stored.project] else nil)
-					local det = sess.summary or SessionRow.detail(if proj then proj.name else nil, sess.device, sess.branch, it.by :: Organize, show_loc, show_br)
-					out[i] = (if det == "" then SLOT else TALL) + gap_after
+					out[i] = session_h(ix.by_id[sess.id] or ix.archived[sess.id] or sess, it.by :: Organize) + gap_after
 				elseif it.kind == "gap" then
 					out[i] = 0
 				elseif it.kind == "room" then
@@ -3641,7 +3699,12 @@ fn layer(input:LayerInput)->vec4<f32> {
 					}
 				end
 			end
-			if it.kind == "title" then
+			if it.kind == "catalog" and props.catalog_bar then
+				node = props.catalog_bar(function() return now().n or 0 end, fold.switch(fold.groups, fold.groups_open))
+			elseif it.kind == "caption" then
+				node = ui.row { class = "sidebar-category", h = TITLE, pl = "$space.2", items = "center",
+					ui.text { it.title, literal = true, text_size = "$font.size.xs", color = "$text.tertiary" } }
+			elseif it.kind == "title" then
 				node = section(locale.t(it.title :: string), fold.switch(it.fold :: () -> Fold, it.open :: State<boolean>), function(): number
 					return now().n or 0
 				end)
@@ -4523,7 +4586,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 				local ix = index:get()
 				local grouped = SessionRow.levels(organize:get())[1] == "project" and #ix.projects > 0
 				local loading = props.loading ~= nil and props.loading()
-				return not is_island and not loading and not grouped and #ix.everything == 0 and #ix.pinned_ids == 0
+				return not props.catalog_bar and not is_island and not loading and not grouped and #ix.everything == 0 and #ix.pinned_ids == 0
 			end, ui.text {
 				locale.t("ds.sidebar.empty"),
 				id = "sidebar-empty",

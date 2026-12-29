@@ -8,6 +8,9 @@ use zgx_script::ScriptHost;
 
 #[path = "../../src/mermaid.rs"]
 mod mermaid;
+#[cfg(target_os = "macos")]
+#[path = "../../src/system_sound.rs"]
+mod system_sound;
 
 mod desktop;
 mod harness;
@@ -206,6 +209,26 @@ mod ui_tests;
 // Legacy optional services are not registered in the client. Their UI callers
 // need an explicit unavailable response, including while restoring appearance.
 fn shell_services(host: &ScriptHost) {
+    #[cfg(target_os = "macos")]
+    host.action("sound.play", |kind| {
+        let zgx_script::Value::Str(kind) = kind else {
+            return;
+        };
+        let data: &[u8] = match kind.to_string().as_str() {
+            "request" => include_bytes!("../../sounds/request.wav"),
+            "attention" => include_bytes!("../../sounds/attention.wav"),
+            "done" => include_bytes!("../../sounds/done.wav"),
+            _ => return,
+        };
+        std::thread::spawn(move || {
+            use std::io::Write;
+            if let Ok(mut sound) = tempfile::Builder::new().suffix(".wav").tempfile()
+                && sound.write_all(data).is_ok()
+            {
+                let _ = system_sound::play_file(sound.path());
+            }
+        });
+    });
     for name in [
         "chat.catalog",
         "chat.catalog_on",

@@ -15,35 +15,45 @@ use std::{
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Value as Lua};
 
+mod btw;
+mod catalog;
 mod citations;
 mod display;
+mod folders;
+mod layout;
+mod machine_state;
+mod machines;
 mod recovery;
 mod search;
 use search::Search;
 
 struct Tab {
+    pane: String,
     recovery: Option<recovery::Recovery>,
     reveal_memory: bool,
     host: Host,
     target: Option<String>,
     managed: bool,
+    // In-memory navigation only. Never use the origin to grant access.
+    return_to: Option<u64>,
     pending: bool,
     harness: Harness,
     draft: Draft,
     edited: Option<Instant>,
     sending: Option<String>,
+    sending_context: bool,
     removed: Option<(usize, PathBuf)>,
     workspace: Workspace,
+    folders: folders::Folders,
     bound: Option<(u64, String, String, bool)>,
     id: u64,
 }
 impl Tab {
     fn key(&self) -> String {
-        format!(
-            "{}:{}",
-            self.host.key(),
-            self.target.as_deref().unwrap_or_default()
-        )
+        match &self.target {
+            Some(id) => format!("{}:{id}", self.host.key()),
+            None => format!("draft:{}:{}", self.host.key(), self.pane),
+        }
     }
     fn token(&self) -> String {
         format!("{}-{}", self.id, self.harness.view.generation)
@@ -73,11 +83,13 @@ impl Tab {
         self.sending = None;
         self.bound = None;
         self.workspace.clear();
+        self.folders = folders::Folders::default();
     }
     fn connect(&mut self) {
         self.recovery = None;
         self.end_connection();
         self.pending = self.target.is_some();
+        self.harness.restore_draft_route(&self.draft.route);
         if self.host.self_host_id.is_some() || self.managed {
             self.harness.connect_bound(
                 self.host.profile.clone(),
@@ -112,6 +124,9 @@ impl Tab {
                 return Err("Host identity changed. Check the selected profile.".into());
             }
         }
+        if self.host.self_host_id.is_none() && view.host_id.is_some() {
+            self.host.self_host_id = view.host_id.clone();
+        }
         if !self.managed
             && self.bound.is_none()
             && let Some(id) = self.target.as_deref().or(view.session_id.as_deref())
@@ -124,7 +139,15 @@ impl Tab {
         if self.pending {
             return self.attach();
         }
+        if !view.read_only && (self.target.is_none() || view.session_id.is_some()) {
+            let route = self.harness.draft_route();
+            if self.draft.route != route {
+                self.draft.route = route;
+                self.edited = Some(Instant::now());
+            }
+        }
         if let Some(id) = &view.session_id {
+            self.harness.full_history = !view.clean;
             if self.target.is_none() {
                 let old = self.key();
                 self.target = Some(id.clone());
@@ -148,6 +171,7 @@ impl Tab {
             {
                 self.managed = true;
                 self.workspace.clear();
+                self.folders = folders::Folders::default();
                 self.bound = None;
                 return self.attach();
             }
@@ -157,6 +181,7 @@ impl Tab {
             let cwd = view.working_dir.clone().unwrap_or_default();
             let binding = (view.generation, id.clone(), cwd.clone(), blocked);
             if self.bound.as_ref() != Some(&binding) {
+                self.folders = folders::Folders::default();
                 self.workspace.bind(
                     &self.host.name,
                     id,
@@ -179,6 +204,9 @@ impl Tab {
                 "Accepted" | "Queued" | "Delivered" | "Removed" | "Idle" | "Stopped"
             )
         {
+            if self.sending_context && view.delivery != "Removed" {
+                self.draft.context_folders.accepted();
+            }
             if self.sending.take().as_deref() == Some(&self.draft.text) {
                 self.draft.text.clear();
                 self.draft.pastes.clear();
@@ -209,14 +237,22 @@ impl Tab {
 
 pub(crate) struct Desktop {
     store: Store,
+    layout: layout::Layout,
+    host_focus: std::collections::HashMap<String, String>,
+    visible: Vec<String>,
     image_host: Option<ScriptHost>,
     image_names: std::collections::HashSet<String>,
     search: Search,
+    collections: catalog::Catalog,
     hosts: Vec<Host>,
+    machines: profile::Machines,
+    restore_request: Option<machine_state::Request>,
+    machine_note: Option<(String, String)>,
     tabs: Vec<Tab>,
     active: usize,
     next: u64,
     rig: Rig,
+    rig_origin: Option<String>,
     recording: Option<Recording>,
     notice: String,
     dirty: bool,
@@ -225,9 +261,9 @@ pub(crate) struct Desktop {
 
 impl Desktop {
     pub(crate) fn new(store: Store) -> Result<Self, String> {
-        let settings = store
-            .settings()
-            .map_err(|_| "Check the format and permissions of Zeron Jcode profiles.json")?;
+        let settings = store.settings().map_err(
+            |_| "Check the format and permissions of Zeron Jcode profiles.json and machines.json",
+        )?;
         let rig = (match settings.core {
             Some(base) => Rig::new(&base)?,
             None => Rig::default(),
@@ -235,20 +271,28 @@ impl Desktop {
         .with_executors(settings.seat_routes)?;
         let mut app = Self {
             store,
+            layout: Default::default(),
+            host_focus: Default::default(),
+            visible: vec![],
             image_host: None,
             image_names: Default::default(),
             search: Search::default(),
+            collections: Default::default(),
             hosts: settings.hosts,
+            machines: settings.machines,
+            restore_request: None,
+            machine_note: None,
             tabs: vec![],
             active: 0,
             next: 0,
             rig,
+            rig_origin: None,
             recording: None,
             notice: String::new(),
             dirty: true,
             jump: 0,
         };
-        app.select(app.hosts[0].clone(), None, false, false)?;
+        app.restore_layout()?;
         Ok(app)
     }
     fn tab(&self) -> &Tab {
@@ -256,12 +300,17 @@ impl Desktop {
     }
     fn focus(&mut self, idx: usize) {
         if idx != self.active {
+            // Leaving and returning to this tab must also cancel a pending seat jump.
+            self.rig_origin = None;
             for tab in &mut self.tabs {
                 tab.reveal_memory = false;
             }
         }
         self.recording = None;
         self.active = idx;
+        let selected = &self.tabs[idx];
+        self.host_focus
+            .insert(selected.host.key(), selected.pane.clone());
         self.search.clear();
         self.rig.cancel();
         self.dirty = true;
@@ -273,19 +322,30 @@ impl Desktop {
         managed: bool,
         connect: bool,
     ) -> Result<(), String> {
-        let key = host.key();
-        if let Some(index) = self
+        let from = self
             .tabs
-            .iter()
-            .position(|t| t.host.key() == key && t.target == target)
+            .get(self.active)
+            .filter(|t| !t.managed && t.harness.view.online)
+            .filter(|_| managed)
+            .map(|t| t.id);
+        let key = host.key();
+        if target.is_some()
+            && let Some(index) = self
+                .tabs
+                .iter()
+                .position(|t| t.host.key() == key && t.target == target)
         {
             self.focus(index);
             let tab = &mut self.tabs[index];
             if managed {
+                if let Some(id) = from.filter(|id| *id != tab.id) {
+                    tab.return_to = Some(id);
+                }
                 tab.host.self_host_id = host.self_host_id;
                 if !tab.managed {
                     tab.managed = true;
                     tab.workspace.clear();
+                    tab.folders = folders::Folders::default();
                     tab.bound = None;
                     if tab.harness.view.online {
                         return tab.attach();
@@ -297,19 +357,42 @@ impl Desktop {
             }
             return Ok(());
         }
+        self.insert(
+            host,
+            target,
+            managed,
+            connect,
+            uuid::Uuid::new_v4().to_string(),
+        )?;
+        self.tabs[self.active].return_to = from;
+        Ok(())
+    }
+    fn insert(
+        &mut self,
+        host: Host,
+        target: Option<String>,
+        managed: bool,
+        connect: bool,
+        pane: String,
+    ) -> Result<(), String> {
+        let key = host.key();
         self.next += 1;
         let mut tab = Tab {
+            pane,
             recovery: None,
             reveal_memory: false,
             host,
             target,
             managed,
+            return_to: None,
             pending: false,
             harness: Harness::with_queue_markers(self.store.queue_markers(), key),
             workspace: Workspace::default(),
+            folders: folders::Folders::default(),
             draft: Draft::default(),
             edited: None,
             sending: None,
+            sending_context: false,
             removed: None,
             bound: None,
             id: self.next,
@@ -362,7 +445,9 @@ impl Desktop {
         let rig_changed = self.rig.poll();
         dirty |= rig_changed;
         if let Some((identity, id)) = self.rig.take_open() {
-            if let Err(error) = self.seat(identity, id) {
+            if self.rig_origin.take().as_deref() == Some(self.tab().token().as_str())
+                && let Err(error) = self.seat(identity, id)
+            {
                 self.notice = error;
             }
             dirty = true;
@@ -386,6 +471,7 @@ impl Desktop {
                 dirty = true;
             }
             dirty |= tab.workspace.poll();
+            dirty |= tab.poll_folders(i == self.active || self.visible.contains(&tab.pane));
             if tab
                 .edited
                 .is_some_and(|e| e.elapsed() > Duration::from_millis(180))
@@ -410,6 +496,11 @@ impl Desktop {
                 false
             });
         }
+        dirty |= self.poll_restore();
+        if dirty && let Err(e) = self.save_layout() {
+            self.notice = e;
+        }
+        dirty |= self.poll_collections();
         dirty | self.search.poll(&self.tabs)
     }
     // Walk only server-reported ancestry on this route, including missing catalogue parents.
@@ -532,6 +623,45 @@ impl Desktop {
         source.harness.dispatch(cmd)
     }
 
+    fn return_tab(&self, tab: &Tab) -> Option<Value> {
+        let id = tab.return_to?;
+        let host = tab
+            .harness
+            .view
+            .host_id
+            .as_deref()
+            .filter(|h| !h.is_empty())?;
+        let from = self.tabs.iter().find(|t| t.id == id)?;
+        let v = &from.harness.view;
+        if !tab.managed
+            || !tab.harness.view.online
+            || tab.target.is_none()
+            || tab.harness.view.session_id != tab.target
+            || !v.online
+            || from.managed
+            || v.host_id.as_deref() != Some(host)
+            || v.session_id != from.target
+            || (!matches!(tab.host.profile, Profile::Private { .. })
+                && tab.host.key() != from.host.key())
+        {
+            return None;
+        }
+        let title = from
+            .target
+            .as_ref()
+            .and_then(|sid| v.catalog.iter().find(|r| &r.id == sid))
+            .map(|r| r.title.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if from.target.is_none() && tab.host.key() == from.host.key() {
+                    from.draft_title()
+                } else {
+                    "Back to chat"
+                }
+            });
+        Some(json!({"id":id,"title":title}))
+    }
+
     pub(crate) fn state(&self) -> Value {
         let tab = self.tab();
         let mut catalog = &tab.harness.view.catalog;
@@ -547,7 +677,12 @@ impl Desktop {
         let mut groups: Vec<Vec<&Tab>> = Vec::new();
         let mut indices = std::collections::HashMap::new();
         for t in &self.tabs {
-            let key = (t.host.key(), self.root(t), t.managed);
+            let key = (
+                t.host.key(),
+                self.root(t),
+                t.managed,
+                t.target.is_none().then_some(&t.pane),
+            );
             let index = *indices.entry(key).or_insert_with(|| {
                 groups.push(Vec::new());
                 groups.len() - 1
@@ -557,9 +692,11 @@ impl Desktop {
         let tabs=groups.iter().map(|group|{
             let t=group.iter().find(|t|t.id==tab.id).copied().unwrap_or(group[0]);
             let view=&t.harness.view;
-            let title=if view.online {t.target.as_ref().and_then(|id|view.catalog.iter().find(|r|r.id==*id)).map(|r|r.title.as_str()).or(t.target.as_deref()).unwrap_or("New chat")}else{"Offline"};
+            let title=if view.online {t.target.as_ref().and_then(|id|view.catalog.iter().find(|r|r.id==*id)).map(|r|r.title.as_str()).or(t.target.as_deref()).unwrap_or_else(||t.draft_title())}else if t.target.is_none(){t.draft_title()}else{"Offline"};
             let waiting=group.iter().map(|g|g.harness.view.decisions.len()).sum::<usize>();
-            json!({"id":t.id,"title":title,"name":t.host.name,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
+            let here=t.host.key()==tab.host.key();
+            let cwd=if here && !t.managed { view.working_dir.as_deref().or_else(||t.target.is_none().then_some(t.draft.cwd.as_str())) }else{None};
+            json!({"id":t.id,"pane":t.pane,"here":here,"existing":t.target.is_some(),"session":view.session_id,"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
         }).collect::<Vec<_>>();
         let workspace_tokens = self
             .tabs
@@ -580,6 +717,7 @@ impl Desktop {
                 harness["error"] = json!("Restoring session snapshot…");
             }
         }
+        harness["machine"] = self.machine_info();
         harness["local_voice_settings"] = json!(
             matches!(tab.host.profile, Profile::ThisMac { .. })
                 && tab.harness.view.online
@@ -616,10 +754,25 @@ impl Desktop {
         {
             harness["catalog"] = json!(catalog);
         }
-        json!({"workspace_tokens":workspace_tokens,"root":root,"search":self.search.view(),"bookmark_key":tab.key(),"token":tab.token(),"id":tab.id,"name":tab.host.name,"tabs":tabs,
-            "hosts":self.hosts.iter().map(|h|&h.name).collect::<Vec<_>>(),"j":harness,
+        let mut draft = json!(&tab.draft);
+        draft.as_object_mut().unwrap().remove("context_folders");
+        // Publish labels only for sessions already visible to this verified host.
+        let mut seat_by_session = std::collections::BTreeMap::new();
+        if harness["online"] == true
+            && !matches!(tab.host.profile, Profile::Private { .. })
+            && let Some(host) = tab.harness.view.host_id.as_deref()
+        {
+            let current = tab.harness.view.session_id.as_deref();
+            for id in catalog.iter().map(|r| r.id.as_str()).chain(current) {
+                if let Some(role) = self.rig.role(host, id) {
+                    seat_by_session.insert(id, role);
+                }
+            }
+        }
+        json!({"return_tab":self.return_tab(tab),"seat_by_session":seat_by_session,"folders":tab.folder_view(),"places":self.places(),"pane":tab.pane,"peers":self.peers(),"workspace_tokens":workspace_tokens,"root":root,"search":self.search.view(),"bookmark_key":tab.key(),"token":tab.token(),"id":tab.id,"name":tab.host.name,"tabs":tabs,
+            "machine_list":self.machine_list(),"hosts":self.hosts.iter().map(|h|&h.name).collect::<Vec<_>>(),"j":harness,
             "new_draft":tab.target.is_none() && tab.harness.view.session_id.is_none(),
-            "reveal_memory":tab.reveal_memory,"can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":tab.draft,"rig":self.rig.view(),"workspace":tab.workspace.view,
+            "reveal_memory":tab.reveal_memory,"can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":draft,"rig":self.rig.view(),"workspace":tab.workspace.view,
             "notice":self.notice,"recording":self.recording.is_some(),"jump":self.jump})
     }
     fn invoke(&mut self, payload: &Lua) -> Result<(), String> {
@@ -655,8 +808,15 @@ impl Desktop {
         let arg = &event["arg"];
         let text = |key: &str| arg[key].as_str().unwrap_or_default();
         let num = |key: &str| arg[key].as_u64().unwrap_or(0);
+        // Explicit project actions and existing sessions stay with their owner.
+        let default = ((op == "new"
+            && arg["choose_folder"] != true
+            && matches!(text("project"), "" | "none"))
+            || (op == "close" && self.tabs.len() == 1))
+            .then(|| self.default_host())
+            .transpose()?;
         let tab = &mut self.tabs[self.active];
-        if op != "draft" {
+        if op != "draft" && op != "panes" {
             self.dirty = true;
             self.notice.clear();
         }
@@ -665,6 +825,7 @@ impl Desktop {
                 op,
                 "draft"
                     | "folder"
+                    | "folders"
                     | "attach"
                     | "attach_skill"
                     | "remove_file"
@@ -682,7 +843,7 @@ impl Desktop {
             && tab.target != tab.harness.view.session_id
             && matches!(
                 op,
-                "send" | "workspace" | "command" | "voice" | "attach_skill"
+                "send" | "workspace" | "folders" | "command" | "voice" | "attach_skill"
             )
         {
             return Err("Wait for the session snapshot before sending commands.".into());
@@ -690,7 +851,7 @@ impl Desktop {
         if tab.target.is_some()
             && matches!(
                 op,
-                "send" | "workspace" | "command" | "voice" | "attach_skill"
+                "send" | "workspace" | "folders" | "command" | "voice" | "attach_skill"
             )
             && tab
                 .harness
@@ -704,7 +865,7 @@ impl Desktop {
         if !tab.managed
             && matches!(
                 op,
-                "send" | "workspace" | "command" | "voice" | "attach_skill"
+                "send" | "workspace" | "folders" | "command" | "voice" | "attach_skill"
             )
             && let Some(id) = tab
                 .target
@@ -729,15 +890,41 @@ impl Desktop {
             return Err("Review or discard dictation before sending.".into());
         }
         match op {
-            "connect" => {
-                self.recording = None;
-                tab.connect();
+            "folders" => self.folder_action(text("action"), text("value"))?,
+            "rename" | "collection" => self.catalog_action(op, arg)?,
+            "panes" => {
+                self.dirty = true;
+                self.visible = arg["ids"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(6)
+                    .filter_map(|id| id.as_str().map(str::to_owned))
+                    .collect();
             }
-            "disconnect" => {
-                tab.recovery = None;
-                tab.harness.disconnect();
-                tab.end_connection();
+            "connect" | "reconnect" | "disconnect" => {
                 self.recording = None;
+                let selected = tab.host.key();
+                for t in &mut self.tabs {
+                    if t.host.key() != selected {
+                        continue;
+                    }
+                    if op == "disconnect" {
+                        t.recovery = None;
+                        t.harness.disconnect();
+                        t.end_connection();
+                    } else {
+                        let view = &t.harness.view;
+                        // A successful Hello can still be followed by a failed attach.
+                        let failed =
+                            t.target.is_some() && view.session_id.is_none() && view.error.is_some();
+                        if view.status != "Connecting"
+                            && (op == "reconnect" || !view.online || failed)
+                        {
+                            t.connect();
+                        }
+                    }
+                }
             }
             "host" => {
                 let h = self
@@ -745,6 +932,9 @@ impl Desktop {
                     .get((num("index") as usize).wrapping_sub(1))
                     .ok_or("No such profile")?
                     .clone();
+                if arg["key"].as_str().is_some_and(|key| h.key() != key) {
+                    return Err("Machine list changed. Choose the host again.".into());
+                }
                 let copy = arg["copy_text"] == true;
                 if copy
                     && (tab.target.is_some()
@@ -757,7 +947,25 @@ impl Desktop {
                     return Err("Choose an unsent personal draft and a different host.".into());
                 }
                 let copied = copy.then(|| (tab.draft.text.clone(), tab.draft.pastes.clone()));
-                self.select(h, None, false, true)?;
+                let key = h.key();
+                let focused = self.host_focus.get(&key);
+                let index = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.host.key() == key && (!copy || t.target.is_none()))
+                    .max_by_key(|(_, t)| focused == Some(&t.pane))
+                    .map(|(i, _)| i);
+                if let Some(index) = index {
+                    self.focus(index);
+                    let selected = &mut self.tabs[index];
+                    if !selected.harness.view.online && selected.harness.view.status != "Connecting"
+                    {
+                        selected.connect();
+                    }
+                } else {
+                    self.select(h, None, false, true)?;
+                }
                 if let Some((text, pastes)) = copied {
                     let target = &mut self.tabs[self.active];
                     if !target.draft.text.is_empty()
@@ -777,44 +985,8 @@ impl Desktop {
                     target.save(&self.store)?;
                 }
             }
-            "iroh" => {
-                let target = text("target").trim();
-                if target.is_empty() {
-                    return Err("Enter a Jcode endpoint ID or ticket.".into());
-                }
-                let host = Host {
-                    name: format!("Iroh {}", self.hosts.len()),
-                    profile: Profile::Iroh {
-                        target: target.to_owned(),
-                        relay_urls: text("relays")
-                            .split_whitespace()
-                            .map(str::to_owned)
-                            .collect(),
-                    },
-                    self_host_id: None,
-                };
-                let host = if let Some(known) = self.hosts.iter().find(|h| h.key() == host.key()) {
-                    if let (
-                        Profile::Iroh {
-                            relay_urls: saved, ..
-                        },
-                        Profile::Iroh {
-                            relay_urls: requested,
-                            ..
-                        },
-                    ) = (&known.profile, &host.profile)
-                        && saved != requested
-                    {
-                        return Err("This endpoint has a different relay configuration. Select its existing host or update the profile before reconnecting.".into());
-                    }
-                    // Do not drop the profile's expected self_host_id when reusing an endpoint.
-                    known.clone()
-                } else {
-                    self.hosts.push(host.clone());
-                    host
-                };
-                self.select(host, None, false, true)?;
-            }
+            "restore_tabs" => self.restore_tabs()?,
+            "iroh" | "ssh" | "default_host" | "forget_host" => self.machine(op, arg)?,
             "tab" => {
                 let i = self
                     .tabs
@@ -823,6 +995,40 @@ impl Desktop {
                     .ok_or("Tab closed")?;
                 self.focus(i);
             }
+            "close_panes" => {
+                let current = tab.id;
+                let host = tab.host.key();
+                let ids = arg["ids"].as_array().ok_or("Missing panes")?;
+                let closing = |t: &Tab| t.host.key() == host && ids.iter().any(|id| id == &t.pane);
+                let replacement = self
+                    .tabs
+                    .iter()
+                    .all(closing)
+                    .then(|| self.default_host())
+                    .transpose()?;
+                for t in self.tabs.iter_mut().filter(|t| closing(t)) {
+                    t.save(&self.store)?;
+                }
+                self.tabs.retain_mut(|t| {
+                    if !closing(t) {
+                        return true;
+                    }
+                    if let Some((_, file)) = t.removed.take() {
+                        self.store.discard(&file);
+                    }
+                    t.harness.close();
+                    false
+                });
+                if let Some(h) = replacement {
+                    self.select(h, None, false, false)?;
+                }
+                self.focus(
+                    self.tabs
+                        .iter()
+                        .position(|t| t.id == current)
+                        .unwrap_or_else(|| self.active.min(self.tabs.len() - 1)),
+                );
+            }
             "close" => {
                 tab.save(&self.store)?;
                 if let Some((_, file)) = tab.removed.take() {
@@ -830,8 +1036,8 @@ impl Desktop {
                 }
                 tab.harness.close();
                 self.tabs.remove(self.active);
-                if self.tabs.is_empty() {
-                    self.select(self.hosts[0].clone(), None, false, false)?;
+                if let Some(host) = default {
+                    self.select(host, None, false, false)?;
                 }
                 self.focus(self.active.min(self.tabs.len() - 1));
             }
@@ -865,7 +1071,7 @@ impl Desktop {
                 if op == "open" && id.is_empty() {
                     return Err("Enter a session ID".into());
                 }
-                let host = tab.host.clone();
+                let host = default.unwrap_or_else(|| tab.host.clone());
                 if matches!(host.profile, Profile::Private { .. }) {
                     return Err("Return to your main host to open other sessions.".into());
                 }
@@ -889,7 +1095,21 @@ impl Desktop {
                 } else {
                     None
                 };
-                self.select(host, (op == "open").then(|| id.to_owned()), managed, true)?;
+                let folder = folder.or_else(|| {
+                    (op == "new" && !text("project").is_empty() && text("project") != "none")
+                        .then(|| text("project").to_owned())
+                });
+                let connect = op == "open"
+                    || self
+                        .tabs
+                        .iter()
+                        .any(|t| t.host.key() == host.key() && t.harness.view.online && !t.managed);
+                self.select(
+                    host,
+                    (op == "open").then(|| id.to_owned()),
+                    managed,
+                    connect,
+                )?;
                 if let Some(folder) = folder {
                     let draft = &mut self.tabs[self.active];
                     draft.draft.cwd = folder;
@@ -1038,7 +1258,8 @@ impl Desktop {
                 if tab.draft.text.trim().is_empty() && tab.draft.files.is_empty() {
                     return Err("Enter a message or attach a file".into());
                 }
-                if tab.draft.text.trim_start().starts_with('/') {
+                let side = tab.side_question()?;
+                if side.is_none() && tab.draft.text.trim_start().starts_with('/') {
                     return Err("Unsupported slash command. Use the command menu or select a skill with Tab.".into());
                 }
                 if text("text") != tab.draft.text {
@@ -1053,7 +1274,8 @@ impl Desktop {
                     tab.draft.uncertain = false;
                     return Err(error);
                 }
-                let command = Command::Compose {
+                tab.sending_context = side.is_none();
+                let command = side.unwrap_or_else(|| Command::Compose {
                     text: tab.draft.text.clone(),
                     files: tab.draft.files.clone(),
                     pastes: tab.draft.pastes.clone(),
@@ -1064,8 +1286,9 @@ impl Desktop {
                     } else {
                         tab.draft.mode.clone()
                     },
+                    context_folders: tab.draft.context_folders.clone(),
                     working_dir: Some(tab.draft.cwd.clone()),
-                };
+                });
                 if let Err(e) = tab.harness.dispatch(command) {
                     tab.draft.uncertain = false;
                     tab.edited = Some(Instant::now());
@@ -1129,6 +1352,7 @@ impl Desktop {
                 "cancel" => self.recording = None,
                 _ => return Err("Dictation is unavailable on this host.".into()),
             },
+            "command" if text("kind") == "side" => tab.side_action(arg, &self.rig)?,
             "command" => {
                 let command: Command = serde_json::from_value(arg.clone())
                     .map_err(|_| "Unsupported Jcode operation")?;
@@ -1177,11 +1401,34 @@ impl Desktop {
                 {
                     return Err("Use OpenRig for managed seats.".into());
                 }
+                let invalidate = matches!(&command, Command::Remove { .. } | Command::Compact);
                 tab.harness.dispatch(command)?;
+                if invalidate && !tab.draft.context_folders.is_empty() {
+                    tab.draft.context_folders.invalidate();
+                    tab.edited = Some(Instant::now());
+                }
             }
             "rig" => match text("action") {
-                "show" => self.rig.show(text("value")),
-                "click" => self.rig.click(text("id")),
+                "show" => {
+                    let tab = self.tab();
+                    let seat = tab
+                        .managed
+                        .then(|| {
+                            tab.harness
+                                .view
+                                .host_id
+                                .clone()
+                                .zip(tab.harness.view.session_id.clone())
+                        })
+                        .flatten();
+                    self.rig.show_for(text("value"), seat);
+                }
+                "click" => {
+                    if !self.rig.view().busy {
+                        self.rig_origin = Some(self.tab().token());
+                    }
+                    self.rig.click(text("id"));
+                }
                 "confirm" => self.rig.confirm(text("id"), text("value")),
                 "cancel" => self.rig.cancel(),
                 _ => return Err("Unknown Core action".into()),
@@ -1189,6 +1436,9 @@ impl Desktop {
             "workspace" => {
                 if !tab.harness.view.online {
                     return Err("Workspace unavailable".into());
+                }
+                if arg.get("root").is_some() && text("root") != tab.workspace.view.cwd {
+                    return Err("The workspace folder changed. Choose the file again.".into());
                 }
                 if text("action") == "save"
                     && arg.get("path").is_some()
@@ -1220,6 +1470,7 @@ impl Desktop {
 
 impl Drop for Desktop {
     fn drop(&mut self) {
+        let _ = self.save_layout();
         for tab in &mut self.tabs {
             let _ = tab.save(&self.store);
             if let Some((_, file)) = tab.removed.take() {
@@ -1245,7 +1496,10 @@ pub fn profile_store() -> Result<(Store, PathBuf), String> {
     Ok((store, settings))
 }
 
+mod tool_diff;
+
 fn install_history_images(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
+    tool_diff::install(host, app);
     app.borrow_mut().image_host = Some(host.clone());
     let desk = Rc::downgrade(app);
     host.async_action("astra.history_image", move |payload| {
@@ -1302,6 +1556,10 @@ fn install_history_images(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
 pub fn install(cx: &mut WindowContext, host: &ScriptHost, store: Store) -> Result<(), String> {
     let app = Rc::new(RefCell::new(Desktop::new(store)?));
     install_history_images(host, &app);
+    let desk = Rc::downgrade(&app);
+    Workspace::install_terminal(move |rt| {
+        desk.upgrade()?.borrow().tab().workspace.mount_terminal(rt)
+    });
     let shared = host.shared(
         "astra",
         Lua::from_json(&app.borrow().state().to_string()).ok_or("Cannot publish initial view")?,
@@ -1521,3 +1779,6 @@ mod guard_tests {
         assert_eq!(desk.tabs.len(), 1);
     }
 }
+
+#[cfg(test)]
+mod panes_tests;

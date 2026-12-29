@@ -44,6 +44,9 @@ impl Window {
         Self::make(desk, false)
     }
     fn make(desk: Desktop, clipboard: bool) -> Self {
+        Self::stored(desk, clipboard, None)
+    }
+    fn stored(desk: Desktop, clipboard: bool, storage: Option<PathBuf>) -> Self {
         let desk = Rc::new(RefCell::new(desk));
         let service = Rc::downgrade(&desk);
         let load = |rt: &zgx::reactive::Runtime| {
@@ -51,11 +54,24 @@ impl Window {
                 rt,
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/app.luau"),
             );
+            let host = match storage {
+                Some(path) => host.storage(path),
+                None => host,
+            };
             host.shared("platform", "macos");
             host.shared("window", "main");
             host.shared("jcode", true);
             crate::shell_services(&host);
             install_history_images(&host, &desk);
+            let active = service.clone();
+            Workspace::install_terminal(move |rt| {
+                active
+                    .upgrade()?
+                    .borrow()
+                    .tab()
+                    .workspace
+                    .mount_terminal(rt)
+            });
             crate::mermaid::install(&host, None);
             host.window_size(rt.signal((1320., 846.)));
             host.shared(
@@ -329,7 +345,10 @@ fn child_and_parent_share_a_tab_only_on_their_own_host() {
     assert_eq!(v["tabs"].as_array().unwrap().len(), 3);
     assert_eq!(v["tabs"][2]["name"], "Other");
 }
+mod machine_ui;
 mod multihost;
+mod navigation;
+mod projects;
 
 #[test]
 fn native_shell_home() {
@@ -364,6 +383,8 @@ fn native_shell_home() {
 mod files;
 
 mod attachments;
+mod btw;
+mod commands;
 mod content;
 mod continuity;
 mod queue_live;

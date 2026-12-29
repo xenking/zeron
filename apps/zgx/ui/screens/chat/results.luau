@@ -20,6 +20,7 @@ local function input(row)
     end
     return d.input
 end
+M.input = input
 
 local function failed(step)
     return step.status == "error" or step.status == "interrupted"
@@ -36,7 +37,7 @@ local function jobTime(task)
     return string.format(" · %.1f s", task.duration_secs)
 end
 
-function M.summary(row, tasks)
+function M.summary(row, tasks, expanded, filename)
     local d = row.detail or {}
     local tool = d.tool or {}
     local info = calls(row)
@@ -47,9 +48,10 @@ function M.summary(row, tasks)
         if step.status == "running" then running += 1 end
     end
     local name = d.name or tool.name or "Tool"
-    local args = input(row)
-    local intent = if type(args) == "table" then args.intent else nil
-    local title = name
+    -- Intent is free text. It can include a command or its arguments.
+    local args = if expanded or name == "bg" then input(row) else nil
+    local intent = if expanded and type(args) == "table" then args.intent else nil
+    local title = if filename then name .. " " .. filename else name
     if type(intent) == "string" and intent ~= "" then
         title ..= " · " .. string.gsub(intent, "%s+", " ")
     end
@@ -64,9 +66,9 @@ function M.summary(row, tasks)
     local count = #steps + (info.codemode_calls_omitted or 0)
     if count > 0 then title ..= " · " .. count .. (if count == 1 then " call" else " calls") end
     if failures > 0 then title ..= " · " .. failures .. " failed"
-    elseif tool.is_error or d.failed or info.codemode_status == "error" then title ..= " · failed"
+    elseif tool.is_error or d.failed or d.error or info.codemode_status == "error" or info.codemode_status == "interrupted" then title ..= " · failed"
     elseif d.complete == false and running == 0 then title ..= " · running"
-    elseif d.complete or tool.id then title ..= " · done" end
+    elseif (d.complete or tool.id) and (expanded or not filename) then title ..= " · done" end
     if running > 0 then title ..= " · " .. running .. " running" end
     if tool.duration_ms then title ..= " · " .. tool.duration_ms .. " ms"
     elseif d.observed_ms then title ..= " · ~" .. d.observed_ms .. " ms" end
@@ -100,8 +102,8 @@ local function receipts(now)
     end, {w_full=true})
 end
 
-function M.detail(c, now, turn)
-    local open, full = ui.use_state(false), ui.use_state(false)
+function M.detail(c, now, turn, inline)
+    local open, full = ui.use_state(inline == true), ui.use_state(false)
     local function tool() return now:get().role == "tool" end
     local function output(row)
         return if full:get() or row.role ~= "tool" then row.text else body(row)
@@ -115,9 +117,9 @@ function M.detail(c, now, turn)
         return items
     end
     return ui.column {w_full=true, gap="$space.2",
-        ui.show(tool, function()
+        if inline then nil else ui.show(tool, function()
             return ui.column {w_full=true, gap="$space.1",
-                text(function() return M.summary(now:get(), (c.j().background or {}).tasks) end, "primary"),
+                text(function() return M.summary(now:get(), (c.j().background or {}).tasks, open:get()) end, "primary"),
                 ui.show(function() return not open:get() and #chips() > 0 end, function()
                     return ui.row {w_full=true, flex_wrap=true, gap="$space.1",
                         ui.each(ui.computed(chips),function(x)
@@ -129,7 +131,7 @@ function M.detail(c, now, turn)
             }
         end),
         ui.row {w_full=true, gap="$space.1", flex_wrap=true,
-            ui.show(tool,function()
+            if inline then nil else ui.show(tool,function()
                 return c.button(function() return if open:get() then "Collapse" else "Show result" end,
                     function() open:toggle() full:set(false) end, "secondary")
             end),
@@ -193,7 +195,8 @@ function M.detail(c, now, turn)
                         ui.show(arguments,function()
                             return text(function()
                                 local row = now:get()
-                                return (row.detail or {}).input or ui.json.encode(input(row))
+                                local raw = (row.detail or {}).input
+                                return if type(raw) == "string" then raw else ui.json.encode(input(row))
                             end)
                         end),
                     }

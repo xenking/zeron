@@ -20,6 +20,9 @@ pub enum Profile {
         device: u64,
         inode: u64,
     },
+    Ssh {
+        alias: String,
+    },
     Iroh {
         target: String,
         #[serde(default)]
@@ -32,6 +35,21 @@ pub enum Profile {
 }
 
 impl Profile {
+    pub(crate) fn validate_remote(&self) -> Result {
+        match self {
+            Self::Ssh { alias } => {
+                if validate_host(alias)? != *alias {
+                    return Err("Unexpected whitespace in SSH host".into());
+                }
+            }
+            Self::Iroh { target, relay_urls } => {
+                RelayPolicy::parse(Network::default(), relay_urls)?.address(target)?;
+            }
+            _ => return Err("Only SSH and Iroh profiles can be saved here".into()),
+        }
+        Ok(())
+    }
+
     pub fn local() -> Self {
         Self::ThisMac {
             socket: sdk::api_socket_path(),
@@ -46,6 +64,44 @@ impl Profile {
     }
 
     pub(super) fn dial(&self) -> Result<JcodeClient> {
+        let client = self.open_transport()?;
+        let frame = client.request(ApiRequest::Ping).map_err(reason)?;
+        if frame.v != api::API_VERSION_MAJOR || !matches!(frame.event, ApiEvent::Pong) {
+            return Err("Expected a Harness v1 pong".into());
+        }
+        Ok(client)
+    }
+
+    /// A Desktop state connection must never attach a session. Its first
+    /// request after Hello is the requested read, even when using SSH/Iroh.
+    pub(crate) fn desktop_snapshot(
+        &self,
+        active: &JcodeClient,
+    ) -> Result<sdk::desktop_state::DesktopStateSnapshot> {
+        use sdk::desktop_state::DesktopStateClient;
+        if active.is_closed()
+            || matches!(self, Self::Private { .. })
+            || !active.supports(api::DESKTOP_STATE_CAPABILITY)
+        {
+            return Err("This connection cannot restore Desktop tabs.".into());
+        }
+        let peer = self
+            .open_transport()
+            .map_err(|_| "Could not reach the selected machine.")?;
+        if active.is_closed()
+            || peer.openrig_self_host_id() != active.openrig_self_host_id()
+            || peer.server != active.server
+            || peer.runtime_identity.as_ref().map(|v| &v.git_hash)
+                != active.runtime_identity.as_ref().map(|v| &v.git_hash)
+        {
+            return Err("Machine identity changed. Reconnect before restoring tabs.".into());
+        }
+        DesktopStateClient::new(peer)
+            .and_then(|client| client.get("desktop"))
+            .map_err(|_| "Could not read Desktop tabs from this machine.".into())
+    }
+
+    fn open_transport(&self) -> Result<JcodeClient> {
         let mut options = ConnectOptions {
             client_name: format!("astra-zgx/{}", env!("CARGO_PKG_VERSION")),
             ensure_runtime: false,
@@ -112,6 +168,17 @@ impl Profile {
                 }
                 Ok(c)
             }
+            Self::Ssh { alias } => {
+                self.validate_remote()?;
+                // The SDK opens the remote Harness stdio bridge over system SSH.
+                // No local runtime, password prompts, installation or host-key enrollment.
+                JcodeClient::connect_ssh(sdk::SshConnectOptions {
+                    client_name: options.client_name,
+                    request_timeout: options.request_timeout,
+                    connect_timeout: Duration::from_secs(15),
+                    ..sdk::SshConnectOptions::new(alias)
+                })
+            }
             Self::Iroh { target, relay_urls } => {
                 options.socket_path = Some(PathBuf::new());
                 let home = sdk::user_jcode_home();
@@ -129,12 +196,70 @@ impl Profile {
             }
         }
         .map_err(reason)?;
-        let frame = client.request(ApiRequest::Ping).map_err(reason)?;
-        if frame.v != api::API_VERSION_MAJOR || !matches!(frame.event, ApiEvent::Pong) {
-            return Err("Expected a Harness v1 pong".into());
-        }
         Ok(client)
     }
+}
+
+// From jcode-desktop-harness 33acbbb2, remote_targets.rs.
+// Copyright (c) 2026 Jeremy Huang, MIT (vendor/jcode-desktop-openrig/LICENSE).
+/// Validate a single SSH destination, not an SSH command or URL.
+///
+/// Surrounding spaces are trimmed. Control characters, non-ASCII characters,
+/// options, whitespace within the target, and shell metacharacters are rejected.
+/// Supports aliases, DNS names, IPv4, IPv6 (including brackets and scope IDs),
+/// and an optional `user@` prefix. Returned spelling and case are preserved.
+fn validate_host(value: &str) -> Result<String> {
+    if value.chars().any(char::is_control) {
+        return Err("SSH host must not contain control characters".into());
+    }
+    let value = value.trim();
+    if value.is_empty() {
+        return Err("Enter an SSH host or alias".into());
+    }
+    if value.len() > 1024 || !value.is_ascii() || value.bytes().any(|c| c.is_ascii_whitespace()) {
+        return Err("SSH host must be a single ASCII destination".into());
+    }
+    let host = if let Some((user, host)) = value.split_once('@') {
+        if !safe_name(user) || host.contains('@') {
+            return Err("Invalid SSH username".into());
+        }
+        host
+    } else {
+        value
+    };
+    if host.contains(':') || host.starts_with('[') {
+        let address = if host.starts_with('[') {
+            host.strip_prefix('[')
+                .and_then(|h| h.strip_suffix(']'))
+                .ok_or_else(|| "Invalid bracketed IPv6 address".to_string())?
+        } else {
+            host
+        };
+        let ip = if let Some((ip, scope)) = address.split_once('%') {
+            if !safe_name(scope) {
+                return Err("Invalid IPv6 scope ID".into());
+            }
+            ip
+        } else {
+            address
+        };
+        if ip.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err("Invalid IPv6 address".into());
+        }
+    } else if !safe_name(host) {
+        return Err(
+            "Use an SSH alias, hostname, or IP address, without options or shell characters".into(),
+        );
+    }
+    Ok(value.into())
+}
+
+fn safe_name(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
 fn paired_origin(origin: &str, debug: bool) -> bool {
@@ -366,6 +491,141 @@ impl RelayPolicy {
 mod policy_tests {
     use super::*;
     use iroh_tickets::endpoint::EndpointTicket;
+
+    #[test]
+    fn save_in_connections_never_submits_a_connect_action_on_blur() {
+        use super::super::decisions::tests::native::{publish, window};
+        window(|app, state, trace| {
+            state["machine_list"] = json!([
+                {"key":"local","name":"This Mac","current":true,"default":true,"saved":false},
+                {"key":"second","name":"Other machine","current":false,"default":false,"saved":true}
+            ]);
+            publish(app, state);
+            app.click(r#"role:button "Choose host""#);
+            app.frames(30);
+            app.click("#ssh-settings");
+            app.frames(20);
+            app.type_text("#ssh-alias", "user@host.invalid");
+            app.frames(8);
+            app.click(r#"role:button "Save profile""#);
+            app.frames(12);
+            app.click("#ssh-settings");
+            app.click("#machine-default");
+            app.frames(18);
+            app.click(r#"role:button "Set default""#);
+            app.frames(10);
+            assert_eq!(app.error(), None);
+            let trace = trace.borrow();
+            let saves: Vec<_> = trace.iter().filter(|r| r["op"] == "ssh").collect();
+            assert_eq!(saves.len(), 1);
+            assert_eq!(
+                saves[0]["arg"],
+                json!({"alias":"user@host.invalid","save":true})
+            );
+            assert!(
+                trace
+                    .iter()
+                    .any(|r| r["op"] == "default_host" && r["arg"]["key"] == "second")
+            );
+            assert!(
+                !trace
+                    .iter()
+                    .any(|r| r["op"] == "host" || r["op"] == "connect")
+            );
+        });
+    }
+
+    #[test]
+    fn ssh_rejects_options_commands_and_ambiguous_targets_before_dial() {
+        for alias in ["dev", "user@build-dev", "user@[::1]", "fe80::1%en0"] {
+            let profile = Profile::Ssh {
+                alias: alias.into(),
+            };
+            assert!(!profile.is_local());
+            profile.validate_remote().unwrap();
+        }
+        for alias in [
+            "-Fconfig",
+            "dev -A",
+            "-E@dev",
+            "dev\n",
+            "a@b@c",
+            "host:22",
+            "ssh://dev",
+            "iroh:invalid",
+            "host;echo",
+            "$(hostname)",
+        ] {
+            assert!(
+                Profile::Ssh {
+                    alias: alias.into()
+                }
+                .validate_remote()
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn ssh_uses_system_alias_and_verified_noninteractive_sdk_bridge() {
+        use std::{env, fs, os::unix::fs::PermissionsExt};
+        const STUB: &str = r#"#!/usr/bin/python3
+import json, sys
+assert 'StrictHostKeyChecking=yes' in sys.argv and 'BatchMode=yes' in sys.argv
+assert 'ForwardAgent=no' in sys.argv and 'PermitLocalCommand=no' in sys.argv
+assert '-F' not in sys.argv and sys.argv[-3] == '--'
+assert sys.argv[-1].endswith(' --no-update api --stdio')
+if sys.argv[-2] == 'missing.invalid':
+    sys.exit(1)
+assert sys.argv[-2] == 'user@build-dev'
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['req'] == 'hello':
+        reply = dict(ev='hello_ok',version=1,server='synthetic',capabilities=['sessions'])
+    else:
+        assert req['req'] == 'ping'
+        reply = dict(ev='pong')
+    print(json.dumps(dict(reply, v=1,reply_to=req['id'])),flush=True)
+"#;
+        const KEY: &str = "ASTRA_SYNTHETIC_SSH";
+        if let Some(path) = env::var_os(KEY) {
+            assert_eq!(env::var_os("PATH").as_ref(), Some(&path));
+            assert_eq!(
+                fs::read_to_string(Path::new(&path).join("ssh")).unwrap(),
+                STUB
+            );
+            let profile = Profile::Ssh {
+                alias: "user@build-dev".into(),
+            };
+            assert_eq!(profile.dial().unwrap().server, "synthetic");
+            assert!(
+                Profile::Ssh {
+                    alias: "missing.invalid".into()
+                }
+                .dial()
+                .is_err()
+            );
+            return;
+        }
+        // Limit PATH to the synthetic peer in a fresh process, never in parallel tests.
+        let temp = tempfile::tempdir().unwrap();
+        let peer = temp.path().join("ssh");
+        fs::write(&peer, STUB).unwrap();
+        fs::set_permissions(&peer, fs::Permissions::from_mode(0o700)).unwrap();
+        let output = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", thread::current().name().unwrap()])
+            .env_clear()
+            .env("HOME", temp.path())
+            .env("PATH", temp.path())
+            .env(KEY, temp.path())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && text.contains("1 passed"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn automatic_route_is_internal_and_never_follows_a_custom_endpoint() {

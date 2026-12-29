@@ -1,0 +1,113 @@
+-- A display preference, scoped like the reading position. Keep the source
+-- rows intact for Results, diffs and a round trip back to Full transcript.
+local ds = require("@ds")
+local Tooltip = require("@ds/tooltip")
+local shared = require("@app/screens/chat/shared")
+local desktop = ui.shared("astra", {})
+local clean = ui.persist("chat.jcode.clean", {})
+local M = {}
+local function limited(j)
+	return j.clean and not table.find(j.capabilities or {}, "bounded_history_v1")
+end
+
+function M.enabled(j, scope)
+	return j.clean == true or clean:get()[scope] == true
+end
+
+local function visible(row)
+	if string.lower(row.role) ~= "tool" or (row.images and #row.images > 0) then return true end
+	local detail = row.detail or {}
+	local tool = detail.tool or {}
+	local receipt = detail.receipts or tool
+	if detail.ask or tool.ask or detail.name == "ask" or tool.name == "ask"
+		or detail.failed or detail.error or tool.is_error or detail.complete == false
+		or receipt.codemode_status == "error" or receipt.codemode_status == "interrupted" then return true end
+	for _, call in ipairs(receipt.codemode_calls or {}) do
+		if call.status == "error" or call.status == "interrupted" or call.status == "running" then return true end
+	end
+	return false
+end
+
+function M.rows(j, scope)
+	local rows = j.rows or {}
+	if not M.enabled(j, scope) then return rows end
+	local result = {}
+	for _, row in ipairs(rows) do
+		if visible(row) then table.insert(result, row) end
+	end
+	return result
+end
+
+local function set(enabled)
+	local s = desktop:peek()
+	local j, scope = s.j, s.bookmark_key
+	if not j or not j.online or not j.session_id or not scope or shared.shown:peek() ~= scope then return end
+	if M.enabled(j, scope) == enabled or limited(j) then return end
+	local next_modes = table.clone(clean:peek())
+	next_modes[scope] = if enabled then true else nil
+	clean:set(next_modes)
+	if j.clean then
+		-- Older restored tabs may only hold a server-filtered page. Keep the
+		-- server mode selected until a complete page actually replaces it.
+		ui.invoke("astra", { token = s.token, op = "command", arg = {
+			kind = "clean", enabled = false, anchor = (shared.anchor:peek() or {}).id,
+		} })
+	end
+end
+
+function M.toggle()
+	local s = desktop:peek()
+	if s.j then set(not M.enabled(s.j, s.bookmark_key)) end
+end
+
+function M.buttons(peer)
+	local function source()
+		local s = desktop:get()
+		if peer then
+			local p = (s.peers or {})[peer]
+			return if p and p.online then p.view else nil, p and p.bookmark
+		end
+		return s.j, s.bookmark_key
+	end
+	local function button(enabled, icon, label)
+		local function selected()
+			local j, scope = source()
+			return j and M.enabled(j, scope) == enabled
+		end
+		return ui.button {
+			id = if peer then nil elseif enabled then "transcript-clean" else "transcript-full",
+			w = 23, h = 21, px = 0, py = 0, rounded = "$radius.sm", items = "center", justify = "center",
+			cursor = "pointer", label = label, tooltip = Tooltip.of(function()
+				local j = source()
+				if j and j.clean then
+					if not enabled and limited(j) then return "Full history is unavailable on this host" end
+					return if enabled then "Clean chat · Server history" else "Load full transcript from Jcode"
+				end
+				return label
+			end),
+			disabled = function()
+				local j = source()
+				return not enabled and j and limited(j) == true
+			end,
+			bg = function() return if selected() then "$zeron.inset.active" else "#00000000" end,
+			hover = { bg = "$zeron.secondary.bg" },
+			on_click = function() if not peer then set(enabled) end end,
+			ds.Icon { name = icon, size = 14, color = function()
+				return if selected() then "$text.primary" else "$text.secondary"
+			end },
+		}
+	end
+	return ui.show(function()
+		local j = source()
+		return j and (peer ~= nil or j.online) and j.session_id ~= nil
+	end, function()
+		return ui.row {
+			w = 51, h = 25, shrink = 0, gap = ui.raw(1, "separator between transcript modes"),
+			px = ui.raw(2, "inset for a 23 pt button"), py = ui.raw(2, "inset for a 21 pt button"),
+			rounded = "$radius.md", bg = "$zeron.secondary.bg",
+			button(false, "list", "Full transcript"), button(true, "chat-round-line", "Clean chat"),
+		}
+	end)
+end
+
+return M

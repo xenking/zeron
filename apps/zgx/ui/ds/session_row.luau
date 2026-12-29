@@ -380,7 +380,8 @@ function M.second_line(
 	text: () -> string,
 	branch: () -> boolean,
 	shown: () -> boolean,
-	wrap: ((ContainerProps, () -> boolean) -> ContainerProps)?
+	wrap: ((ContainerProps, () -> boolean) -> ContainerProps)?,
+	color: (() -> string)?
 ): Node
 	local props: ContainerProps = {
 		w_full = true,
@@ -393,7 +394,7 @@ function M.second_line(
 			text,
 			grow = 1,
 			text_size = "$font.size.xs",
-			color = "$text.tertiary",
+			color = color or "$text.tertiary",
 		},
 	}
 	if wrap then

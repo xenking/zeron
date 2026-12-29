@@ -50,6 +50,7 @@ fn isolated_queue_survives_detach_and_file_deletion() {
         pinned: false,
         files,
         pastes,
+        context_folders: Default::default(),
         working_dir: None,
     };
     apply(

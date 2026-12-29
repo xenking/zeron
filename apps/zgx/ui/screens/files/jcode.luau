@@ -63,7 +63,7 @@ local function send(action, value, nextStep, path)
 	pending.tree, pending.doc, pending.busy = w.tree_revision, w.document_revision, false
 	pending.notice = s.notice
 	ui.invoke("astra", { op = "workspace", token = s.token, arg = {
-		action = action, value = value, path = path, revision = w.document_revision,
+		action = action, value = value, root = pending.target.root, path = path, revision = w.document_revision,
 	} })
 end
 

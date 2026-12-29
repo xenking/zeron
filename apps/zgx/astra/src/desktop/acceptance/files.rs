@@ -199,15 +199,28 @@ fn native_files_and_terminal_use_the_attached_checkout() {
     ui.app.click(r#"role:button "Start terminal""#);
     ui.settle(|d| d.tab().workspace.view.terminal_open);
     ui.app.frames(16);
-    // Clear the system prompt before rendering the fixture's output.
-    ui.app.fill(
-        "#panel-terminal-input",
-        r#"PS1='sample $ '; printf '\033[2J\033[H'; /bin/cat workspace.rs"#,
+    assert!(
+        ui.app.find("#panel-terminal-input").is_none(),
+        "Terminal still has only line input"
+    );
+    ui.app.type_text(
+        "#panel-terminal-surface",
+        r#"PS1='sample $ '; printf '\033[2J\033[H'; /bin/cat workspace.rs | /usr/bin/tee receipt"#,
     );
     ui.app.keys("Enter");
-    ui.settle(|d| d.tab().workspace.view.terminal.contains("Workspace ready"));
+    ui.settle(|_| {
+        fs::read_to_string(root.join("receipt"))
+            .unwrap_or_default()
+            .contains("Workspace ready")
+    });
     assert_eq!(ui.app.error(), None);
     ui.capture("09-terminal");
+    gesture(&mut ui, "shell.toggle_terminal", "cmd+j");
+    assert!(ui.app.find("#panel-terminal-surface").is_none());
+    gesture(&mut ui, "shell.toggle_terminal", "cmd+j");
+    assert!(ui.app.find("#panel-terminal-surface").is_some());
+    assert!(ui.app.find(r#"role:button "Start terminal""#).is_none());
+    exercise_input(&mut ui, &root);
     {
         let mut d = ui.desk.borrow_mut();
         let token = d.tab().token();
@@ -216,6 +229,124 @@ fn native_files_and_terminal_use_the_attached_checkout() {
     }
     ui.settle(|d| !d.tab().harness.view.online && !d.tab().workspace.view.terminal_open);
     assert!(ui.desk.borrow().tab().workspace.view.text.is_empty());
-    assert!(ui.desk.borrow().tab().workspace.view.terminal.is_empty());
+    assert!(ui.app.find("#panel-terminal-surface").is_none());
     assert_eq!(ui.app.error(), None);
+}
+
+/// Read the bytes and size delivered to a real foreground program. No
+/// controller injection: input comes from ZGX key and pointer events.
+fn exercise_input(ui: &mut Window, root: &std::path::Path) {
+    let probe = root.join("probe.py");
+    fs::write(
+        &probe,
+        r#"
+import os, select, time, tty
+from pathlib import Path
+tty.setraw(0)
+os.write(1, b'\x1b[?1000h\x1b[?1006h')
+initial = os.get_terminal_size(0)
+Path('initial').write_text(str(tuple(initial)))
+until = time.monotonic() + 15
+while time.monotonic() < until:
+    if select.select([0], [], [], 0.05)[0]:
+        data = os.read(0, 256)
+        if not data:
+            break
+        with open('keys', 'ab') as f:
+            f.write(data)
+    size = os.get_terminal_size(0)
+    if size != initial:
+        Path('resized').write_text(str(tuple(size)))
+        break
+"#,
+    )
+    .unwrap();
+    ui.app.type_text(
+        "#panel-terminal-surface",
+        "exec /usr/bin/python3 -I -S probe.py",
+    );
+    ui.app.keys("Enter");
+    ui.settle(|_| root.join("initial").is_file());
+    ui.app.frames(10);
+    ui.app.keys("ArrowUp");
+    ui.app.keys("ctrl+c");
+    ui.app.click("#panel-terminal-surface");
+    let keys = || fs::read(root.join("keys")).unwrap_or_default();
+    ui.settle(|_| keys().contains(&b'm'));
+    let data = keys();
+    assert!(data.windows(3).any(|x| x == b"\x1b[A"), "{data:?}");
+    assert!(data.contains(&3), "{data:?}");
+    assert!(data.windows(5).any(|x| x == b"\x1b[<0;"), "{data:?}");
+    assert!(data.contains(&b'M') && data.contains(&b'm'), "{data:?}");
+    ui.app.ui.scene.borrow_mut().resize(1320., 650.);
+    ui.settle(|d| root.join("resized").is_file() && !d.tab().workspace.view.terminal_open);
+    assert_ne!(
+        fs::read(root.join("initial")).unwrap(),
+        fs::read(root.join("resized")).unwrap()
+    );
+    assert!(ui.app.find(r#"role:button "Start terminal""#).is_some());
+}
+
+#[test]
+fn relaunch_restores_only_the_owner_terminal_tab_without_a_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dir.path().join("ui");
+    let mut desk = Desktop::new(Store::open(dir.path().join("profile")).unwrap()).unwrap();
+    let tab = &mut desk.tabs[0];
+    tab.target = Some("same-chat".into());
+    tab.harness.view.online = true;
+    tab.harness.view.session_id = tab.target.clone();
+    tab.harness.view.status = "Idle".into();
+    tab.workspace.bind(
+        "owner",
+        "same-chat",
+        dir.path().to_str().unwrap(),
+        true,
+        None,
+        &[],
+    );
+    let mount = |key: &str, generation: &str, owner: bool| {
+        let mut state = desk.state();
+        state["token"] = json!(generation);
+        state["bookmark_key"] = json!(key);
+        state["workspace"]["local_owner"] = json!(owner);
+        let app = TestApp::new(|rt| {
+            let host = ScriptHost::new(
+                rt,
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/app.luau"),
+            )
+            .storage(&storage);
+            host.shared("platform", "macos");
+            host.shared("window", "main");
+            host.shared("jcode", true);
+            crate::shell_services(&host);
+            host.window_size(rt.signal((1320., 846.)));
+            host.shared("astra", Lua::from_json(&state.to_string()).unwrap());
+            host.action("astra", |v| {
+                assert_ne!(
+                    v.field("arg").and_then(|arg| arg.field("action")),
+                    Some(&Lua::from("terminal"))
+                );
+            });
+            host
+        });
+        app.ui.scene.borrow_mut().resize(1320., 846.);
+        app.frames(32);
+        assert_eq!(app.error(), None);
+        app
+    };
+    let start = r#"role:button "Start terminal""#;
+    let mut original = mount("alpha:same-chat", "1-1", true);
+    assert!(original.find(start).is_none());
+    assert!(original.host.run_command("shell.toggle_terminal"));
+    original.frames(32);
+    assert!(original.find(start).is_some(), "{}", original.tree());
+    original.host.save();
+    drop(original);
+    assert!(mount("beta:same-chat", "2-2", true).find(start).is_none());
+    assert!(mount("alpha:same-chat", "1-2", false).find(start).is_none());
+    let mut restored = mount("alpha:same-chat", "1-3", true);
+    assert!(restored.find(start).is_some(), "{}", restored.tree());
+    assert!(restored.find("#panel-terminal-surface").is_none());
+    assert!(!desk.tab().workspace.view.terminal_open);
 }

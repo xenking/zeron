@@ -2,6 +2,8 @@
 local ds = require("@ds")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
+local roles = require("@app/screens/shell/roles")
+local routes = require("@app/screens/chat/routes")
 local state = ui.shared("astra", {})
 local panel = ui.shared("astra.panel", "")
 local M = {}
@@ -15,17 +17,11 @@ end
 local function cmd(kind, arg)
     local a = arg or {}
     a.kind = kind
-    if kind == "clean" then
-        local shared = require("@app/screens/chat/shared")
-        if shared.shown:peek() == state:peek().bookmark_key then
-            a.anchor = (shared.anchor:peek() or {}).id
-        end
-    end
     fire("command", a)
 end
 local sectionRequested=false
 local function show(name)
-    if name=="Fleet" or name=="Inbox" or name=="Needs" then
+    if name=="Fleet" or name=="Inbox" or name=="Needs" or name=="Work" then
         sectionRequested=panel:peek()~="OpenRig"
         fire("rig",{action="show",value=name})
         panel:set("OpenRig")
@@ -33,6 +29,8 @@ local function show(name)
         panel:set(name)
     end
 end
+function M.work() show("Work") end
+function M.fleet() show("Fleet") end
 local function button(label, fn, tone, id)
     return ds.Button {label,id=id,size="sm",tone=tone or "ghost",on_click=fn}
 end
@@ -54,18 +52,25 @@ local function project(s)
         end
         return path
     end
-    local function chat(row)
+    local function chat(row,root,depth)
         if found[row.id] then return end
         found[row.id]=true
         local here=row.id==v.session_id
         local cwd=row.working_dir or (if here then v.working_dir else nil)
         local updated=math.floor((row.updated_at_ms or row.archived_at_ms or 0)/1000)
-        local status=string.lower(row.status or "")
-        local waiting=(here and #v.decisions>0) or string.find(status,"wait",1,true)~=nil or status=="approval" or status=="input"
-        local busy=if here then v.running else table.find({"running","generating","processing","streaming","thinking"},status)~=nil
-        local c={id=row.id, title=row.title or row.id,project=add(cwd),cwd=cwd,device=device,
+        local seat=s.seat_by_session and s.seat_by_session[row.id]
+        local status=string.lower(row.swarm_status or row.status or "")
+        local activity=string.lower((seat and seat.status) or "")
+        local waiting=(here and #v.decisions>0) or roles.needs_reply(status) or roles.needs_reply(activity)
+        local busy=(if here then v.running else roles.working(status)) or roles.working(activity)
+        local title=if row.title and row.title~="" and row.title~=row.id then row.title else row.agent_label or row.id
+        local role=roles.for_session(s,row.id,row.agent_label,row.parent_id,title)
+        local c={id=row.id, title=title,project=add(cwd),cwd=cwd,device=device,
+            role_name=role and role.name,role_icon=role and role.icon,role_color=role and role.color,
+            swarm_project=if depth>0 and root and not root.archived then add(root.working_dir) else nil,swarm_depth=depth,
             updated=updated,created=updated,agent="jcode",harness="jcode",harness_session=row.id,
-            status=if waiting then "waiting" elseif busy then "working" else nil,
+            provider_mark=if here then routes.mark(v.provider,v.model) else nil,
+            status=if waiting then "input" elseif busy then "working" else nil,
             model=if here then v.model else nil, branch=if here then s.workspace.branch else nil}
         if row.archived then
             table.insert(archived,c)
@@ -91,10 +96,24 @@ local function project(s)
         end
         for _,row in ipairs(v.catalog) do remember(row) end
         if not s.managed then
+            -- Two live attachments can have catalogs from different moments.
+            -- Only overlay sessions from this connection's own machine.
+            for _, t in ipairs(s.tabs or {}) do
+                if t.here and t.online and not t.managed then
+                    add(t.cwd)
+                    local item=remember({id=t.session,title=t.title,working_dir=t.cwd})
+                    if item then
+                        item.working_dir=t.cwd or item.working_dir
+                        item.status=if t.waiting>0 then "waiting" elseif t.running then "running" else "idle"
+                    end
+                end
+            end
             for _,w in ipairs(v.workers or {}) do
                 local r=remember({id=w.session_id,title=w.agent_label,working_dir=w.working_dir})
                 if r then
                     r.parent_id=w.parent_session_id or r.parent_id
+                    r.swarm_status=w.status
+                    r.agent_label=w.agent_label or r.agent_label
                     r.status=w.status
                 end
             end
@@ -107,25 +126,26 @@ local function project(s)
             end
         end
         for _,r in ipairs(ordered) do
-            local cursor,visited=r,{}
+            local cursor,visited,depth=r,{},0
             while cursor and cursor.parent_id do
-                if visited[cursor.id] then r.parent_id=nil break end
+                if visited[cursor.id] then r.parent_id=nil depth=0 break end
+                depth+=1
                 visited[cursor.id]=true
                 cursor=by_id[cursor.parent_id]
             end
-            chat(r)
+            chat(r,cursor,depth)
         end
         add(s.draft.cwd)
     end
     sessions.now:set({state="ready",here=device,devices={{id=device,name=s.name,platform="macos",here=true,online=v.online}},
         projects=projects,projects_ready=true,chats=chats,archived=archived,children=children,
-        places={pinned={},sections={}},places_ready=true})
+        places=s.places or {pinned={},sections={}},places_ready=true})
 end
 function M.install()
     chat.install()
     require("@app/screens/files/jcode").install()
     route.launched:set(true)
-    route.new_chat()
+    route.new_chat(nil,nil,true)
     require("@app/screens/shell/activity").on:set(false)
     local old,previous,lastJump=nil,"",0
     local selected,decision,lastTab=nil,nil,nil
@@ -153,7 +173,7 @@ function M.install()
             elseif s.j.online or s.j.status~="Connecting" then
                 old,lastTab=nil,s.id
                 selected=nil
-                route.new_chat()
+                route.new_chat(nil,nil,true)
             end
         end
         if s.jump~=lastJump then lastJump=s.jump panel:set("") end
@@ -161,7 +181,11 @@ function M.install()
         local nextId=if first and not s.managed then s.token..first.id.."/"..first.revision else nil
         if nextId~=decision then
             decision=nextId
-            if nextId then panel:set("Decision") elseif panel:peek()=="Decision" then panel:set("") end
+            if nextId and not next(s.peers or {}) then
+                panel:set("Decision")
+            elseif panel:peek()=="Decision" then
+                panel:set("")
+            end
         end
     end)
     ui.effect(function()
@@ -184,11 +208,19 @@ function M.install()
     local function command(id,title,key,fn)
         ui.command {id=id,menu="Jcode",title=title,key=key,run=fn}
     end
+    command("split-previous","Show previous chat alongside","cmd+alt+\\",function()
+        local splits=require("@app/screens/shell/split")
+        local s=state:peek()
+        for i=#s.tabs,1,-1 do
+            local t=s.tabs[i]
+            if t.here and t.pane~=s.pane and not table.find(splits.members:peek(),t.pane) then
+                splits.drop(t.pane,s.pane,"left",false)
+                return
+            end
+        end
+    end)
     command("history","Earlier messages",nil,function()
         if j().earlier then cmd("earlier") end
-    end)
-    command("clean","Toggle Clean Chat",nil,function()
-        if j().session_id then cmd("clean",{enabled=not j().clean}) end
     end)
     command("root","Go to root chat",nil,function()
         local id=state:peek().root

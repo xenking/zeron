@@ -221,11 +221,13 @@ fn history_image_is_loaded_for_the_right_prompt_and_forgotten_on_disconnect() {
     );
     let image = ui.app.host.hosted_image(&key).unwrap();
     assert_eq!(image.pixels(), &[40, 105, 219, 255].repeat(6));
-    assert!(ui.desk.borrow().tab().harness.view.clean);
-    for clean in [false, true] {
+    // The display filter must leave the source page and image handles intact.
+    assert!(!ui.desk.borrow().tab().harness.view.clean);
+    for _ in 0..2 {
         assert!(ui.app.host.run_command("clean"));
-        ui.settle(|d| d.tab().harness.view.clean == clean);
+        ui.app.frames(12);
         let desk = ui.desk.borrow();
+        assert!(!desk.tab().harness.view.clean);
         let rows = &desk.tab().harness.view.rows;
         assert!(rows[0].images.is_empty());
         assert_eq!(rows[2].images.len(), 1);

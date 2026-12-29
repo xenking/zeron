@@ -22,6 +22,13 @@ node = {'nodeId': 'operator-1', 'logicalId': 'operator.agent', 'canonicalSession
         'contextUsage': {'availability': 'known', 'usedPercentage': 31.3}, 'model': 'test-model'}
 messages = [{'role': 'assistant', 'text': 'Running the synthetic test.', 'id': 'msg-1'}]
 binding = 'c' * 64
+work = [
+    {'qitemId': 'review', 'destinationSession': seat, 'state': 'in-progress', 'summary': 'Review the staged migration'},
+    {'qitemId': 'release', 'destinationSession': seat, 'state': 'blocked', 'summary': 'Record the acceptance run'},
+    {'qitemId': 'audit', 'destinationSession': 'advisor@kernel', 'state': 'done', 'summary': 'Audit build inputs'},
+]
+workflow = {'instanceId': 'workflow-example', 'workflowName': 'gated-release', 'status': 'active',
+            'currentStepId': 'verify', 'createdBySession': 'advisor@kernel', 'currentFrontier': ['review']}
 
 class Core(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -70,8 +77,8 @@ class Core(BaseHTTPRequestHandler):
                 '/api/rigs/rig-1/nodes': [node],
                 '/api/queue/list?attention=1': [request] if pending else [],
                 '/api/queue/list?tag=runner-permission&state=pending,in-progress,blocked&limit=100': [],
-                '/api/queue/list?limit=101&sort=updated': [request] if pending else [],
-                '/api/workflow/list?limit=101': [],
+                '/api/queue/list?limit=101&sort=updated': work + ([request] if pending else []),
+                '/api/workflow/list?limit=101': [workflow],
                 '/api/activity/parked?rig=kernel': {'rig': {'seats': []}},
                 '/api/seat/held-messages/' + seat + '?limit=100&offset=0': {'items': [], 'truncated': False},
                 '/api/attention?kind=action': {'sources': [], 'items': [

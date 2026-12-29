@@ -27,6 +27,7 @@ export type Message = {
 	attachments: { UserMessage.Attachment }?,
 	at: string?,
 	copy: string?,
+	reply_owner: string?,
 	model: string?,
 	tools: { Tool }?,
 	blocks: { Block }?,
@@ -54,6 +55,7 @@ export type Props = {
 	on_mention: ((q: Quote.Quote) -> ())?,
 	on_attach: ((q: Quote.Quote) -> ())?,
 	on_retry: ((id: string) -> ())?,
+	reply_action: ((string) -> Node)?,
 	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
 	on_jump: (() -> ())?,
 	on_wheel: ((e: any) -> boolean)?,
@@ -86,7 +88,7 @@ export type TranscriptFind = {
 export type Draft = { id: string, text: string, part: string?, part_text: string?, thought: string?, thought_text: string? }
 export type Block = {
 	id: string,
-	kind: "text" | "tools" | "work" | "visual" | "display_failed" | "images" | "delegated",
+	kind: "text" | "tools" | "jcode_tool" | "work" | "visual" | "display_failed" | "images" | "delegated",
 	text: string?,
 	images: { { id: string, path: string, name: string? } }?,
 	path: string?,
@@ -157,7 +159,7 @@ local LANE_TOP = 8
 
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
 
-local function strip(m: Message, row: State<Message>, hovered: () -> boolean): Node
+local function strip(m: Message, row: State<Message>, hovered: () -> boolean, action: ((string) -> Node)?): Node
 	local mine = m.role == "user"
 	local function set_copied(on: boolean)
 		local all = table.clone(COPIED:peek())
@@ -190,6 +192,10 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 		items = "center",
 		justify = if mine then "end" else "start",
 		selectable = false,
+		if action then ui.presence(function(): string?
+			local now = row:get()
+			return if not now.streaming then now.reply_owner else nil
+		end, action) else nil,
 		ui.presence(function(): string?
 			local now = row:get()
 			return if hovered() and (now.at or now.copy) and not now.streaming then "shown" else nil
@@ -534,21 +540,21 @@ local function waiting_line(row: State<Message>, on_retry: ((id: string) -> ())?
 	end, { w_full = true, exit = { opacity = 0, duration = 120 } })
 end
 
-local BLOCKS: { [string]: { [Ref]: boolean } } = {}
-local function track(id: string): (block: Ref) -> () -> ()
+type Tracked = { [string]: { [Ref]: boolean } }
+local function track(blocks: Tracked, id: string): (block: Ref) -> () -> ()
 	return function(block: Ref): () -> ()
-		local set = BLOCKS[id]
+		local set = blocks[id]
 		if not set then
 			set = {}
-			BLOCKS[id] = set
+			blocks[id] = set
 		end
 		set[block] = true
 		return function()
-			local now = BLOCKS[id]
+			local now = blocks[id]
 			if now then
 				now[block] = nil
 				if next(now) == nil then
-					BLOCKS[id] = nil
+					blocks[id] = nil
 				end
 			end
 		end
@@ -560,6 +566,8 @@ end
 -- (And the pictures its replies show: Props' `pictures`.)
 -- (`at_end`: whether the list rests at its end, the end then what it holds.)
 type View = {
+	blocks: Tracked?,
+	reply_action: ((string) -> Node)?,
 	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
 	view: Ref,
 	offset: State<number>,
@@ -652,6 +660,8 @@ local function guess_block(b: Block): number
 		end
 		paragraph()
 		return math.max(24, h - 16)
+	elseif b.kind == "jcode_tool" then
+		return 28
 	elseif b.kind == "tools" or b.kind == "work" then
 		return if b.live then 26 * math.max(1, #(b.tools or {})) else 26
 	elseif b.kind == "delegated" then
@@ -678,6 +688,9 @@ end
 
 local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, draft: State<Draft>?, view: View?, aside: boolean?, sub_key: string?): Node
 	local function block(b: Block, brow: State<Block>): Node
+		if b.kind == "jcode_tool" then
+			return require("@app/screens/chat/tool_result").render(brow)
+		end
 		if b.kind == "tools" or b.kind == "work" then
 			return Activity {
 				key = `{m.id}:{b.id}`,
@@ -764,7 +777,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			key = if streaming then `reply:{m.id}:{b.id}` else nil,
 			veil = streaming,
 			veil_seed = ui.now() - opened_at < 300,
-			track = track(m.id),
+			track = if view and view.blocks then track(view.blocks, m.id) else nil,
 			window = if view
 				then {
 					key = `{m.id}:{b.id}`,
@@ -1158,9 +1171,9 @@ local function reply(
 			link_chip = if view then view.link_chip else nil,
 			find = if view and view.find then view.find(`{m.id}:r`) else nil,
 			group = `reply:{m.id}`,
-			track = track(m.id),
+			track = if view and view.blocks then track(view.blocks, m.id) else nil,
 		},
-		ui.overlay {
+		if m.blocks and m.blocks[1] and m.blocks[1].kind == "jcode_tool" then nil else ui.overlay {
 			w_full = true,
 			h = LANE,
 			mt = ui.raw(-12, "the lane sits under the text, not a block gap below it"),
@@ -1190,7 +1203,7 @@ local function reply(
 					},
 				}
 			end, { exit = { opacity = 0, duration = 160 } }),
-			strip(m, row, hovered),
+			strip(m, row, hovered, if view then view.reply_action else nil),
 		},
 	}
 end
@@ -1226,6 +1239,7 @@ local named_sending: { [string]: (push: () -> (), landing: string?) -> () } = {}
 local function Transcript(props: Props): Node
 	opened_at = ui.now()
 	local messages = props.messages
+	local blocks: Tracked = {}
 	local kept = if props.name then `.{props.name}` else ""
 	local function foot(): number
 		return if props.foot then props.foot() else 0
@@ -1729,14 +1743,19 @@ local function Transcript(props: Props): Node
 			local w = waiting :: Anchor
 			waiting = nil
 			go_back(w)
-		elseif index ~= target.index and not at_end:peek() and not gliding:peek() then
+		elseif index ~= target.index and not gliding:peek() then
+			-- Removing rows above a reader may clamp the old offset to the
+			-- new end before the measured list has reconciled. A saved row
+			-- means we were reading, so reapply it after layout in that case.
+			local shortened = index < target.index
+			if not shortened and at_end:peek() then return end
 			local at = { id = target.id, dy = target.dy }
 			here = { id = target.id, dy = target.dy, index = index }
 			ui.after(0, function()
-				if here == nil or here.id ~= at.id or at_end:peek() or gliding:peek() then
+				if here == nil or here.id ~= at.id or (not shortened and at_end:peek()) or gliding:peek() then
 					return
 				end
-				if not hold_on(at) then
+				if shortened or not hold_on(at) then
 					go_back(at)
 				end
 			end)
@@ -1769,14 +1788,22 @@ local function Transcript(props: Props): Node
 			return
 		end
 		local best: any = nil
+		local stable: any = nil
 		if not at_end:peek() then
 			for id, r in rows do
 				local row = r.outer:peek()
-				if row and row.y and row.height and row.y + row.height > el.y and (not best or row.y < best.y) then
-					best = { id = id, y = row.y, index = r.index:peek() }
+				if row and row.y and row.height and row.y + row.height > el.y then
+					local item = { id = id, y = row.y, index = r.index:peek() }
+					if not best or row.y < best.y then best = item end
+					-- A tool at the top can disappear in Clean chat. Keep the
+					-- first visible turn's text at its original screen position.
+					local block = r.m.blocks and r.m.blocks[1]
+					if (not block or block.kind ~= "jcode_tool") and row.y < el.y + el.height - foot()
+						and (not stable or row.y < stable.y) then stable = item end
 				end
 			end
 		end
+		best = stable or best
 		here = if best then { id = best.id, dy = best.y - el.y, index = best.index } else nil
 		if keep then
 			keep:set(if best then { id = best.id, dy = best.y - el.y } else nil)
@@ -1828,7 +1855,7 @@ local function Transcript(props: Props): Node
 		end)
 		local crossing: { row: string, block: Ref, at: number, row_y: number }? = nil
 		for _, r in shown do
-			local set = BLOCKS[r.id]
+			local set = blocks[r.id]
 			if not set then
 				if r.el.y >= top then
 					reading = { row = r.id, block = rows[r.id].outer, within = 0, view = r.el.y - top }
@@ -2134,6 +2161,11 @@ local function Transcript(props: Props): Node
 			if m.role == "wake" then
 				return 0
 			end
+			-- Consecutive tool disclosures already have their own row height.
+			if m.blocks and m.blocks[1] and m.blocks[1].kind == "jcode_tool" and index:get() > 1 then
+				local prev = messages:at(index:get() - 1)
+				if prev and prev.blocks and prev.blocks[1] and prev.blocks[1].kind == "jcode_tool" then return 0 end
+			end
 			if mine and index:get() > 1 then
 				local prev = messages:at(index:get() - 1)
 				if prev and prev.role == "switch" then
@@ -2238,10 +2270,10 @@ local function Transcript(props: Props): Node
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
-						strip(m, state, hovered),
+						strip(m, state, hovered, nil),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { blocks = blocks, reply_action = props.reply_action, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
 			},
 		}
 	end
@@ -2250,8 +2282,8 @@ local function Transcript(props: Props): Node
 		return ui.list {
 			id = "transcript",
 			on_wheel = if props.on_wheel then function(e)
-				-- Capture the visible ID before a projection change can replace the rows.
-				ui.after(0, remember)
+				-- Capture after the list has applied the wheel delta and measured the rows.
+				ui.after(48, remember)
 				return props.on_wheel(e)
 			end else nil,
 			ref = list,
@@ -2332,7 +2364,9 @@ local function Transcript(props: Props): Node
 						return
 					end
 				end
-				if reading == nil then
+				-- The first measurement may still be on row one. A simultaneous
+				-- sidebar resize must not move us off the bookmark being restored.
+				if reading == nil and not waiting and not returning then
 					find_reading()
 				end
 			end,

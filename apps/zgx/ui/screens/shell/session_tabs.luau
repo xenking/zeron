@@ -12,6 +12,7 @@ local sessions = require("@account/sessions")
 local splits = require("@app/screens/shell/split")
 
 local M = {}
+local jcode = ui.shared("jcode",false):peek()
 
 local TAB_H, SLOT, LABEL_MAX, TILE = 28, 20, 160, 20
 local SLIDE = { duration = 150, ease = "out(3)" }
@@ -27,6 +28,11 @@ local function tab_ref(id: string): any
 end
 
 local function chat_of(id: string): any
+    if jcode then
+        local t=splits.tab(id)
+        if t then return {id=id,title=t.title,status=if t.waiting>0 then "waiting" elseif t.running then "working" else nil} end
+        return nil
+    end
 	for _, c in sessions.now:get().chats do
 		if c.id == id then
 			return c
@@ -106,7 +112,7 @@ local function carried(payload: any): string?
 end
 
 ui.effect(function()
-	local s = route.session:get()
+	local s = if jcode then chat_of(splits.focused:get()) else route.session:get()
 	if not s then
 		return
 	end
@@ -128,11 +134,12 @@ local function close(key: string)
 	local alone = #splits.panes(key) == 1
 	local was_showing = splits.current_key() == key
 	splits.close_tabs({ key })
+    if jcode then return end
 	if was_showing then
 		local after = shown:peek()
 		local next_key = if at and not alone then after[math.min(at, #after)] else nil
 		if next_key then
-			route.open_session(face(next_key))
+			splits.focus(face(next_key))
 		else
 			route.new_chat()
 		end
@@ -154,8 +161,9 @@ local function close_many(list: { string }, keep: string)
 	end
 	local was_showing = table.find(list, splits.current_key() or "") ~= nil
 	splits.close_tabs(list)
+    if jcode then return end
 	if was_showing then
-		route.open_session(face(keep))
+		splits.focus(face(keep))
 	end
 end
 
@@ -310,7 +318,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 		end
 	end)
 	local function active(): boolean
-		local s = route.session:get()
+		local s = if jcode then chat_of(splits.focused:get()) else route.session:get()
 		return s ~= nil and splits.current_key() == id
 	end
 	return ContextMenu {
@@ -318,7 +326,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 		ring = "$radius.lg",
 		shrink = 0,
 		items = function(): { any }
-			return {
+            local items = {
 				{ label = ui.t("panel.tab.close"):get(), icon = "close-thin", on_select = function()
 					close(id)
 				end },
@@ -331,10 +339,16 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				{ label = ui.t("panel.tab.close_right"):get(), on_select = function()
 					close_many(others(id, "right"), id)
 				end },
-			}
+            }
+            if jcode and splits.focused:peek() and not active() then
+                table.insert(items,1,{label="Open to the left",on_select=function()
+                    splits.drop(face(id),splits.focused:peek(),"left",false)
+                end})
+            end
+            return items
 		end,
 		ui.row {
-			id = `session-tab-{id}`,
+			id = if jcode and splits.tab(id) then "jcode-tab-"..tostring(splits.tab(id).id) else `session-tab-{id}`,
 			ref = own,
 			on_mount = function()
 				tabs_mounted:set(tabs_mounted:peek() + 1)
@@ -361,7 +375,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				hovered:set(inside)
 			end,
 			on_click = function()
-				route.open_session(face(id))
+				splits.focus(face(id))
 			end,
 			on_aux_click = function(e: any)
 				if e.button == "middle" then
@@ -375,7 +389,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				return shown:peek()
 			end, function(other: string)
 				route.keep_keys()
-				route.open_session(face(other))
+				splits.focus(face(other))
 			end, function(other: string): any
 				return tab_refs[other]
 			end),
@@ -425,7 +439,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				if not chat or payload.split_pane or not held:peek() or active() then
 					return false
 				end
-				route.open_session(face(id))
+				splits.focus(face(id))
 				return true
 			end,
 			TabStrip.Wash(function(): boolean
@@ -510,7 +524,7 @@ function M.Strip(props: { window_x: (() -> number)?, width: (() -> number)?, sta
 		content = content,
 		offset = offset,
 		selected = function(): string?
-			return if route.session:get() then splits.current_key() else nil
+			return if jcode or route.session:get() then splits.current_key() else nil
 		end,
 		face = still_face,
 		commit = function(id: string, index: number)
@@ -532,7 +546,7 @@ function M.Strip(props: { window_x: (() -> number)?, width: (() -> number)?, sta
 		return { math.clamp(at * FADE_RATE, 0, FADE), math.clamp(past * FADE_RATE, 0, FADE) }
 	end
 	ui.effect(function()
-		local s = route.session:get()
+		local s = if jcode then chat_of(splits.focused:get()) else route.session:get()
 		local list = shown:get()
 		local total = content.width or 0
 		local room = rest_room:get() or 0

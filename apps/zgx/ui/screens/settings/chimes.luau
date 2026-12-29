@@ -107,6 +107,9 @@ ui.effect(function()
 	end
 end)
 
+-- A Jcode connection has no Zeron Engine viewport.
+if ui.shared("jcode", false):peek() then return M end
+
 local VIEWPORT = "zgx-main"
 local told = ui.state("settings_focus_told", nil :: boolean?)
 local function tell(focused: boolean)

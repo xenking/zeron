@@ -42,6 +42,9 @@ fn window_connect_chat_panels_and_shortcuts() {
     state["j"]["unconfirmed_id"] = json!("prompt-1");
     state["j"]["earlier"] = json!(true);
     state["j"]["capabilities"] = json!([
+        "runtime_commands",
+        "skill_message_v1",
+        "queued_prompt_active_skill",
         "bounded_history_v1",
         "clean_history_v1",
         "queued_prompt_mutations_v1",
@@ -69,17 +72,20 @@ fn window_connect_chat_panels_and_shortcuts() {
     assert!(app.tree().contains("option \"plan Pin\""), "{}", app.tree());
     app.click(r#"role:option "plan Pin""#);
     app.frames(16);
+    assert_eq!(app.error(), None);
+    state["j"]["skill_context"]["pinned"] = json!(["plan"]);
+    app.host
+        .shared("astra", Value::Nil)
+        .set(Value::from_json(&state.to_string()).unwrap());
+    app.frames(12);
     assert!(app.tree().contains("plan · Pinned"), "{}", app.tree());
-    app.click("#jcode-composer-menu");
+    app.click(r#"role:option "inspect Once""#);
     app.frames(12);
-    app.click(r#"role:option "Use once · plan""#);
+    assert!(app.tree().contains("inspect · Next prompt only"));
+    app.click("#next-skill");
     app.frames(12);
-    assert!(app.tree().contains("plan · Next prompt only"));
-    app.click("#jcode-composer-menu");
-    app.frames(12);
-    app.click(r#"role:option "Clear skill""#);
-    app.frames(12);
-    assert!(app.tree().contains("Attach files or choose a skill"));
+    assert!(app.find("#next-skill").is_none());
+    assert!(app.tree().contains("plan · Pinned"));
     for action in [
         "shell.settings",
         "shell.new_chat",
@@ -101,12 +107,19 @@ fn window_connect_chat_panels_and_shortcuts() {
         assert!(app.host.run_command(action));
         app.frames(5);
         assert_eq!(app.error(), None);
+        if action == "shell.settings" {
+            // The synthetic host records New Chat without creating a tab.
+            // Return to the transcript through the native settings action.
+            app.click(r#"role:button "Back to chats""#);
+            app.frames(12);
+        }
         if action == "context" {
-            assert!(app.tree().contains("+300 tokens"), "{}", app.tree());
-            assert!(app.tree().contains("Other"));
+            let text = app.texts().join("\n");
+            assert!(text.contains("+300 tokens"), "{text}");
+            assert!(text.contains("Other"));
         }
         if action == "models" {
-            assert!(app.tree().contains("Cancel switch"));
+            assert!(app.find(r#"role:button "Cancel switch""#).is_some());
         }
         if action == "queue" {
             for ready in [false, true] {
@@ -118,25 +131,27 @@ fn window_connect_chat_panels_and_shortcuts() {
                 assert!(app.find(r#"role:button "Remove from queue""#).is_some());
                 assert_eq!(app.find(r#"role:button "Retry same ID""#).is_some(), ready);
             }
-            assert!(app.tree().contains("Force stop…"));
+            assert!(app.find(r#"role:button "Force stop…""#).is_some());
             app.click(r#"role:button "Force stop…""#);
             app.frames(3);
-            assert!(app.tree().contains("Confirm force stop"));
+            assert!(app.texts().join("\n").contains("Confirm force stop"));
             for running in [false, true] {
                 state["j"]["running"] = json!(running);
                 app.host
                     .shared("astra", Value::Nil)
                     .set(Value::from_json(&state.to_string()).unwrap());
                 app.frames(4);
-                assert!(!app.tree().contains("Confirm force stop"));
+                assert!(!app.texts().join("\n").contains("Confirm force stop"));
             }
-            assert!(app.tree().contains("Retry same ID") && app.tree().contains("Cancel wait"));
+            assert!(app.find(r#"role:button "Retry same ID""#).is_some());
+            assert!(app.find(r#"role:button "Cancel wait""#).is_some());
         }
         if action == "results" {
-            assert!(app.tree().contains("Load earlier") && app.tree().contains("Clean Chat"));
+            assert!(app.find(r#"role:button "Load earlier""#).is_some());
+            assert!(app.find(r#"role:button "Clean Chat""#).is_none());
         }
         if action == "workers" {
-            assert!(app.tree().contains("Task history"));
+            assert!(app.texts().join("\n").contains("Task history"));
         }
     }
     state["j"]["online"] = json!(false);

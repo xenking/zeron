@@ -14,7 +14,7 @@ local PrivateText = require("@self/private_text")
 local context_usage = require("@self/context_usage")
 local locale = require("@self/locale")
 
-export type Harness = { id: string, label: string, mark: Mark.Name, icon: string?, auto: boolean? }
+export type Harness = { id: string, label: string, mark: Mark.Name?, icon: string?, auto: boolean?, tab_label: string? }
 export type Choice = { id: string, label: string }
 export type Option = { id: string, label: string, default: string, choices: { Choice } }
 export type Provider = { id: string, name: string }
@@ -23,6 +23,9 @@ export type Model = {
 	label: string,
 	harness: string,
 	provider: Provider?,
+	sources: { string }?,
+	mark: Mark.Name?,
+	disabled: boolean?,
 	efforts: { EffortSlider.Level }?,
 	effort: string?,
 	fast: boolean?,
@@ -54,6 +57,9 @@ export type Props = {
 	harnesses: { Harness } | State<{ Harness }> | () -> { Harness },
 	models: { Model } | State<{ Model }> | () -> { Model },
 	tone: Dropdown.Tone?,
+	trigger: ((Dropdown.Menu) -> Node)?,
+	start_expanded: boolean?,
+	on_model: ((id: string) -> ())?,
 	label: string?,
 	placement: { side: string?, align: string?, offset: number? }?,
 	bottom_up: boolean?,
@@ -323,7 +329,8 @@ return ui.component(function(props: Props): Node
 			table.insert(out, {
 				value = m.value,
 				label = m.label,
-				mark = if agent then agent.mark else nil,
+				disabled = m.disabled,
+				mark = m.mark or (if agent then agent.mark else nil),
 				svg = if agent then agent.icon else nil,
 				svg_seed = m.harness,
 				hint = if m.provider then m.provider.name else nil,
@@ -334,7 +341,7 @@ return ui.component(function(props: Props): Node
 	end)
 
 	local corner = control.nest("$radius.lg", 1, "$space.1")
-	local function tab_of(id: string, label: Label, glyph: Node): Node
+	local function tab_of(id: string, label: Label, glyph: Node, title: string?): Node
 		local shown = function(): boolean
 			return viewed() == id
 		end
@@ -342,7 +349,8 @@ return ui.component(function(props: Props): Node
 			label = label,
 			role = "tab",
 			shrink = 0,
-			w = 32,
+			w = if title then nil else 32,
+			px = if title then "$space.2" else nil,
 			h = 32,
 			relative = true,
 			items = "center",
@@ -357,7 +365,7 @@ return ui.component(function(props: Props): Node
 			on_click = function()
 				tab:set(id)
 			end,
-			glyph,
+			if title then ui.text { title, text_size = "$font.size.sm", max_w = 100, truncate = true } else glyph,
 			ui.show(
 				shown,
 				ui.div {
@@ -384,7 +392,7 @@ return ui.component(function(props: Props): Node
 		}
 	)
 	local agent_tabs = ui.each(ui.computed(harness_list), function(h: Harness): Node
-		return tab_of(h.id, h.label, AgentMark { label = h.label, seed = h.id, mark = if h.icon then nil else h.mark, icon = h.icon, size = 16, bare = true })
+		return tab_of(h.id, h.label, AgentMark { label = h.label, seed = h.id, mark = if h.icon then nil else h.mark, icon = h.icon, size = 16, bare = true }, h.tab_label)
 	end, {
 		key = function(h: Harness): string
 			return h.id
@@ -777,6 +785,7 @@ return ui.component(function(props: Props): Node
 
 	return Dropdown {
 		fold = props.fold,
+		trigger = props.trigger,
 		loading = if props.loading
 			then function(): boolean
 				return (props.loading :: () -> boolean)() and current() == nil and named() == nil
@@ -815,7 +824,7 @@ return ui.component(function(props: Props): Node
 				return starred(item.value)
 			end
 			local m = by_id:get()[item.value]
-			return m ~= nil and m.harness == viewed()
+			return m ~= nil and (m.harness == viewed() or (m.sources ~= nil and table.find(m.sources, viewed()) ~= nil))
 		end,
 		trailing_item = star,
 		empty = function(q: string): Dropdown.Empty
@@ -843,14 +852,14 @@ return ui.component(function(props: Props): Node
 			end
 		end,
 		expanded = function(): boolean
-			return expanded:get() or current() == nil
+			return props.start_expanded == true or expanded:get() or current() == nil
 		end,
 		on_expand = function()
 			expanded:set(true)
 		end,
 		keep_open = true,
 		on_choose = function(v: string)
-			props.model:set(v)
+			if props.on_model then props.on_model(v) else props.model:set(v) end
 			expanded:set(false)
 			tab:set(nil)
 		end,

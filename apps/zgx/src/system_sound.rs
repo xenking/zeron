@@ -1,4 +1,4 @@
-use block::ConcreteBlock;
+use block2::RcBlock;
 use core_foundation::base::TCFType;
 use core_foundation::url::{CFURL, CFURLRef};
 use std::ffi::c_void;
@@ -37,11 +37,14 @@ impl Drop for SystemSound {
 }
 
 pub fn register(path: &Path) -> Result<SystemSound, String> {
-    let url = CFURL::from_path(path, false).ok_or_else(|| format!("no file URL for {}", path.display()))?;
+    let url = CFURL::from_path(path, false)
+        .ok_or_else(|| format!("no file URL for {}", path.display()))?;
     let mut id: SystemSoundId = 0;
     let status = unsafe { AudioServicesCreateSystemSoundID(url.as_concrete_TypeRef(), &mut id) };
     if status != 0 {
-        return Err(format!("the system sound server refused the sound ({status})"));
+        return Err(format!(
+            "the system sound server refused the sound ({status})"
+        ));
     }
     let sound = SystemSound(id);
     let ui_sound: u32 = 0;
@@ -60,12 +63,14 @@ pub fn register(path: &Path) -> Result<SystemSound, String> {
 impl SystemSound {
     pub fn play(&self) -> Result<(), String> {
         let (finished, wait) = mpsc::channel();
-        let completion = ConcreteBlock::new(move || {
+        let completion = RcBlock::new(move || {
             let _ = finished.send(());
-        })
-        .copy();
-        unsafe { AudioServicesPlaySystemSoundWithCompletion(self.0, (&raw const *completion).cast()) };
-        wait.recv_timeout(WAIT).map_err(|_| "the system sound timed out".to_string())
+        });
+        unsafe {
+            AudioServicesPlaySystemSoundWithCompletion(self.0, (&raw const *completion).cast())
+        };
+        wait.recv_timeout(WAIT)
+            .map_err(|_| "the system sound timed out".to_string())
     }
 }
 

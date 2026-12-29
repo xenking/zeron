@@ -1,6 +1,9 @@
 //! Only the operator's local profile can grant a route to another host.
+pub(crate) mod catalog;
+mod machines;
 use crate::harness::Profile;
 use anyhow::{Context, Result, ensure};
+pub(crate) use machines::{Machines, Remote};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,6 +16,8 @@ use std::{
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(skip)]
+    pub machines: Machines,
     #[serde(default)]
     pub hosts: Vec<Host>,
     pub core: Option<String>,
@@ -33,6 +38,7 @@ impl Host {
             Profile::ThisMac { socket } | Profile::Local { socket } => {
                 format!("local:{}", socket.display())
             }
+            Profile::Ssh { alias } => format!("ssh:{alias}"),
             Profile::Iroh { target, .. } => format!("iroh:{target}"),
             Profile::Paired { origin, .. } => format!("paired:{origin}"),
             Profile::Private {
@@ -48,6 +54,7 @@ impl Host {
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Draft {
+    pub route: crate::harness::DraftRoute,
     // Compare the last bytes read, including drafts saved by earlier versions.
     #[serde(skip)]
     pub base: Option<[u8; 32]>,
@@ -56,6 +63,8 @@ pub struct Draft {
     pub text: String,
     pub files: Vec<PathBuf>,
     pub cwd: String,
+    #[serde(skip_serializing_if = "crate::harness::folders::Context::is_empty")]
+    pub context_folders: crate::harness::folders::Context,
     pub skill: Option<String>,
     pub pinned: bool,
     pub mode: String,
@@ -115,11 +124,18 @@ impl Store {
                 self_host_id: None,
             },
         );
+        settings.machines = self.machines()?;
+        for remote in &settings.machines.profiles {
+            settings.hosts.push(remote.host());
+        }
         let mut keys = std::collections::HashSet::new();
         for host in &settings.hosts {
+            if matches!(host.profile, Profile::Ssh { .. }) {
+                host.profile.validate_remote().map_err(anyhow::Error::msg)?;
+            }
             ensure!(
                 !host.name.trim().is_empty() && keys.insert(host.key()),
-                "Duplicate or unnamed host in profiles.json"
+                "Duplicate or unnamed host in local profiles"
             );
         }
         Ok(settings)
@@ -478,5 +494,35 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+}
+
+impl Store {
+    pub(crate) fn read_layout<T: serde::de::DeserializeOwned + Default>(&self) -> Result<T> {
+        let path = self.0.join("window.json");
+        if !path.try_exists()? {
+            return Ok(T::default());
+        }
+        Ok(serde_json::from_reader(
+            open_private(&path)?.take(2 * 1024 * 1024),
+        )?)
+    }
+    pub(crate) fn write_layout<T: serde::de::DeserializeOwned + Default + PartialEq + Serialize>(
+        &self,
+        old: &T,
+        next: &T,
+    ) -> Result<()> {
+        let dir = File::open(&self.0)?;
+        dir.try_lock()?;
+        let current: T = self.read_layout()?;
+        if &current != next {
+            ensure!(&current == old, "Another window changed this layout");
+            let mut tmp = tempfile::NamedTempFile::new_in(&self.0)?;
+            serde_json::to_writer(&mut tmp, next)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(self.0.join("window.json"))?;
+        }
+        dir.unlock()?;
+        Ok(())
     }
 }

@@ -598,6 +598,9 @@ M.Panel = ui.component(function(props: Props): Node
 		local route = shell_route()
 		return if not route or (route.chat and route.chat:get().name == "home") then state.NO_PROJECT else nil
 	end)
+	if jcode:peek() then
+		ui.effect(function() state.restore_terminal(key:get()) end)
+	end
 	local leaving = ui.use_state(nil :: { key: string, tab: Tab }?)
 	local function held(k: string?): Tab?
 		local l = leaving:get()

@@ -17,8 +17,11 @@ use std::{
 use uuid::Uuid;
 
 mod approvals;
+pub(crate) mod btw;
 mod commands;
 mod decisions;
+mod draft_route;
+pub(crate) mod folders;
 mod history_images;
 mod input;
 pub(crate) mod pastes;
@@ -45,8 +48,17 @@ pub enum Command {
     Search {
         query: String,
     },
+    // Only the catalog action can verify the target and its OpenRig ownership.
+    #[serde(skip)]
+    Rename {
+        id: String,
+        title: String,
+        profile: Profile,
+    },
     Earlier,
     ForkTopic,
+    #[serde(skip)]
+    Side(btw::Action),
     TaskOutput {
         task_id: Option<String>,
     },
@@ -72,6 +84,8 @@ pub enum Command {
         files: Vec<PathBuf>,
         #[serde(default)]
         pastes: Vec<pastes::Paste>,
+        #[serde(skip)]
+        context_folders: folders::Context,
         working_dir: Option<String>,
     },
     Decide {
@@ -214,6 +228,7 @@ pub struct Session {
     pub title: String,
     pub status: String,
     pub parent_id: Option<String>,
+    pub agent_label: Option<String>,
     pub spawn_grant: Value,
     pub swarm_status: Option<String>,
     pub working_dir: Option<String>,
@@ -231,11 +246,12 @@ impl From<sdk::SessionInfo> for Session {
         Self {
             title: s
                 .title
-                .or(s.agent_label)
+                .or_else(|| s.agent_label.clone())
                 .unwrap_or_else(|| s.session_id.clone()),
             id: s.session_id,
             status: s.status,
             parent_id: s.parent_session_id,
+            agent_label: s.agent_label,
             spawn_grant: json!(s.spawn_grant),
             swarm_status: s.swarm_status,
             working_dir: s.working_dir,
@@ -306,6 +322,17 @@ pub struct Queued {
     pub attachments: usize,
 }
 
+/// Explicit first-turn choices only. Server defaults can change between visits.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DraftRoute {
+    // Only the hold survives session creation. Never replay a rejected choice.
+    pub blocked: bool,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub speed: Option<api::SpeedMode>,
+}
+
 #[derive(Clone, Default, Serialize)]
 pub struct View {
     pub online: bool,
@@ -351,6 +378,8 @@ pub struct View {
     pub effort: Option<String>,
     pub speed: Option<api::SpeedMode>,
     pub speed_options: Vec<api::SpeedOption>,
+    pub draft_efforts: Vec<String>,
+    pub route_blocked: bool,
     pub prompt_tokens: Option<u64>,
     pub budget: Option<usize>,
     pub models: Vec<String>,
@@ -359,6 +388,8 @@ pub struct View {
     pub skill_context: skills::Context,
     pub details: Value,
     pub topics: Vec<sdk::SideQuestionTopic>,
+    pub side: Option<btw::Card>,
+    pub topic_titles: HashMap<String, String>,
     pub transcript: Option<String>,
     pub transcript_id: u64,
     pub transcribing: bool,
@@ -385,6 +416,8 @@ struct Binding {
 #[derive(Default)]
 pub struct Harness {
     pub view: View,
+    pub full_history: bool,
+    restoring: DraftRoute,
     binding: Option<Binding>,
     submitted: bool,
     queue_markers: Option<input::QueueMarkers>,
@@ -400,10 +433,21 @@ impl Harness {
     pub fn with_queue_markers(root: PathBuf, host: String) -> Self {
         Self {
             view: View::default(),
+            // New tabs can switch display modes without re-fetching the transcript.
+            full_history: true,
+            restoring: DraftRoute::default(),
             binding: None,
             submitted: false,
             queue_markers: Some(input::QueueMarkers { root, host }),
         }
+    }
+
+    pub fn draft_route(&self) -> DraftRoute {
+        self.view.draft_route()
+    }
+
+    pub fn restore_draft_route(&mut self, route: &DraftRoute) {
+        self.restoring = route.clone();
     }
 
     pub fn connect(&mut self, profile: Profile) {
@@ -417,6 +461,8 @@ impl Harness {
         managed: bool,
     ) {
         self.disconnect();
+        let route = mem::take(&mut self.restoring);
+        let full_history = self.full_history;
         self.view.status = "Connecting".into();
         let (tx, rx) = mpsc::sync_channel(12);
         let current = Arc::new(AtomicU64::new(self.view.generation));
@@ -465,6 +511,13 @@ impl Harness {
                             managed || matches!(profile, Profile::Private { .. }),
                         );
                         worker.queue_markers = queue_markers;
+                        worker.full_history = full_history;
+                        if !worker.private {
+                            worker.view.route_blocked = route.blocked;
+                            worker.view.pending_model = route.model;
+                            worker.view.effort = route.effort;
+                            worker.view.speed = route.speed;
+                        }
                         worker.run(rx, &publish);
                         if let Ok(mut slot) = client.lock() {
                             *slot = None;
@@ -559,7 +612,10 @@ impl Harness {
         }
         let submission = matches!(
             command,
-            Command::Send { .. } | Command::New { .. } | Command::Compose { .. }
+            Command::Send { .. }
+                | Command::New { .. }
+                | Command::Compose { .. }
+                | Command::Side(btw::Action::Start { .. })
         );
         if submission && self.submitted {
             return Err("Submission already in progress".into());
@@ -662,6 +718,7 @@ impl Command {
 }
 
 struct Worker {
+    full_history: bool,
     client: JcodeClient,
     queue_markers: Option<input::QueueMarkers>,
     view: View,
@@ -691,6 +748,7 @@ struct State {
     voice: Option<Receiver<Result<String>>>,
     sending: Option<input::Sending>,
     refresh: bool,
+    side: Option<btw::Reply>,
 }
 
 impl Worker {
@@ -718,6 +776,7 @@ impl Worker {
             current,
             local,
             private,
+            full_history: false,
             queue_markers: None,
             events: None,
             catalog_retry: None,
@@ -771,6 +830,7 @@ impl Worker {
                 dirty = true;
             }
             dirty |= self.check_ack();
+            dirty |= self.poll_side();
             dirty |= self.poll_skills();
             dirty |= self.poll_dictation();
             if dirty {
@@ -903,6 +963,7 @@ impl Worker {
     }
 
     fn detach(&mut self, generation: u64) -> Result {
+        self.detach_side();
         let attached = self.events.take().is_some();
         self.session = State::default();
         let old = self.view.session_id.take();
@@ -915,7 +976,16 @@ impl Worker {
     }
 
     fn attach(&mut self, generation: u64, id: &str, host: Option<&str>, read_only: bool) -> Result {
+        // The initial attach follows a fresh connection to this tab's host.
+        // A hold must not cross over to another session.
+        let held = self.view.route_blocked
+            && self
+                .view
+                .session_id
+                .as_deref()
+                .is_none_or(|current| current == id);
         self.detach(generation)?;
+        self.view.route_blocked = held;
         self.supports("sessions")?;
         if host.is_some() && host != self.client.openrig_self_host_id() {
             return Err("Harness host mismatch".into());
@@ -941,11 +1011,22 @@ impl Worker {
             let _ = self.client.detach_session(&session.session_id);
             return Err("Server attached the wrong session".into());
         }
+        let held = self.view.route_blocked;
         self.view.clear_session(self.view.generation);
         self.session = State::default();
         self.bound(session, read_only || self.private, stream);
+        self.view.route_blocked = held;
+        if held && !self.view.read_only {
+            self.view.error = Some("Prompt held. Select a model again before sending.".into());
+        }
         self.active()?;
         self.load_attached_modes();
+        // This session may have been edited in another client. Read the
+        // server's current route without replaying local draft preferences.
+        // A host without a usable model catalogue can still serve history.
+        if !self.private && !self.view.read_only && self.client.supports("runtime_info") {
+            let _ = self.runtime_info();
+        }
         if let Err(e) = self.history(false).and_then(|_| {
             if self.client.supports("queued_prompts") {
                 self.sync_queue()?;
@@ -972,8 +1053,9 @@ impl Worker {
         self.view.skill_context.local_mcp = self.local && !self.private && !read_only;
         self.view.read_only = read_only;
         self.view.local_owner = self.local && !self.private && !read_only;
-        self.view.clean =
-            self.client.supports("clean_history_v1") && self.client.supports("bounded_history_v1");
+        self.view.clean = !self.full_history
+            && self.client.supports("clean_history_v1")
+            && self.client.supports("bounded_history_v1");
         self.set_status(session.status.clone());
         if !self.view.catalog.iter().any(|s| s.id == session.session_id) {
             self.view.catalog.insert(0, Session::from(session));

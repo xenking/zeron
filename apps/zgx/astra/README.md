@@ -1,4 +1,4 @@
-# Zeron Jcode for macOS
+# Zeron Jcode 0.3.0 for macOS
 
 This fork runs Zeron's desktop interface against an existing Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -43,6 +43,18 @@ no fallback. It will not launch services. Use **Jcode → Connections** to
 choose another profile, enter an existing session ID, or connect to a
 trusted Iroh endpoint using your Jcode identity and relay policy.
 
+For SSH, use an existing alias or `user@host`. The Jcode SDK uses
+non-interactive SSH with strict host-key checking. Configure authentication
+and the remote Jcode stdio bridge first. The client does not install remote
+software or fall back to this Mac. Use **Save profile** to keep a profile and
+**Default machine for new chats** to choose the destination of ⌘N.
+A session and its permissions always stay on their original host.
+
+On a compatible connection **Restore Desktop tabs** reads the host's Desktop
+state once. It can bring over sessions, folders and supported plain-text
+drafts. It skips conflicting edits, attachments and model preferences.
+It does not write back to Desktop or start continuous synchronization.
+
 Choose a session in the sidebar or a project for a new draft. Only send
 to a server and model you intend to use. The server owns execution, queues,
 permissions and transcript history. Disconnecting drops the active history
@@ -51,6 +63,7 @@ A managed seat opens in read-only mode. Answer its OpenRig requests in Inbox.
 
 | Action | Shortcut or menu |
 | --- | --- |
+| New chat, open a project | ⌘N, ⇧⌘N |
 | Search | ⌘K |
 | Connections | ⇧⌘H |
 | Fleet and Inbox | ⇧⌘F and ⇧⌘I |
@@ -63,6 +76,28 @@ A managed seat opens in read-only mode. Answer its OpenRig requests in Inbox.
 
 ## Working in chat
 
+* Add a project from the sidebar to open a separate draft. The folder
+  button in the chat header adds a context folder to the current local
+  draft. It sends the path as context with the next message. Removing
+  a folder only updates future messages. Click a branch or the change
+  count to choose a repository. The main working folder stays unchanged.
+* Choose the model and available effort and speed below the composer.
+  The server creates a session on first send. If it rejects a setting,
+  review the held draft and choose an available route before sending.
+* Right-click a tab to open it beside the active conversation. The
+  keyboard follows the selected pane. A narrow window shows one pane
+  until there is room for the group. Relaunch restores the local layout
+  offline. Connect to load the sessions and their pending questions.
+* Click a chat title to rename it. The sidebar menu also lets you move
+  chats to a collection. **Active** shows work in progress and requests
+  that need a reply. Agent rows include a role name and icon.
+* Click the agent count below a reply to open linked work. In OpenRig
+  **Work**, filter by owner and state. Inspect a workflow to open the
+  current executor. **Back to Fleet** returns to that seat when it can
+  be matched to a single verified route.
+* Expand a tool in the conversation to inspect its output or error.
+  **Turn diff** opens the changes recorded for that turn. **Back to
+  result** returns to the call.
 * **Connections** lets you copy unsent text and its pasted blocks to an
   empty draft on another host. The original stays in place. The project,
   file attachments, model and skill choices belong to the original host.
@@ -70,8 +105,9 @@ A managed seat opens in read-only mode. Answer its OpenRig requests in Inbox.
   Mode steps, task output and recorded changes. Jcode may supply only a
   tail of the output. Memory contents are hidden until explicitly revealed.
   Switching away from that chat restores the hidden view.
-* **Side questions** creates a child on the selected Jcode server. Open
-  the parent again and choose Continue topic to reuse the existing child.
+* Type `/btw` and a question for a separate topic on the selected host.
+  **Follow-up** continues the same topic. **Open in sidechat** opens its
+  transcript. Return to the parent to resume its draft.
 * The composer offers one-shot and pinned skills. The Tools panel
   reads local MCP configuration and cached schema data. Explicit refresh
   and resource requests may start the configured server. Review its
@@ -90,7 +126,7 @@ A managed seat opens in read-only mode. Answer its OpenRig requests in Inbox.
 The default directory is `~/Library/Application Support/Zeron Jcode`.
 Use `ASTRA_PROFILE` with an absolute path for a separate development profile.
 The application keeps personal draft text, staged files, preferences and
-bookmark identifiers there. Treat the directory as sensitive. It must be
+bookmark identifiers, saved profiles and the pane layout there. Treat the directory as sensitive. It must be
 owned by you with mode 0700. An optional `profiles.json` must be mode 0600.
 This Mac is always present. The following example shows extra entries.
 Replace all example values and omit any section you do not use.
@@ -124,8 +160,11 @@ A paired profile requires HTTPS. For local development only,
 ## Limits
 
 This is a test build. Check the selected host and session before a write.
-Remote Git, remote PTY and remote file replacement are unavailable. Local
-file replacement checks the loaded version and preserves mode bits. It
+Remote Git, remote PTY and remote file replacement are unavailable.
+Extra context folders allow inspection, including local Git diffs.
+Editing, staging and terminal access require an owned local working
+folder. A restored terminal panel starts a new shell only on request.
+Local file replacement checks the loaded version and preserves mode bits. It
 does not transfer extended attributes or ACLs. Capabilities and the
 effective account, limits and model come from the running server.
 Model availability, microphone permissions and provider transcription

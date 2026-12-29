@@ -1,0 +1,170 @@
+//! The Zeron split tree owns geometry. Store its stable leaf IDs, order and
+//! the focused leaf next to the private drafts. A cold launch never dials.
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Serialize, Deserialize, Default, PartialEq)]
+pub(super) struct Layout {
+    tabs: Vec<Slot>,
+    focus: String,
+}
+#[derive(Serialize, Deserialize, PartialEq)]
+struct Slot {
+    pane: String,
+    host: String,
+    identity: Option<String>,
+    target: Option<String>,
+    managed: bool,
+    #[serde(default)]
+    focused_on_host: bool,
+    #[serde(default)]
+    full_history: bool,
+}
+
+impl Tab {
+    pub(super) fn draft_title(&self) -> &str {
+        std::path::Path::new(&self.draft.cwd)
+            .file_name()
+            .and_then(|v| v.to_str())
+            .or_else(|| self.draft.text.lines().next())
+            .unwrap_or("New chat")
+    }
+}
+impl Desktop {
+    pub(super) fn restore_layout(&mut self) -> Result<(), String> {
+        let prior: Layout = self
+            .store
+            .read_layout()
+            .map_err(|_| "Cannot read private window layout")?;
+        let mut seen = HashSet::new();
+        for slot in &prior.tabs {
+            if uuid::Uuid::parse_str(&slot.pane).is_err() || !seen.insert(&slot.pane) {
+                continue;
+            }
+            let Some(mut host) = self.hosts.iter().find(|h| h.key() == slot.host).cloned() else {
+                continue;
+            };
+            if let Some(saved) = &slot.identity {
+                if host.self_host_id.as_ref().is_some_and(|id| id != saved) {
+                    continue;
+                }
+                host.self_host_id = Some(saved.clone());
+            }
+            if let Some(id) = &slot.target
+                && (id.is_empty()
+                    || self
+                        .tabs
+                        .iter()
+                        .any(|t| t.host.key() == slot.host && t.target == slot.target))
+            {
+                continue;
+            }
+            self.insert(
+                host,
+                slot.target.clone(),
+                slot.managed,
+                false,
+                slot.pane.clone(),
+            )?;
+            self.tabs[self.active].harness.full_history = slot.full_history;
+        }
+        // insert() gives focus to each leaf during reconstruction. Restore
+        // per-machine focus only after the complete set has been validated.
+        for slot in prior.tabs.iter().filter(|s| s.focused_on_host) {
+            if self
+                .tabs
+                .iter()
+                .any(|t| t.pane == slot.pane && t.host.key() == slot.host)
+            {
+                self.host_focus.insert(slot.host.clone(), slot.pane.clone());
+            }
+        }
+        self.layout = prior;
+        if let Some(i) = self.tabs.iter().position(|t| t.pane == self.layout.focus) {
+            self.focus(i);
+        }
+        if self.tabs.is_empty() {
+            let host = self.default_host()?;
+            self.select(host.clone(), None, false, false)?;
+            // Import a pre-0.3 new-chat draft once, without altering the old profile.
+            if self.layout.tabs.is_empty() {
+                let mut old = self
+                    .store
+                    .load(&format!("{}:", host.key()))
+                    .map_err(|_| "Cannot read earlier draft")?;
+                if old.base.take().is_some() {
+                    self.tabs[0].draft = old;
+                    self.tabs[0].edited = Some(Instant::now());
+                    self.tabs[0].save(&self.store)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn save_layout(&mut self) -> Result<(), String> {
+        if self.tabs.is_empty() {
+            return Ok(());
+        }
+        let next = Layout {
+            tabs: self
+                .tabs
+                .iter()
+                .filter(|t| !matches!(t.host.profile, Profile::Private { .. }))
+                .map(|t| Slot {
+                    pane: t.pane.clone(),
+                    host: t.host.key(),
+                    identity: t
+                        .host
+                        .self_host_id
+                        .clone()
+                        .or_else(|| t.harness.view.host_id.clone()),
+                    focused_on_host: self.host_focus.get(&t.host.key()) == Some(&t.pane),
+                    target: t.target.clone(),
+                    managed: t.managed,
+                    full_history: t.harness.full_history,
+                })
+                .collect(),
+            focus: self.tab().pane.clone(),
+        };
+        if self.layout != next {
+            self.store
+                .write_layout(&self.layout, &next)
+                .map_err(|e| format!("Window layout not saved. {e}"))?;
+            self.layout = next;
+        }
+        Ok(())
+    }
+    pub(super) fn peers(&self) -> Value {
+        let mut peers = serde_json::Map::new();
+        for t in &self.tabs {
+            if t.id == self.tab().id
+                || !self.visible.contains(&t.pane)
+                || t.host.key() != self.tab().host.key()
+            {
+                continue;
+            }
+            let v = &t.harness.view;
+            let online = v.online && t.target == v.session_id;
+            let mut view = if online {
+                json!({"rows":v.rows,"running":v.running,"model":v.model,"clean":v.clean,"session_id":v.session_id})
+            } else {
+                json!({"rows":[]})
+            };
+            display::project(&mut view, false);
+            let question = if online && !t.managed && !v.read_only {
+                v.decisions.first().map(|d| {
+                    d.questions
+                        .first()
+                        .map(|q| q.question.as_str())
+                        .unwrap_or(d.title.as_str())
+                })
+            } else {
+                None
+            };
+            peers.insert(t.pane.clone(),json!({"online":online,"view":view,"folders":t.folder_view(),"bookmark":t.key(),"text":t.draft.text,"cwd":t.draft.cwd,
+                "question":question,"waiting":if online{v.decisions.len()}else{0},"token":t.token()}));
+        }
+        Value::Object(peers)
+    }
+}

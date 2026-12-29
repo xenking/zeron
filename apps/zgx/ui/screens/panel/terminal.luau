@@ -76,15 +76,12 @@ end
 
 export type Props = { key: string, tab: string, project: any?, session: any?, [any]: any }
 
--- The Zeron tab still owns focus, closing and confirmation. Jcode provides
--- PTY output and accepts explicit lines, never a device-supplied shell command.
+-- Keep Zeron’s tab, focus and close confirmation. The host owns the live
+-- ZGX terminal and grants it only after a local owner explicitly starts it.
 local function workspace_terminal(props: Props): Node
 	local token = host:peek().token
-	local command = ui.use_state("")
-	local input = ui.ref()
 	ui.on_cleanup(state.focuser(props.key, props.tab, function()
-		local field = input:peek()
-		if field and owner(token) then field:focus() end
+		if owner(token) and host:peek().workspace.terminal_open then send(token, "focus_terminal") end
 	end))
 	local function screen(): string
 		local s = host:get()
@@ -117,26 +114,9 @@ local function workspace_terminal(props: Props): Node
 					action = { label = "Start terminal", on_click = function() send(token, "terminal") end },
 				}
 			end
-			return ui.column {
-				w_full = true, grow = 1, min_h = 0, gap = "$space.2", pb = "$space.2",
-				ui.scroll {
-					w_full = true, grow = 1, min_h = 0,
-					ds.Text { function() return host:get().workspace.terminal end, style = "mono", wrap = true, w_full = true },
-				},
-				ui.row {
-					w_full = true, items = "center", gap = "$space.1",
-					ds.TextField {
-						input_ref = input, input_id = "panel-terminal-input", value = command,
-						placeholder = "Shell command", grow = 1, min_w = 0, size = "sm",
-						on_commit = function(line: string)
-							if screen() == "running" then
-								send(token, "input", line)
-								command:set("")
-							end
-						end,
-					},
-					ds.Button { "Interrupt", size = "xs", tone = "ghost", on_click = function() send(token, "interrupt") end },
-				},
+			return ui.host_view {
+				name = "jcode-terminal", id = "panel-terminal-surface",
+				w_full = true, grow = 1, min_h = 0, overflow = "hidden",
 			}
 		end, { w_full = true, grow = 1, min_h = 0 }),
 	}

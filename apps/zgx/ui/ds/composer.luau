@@ -79,6 +79,8 @@ export type Props = {
 	access_auto: (() -> boolean)?,
 	plan: State<boolean>?,
 	model: State<string?>,
+	on_model: ((id: string) -> ())?,
+	toolbar: ((side: string, width: () -> number, picker: (((Dropdown.Menu) -> Node)?) -> Node) -> Node)?,
 	effort: State<string?>,
 	fast: State<boolean>?,
 	options: State<{ [string]: string }>?,
@@ -111,6 +113,7 @@ export type Props = {
 	can_send: (() -> boolean)?,
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
+	on_editor_key: ((event: any) -> boolean)?,
 	on_attach: (() -> ())?,
 	context_trigger: ((disabled: () -> boolean, side: string) -> Node)?,
 	menus_below: (boolean | () -> boolean)?,
@@ -1295,27 +1298,36 @@ return ui.component(function(props: Props): Node
 	end)
 
 	local model = ui.presence(side, function(at: string): Node
-		return ModelPicker {
-			model = props.model,
-			effort = props.effort,
-			fast = props.fast,
-			options = props.options,
-			harnesses = props.harnesses :: any,
-			models = props.models :: any,
-			loading = props.models_loading,
-			model_label = props.model_label,
-			default_model = props.default_model,
-			accounts = props.accounts,
-			account_group = props.account_group,
-			on_account = props.on_account,
-			on_accounts_open = props.on_accounts_open,
-			placement = { side = at, align = "end", offset = 6 },
-			open_with = props.open_model,
-			showing = props.model_open,
-			fold = function(): number
-				return model_fold(fold:get())
-			end,
-		}
+		local function picker(trigger: ((Dropdown.Menu) -> Node)?): Node
+			return ModelPicker {
+				trigger = trigger,
+				start_expanded = props.toolbar ~= nil,
+				model = props.model,
+				on_model = props.on_model,
+				effort = props.effort,
+				fast = props.fast,
+				options = props.options,
+				harnesses = props.harnesses :: any,
+				models = props.models :: any,
+				loading = props.models_loading,
+				model_label = props.model_label,
+				default_model = props.default_model,
+				accounts = props.accounts,
+				account_group = props.account_group,
+				on_account = props.on_account,
+				on_accounts_open = props.on_accounts_open,
+				placement = { side = at, align = "end", offset = 6 },
+				open_with = props.open_model,
+				showing = props.model_open,
+				fold = function(): number
+					return model_fold(fold:get())
+				end,
+			}
+		end
+		if props.toolbar then
+			return props.toolbar(at, function(): number return footer_w:get() end, picker)
+		end
+		return picker(nil)
 	end)
 
 	local access: Node? = nil
@@ -1931,6 +1943,7 @@ return ui.component(function(props: Props): Node
 						end
 						return true
 					end
+					if props.on_editor_key and props.on_editor_key(e) then return true end
 					if m.keys(e) then
 						return true
 					end

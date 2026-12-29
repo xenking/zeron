@@ -4,7 +4,6 @@ local ds = require("@ds")
 local FileTree = require("@ds/file_tree")
 local CodeEditor = require("@ds/code_editor")
 local Syntax = require("@ds/syntax")
-local Git = require("@ds/git")
 
 -- The module outlives panel mounts. File text stays in this window's Lua
 -- heap, never in ui.persist, the chat draft, or host state. A tab's token
@@ -22,7 +21,7 @@ ui.effect(function()
 end)
 
 local function scope(w)
-	return table.concat({ w.host, w.session, w.cwd, tostring(w.local_owner), tostring(w.can_browse) }, "\0")
+	return table.concat({ w.host, w.session, w.cwd, tostring(w.local_owner), tostring(w.context_only), tostring(w.can_browse) }, "\0")
 end
 
 local conflict = "File changed since this draft. Copy your edits or discard them to load the new version."
@@ -98,7 +97,7 @@ local function editor(c)
 	local w = c.peek()
 	local function save(value)
 		local current = c.peek()
-		if current.document_revision == w.document_revision and current.path == w.path
+		if c.live() and current.document_revision == w.document_revision and current.path == w.path
 			and current.editable and not current.busy and value ~= current.text then
 			local draft = c.files[w.path]
 			if draft and draft.base ~= current.text then
@@ -122,6 +121,7 @@ local function editor(c)
 			ds.FadeText { w.path, grow = 1, min_w = 0, text_size = "$font.size.sm", color = "$text.primary" },
 			if w.local_owner then button("Finder", function() c.send("reveal", w.path) end, "ghost") else nil,
 			if w.editable then ui.show(c.dirty, button("Discard", function()
+				if not c.live() or c.peek().path ~= w.path then return end
 				c.files[w.path] = nil
 				c.text:set(c.peek().text)
 				c.warning:set("")
@@ -164,34 +164,7 @@ local function files(c)
 	}
 end
 
-local diffContent = ui.component(function(props)
-	local raw = props.raw
-	if raw == "" then return hint("No changes in this comparison.") end
-	if #raw > 24000 or select(2, string.gsub(raw, "\n", "")) > 240 then
-		return CodeEditor {
-			value = ui.use_state(raw), label = "Unified diff", readonly = true, status = false,
-			line_numbers = false, wrap = true, h_full = true, w_full = true,
-		}
-	end
-	local rows, hunk = {}, {}
-	local function flush()
-		for _, line in Git.parse(hunk) do
-			table.insert(rows, if line.kind == "hunk" then Git.hunk_row(line)
-				else Git.DiffLine { line = line, narrow = true, wrap = true })
-		end
-		hunk = {}
-	end
-	for line in string.gmatch(raw, "([^\n]*)\n?") do
-		if string.sub(line, 1, 5) == "diff " then flush() end
-		if #hunk > 0 or string.sub(line, 1, 3) == "@@ " then
-			table.insert(hunk, line)
-		elseif line ~= "" then
-			table.insert(rows, ds.Text { line, style = "mono", tone = "secondary", w_full = true, wrap = true })
-		end
-	end
-	flush()
-	return ui.scroll { w_full = true, h_full = true, ui.column { w_full = true, table.unpack(rows) } }
-end)
+local diffContent = require("@app/screens/chat/turn_diff")
 
 local function gitList(c)
 	local w = c.peek()
@@ -214,7 +187,7 @@ local function gitList(c)
 					on_click = function() c.send(view, file.path) end,
 					ds.FadeText { label, grow = 1, text_size = "$font.size.sm", color = "$text.primary" },
 				},
-				button(if staged then "Unstage" else "Stage", function() c.send(action, file.path) end, "ghost"),
+				if w.local_owner then button(if staged then "Unstage" else "Stage", function() c.send(action, file.path) end, "ghost") else nil,
 			}
 		end
 		if file.unstaged then table.insert(rows, side(false)) end
@@ -242,7 +215,7 @@ end
 
 local function git(c)
 	local w = c.peek()
-	if not w.local_owner then return hint("Git requires a verified local checkout.") end
+	if not (w.local_owner or w.context_only) then return hint("Git requires a verified local checkout.") end
 	if w.git_revision == 0 and w.basis == "" and not w.busy and w.error == "" then
 		ui.after(0, function()
 			local current = c.peek()
@@ -283,37 +256,23 @@ end
 
 local function terminal(c)
 	if not c.peek().local_owner then return hint("Terminal is available only to a verified local owner.") end
-	return ui.column {
-		w_full = true, h_full = true, min_h = 0, gap = 8,
-		ui.presence(function() return if c.view().terminal_open then "open" else "closed" end, function(key)
-			if key == "closed" then
-				return ui.row {
-					w_full = true, items = "center", gap = 6,
-					button("Start terminal", function() c.send("terminal", "") end, "primary", "astra-terminal-start"),
-					ds.Text { "Local shell", style = "caption", tone = "tertiary" },
-				}
-			end
+	return ui.presence(function() return if c.view().terminal_open then "open" else "closed" end, function(key)
+		if key == "closed" then
 			return ui.row {
 				w_full = true, items = "center", gap = 6,
-				ds.Text { "Local shell", grow = 1, style = "caption", tone = "secondary" },
-				button("Interrupt", function() c.send("interrupt", "") end),
-				button("Close shell", function() c.send("close_terminal", "") end),
+				button("Start terminal", function() c.send("terminal", "") end, "primary", "astra-terminal-start"),
+				ds.Text { "Local shell", style = "caption", tone = "tertiary" },
 			}
-		end, { w_full = true }),
-		ui.scroll {
-			w_full = true, grow = 1, min_h = 0,
-			ds.Text { function() return c.view().terminal end, style = "mono", w_full = true, wrap = true },
-		},
-		ui.show(function() return c.view().terminal_open end, ds.TextField {
-			value = c.command, placeholder = "Shell command", w_full = true,
-			on_commit = function(line)
-				if c.peek().terminal_open then
-					c.send("input", line)
-					c.command:set("")
-				end
-			end,
-		}),
-	}
+		end
+		return ui.column {
+			w_full = true, h_full = true, min_h = 0, gap = 8,
+			ui.host_view {
+				name = "jcode-terminal", id = "astra-terminal-surface",
+				w_full = true, grow = 1, min_h = 0, overflow = "hidden",
+			},
+			button("Close shell", function() c.send("close_terminal", "") end),
+		}
+	end, fill)
 end
 
 local workspace = ui.component(function(props)
@@ -322,32 +281,39 @@ local workspace = ui.component(function(props)
 	local function view() return state:get().workspace end
 	local function peek() return state:peek().workspace end
 	local binding = scope(peek())
-	local cache = drafts[token]
-	if not cache or cache.binding ~= binding then
-		cache = { binding = binding, files = {} }
-		drafts[token] = cache
+	-- A context folder shares the chat token and may use the same relative
+	-- file names. Never replace the working folder's draft cache on a switch.
+	local cache = drafts[token] or {}
+	drafts[token] = cache
+	local filesByPath = cache[binding] or {}
+	if peek().local_owner then cache[binding] = filesByPath end
+	local function live()
+		return state:peek().token == token and scope(peek()) == binding and drafts[token] == cache
 	end
-	local filesByPath = cache.files
 	local initial, warning = restore(filesByPath, peek())
 	local function send(action, value)
-		if state:peek().token == token and scope(peek()) == binding then
-			props.fire("workspace", { action = action, value = value })
+		if not live() then return end
+		local current = peek()
+		local arg = { action = action, value = value, root = current.cwd }
+		if action == "save" then
+			arg.path, arg.revision = current.path, current.document_revision
 		end
+		props.fire("workspace", arg)
 	end
 	local c = {
-		view = view, peek = peek, panel = panel, send = send, files = filesByPath,
+		view = view, peek = peek, panel = panel, live = live, send = send, files = filesByPath,
 		text = ui.use_state(initial), active = ui.use_state(peek().path),
 		search = ui.use_state(peek().query), warning = ui.use_state(warning),
-		folds = ui.use_state({}), offset = ui.use_state(0), command = ui.use_state(""),
+		folds = ui.use_state({}), offset = ui.use_state(0),
 	}
 	c.dirty = function() return view().editable and view().text ~= c.text:get() end
-	local doc, path = peek().document_revision, peek().path
+	local doc, path, base = peek().document_revision, peek().path, peek().text
 	ui.effect(function()
 		local w = view()
-		if state:peek().token ~= token or scope(w) ~= binding or drafts[token] ~= cache then return end
+		if not live() then return end
 		local value = c.text:get()
-		if w.document_revision ~= doc or w.path ~= path then
-			doc, path = w.document_revision, w.path
+		if w.document_revision ~= doc or w.path ~= path or w.text ~= base then
+			doc, path, base = w.document_revision, w.path, w.text
 			local restored, reason = restore(filesByPath, w)
 			c.text:set(restored)
 			c.active:set(w.path)
@@ -388,7 +354,7 @@ local workspace = ui.component(function(props)
 		},
 		ui.row {
 			w_full = true, items = "center", gap = 6, shrink = 0,
-			ds.FadeText { function() return view().host .. "  ·  " .. view().cwd end,
+			ds.FadeText { function() return (if view().context_only then "Context · Read only" else view().host) .. "  ·  " .. view().cwd end,
 				grow = 1, text_size = "$font.size.sm", color = "$text.secondary" },
 		},
 		ui.show(function() return view().error ~= "" end, ds.Text {

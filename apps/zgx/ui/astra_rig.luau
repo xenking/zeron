@@ -69,15 +69,15 @@ local function statusColor(status)
 end
 
 -- Preserve the host path when a nested seat matches the filter.
-local function visibleRows(rows, query)
+local function visibleRows(rows, query, accept)
 	local needle = string.lower(query)
 	local include, parents = {}, {}
 	for index, row in ipairs(rows) do
 		local depth = row.depth or 0
 		parents[depth] = index
-		if needle == "" or string.find(string.lower(row.label or ""), needle, 1, true)
+		if accept(row) and (needle == "" or string.find(string.lower(row.label or ""), needle, 1, true)
 			or string.find(string.lower(row.status or ""), needle, 1, true)
-			or string.find(string.lower(row.detail or ""), needle, 1, true) then
+			or string.find(string.lower(row.detail or ""), needle, 1, true)) then
 			for level = 0, depth do
 				if parents[level] then include[parents[level]] = true end
 			end
@@ -127,6 +127,36 @@ local Panel = ui.component(function(props)
 	local selected = ui.use_state("Fleet")
 	local filter = ui.use_state("")
 	local searching = ui.use_state(false)
+	local tab = ui.use_state("Queue")
+	local owner = ui.use_state("")
+	local phase = ui.use_state("")
+	local allSeats = ui.use_state(false)
+	local function workList()
+		return view().section == "Work" and not view().inspecting
+	end
+	local function options(field, title)
+		return function()
+			local items, seen = { { value = "", label = title } }, {}
+			for _, row in ipairs(view().rows or {}) do
+				if row.work and row.work.tab == tab:get() then
+					local value = if field == "owner" then row.work.owner else row.status
+					if value and value ~= "" and not seen[value] then
+						seen[value] = true
+						table.insert(items, { value = value, label = value })
+					end
+				end
+			end
+			return items
+		end
+	end
+	local focused = ui.computed(function()
+		if view().section == "Fleet" and not allSeats:get() then
+			for _, row in ipairs(view().rows or {}) do
+				if row.focused then return true end
+			end
+		end
+		return false
+	end)
 	local function clearSearch()
 		filter:set("")
 		searching:set(false)
@@ -143,7 +173,15 @@ local Panel = ui.component(function(props)
 		if section and section ~= "" and section ~= selected:peek() then
 			clearSearch()
 			selected:set(section)
+			allSeats:set(false)
+			tab:set("Queue")
 		end
+	end)
+	ui.effect(function()
+		tab:get()
+		owner:set("")
+		phase:set("")
+		clearSearch()
 	end)
 	local function confirming()
 		return type(view().prompt) == "table" and view().prompt.id ~= nil
@@ -152,7 +190,19 @@ local Panel = ui.component(function(props)
 		return view().busy == true
 	end
 	local rows = ui.computed(function()
-		return visibleRows(view().rows or {}, filter:get())
+		local function accept(row)
+			if focused:get() then return row.focused end
+			if not workList() then return true end
+			if row.work then
+				return row.work.tab == tab:get()
+					and (owner:get() == "" or owner:get() == row.work.owner)
+					and (phase:get() == "" or phase:get() == row.status)
+			end
+			-- A host appears through its matching children. Keep empty and failed reads visible.
+			return (row.status == "Unavailable" and (row.depth == 0 or row.label == tab:get()))
+				or (row.label == tab:get() and row.status == "0")
+		end
+		return visibleRows(view().rows or {}, if view().inspecting then "" else filter:get(), accept)
 	end)
 
 	local function render(item, _, now)
@@ -160,14 +210,37 @@ local Panel = ui.component(function(props)
 			return now:get().row
 		end
 		local function detail()
-			return current().detail or ""
+			local row = current()
+			if row.work then return row.work.owner or "No single owner" end
+			return row.detail or ""
 		end
 		local function status()
-			return current().status or ""
+			local row = current()
+			if workList() and row.depth == 1 and tonumber(row.status) and
+				(owner:get() ~= "" or phase:get() ~= "" or filter:get() ~= "") then return "" end
+			return row.status or ""
 		end
 		local depth = item.row.depth or 0
 		local step = ui.theme.get("space.4") or 16
 		local actions = ui.computed(function() return current().actions or {} end)
+		if item.row.work then
+			local action = item.row.actions[1]
+			return ui.button {
+				id = "astra-rig-action-" .. action.id, label = function() return current().label end,
+				w_full = true, items = "center", gap = "$space.2", cursor = "pointer", rounded = "$radius.md",
+				hover = { bg = "$zeron.field.hover" }, disabled = busy,
+				relative = true, py = "$space.2", pr = "$space.1", pl = ui.raw(step * depth, "align with the tree branches"),
+				on_click = function() fire("rig", { action = "click", id = action.id }) end,
+				branches(depth, now, step),
+				ui.column {
+					grow = 1, min_w = 0, gap = "$space.1",
+					ds.Text { function() return current().label end, weight = "$font.weight.medium", w_full = true, wrap = true },
+					ds.Text { detail, tone = "secondary", style = "caption", w_full = true, truncate = true },
+				},
+				ds.Text { status, tone = "secondary", style = "caption", max_w = 110, wrap = true },
+				ds.Icon { name = "alt-arrow-right", size = 14 },
+			}
+		end
 		local function button(action)
 			local function disabled()
 				return busy() or confirming()
@@ -176,7 +249,7 @@ local Panel = ui.component(function(props)
 				fire("rig", { action = "click", id = action.id })
 			end
 			local id = "astra-rig-action-" .. action.id
-			local icon = if action.label == "Open Jcode" then "arrow-up-right" else "chat-round-line"
+			local icon = if string.find(action.label, "Open Jcode", 1, true) then "arrow-up-right" else "chat-round-line"
 			local link = action.is_link
 			if link and selected:peek() == "Inbox" then
 				return ds.IconButton {
@@ -242,6 +315,7 @@ local Panel = ui.component(function(props)
 					ui.div { grow = 1 },
 					ds.IconButton {
 						id = "astra-rig-filter", icon = "search", size = "sm", label = "Filter", lit = searching,
+						disabled = function() return view().inspecting == true end,
 						on_click = function()
 							if searching:peek() then clearSearch() else searching:set(true) end
 						end,
@@ -254,7 +328,29 @@ local Panel = ui.component(function(props)
 			end),
 			ds.IconButton { id = "astra-rig-close", icon = "close", tone = "quiet", label = "Close", tooltip = "Close  ⌘.", on_click = close },
 		},
-		ui.show(function() return searching:get() and not confirming() end, function()
+		ui.show(workList, function()
+			return ui.column {
+				w_full = true, gap = "$space.2",
+				ds.Segmented {
+					label = "Work", value = tab, fill = true,
+					options = { { value = "Queue", label = "Queue" }, { value = "Workflows", label = "Workflows" } },
+				},
+				ui.row {
+					w_full = true, gap = "$space.2",
+					ui.div { grow = 1, min_w = 0, ds.Select {
+						name = "Owner", size = "sm", w_full = true, value = owner, options = options("owner", "All owners"),
+					} },
+					ds.Select { name = "State", size = "sm", w = 126, value = phase, options = options("state", "All states") },
+				},
+			}
+		end),
+		ui.show(focused, function()
+			return ds.Button {
+				"Show all seats", label = "Show all seats", size = "sm", tone = "ghost",
+				on_click = function() allSeats:set(true) end,
+			}
+		end),
+		ui.show(function() return searching:get() and not confirming() and not view().inspecting end, function()
 			return ds.SearchField {
 				value = filter, placeholder = "Filter this section", name = "Filter this section",
 				size = "sm", w_full = true, autofocus = true,
@@ -280,7 +376,7 @@ local Panel = ui.component(function(props)
 				ui.show(function() return not confirming() end, function()
 					return ui.column {
 						w_full = true,
-						ui.show(function() return not busy() and filter:get() ~= "" and #rows:get() == 0 end,
+						ui.show(function() return not busy() and (filter:get() ~= "" or workList()) and #rows:get() == 0 end,
 							ds.Text { "No matches", tone = "secondary" }),
 						ui.each(rows, render, { key = function(item) return item.key end, w_full = true }),
 					}

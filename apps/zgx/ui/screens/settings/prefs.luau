@@ -59,7 +59,7 @@ ui.effect(function()
 	pcall(host.invoke, "appearance.set_heavier_text", M.heavier_text:get())
 end)
 
-M.sounds = ui.persist("settings_sounds", true)
+M.sounds = ui.persist("settings_sounds", not ui.shared("jcode", false):peek())
 local each = {
 	done = ui.persist("settings_sound_done", true),
 	request = ui.persist("settings_sound_request", true),

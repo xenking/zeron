@@ -1,5 +1,6 @@
 use super::*;
-use jcode_desktop_openrig::{sections::ReadWindow, work};
+use jcode_desktop_openrig::sections::ReadWindow;
+mod work;
 
 const SECTIONS: &[SectionKind] = &[
     SectionKind::Fleet,
@@ -76,7 +77,7 @@ impl Row {
             label: safe(label),
             status: safe(status.unwrap_or("")),
             detail: safe(detail),
-            actions: vec![],
+            ..Default::default()
         }
     }
 }
@@ -88,7 +89,10 @@ impl Page {
 
     fn offer(&mut self, row: &mut Row, label: &str, operation: Operation) {
         let id = next_id();
-        let is_link = matches!(operation, Operation::Open(_) | Operation::Conversation(_));
+        let is_link = matches!(
+            operation,
+            Operation::Open(_) | Operation::OpenOwner(..) | Operation::Conversation(_)
+        );
         self.actions.insert(id.clone(), operation);
         row.actions.push(Button {
             id,
@@ -102,6 +106,7 @@ impl Page {
     }
 
     pub(super) fn identify(&mut self, fleet: &Fleet) {
+        let mut roles = RoleMap::new();
         for host in &fleet.hosts {
             if let Some(id) = &host.self_host_id {
                 for seat in host
@@ -114,7 +119,30 @@ impl Page {
                     if let Some(native) = &seat.jcode_session_id {
                         let owner = executor(&self.routes, id, seat.jcode_endpoint.as_deref())
                             .unwrap_or(id);
-                        self.managed.insert((owner.to_owned(), native.clone()));
+                        let unique = self.managed.insert((owner.to_owned(), native.clone()));
+                        let by_session = roles.entry(owner.to_owned()).or_default();
+                        if !unique {
+                            // Distinct origins may resolve to the same executor.
+                            by_session.remove(native);
+                        } else if executor(&self.routes, id, seat.jcode_endpoint.as_deref())
+                            .is_some()
+                            && Seat::resolve(fleet, &host.target, native).is_some()
+                            && !seat.logical_id.trim().is_empty()
+                        {
+                            let role = seat
+                                .logical_id
+                                .strip_suffix(".agent")
+                                .unwrap_or(&seat.logical_id);
+                            let name = seat.canonical_session_name.as_deref().unwrap_or(role);
+                            by_session.insert(
+                                native.clone(),
+                                SessionRole {
+                                    seat: safe(name),
+                                    role: safe(role),
+                                    status: seat.activity.as_deref().map(safe),
+                                },
+                            );
+                        }
                         if host.queue_host_id() == "local" && seat.jcode_endpoint.is_none() {
                             self.local_managed.insert(native.clone());
                         }
@@ -122,6 +150,7 @@ impl Page {
                 }
             }
         }
+        self.roles = Some(roles);
     }
 
     fn link(&mut self, row: &mut Row, fleet: &Fleet, target: &HostTarget, id: &str) {
@@ -349,44 +378,6 @@ impl Page {
         }
     }
 
-    pub(super) fn work(&mut self, work: work::Work) {
-        if let Some(issue) = work.discovery_issue {
-            self.issue(&issue);
-        }
-        for h in work.hosts {
-            self.add(0, &h.host, None, "");
-            self.read("Queue", h.queue, |page, item| {
-                page.add(
-                    2,
-                    item.summary.as_deref().unwrap_or(&item.qitem_id),
-                    item.state.as_deref(),
-                    &describe(&[
-                        ("ID", Some(&item.qitem_id)),
-                        ("Priority", item.priority.as_deref()),
-                        ("From", item.source_session.as_deref()),
-                        ("To", item.destination_session.as_deref()),
-                        ("Blocked on", item.blocked_on.as_deref()),
-                        ("", item.closure_reason.as_deref()),
-                        ("", item.body.as_deref()),
-                    ]),
-                );
-            });
-            self.read("Workflows", h.workflows, |page, item| {
-                page.add(
-                    2,
-                    &item.workflow_name,
-                    item.status.as_deref(),
-                    &describe(&[
-                        ("ID", Some(&item.instance_id)),
-                        ("Version", item.workflow_version.as_deref()),
-                        ("Step", item.current_step_id.as_deref()),
-                        ("Creator", item.created_by_session.as_deref()),
-                    ]),
-                );
-            });
-        }
-    }
-
     pub(super) fn build(&mut self, build: build::Build) {
         if let Some(issue) = build.discovery_issue {
             self.issue(&issue);
@@ -600,12 +591,13 @@ pub(super) fn load(base: &str, section: &str, detail: &Detail, routes: Arc<[Exec
                 page.issue(&err);
             }
         }
+        Detail::Work(key) => page.inspect(base, key),
         Detail::Preview(host, id) => {
             page.back(&format!("{host} / {id}"));
             page.preview(build::fetch_preview(base, host, id));
         }
         Detail::List => match section {
-            "Work" => page.work(work::fetch_work(base)),
+            "Work" => page.work(core::work::fetch_work(base)),
             "Build" => page.build(build::fetch_build(base)),
             _ => {
                 let mut snap = match section {

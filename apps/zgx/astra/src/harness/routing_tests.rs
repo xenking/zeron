@@ -65,7 +65,23 @@ fn exercise(run: impl FnOnce(&mut Worker)) -> Vec<Value> {
             let mut reply = match req["req"].as_str().unwrap() {
                 "hello" => json!({"ev":"hello_ok","version":1,"server":"test","capabilities":[
                     "sessions","routing_v1","runtime_info","queued_model_switch_v1","runtime_commands",
-                    "usage_stats","session_context_breakdown","session_shake_tools"]}),
+                    "usage_stats","session_context_breakdown","session_shake_tools","draft_model_catalog"]}),
+                "list_draft_models" => json!({"ev":"draft_models","current":"primary","routes":[
+                    {"model":"primary","provider":"native","api_method":"native","available":true,
+                    "detail":"Direct","reasoning_efforts":["medium","max"],
+                    "speed_options":[{"mode":"standard","availability":"available"},
+                        {"mode":"fast","availability":"available"}]},
+                    {"model":"deferred","provider":"native","api_method":"native","available":true,
+                    "detail":"Queued"},
+                    {"model":"blocked","provider":"native","api_method":"native","available":false,
+                    "detail":"Unavailable"}
+                ]}),
+                "create_session" => json!({"ev":"attached","session":{"session_id":"root",
+                    "working_dir":req["working_dir"],"status":"idle"}}),
+                "send_message" => {
+                    trace.push(req);
+                    continue;
+                }
                 "list_models" => {
                     json!({"ev":"models","session_id":"root","models":["primary","claude-5.6","blocked"],"current":"primary"})
                 }
@@ -73,6 +89,9 @@ fn exercise(run: impl FnOnce(&mut Worker)) -> Vec<Value> {
                 "get_runtime_info" => runtime(),
                 "get_routing_view" => json!({"ev":"routing_view","view":routing()}),
                 "routing_intent" => json!({"ev":"routing_status","text":"Pinned for this session"}),
+                "set_model" if req["model"] == "primary" => {
+                    json!({"ev":"model_switch","session_id":"root","model":"primary","state":"applied"})
+                }
                 "set_model" => {
                     json!({"ev":"model_switch","session_id":"root","model":req["model"],"state":"queued"})
                 }
@@ -370,6 +389,10 @@ mod native {
             state["workspace"]["can_browse"] = json!(true);
             state["workspace"]["head"] = json!("12acf3079f7725c6");
             state["workspace"]["branch"] = json!("release");
+            state["folders"] = json!({"can_add":true,"can_switch":true,"git":true,"added":47,"removed":9,
+                "roots":[{"path":"/workspace", "name":"workspace", "primary":true, "can_browse":true,
+                "git":true, "head":"12acf3079f7725c6", "branch":"release", "added":47, "removed":9,
+                "subject":"Restore draft","author":"Reviewer","time":"Today"}]});
             publish(app, state);
             app.click("#jcode-project");
             app.frames(10);
@@ -381,12 +404,9 @@ mod native {
                     && contents.contains("Copy project path"),
                 "{contents}"
             );
-            assert!(
-                trace
-                    .borrow()
-                    .iter()
-                    .any(|r| r["op"] == "workspace" && r["arg"]["action"] == "git")
-            );
+            assert!(trace.borrow().iter().any(|r| r["op"] == "folders"
+                && r["arg"]["action"] == "refresh"
+                && r["arg"]["value"] == "/workspace"));
             app.keys("Escape");
             app.frames(8);
             app.click(r#"#chat-composer >> role:button "Model""#);
@@ -401,8 +421,7 @@ mod native {
             app.frames(8);
             let contents = app.texts().join("\n");
             assert!(
-                contents.contains("Models, limits and routing")
-                    && contents.contains("88 left / 100"),
+                contents.contains("Auto account") && contents.contains("88 left / 100"),
                 "{contents}"
             );
             assert!(!trace.borrow().iter().any(|r| matches!(
@@ -413,14 +432,41 @@ mod native {
     }
 
     #[test]
-    fn unavailable_preference_opens_route_picker_without_sending_or_losing_text() {
+    fn unavailable_preference_offers_inline_picker_without_sending_or_losing_text() {
         window(|app, state, trace| {
             models(state);
             state["j"]["model"] = json!("blocked");
             app.fill("#draft", "unsent prompt");
             publish(app, state);
-            assert!(app.find("#route-search").is_some(), "{}", app.tree());
+            assert!(app.find("#jcode-inspector").is_none(), "{}", app.tree());
             assert!(app.texts().iter().any(|t| t.contains("Login expired")));
+            if app.find(r#"role:button "Open Alerts""#).is_some() {
+                app.click(r#"role:button "Open Alerts""#);
+                app.frames(24);
+            }
+            app.frames(24);
+            app.click(r#"role:button "Choose model""#);
+            app.frames(30);
+            assert_ne!(
+                app.host
+                    .shared("chat.composer.open_model", zgx_script::Value::Nil)
+                    .get()
+                    .to_json(),
+                "0"
+            );
+            crate::ui_tests::capture(app, "choose-model", 1320, 846);
+            assert!(
+                app.tree()
+                    .lines()
+                    .any(|l| l.contains("option ") && l.contains("primary")),
+                "{}",
+                app.tree()
+            );
+            assert!(
+                !app.tree()
+                    .lines()
+                    .any(|l| l.contains("option ") && l.contains("blocked"))
+            );
             state["j"]["online"] = json!(false);
             state["j"]["error"] = json!("Jcode connection interrupted");
             publish(app, state);
@@ -436,6 +482,269 @@ mod native {
                     .iter()
                     .any(|r| r["op"] == "send" || r["arg"]["kind"] == "set_model")
             );
+        });
+    }
+
+    #[test]
+    fn composer_controls_keep_pending_and_serving_models_separate() {
+        window(|app, state, trace| {
+            models(state);
+            state["j"]["capabilities"] = json!([
+                "routing_v1",
+                "runtime_commands",
+                "queued_model_switch_v1",
+                "session_context_breakdown",
+                "session_shake_tools"
+            ]);
+            state["j"]["skill_context"]["pinned"] = json!(["plan", "debug"]);
+            state["j"]["running"] = json!(true);
+            state["j"]["prompt_tokens"] = json!(1000);
+            state["j"]["budget"] = json!(8000);
+            state["j"]["details"] = breakdown();
+            state["j"]["details"]["meter"] = json!({"compaction_threshold_tokens":7000});
+            state["draft"]["text"] = json!("Keep this draft");
+            publish(app, state);
+            app.frames(30);
+            let shot = |app: &mut zgx_script::testing::TestApp, name: &str| {
+                assert_eq!(app.error(), None);
+                assert!(app.find("#jcode-inspector").is_none());
+                crate::ui_tests::capture(app, name, 1320, 846);
+            };
+            shot(app, "controls");
+            app.click("#composer-context");
+            app.frames(24);
+            shot(app, "context");
+            assert!(app.tree().contains("Conversation"), "{}", app.tree());
+            assert!(app.find("#context-compact").is_none());
+            app.keys("Escape");
+            app.frames(22);
+            app.click("#composer-effort");
+            app.frames(24);
+            shot(app, "effort");
+            assert!(app.tree().contains("option \"Medium\""), "{}", app.tree());
+            for denied in ["High", "Low", "Ultrafast"] {
+                assert!(!app.tree().contains(&format!("option \"{denied}\"")));
+            }
+            app.keys("Escape");
+            app.frames(22);
+            app.click("#composer-routing");
+            app.frames(24);
+            shot(app, "routing");
+            assert!(app.texts().join("\n").contains("88 left / 100"));
+            app.keys("Escape");
+            app.frames(22);
+            app.click("#composer-model");
+            app.frames(24);
+            shot(app, "sources");
+            app.click(r#"role:tab "proxy""#);
+            app.frames(12);
+            assert!(app.find(r#"role:option "claude-5.6 native""#).is_none());
+            app.click(r#"role:tab "native""#);
+            app.frames(12);
+            app.click(r#"role:option "claude-5.6 native""#);
+            app.frames(16);
+            state["j"]["pending_model"] = json!("claude-5.6");
+            publish(app, state);
+            app.keys("Escape");
+            app.frames(22);
+            assert!(app.find("#composer-effort").is_none());
+            app.click("#composer-routing");
+            app.frames(24);
+            shot(app, "pending");
+            app.click(r#"role:option "Cancel switch Next turn · claude-5.6""#);
+            app.frames(16);
+            state["j"]["pending_model"] = Value::Null;
+            state["j"]["running"] = json!(false);
+            publish(app, state);
+            app.click("#composer-context");
+            app.frames(24);
+            shot(app, "context-actions");
+            assert!(app.find("#context-compact").is_some());
+            state["token"] = json!("other-host");
+            publish(app, state);
+            app.frames(20);
+            assert!(app.find("#context-compact").is_none());
+            assert_eq!(app.text("#draft"), "Keep this draft");
+            let events = trace.borrow();
+            for op in ["set_model", "cancel_model"] {
+                assert_eq!(
+                    events.iter().filter(|e| e["arg"]["kind"] == op).count(),
+                    1,
+                    "{events:?}"
+                );
+            }
+            assert!(!events.iter().any(|e| e["op"] == "send"
+                || matches!(
+                    e["arg"]["kind"].as_str(),
+                    Some("route" | "speed" | "effort" | "compact" | "shake" | "threshold")
+                )));
+        });
+    }
+
+    #[test]
+    fn compact_toolbar_binds_each_menu_to_its_host_and_capabilities() {
+        window(|app, state, trace| {
+            models(state);
+            let viewport = app.ui.runtime.signal((1320., 846.));
+            app.host.window_size(viewport.clone());
+            state["j"]["capabilities"] = json!([
+                "runtime_commands",
+                "session_context_breakdown",
+                "session_shake_tools",
+                "routing_v1"
+            ]);
+            state["j"]["budget"] = json!(10000);
+            state["j"]["prompt_tokens"] = json!(4100);
+            state["j"]["running"] = json!(true);
+            state["j"]["skill_context"]["pending"] = json!([{"name":"review", "enabled":true}]);
+            state["draft"]["text"] = json!("A queued thought");
+            publish(app, state);
+            for width in [802., 925., 1260.] {
+                viewport.set((width, 846.));
+                app.ui.scene.borrow_mut().resize(width, 846.);
+                app.frames(46);
+                if width == 802. {
+                    crate::ui_tests::capture(app, "compact-toolbar", 802, 846);
+                }
+                let bar = app.bounds("#composer-toolbar");
+                let mut right = bar.x;
+                for id in [
+                    "#composer-context",
+                    "#jcode-composer-menu",
+                    "#composer-effort",
+                    "#composer-host",
+                    "#composer-routing",
+                    "#composer-model",
+                ] {
+                    let btn = app.bounds(id);
+                    assert!(
+                        btn.width >= 20.
+                            && btn.x >= right - 1.
+                            && btn.x + btn.width <= bar.x + bar.width,
+                        "{id} at {width}: {btn:?} / {bar:?} / {right}"
+                    );
+                    right = btn.x + btn.width;
+                }
+            }
+            app.click("#jcode-composer-menu");
+            app.frames(20);
+            crate::ui_tests::capture(app, "mode-pending", 1260, 846);
+            app.click(r#"role:option "review Cancel pending""#);
+            app.frames(12);
+            assert!(
+                trace
+                    .borrow()
+                    .iter()
+                    .any(|e| e["arg"]["kind"] == "cancel_pin" && e["arg"]["name"] == "review")
+            );
+            app.keys("Escape");
+            app.frames(24);
+            state["j"]["skill_context"]["pending"] = json!([]);
+            publish(app, state);
+            app.click("#composer-model");
+            app.frames(24);
+            app.click(r#"role:option "claude-5.6 native""#);
+            app.frames(16);
+            assert!(
+                !trace
+                    .borrow()
+                    .iter()
+                    .any(|e| e["arg"]["kind"] == "set_model")
+            );
+            app.keys("Escape");
+            app.frames(24);
+            state["j"]["running"] = json!(false);
+            publish(app, state);
+            app.click("#composer-routing");
+            app.frames(22);
+            app.click(r#"role:option "Auto account""#);
+            app.frames(22);
+            assert!(
+                trace
+                    .borrow()
+                    .iter()
+                    .any(|e| e["arg"]["kind"] == "route" && e["arg"]["account"].is_null())
+            );
+            app.click("#composer-context");
+            app.frames(22);
+            app.click("#context-shake");
+            app.frames(10);
+            assert!(
+                trace
+                    .borrow()
+                    .iter()
+                    .any(|e| e["arg"]["kind"] == "shake" && e["arg"]["confirmation"].is_null())
+            );
+            state["j"]["details"] = json!({"kind":"preview","confirmation":"fixture",
+                "cache_at_risk":true,"stats":{"outputs_elided":2,"estimated_tokens_saved":230}});
+            publish(app, state);
+            crate::ui_tests::capture(app, "cleanup-preview", 1260, 846);
+            assert!(
+                app.texts()
+                    .join("\n")
+                    .contains("May invalidate the prompt cache"),
+                "{}",
+                app.tree()
+            );
+            app.click("#context-shake");
+            app.frames(10);
+            assert!(
+                trace
+                    .borrow()
+                    .iter()
+                    .any(|e| e["arg"]["kind"] == "shake" && e["arg"]["confirmation"] == "fixture")
+            );
+            state["j"]["read_only"] = json!(true);
+            publish(app, state);
+            app.frames(24);
+            for id in [
+                "#composer-model",
+                "#composer-routing",
+                "#composer-effort",
+                "#context-shake",
+                "#jcode-composer-menu",
+            ] {
+                assert!(app.find(id).is_none(), "Still showing {id}");
+            }
+            assert!(!trace.borrow().iter().any(|e| e["op"] == "send"));
+            assert_eq!(app.text("#draft"), "A queued thought");
+        });
+    }
+
+    #[test]
+    fn draft_inspector_offers_supported_options_without_serving_account_or_send() {
+        window(|app, state, trace| {
+            state["j"]["session_id"] = Value::Null;
+            state["j"]["model"] = json!("default");
+            state["j"]["pending_model"] = json!("draft-model");
+            state["j"]["models"] = json!(["draft-model"]);
+            state["j"]["routes"] = json!([{"model":"draft-model","provider":"test",
+                "available":true,"detail":"Test route","reasoning_efforts":["high"]}]);
+            state["j"]["draft_efforts"] = json!(["high"]);
+            state["j"]["speed_options"] = json!([{"mode":"fast","availability":"available"}]);
+            state["j"]["speed"] = Value::Null;
+            state["j"]["effort"] = Value::Null;
+            publish(app, state);
+            assert!(app.host.run_command("models"));
+            app.frames(22);
+            for label in ["high", "fast", "Use server defaults"] {
+                app.click(&format!(r#"role:button "{label}""#));
+                app.frames(6);
+            }
+            assert_eq!(app.error(), None);
+            let trace = trace.borrow();
+            assert!(
+                trace
+                    .iter()
+                    .any(|r| r["arg"]["kind"] == "effort" && r["arg"]["effort"] == "high")
+            );
+            assert!(
+                trace
+                    .iter()
+                    .any(|r| r["arg"]["kind"] == "speed" && r["arg"]["mode"] == "fast")
+            );
+            assert!(trace.iter().any(|r| r["arg"]["kind"] == "cancel_model"));
+            assert!(!trace.iter().any(|r| r["op"] == "send"));
         });
     }
 
@@ -585,4 +894,226 @@ mod native {
             assert_eq!(requests(), 2);
         });
     }
+}
+
+#[test]
+fn draft_model_effort_and_speed_do_not_create_a_session() {
+    let trace = exercise(|w| {
+        w.view.session_id = None;
+        w.view.models = vec!["primary".into()];
+        w.view.routes = serde_json::from_value(json!([{
+            "model":"primary","provider":"native","api_method":"native","available":true,
+            "detail":"Direct","reasoning_efforts":["medium","high"],
+            "speed_options":[{"mode":"standard","availability":"available"},
+                {"mode":"fast","availability":"available"}]
+        }]))
+        .unwrap();
+        w.command(Command::SetModel {
+            model: "primary".into(),
+        })
+        .unwrap();
+        w.command(Command::Effort {
+            effort: "high".into(),
+        })
+        .unwrap();
+        w.command(Command::Speed {
+            mode: api::SpeedMode::Fast,
+        })
+        .unwrap();
+        assert_eq!(w.view.pending_model.as_deref(), Some("primary"));
+        assert_eq!(w.view.effort.as_deref(), Some("high"));
+        assert_eq!(w.view.speed, Some(api::SpeedMode::Fast));
+        assert!(w.view.session_id.is_none());
+    });
+    assert!(trace.is_empty());
+}
+
+fn first_prompt() -> Command {
+    Command::New {
+        working_dir: "/project-a".into(),
+        text: "First A".into(),
+    }
+}
+
+#[test]
+fn draft_uses_explicit_options_before_sending_on_the_new_connection() {
+    let trace = exercise(|w| {
+        w.view.session_id = None;
+        w.command(Command::Models).unwrap();
+        // Changing settings on the default model pins that exact model.
+        w.command(Command::Effort {
+            effort: "max".into(),
+        })
+        .unwrap();
+        w.command(Command::Speed {
+            mode: api::SpeedMode::Standard,
+        })
+        .unwrap();
+        let route = w.view.draft_route();
+        assert_eq!(route.model.as_deref(), Some("primary"));
+        assert_eq!(
+            serde_json::from_value::<DraftRoute>(json!(route)).unwrap(),
+            route
+        );
+        w.command(first_prompt()).unwrap();
+        assert_eq!(w.view.draft_route(), DraftRoute::default());
+        assert!(!w.view.route_blocked);
+    });
+    let ops: Vec<_> = trace
+        .iter()
+        .map(|row| row["req"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            "list_draft_models",
+            "list_draft_models",
+            "create_session",
+            "set_model",
+            "set_reasoning_effort",
+            "set_speed_mode",
+            "ping",
+            "get_runtime_info",
+            "send_message"
+        ]
+    );
+    assert_eq!(trace[2]["working_dir"], "/project-a");
+    assert_eq!(trace[3]["model"], "primary");
+    assert_eq!(trace[4]["effort"], "max");
+    assert_eq!(trace[5]["speed_mode"], "standard");
+    assert_eq!(trace[8]["session_id"], "root");
+    assert_eq!(trace[8]["content"], "First A");
+}
+
+#[test]
+fn unavailable_draft_or_stale_choice_never_creates_a_session() {
+    let trace = exercise(|w| {
+        w.view.session_id = None;
+        w.command(Command::Models).unwrap();
+        assert!(
+            w.command(Command::SetModel {
+                model: "blocked".into()
+            })
+            .is_err()
+        );
+        assert!(w.command(first_prompt()).is_err());
+        w.command(Command::CancelModel).unwrap();
+        assert!(
+            w.command(Command::Speed {
+                mode: api::SpeedMode::Ultrafast
+            })
+            .is_err()
+        );
+        assert!(w.command(first_prompt()).is_err());
+        w.command(Command::CancelModel).unwrap();
+        w.command(Command::Speed {
+            mode: api::SpeedMode::Fast,
+        })
+        .unwrap();
+        w.command(Command::Effort {
+            effort: "max".into(),
+        })
+        .unwrap();
+        w.command(Command::SetModel {
+            model: "deferred".into(),
+        })
+        .unwrap();
+        assert!(w.view.effort.is_none() && w.view.speed.is_none());
+        w.view.pending_model = Some("blocked".into());
+        assert!(w.command(first_prompt()).is_err());
+        w.view.pending_model = Some("primary".into());
+        w.view.effort = Some("unavailable".into());
+        assert!(w.command(first_prompt()).is_err());
+        assert!(w.view.session_id.is_none());
+    });
+    assert!(trace.iter().all(|q| q["req"] == "list_draft_models"));
+}
+
+#[test]
+fn queued_switch_or_runtime_mismatch_holds_first_prompt_and_immediate_retry() {
+    for model in ["deferred", "primary"] {
+        let trace = exercise(|w| {
+            w.view.session_id = None;
+            w.command(Command::Models).unwrap();
+            w.command(Command::SetModel {
+                model: model.into(),
+            })
+            .unwrap();
+            if model == "primary" {
+                // The speed ACK says fast, runtime_info still reports standard.
+                w.command(Command::Speed {
+                    mode: api::SpeedMode::Fast,
+                })
+                .unwrap();
+            }
+            assert!(
+                w.command(first_prompt())
+                    .unwrap_err()
+                    .contains("Prompt held")
+            );
+            assert!(w.view.route_blocked);
+            assert!(
+                w.command(Command::Send {
+                    text: "Retry".into()
+                })
+                .is_err()
+            );
+        });
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|q| q["req"] == "create_session")
+                .count(),
+            1
+        );
+        assert!(!trace.iter().any(|q| q["req"] == "send_message"));
+    }
+}
+
+#[test]
+fn desktop_draft_ladder_infers_missing_efforts_but_respects_explicit_empty_lists() {
+    let mut draft = View::default();
+    draft.models = vec!["gpt-5.6-sol".into()];
+    draft.routes = serde_json::from_value(json!([{
+        "model":"gpt-5.6-sol","provider":"openai","api_method":"openai","available":true,
+        "detail":"","speed_options":[{"mode":"fast","availability":"available"}]
+    }]))
+    .unwrap();
+    draft
+        .draft_choice(Command::SetModel {
+            model: "gpt-5.6-sol".into(),
+        })
+        .unwrap();
+    draft
+        .draft_choice(Command::Speed {
+            mode: api::SpeedMode::Fast,
+        })
+        .unwrap();
+    draft
+        .draft_choice(Command::Effort {
+            effort: "high".into(),
+        })
+        .unwrap();
+    assert_eq!(draft.effort.as_deref(), Some("high"));
+    let mut other = draft.routes[0].clone();
+    other.model = "gpt-5.6-terra".into();
+    draft.models.push(other.model.clone());
+    draft.routes.push(other);
+    draft
+        .draft_choice(Command::SetModel {
+            model: "gpt-5.6-terra".into(),
+        })
+        .unwrap();
+    assert_eq!(draft.effort.as_deref(), Some("high"));
+    assert_eq!(draft.speed, Some(api::SpeedMode::Fast));
+    draft.routes[1].reasoning_efforts = Some(vec![]);
+    draft.draft_choices();
+    assert!(draft.draft_efforts.is_empty());
+    assert!(
+        draft
+            .draft_choice(Command::Effort {
+                effort: "high".into()
+            })
+            .is_err()
+    );
 }

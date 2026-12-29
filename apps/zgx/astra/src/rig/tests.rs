@@ -68,6 +68,35 @@ fn alias_overlap_duplicates_and_unavailable_routes_are_not_guessed() {
 }
 
 #[test]
+fn role_labels_require_one_verified_seat_on_the_selected_executor() {
+    let mut fleet = Fleet::fixture();
+    let mut page = Page::default();
+    page.identify(&fleet);
+    let mut rig = Rig::default();
+    let (host, session) = page.managed.iter().next().unwrap().clone();
+    rig.replace(page);
+    assert!(rig.role("different-host", &session).is_none());
+    let role = rig.role(&host, &session).unwrap();
+    assert_eq!(role.role, "operator");
+    assert_eq!(role.seat, "operator@kernel");
+    rig.replace(Page::default()); // Visiting Work does not clear a valid role.
+    assert!(rig.role(&host, &session).is_some());
+
+    let duplicate = fleet
+        .hosts
+        .iter()
+        .find(|h| h.self_host_id.as_ref() == Some(&host))
+        .unwrap()
+        .clone();
+    fleet.hosts.push(duplicate);
+    let mut ambiguous = Page::default();
+    ambiguous.identify(&fleet);
+    rig.replace(ambiguous);
+    assert!(rig.role(&host, &session).is_none());
+    assert!(rig.managed().contains(&(host, session)));
+}
+
+#[test]
 fn separate_execution_host_disallows_a_fallthrough_to_the_local_harness() {
     let mut fleet = Fleet::fixture();
     for s in fleet
@@ -82,6 +111,14 @@ fn separate_execution_host_disallows_a_fallthrough_to_the_local_harness() {
         }
     }
     let mut page = Page::default();
+    page.identify(&fleet);
+    assert!(
+        page.roles
+            .as_ref()
+            .unwrap()
+            .values()
+            .all(|labels| labels.is_empty())
+    );
     page.fleet(&fleet);
     assert!(
         !page
@@ -266,6 +303,14 @@ impl Peer {
                     json!([{"nodeId":"operator","logicalId":"operator.agent","runtime":"jcode","nativeRef":"session_1",
                     "canonicalSessionName":"operator@kernel","sessionStatus":"running","podId":"p"}])
                 }
+                "/api/queue/list?limit=101&sort=updated" => json!([{
+                    "qitemId":"step",
+                    "destinationSession": if mode == 14 { "replacement@kernel" } else { "operator@kernel" }
+                }]),
+                "/api/workflow/list?limit=101" => json!([{
+                    "instanceId":"release", "workflowName":"Release", "currentFrontier":["step"],
+                    "createdBySession":"advisor@kernel"
+                }]),
                 "/api/queue/list?attention=1" if !closed => {
                     json!([{"qitemId":"q","summary":"Choice","state":"pending","sourceSession":"operator@kernel","humanQuestions":[
                         {"id":"first","question":"How?","options":[{"id":"a","label":"A"}]},
@@ -383,8 +428,23 @@ fn synthetic_core_checks_action_identity_refresh_failure_and_single_delivery() {
         rig.managed()
             .contains(&("host1".into(), "session_1".into()))
     );
+    assert!(rig.role("host1", "session_1").is_some());
+    assert!(rig.role("host2", "session_1").is_none());
     assert!(rig.was_managed_locally("session_1"));
     assert!(!rig.was_managed_locally("unrelated"));
+
+    // The displayed owner still has a running seat but lost the assignment.
+    rig.show("Work");
+    settle(&mut rig);
+    click(&mut rig, "Inspect");
+    settle(&mut rig);
+    state.mode.store(14, Ordering::SeqCst);
+    click(&mut rig, "Open Jcode session");
+    settle(&mut rig);
+    assert!(rig.take_open().is_none());
+    assert!(rig.view.notice.contains("owner or seat changed"));
+    assert!(state.writes.lock().unwrap().is_empty());
+    state.mode.store(0, Ordering::SeqCst);
     for _ in 0..2 {
         rig.show("Fleet");
         settle(&mut rig);

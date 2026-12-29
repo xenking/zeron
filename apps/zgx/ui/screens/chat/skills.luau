@@ -6,14 +6,25 @@ local glyphs = {
 	plan = "checklist", debug = "action-debug", ask = "chat-round-line", quiet = "moon",
 	swarm = "users-group-rounded", multitask = "split-columns", selfdev = "file-code",
 	moon = "moon", sun = "sun", crown = "star-bold", star = "star", pin = "pin",
+    bug = "action-debug", help = "chat-round-line", todo = "checklist", pencil = "pen",
+    verify = "checklist", test = "checklist", write = "pen", docs = "pen",
+    search = "search", deploy = "cloud", ["poteto-mode"] = "star-bold",
 }
 
 function M.info(row)
-	if type(row) == "string" then return row, glyphs[row], false end
+	if type(row) == "string" then row = { name = row } end
 	if type(row) ~= "table" then return nil end
 	local name = row.name or row.id
 	if type(name) ~= "string" then return nil end
-	return name, glyphs[row.icon] or glyphs[name], row.mode == true
+	local icon = glyphs[row.icon] or glyphs[name]
+	if not icon then
+		for word in string.gmatch(name, "[^%-]+") do
+			icon = glyphs[word]
+			if icon then break end
+		end
+	end
+	-- Match the Jcode catalog fallback only when metadata is absent.
+	return name, icon, row.mode == true or (row.mode == nil and string.sub(name, -5) == "-mode")
 end
 
 function M.context(j)
@@ -22,6 +33,19 @@ end
 
 function M.session(j)
 	return j and j.session_id and table.find(j.capabilities or {}, "runtime_commands") ~= nil
+end
+
+function M.can_once(j)
+	local cap = if j.running then "queued_prompt_active_skill" else "skill_message_v1"
+	return table.find(j.capabilities or {}, cap) ~= nil
+end
+
+function M.available(j)
+	local context = M.context(j)
+	if #(context.pinned or {}) > 0 or #(context.pending or {}) > 0 then return true end
+	local caps = j.capabilities or {}
+	return (M.session(j) or table.find(caps, "draft_skills") ~= nil or #(j.skills or {}) > 0)
+		and (table.find(caps, "runtime_commands") ~= nil or M.can_once(j))
 end
 
 function M.pinned(j, name)
@@ -38,7 +62,8 @@ end
 
 function M.select(c, name, pin)
 	local s = c.state:peek()
-	if not s.j or s.managed or s.j.read_only or s.draft.uncertain then return end
+	if not s.j or not s.j.online or s.managed or s.j.read_only or s.draft.uncertain then return end
+	if pin and not table.find(s.j.capabilities or {}, "runtime_commands") or not pin and not M.can_once(s.j) then return end
 	if pin and M.session(s.j) then
 		c.cmd("pin_skill", { name = name, enabled = not M.pinned(s.j, name) })
 		if c.skill:peek() == name then
@@ -56,7 +81,7 @@ function M.mentions(c, slash)
 	ui.effect(function()
 		local s = c.state:get()
 		local query = c.text:get()
-		local key = if string.match(query, "^%s*[/$][%w%._:%-]*$") then s.token .. "/" .. c.cwd:get() else nil
+		local key = if string.match(query, "^%s*[/$][%w%._:%-]*$") or string.match(query, "^%s*/mode%s") then s.token .. "/" .. c.cwd:get() else nil
 		if key and key ~= requested then M.refresh(c) end
 		requested = key
 	end)
@@ -75,11 +100,16 @@ function M.mentions(c, slash)
 			if name and name ~= "" then
 				local pinned = M.pinned(j, name)
 				local detail = if pinned then "Pinned · Unpin" elseif mode then "Pin mode" else "Next prompt only"
-				table.insert(commands, { value = name, label = "/" .. name, detail = detail,
-					icon = glyph or (if mode then "pin" else "magic-stick"), consume = true,
-					pin = mode or pinned, owner = s.token })
-				table.insert(skills, { value = name, label = name, detail = "Next prompt only",
-					icon = glyph or "magic-stick", consume = true, pin = false, owner = s.token })
+				local pin = mode or pinned
+				if (pin and table.find(j.capabilities or {}, "runtime_commands")) or (not pin and M.can_once(j)) then
+					table.insert(commands, { value = name, label = "/" .. name, detail = detail,
+						icon = glyph or (if mode then "pin" else "magic-stick"), consume = true,
+						pin = pin, owner = s.token })
+				end
+				if M.can_once(j) then
+					table.insert(skills, { value = name, label = name, detail = "Next prompt only",
+						icon = glyph or "magic-stick", consume = true, pin = false, owner = s.token })
+				end
 			end
 		end
 		return { ["/"] = commands, ["$"] = skills }

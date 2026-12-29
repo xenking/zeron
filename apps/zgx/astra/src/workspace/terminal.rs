@@ -1,123 +1,179 @@
-//! Interactive owner PTY. Neither commands nor output pass through an agent.
-use std::{
-    io::{Read, Write},
-    path::Path,
-    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
-    thread,
+//! Only a live, local workspace can grant the native ZGX view a shell.
+//! The clipboard, terminal stream and input never pass through Luau or Jcode.
+use super::{Binding, Workspace};
+use anyhow::{Context, Result, ensure};
+use std::{cell::OnceCell, os::unix::fs::PermissionsExt, path::Path};
+use zgx::{
+    compose::{component, div},
+    reactive::Runtime,
+    terminal::{ClipboardRead, Terminal, TerminalOptions},
 };
 
-use anyhow::{Result, ensure};
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
-
-pub(super) struct Terminal {
-    _master: Box<dyn MasterPty + Send>,
-    child: Option<Box<dyn Child + Send + Sync>>,
-    input: SyncSender<Vec<u8>>,
-    output: Receiver<Vec<u8>>,
-    parser: vt100::Parser,
-    pub ended: bool,
+pub(super) struct Shell {
+    options: TerminalOptions,
+    controller: OnceCell<Terminal>,
 }
 
-impl Terminal {
-    pub fn start(root: &Path) -> Result<Self> {
-        let size = PtySize {
-            rows: 28,
-            cols: 96,
-            pixel_width: 0,
-            pixel_height: 0,
-        };
-        let pair = native_pty_system().openpty(size)?;
-        let mut reader = pair.master.try_clone_reader()?;
-        let mut writer = pair.master.take_writer()?;
-        let mut shell = CommandBuilder::new("/bin/zsh");
-        shell.args(["-f", "-i"]);
-        shell.cwd(root);
-        shell.env_clear();
-        for key in ["HOME", "USER", "LOGNAME", "LANG", "PATH", "TMPDIR"] {
-            if let Some(value) = std::env::var_os(key) {
-                shell.env(key, value);
-            }
+impl Shell {
+    pub(super) fn new(options: TerminalOptions) -> Self {
+        Self {
+            options,
+            controller: OnceCell::new(),
         }
-        shell.env("TERM", "xterm-256color");
-        shell.env("HISTFILE", "/dev/null");
-        let child = pair.slave.spawn_command(shell)?;
-        drop(pair.slave);
-        let (input, lines) = mpsc::sync_channel::<Vec<u8>>(4);
-        let (bytes, output) = mpsc::sync_channel(16);
-        thread::spawn(move || {
-            while let Ok(line) = lines.recv() {
-                if writer
-                    .write_all(&line)
-                    .and_then(|_| writer.flush())
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
-        thread::spawn(move || {
-            let mut buf = [0; 4096];
-            while let Ok(n) = reader.read(&mut buf) {
-                if n == 0 || bytes.send(buf[..n].to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
-        Ok(Self {
-            _master: pair.master,
-            child: Some(child),
-            input,
-            output,
-            parser: vt100::Parser::new(size.rows, size.cols, 0),
-            ended: false,
-        })
     }
 
-    pub fn poll(&mut self, display: &mut String) -> bool {
-        let mut changed = false;
-        for _ in 0..16 {
-            match self.output.try_recv() {
-                Ok(bytes) => {
-                    self.parser.process(&bytes);
-                    changed = true;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    self.ended = true;
-                    break;
-                }
-            }
-        }
-        if changed {
-            *display = self.parser.screen().contents();
-        }
-        changed
+    pub(super) fn controller(&self) -> Option<&Terminal> {
+        self.controller.get()
     }
 
-    pub fn line(&self, value: &str) -> Result<()> {
-        ensure!(
-            value.len() <= 8192 && !value.chars().any(char::is_control),
-            "Enter one terminal line at a time"
-        );
-        self.input.try_send(format!("{value}\r").into_bytes())?;
-        Ok(())
-    }
-
-    pub fn interrupt(&self) -> Result<()> {
-        self.input.try_send(vec![3])?;
-        Ok(())
+    fn mount(&self, binding: &Binding, rt: &Runtime) -> Result<Terminal> {
+        binding.current()?;
+        ensure!(binding.local_owner, "Requires a verified local owner");
+        if let Some(term) = self.controller() {
+            return Ok(term.clone());
+        }
+        let term = Terminal::new(rt, self.options.clone());
+        term.on_clipboard_read(Some(ClipboardRead::deny));
+        term.focus();
+        let _ = self.controller.set(term.clone());
+        Ok(term)
     }
 }
 
-impl Drop for Terminal {
+impl Drop for Shell {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            thread::spawn(move || {
-                if matches!(child.try_wait(), Ok(None)) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            });
+        if let Some(term) = self.controller() {
+            term.close();
         }
     }
+}
+
+impl Workspace {
+    pub(crate) fn mount_terminal(&self, rt: &Runtime) -> Option<Terminal> {
+        self.terminal
+            .as_ref()?
+            .mount(self.binding.as_ref()?, rt)
+            .ok()
+    }
+
+    pub(crate) fn install_terminal(active: impl Fn(&Runtime) -> Option<Terminal> + 'static) {
+        let active = std::rc::Rc::new(active);
+        zgx_script::host_view("jcode-terminal", move || {
+            let active = active.clone();
+            component(move |cx| {
+                let Some(term) = active(&cx.runtime()) else {
+                    return div();
+                };
+                zgx_terminal::terminal_view(&term)
+            })
+        });
+    }
+}
+
+fn login_shell(configured: Option<String>) -> String {
+    if let Some(shell) = configured
+        && Path::new(&shell).is_absolute()
+    {
+        return shell;
+    }
+    // Finder launches can omit SHELL. Use the account's configured shell.
+    let mut buf = [0; 16384];
+    let mut user = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut result = std::ptr::null_mut();
+    // SAFETY: getpwuid_r writes the record and strings into the buffers here;
+    // copy pw_shell only on success while its backing storage is still live.
+    unsafe {
+        if libc::getpwuid_r(
+            libc::getuid(),
+            user.as_mut_ptr(),
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut result,
+        ) == 0
+            && !result.is_null()
+            && !(*result).pw_shell.is_null()
+            && let Ok(s) = std::ffi::CStr::from_ptr((*result).pw_shell).to_str()
+            && Path::new(s).is_absolute()
+        {
+            return s.to_owned();
+        }
+    }
+    "/bin/sh".into()
+}
+
+pub(super) fn options(root: &Path) -> Result<TerminalOptions> {
+    let configured = if cfg!(test) {
+        Some("/bin/sh".into())
+    } else {
+        std::env::var("SHELL").ok()
+    };
+    launch(root, login_shell(configured))
+}
+
+fn launch(root: &Path, shell: String) -> Result<TerminalOptions> {
+    let dir = root.to_str().context("Invalid workspace path")?;
+    let meta = Path::new(&shell)
+        .metadata()
+        .context("Configured shell is unavailable")?;
+    ensure!(
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0,
+        "Configured shell is not executable"
+    );
+    // ZGX's Unix PTY treats chdir as best effort. Fail closed if the checkout
+    // disappeared and pass paths only as data. Keep app secrets out of the
+    // shell environment, including those for the server and the OpenRig bridge.
+    let command = r#"cd -P "$ZERON_ROOT" && [ "$PWD" = "$ZERON_ROOT" ] || exit 1
+exec /usr/bin/env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" \
+    PATH="$PATH" LANG="$LANG" TMPDIR="$TMPDIR" TERM="$TERM" \
+    COLORTERM="$COLORTERM" SHELL="$ZERON_SHELL" "$ZERON_SHELL" -l"#;
+    let mut env = vec![
+        ("ZERON_ROOT".into(), dir.into()),
+        ("ZERON_SHELL".into(), shell),
+    ];
+    #[cfg(test)]
+    env.push(("HOME".into(), dir.into()));
+    env.push(("BASH_ENV".into(), String::new()));
+    Ok(TerminalOptions {
+        command: Some(command.into()),
+        working_directory: Some(root.to_path_buf()),
+        env,
+        ..Default::default()
+    })
+}
+
+#[test]
+fn configured_shell_receives_local_directory_without_interpolating_paths_or_credentials() {
+    use std::{fs, process::Command};
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("checkout with 'quotes' and $HOME");
+    let script = base.join("configured shell; false");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        &script,
+        "#!/bin/sh\nprintf '%s|%s|%s' \"$PWD\" \"$1\" \"${APP_TEST_SECRET-none}\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let options = launch(&root, login_shell(Some(script.to_str().unwrap().into()))).unwrap();
+    let run = || {
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg(options.command.as_deref().unwrap())
+            .current_dir(&base)
+            .env_clear()
+            .env("APP_TEST_SECRET", "redacted")
+            .envs(options.env.clone())
+            .output()
+            .unwrap()
+    };
+    let result = run();
+    assert!(result.status.success());
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        format!("{}|-l|none", root.display())
+    );
+    fs::rename(&root, base.join("moved")).unwrap();
+    let result = run();
+    assert!(!result.status.success() && result.stdout.is_empty());
 }

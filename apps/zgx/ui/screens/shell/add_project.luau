@@ -12,15 +12,25 @@ local view = require("@app/screens/shell/view")
 local M = {}
 
 M.shown = view.add_project
+local jcode = ui.shared("jcode", false):peek()
+local desktop = ui.shared("astra", {} :: any)
+
+function M.can_open(): boolean
+	if not jcode then return true end
+	local s = desktop:get()
+	return route.current:get().name ~= "settings" and s.token ~= nil and not s.managed
+		and s.folders ~= nil and (s.folders.can_switch == true or s.folders.remote_switch == true)
+end
+
 function M.open()
-    if ui.shared("jcode",false):peek() then
-        view.palette:set(false)
-        local s=ui.shared("astra",{}):peek()
-        route.new_chat()
-        if not s.j.session_id then ui.invoke("astra",{op="folder",token=s.token}) else ui.shared("astra.panel",""):set("Hosts") end
-        return
-    end
+	if not M.can_open() then return end
 	view.palette:set(false)
+	if jcode then
+		-- The header owns the path dialog and verifies the originating tab.
+		-- A switch from an attached session creates a new draft on that host.
+		ui.shared("jcode.add_project", ""):set(desktop:peek().token)
+		return
+	end
 	M.shown:set(true)
 end
 M.hosted = ui.state("shell_add_project_hosted", false)

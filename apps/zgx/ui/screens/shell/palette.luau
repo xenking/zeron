@@ -19,6 +19,7 @@ local keys = require("@app/screens/shell/keys")
 local host = require("@app/screens/settings/host")
 
 local jcode = ui.shared("jcode", false):peek()
+local desktop = ui.shared("astra", {} :: any)
 local recent = if jcode then ui.state("astra_palette_recent", {} :: { string }) else ui.persist("shell_palette_recent", {} :: { string })
 
 type Item = any
@@ -37,12 +38,25 @@ local function session_items(): { Item }
 	for _, id in now.places.pinned do
 		pinned[id] = true
 	end
+	local groups: { [string]: string } = {}
+	local matches: { [string]: boolean } = {}
+	if jcode then
+		for _, group in now.places.sections do
+			for _, id in group.sessions do groups[id] = group.name end
+		end
+		local state = desktop:get()
+		for _, hit in (state.search or {}).rows or {} do
+			if hit.tab == state.id then matches[hit.id] = true end
+		end
+	end
 	local out: { Item } = {}
 	local function add(c: sessions.Chat, archived: boolean)
+		if matches[c.id] then return end
 		local p = if c.project then projects[c.project] else nil
 		table.insert(out, {
 			id = `session:{c.id}`,
 			label = c.title,
+			keywords = groups[c.id],
 			section = locale.s("shell.palette.sessions"),
 			session = {
 				status = c.status,
@@ -62,7 +76,7 @@ local function session_items(): { Item }
 			run = function()
 				route.open_session(c.id)
 			end,
-			alt = if archived
+			alt = if archived and not jcode
 				then {
 					label = locale.s("shell.palette.unarchive"),
 					run = function()
@@ -377,7 +391,6 @@ end
 
 -- The existing palette owns focus, filtering, debounce and file search. Keep
 -- search replies in memory and bind selections to the originating Rust tab.
-local desktop = ui.shared("astra", {} :: any)
 local inspector = ui.shared("astra.panel", "")
 local connected = ui.state("astra_search_connected", false)
 local pending: any = nil
@@ -492,6 +505,10 @@ local function jcode_items(): { Item }
 			scope = "commands", run = run, shortcut = key })
 	end
 	command("new", locale.s("shell.palette.new_chat"), function() inspector:set("") route.new_chat() end, "cmd+n")
+	local add: any = boundary.load("@app/screens/shell/add_project")
+	if add and add.can_open() then
+		command("new-project", locale.s("shell.palette.new_project"), add.open, keys.combo("shell.new_project"))
+	end
 	command("sidebar", locale.s("shell.palette.toggle_sidebar"), fit.toggle_sidebar, "cmd+b")
 	command("files", "Toggle files panel", function() inspector:set("") fit.toggle_panel() end, "cmd+r")
 	command("voice", "Voice settings", function() route.settings("voice") end)

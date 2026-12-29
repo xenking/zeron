@@ -613,54 +613,7 @@ end
 
 local ended={completed=true,stopped=true,superseded=true,interrupted=true,failed=true,
     finished=true,cancelled=true,done=true,closed=true}
-local function workers(j)
-    local list,byId,meta={},{},{}
-    for _,r in ipairs(j.catalog or {}) do
-        meta[r.id]=r
-    end
-    for _,source in ipairs(j.workers or {}) do
-        local v=table.clone(source)
-        local info=meta[v.session_id]
-        if info then
-            v.worker=info.worker
-            v.parent_session_id=v.parent_session_id or info.parent_id
-        end
-        byId[v.session_id]=v
-        table.insert(list,v)
-    end
-    -- Retain historical descendants when they fall out of the live roster.
-    local function underRoot(r)
-        local seen={}
-        while r and not seen[r.id] do
-            if r.parent_id==j.session_id then return true end
-            seen[r.id]=true
-            r=meta[r.parent_id]
-        end
-        return false
-    end
-    for _,r in ipairs(j.catalog or {}) do
-        if not byId[r.id] and r.parent_id and r.swarm_status and ended[string.lower(r.swarm_status)] and underRoot(r) then
-            local v={session_id=r.id,agent_label=r.title,status=r.swarm_status,parent_session_id=r.parent_id,
-                worker=r.worker,spawn_grant=r.spawn_grant,working_dir=r.working_dir}
-            byId[r.id]=v
-            table.insert(list,v)
-        end
-    end
-    for _,v in ipairs(list) do
-        local path,seen={},{}
-        local id=v.session_id
-        while id and not seen[id] do
-            seen[id]=true
-            local member=byId[id]
-            local info=meta[id]
-            table.insert(path,1,(member and member.agent_label) or (info and info.title) or id)
-            id=(member and member.parent_session_id) or (info and info.parent_id)
-        end
-        v.path=table.concat(path," › ")
-    end
-    table.sort(list,function(a,b)return a.path<b.path end)
-    return list
-end
+local workers = require("@app/screens/chat/swarm").members
 
 local function workerSummary(v)
     local meta=v.worker or {}

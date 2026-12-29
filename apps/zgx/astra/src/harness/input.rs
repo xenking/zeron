@@ -48,6 +48,7 @@ pub(super) struct Sending {
     pub(super) started: Instant,
     text: String,
     queued: Option<QueuedPrompt>,
+    context_folders: folders::Context,
     ack: Option<Receiver<sdk::Result<()>>>,
 }
 
@@ -64,7 +65,11 @@ fn key() -> String {
     format!("astra-{}", Uuid::new_v4())
 }
 
-fn attach_files(prompt: &mut QueuedPrompt, files: Vec<PathBuf>) -> Result {
+pub(super) fn attach_files(
+    images: &mut Vec<(String, String)>,
+    attachments: &mut Vec<api::Attachment>,
+    files: Vec<PathBuf>,
+) -> Result {
     let mut budget: u64 = 32 * 1024 * 1024;
     for path in files {
         let name = path
@@ -107,9 +112,9 @@ fn attach_files(prompt: &mut QueuedPrompt, files: Vec<PathBuf>) -> Result {
         };
         let data = STANDARD.encode(bytes);
         if mime.starts_with("image/") || mime.starts_with("video/") {
-            prompt.images.push((mime.into(), data));
+            images.push((mime.into(), data));
         } else {
-            prompt.attachments.push(api::Attachment::File {
+            attachments.push(api::Attachment::File {
                 name: name.into(),
                 mime: mime.into(),
                 size,
@@ -282,7 +287,12 @@ impl Worker {
         Ok(())
     }
 
-    fn enqueue(&mut self, prompt: QueuedPrompt) -> Result {
+    fn enqueue(
+        &mut self,
+        prompt: QueuedPrompt,
+        context_folders: folders::Context,
+        reminder: Option<String>,
+    ) -> Result {
         let id = self.id()?.to_owned();
         let client = self.client.clone();
         let current = self.current.clone();
@@ -295,7 +305,11 @@ impl Worker {
             .name("astra-queue-ack".into())
             .spawn(move || {
                 if current.load(Ordering::Acquire) == generation && !client.is_closed() {
-                    let _ = tx.send(client.queue_prompt(&id, request));
+                    let _ = tx.send(client.queue_prompt_with_reminder(
+                        &id,
+                        request,
+                        reminder.as_deref(),
+                    ));
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -306,6 +320,7 @@ impl Worker {
             started: Instant::now(),
             text: String::new(),
             queued: Some(prompt),
+            context_folders,
             ack: Some(rx),
         });
         Ok(())
@@ -320,6 +335,7 @@ impl Worker {
         cwd: Option<String>,
         pinned: bool,
         pastes: Vec<pastes::Paste>,
+        context_folders: folders::Context,
     ) -> Result {
         if self.view.skill_context.has_pending() {
             return Err("Wait for Jcode to confirm the mode change before sending.".into());
@@ -339,6 +355,9 @@ impl Worker {
             return Err("Enter a message or choose an attachment".into());
         }
         let immediate = mode == "send";
+        if self.view.route_blocked {
+            return Err("Prompt held. Select a model again before sending.".into());
+        }
         self.supports("sessions")?;
         if immediate {
             if self.view.running {
@@ -356,6 +375,10 @@ impl Worker {
                 self.supports("queued_prompt_active_skill")?;
             }
         }
+        let reminder = context_folders.for_turn(
+            self.local && !self.private && !self.view.read_only,
+            self.view.working_dir.as_deref().or(cwd.as_deref()),
+        )?;
         let pasted = pastes::to_wire(&text, pastes)?;
         let mut prompt = QueuedPrompt {
             client_id: key(),
@@ -370,7 +393,7 @@ impl Worker {
             active_skill: skill,
             editing: false,
         };
-        attach_files(&mut prompt, files)?;
+        attach_files(&mut prompt.images, &mut prompt.attachments, files)?;
         if !prompt.attachments.is_empty() {
             self.supports(api::FILE_ATTACHMENTS_CAPABILITY)?;
         }
@@ -382,6 +405,8 @@ impl Worker {
             if self.local && !Path::new(&cwd).is_dir() {
                 return Err("Working directory is unavailable".into());
             }
+            let route = self.check_draft_route()?;
+            self.active()?;
             let stream = self.client.events(None);
             let session = self
                 .client
@@ -391,18 +416,10 @@ impl Worker {
                 let _ = self.client.detach_session(&session.session_id);
                 return Err("Server did not confirm the requested working directory".into());
             }
+            // A new Desktop turn displays its tool calls as they run.
+            self.full_history = true;
             self.bound(session, false, stream);
-            if let Some(model) = self.view.pending_model.take() {
-                let result = self
-                    .client
-                    .set_model_switch(self.id()?, &model)
-                    .map_err(reason)?;
-                let applied = matches!(&result, api::ModelSwitchState::Applied);
-                self.switch(result, Some(model));
-                if !applied {
-                    return Err("Prompt held. Check the model switch before sending.".into());
-                }
-            }
+            self.apply_draft_route(route)?;
         }
         self.active()?;
         if let Some(name) = pin {
@@ -412,13 +429,14 @@ impl Worker {
             }
         }
         if !immediate {
-            return self.enqueue(prompt);
+            return self.enqueue(prompt, context_folders, reminder);
         }
         let session_id = self.id()?.to_owned();
         self.session.sending = Some(Sending {
             started: Instant::now(),
             text: pastes::expand(&prompt.content, &pastes::extract(&prompt.attachments)),
             queued: None,
+            context_folders: Default::default(),
             ack: None,
         });
         self.view.delivery = "Awaiting acceptance".into();
@@ -427,19 +445,21 @@ impl Worker {
                 session_id,
                 content: prompt.content,
                 active_skill,
-                system_reminder: None,
+                system_reminder: reminder,
                 images: prompt.images,
                 attachments: prompt.attachments,
                 resume_cache_pause: false,
             })
         } else {
-            self.client.send_message_with_attachments(
-                &session_id,
-                &prompt.content,
-                prompt.images,
-                prompt.attachments,
-                None,
-            )
+            self.client.notify(ApiRequest::SendMessage {
+                session_id,
+                content: prompt.content,
+                images: prompt.images,
+                attachments: prompt.attachments,
+                system_reminder: reminder,
+                no_reply: false,
+                resume_cache_pause: false,
+            })
         };
         if let Err(error) = result {
             self.view.delivery = "Unconfirmed".into();
@@ -471,14 +491,15 @@ impl Worker {
                 if self.session.sending.is_none() {
                     return Ok(());
                 }
-                let prompt = self
-                    .session
-                    .sending
-                    .as_ref()
-                    .and_then(|s| s.queued.clone())
-                    .ok_or("Already accepted")?;
+                let pending = self.session.sending.as_ref().ok_or("Already accepted")?;
+                let prompt = pending.queued.clone().ok_or("Already accepted")?;
+                let paths = pending.context_folders.clone();
+                let reminder = paths.for_turn(
+                    self.local && !self.private && !self.view.read_only,
+                    self.view.working_dir.as_deref(),
+                )?;
                 self.active()?;
-                return self.enqueue(prompt);
+                return self.enqueue(prompt, paths, reminder);
             }
             Remove { id } => {
                 self.supports("queued_prompt_mutations_v1")?;

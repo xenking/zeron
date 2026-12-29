@@ -18,6 +18,7 @@ impl Tab {
             retry.due = None;
             retry.attempt += 1;
             self.pending = self.target.is_some();
+            self.harness.restore_draft_route(&self.draft.route);
             self.harness
                 .connect_bound(self.host.profile.clone(), retry.host_id.clone(), false);
             return true;

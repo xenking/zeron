@@ -1,0 +1,710 @@
+//! ZGX event handlers and the pinned SDK against disposable project servers.
+use super::*;
+
+mod folders;
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use zgx_script::driver::{drag_between, middle, right_click_at};
+
+fn prepare(root: &Path, hosts: &[&str]) -> Vec<Peer> {
+    let (core, base) = peer(
+        "rig_fixture.py",
+        &["--session", "managed", "--host", hosts[0]],
+    );
+    let mut peers = vec![core];
+    let mut profiles = Vec::new();
+    for name in hosts {
+        let socket = root.join(format!("{name}.sock"));
+        let trace = root.join(format!("{name}.jsonl"));
+        let mut args = vec![
+            "--socket",
+            socket.to_str().unwrap(),
+            "--host",
+            name,
+            "--root",
+            root.to_str().unwrap(),
+            "--trace",
+            trace.to_str().unwrap(),
+            "--ack-delay",
+            "0.05",
+        ];
+        if *name != "Alpha" {
+            args.push("--no-delay");
+        }
+        if *name == "Refuse" {
+            args.extend(["--reject-model", "gpt-5.4"]);
+        }
+        peers.push(peer("projects.py", &args).0);
+        profiles.push(
+            json!({"name":name,"self_host_id":name,"profile":{"kind":"local","socket":socket}}),
+        );
+    }
+    let store = Store::open(root.join("profile")).unwrap();
+    let path = root.join("profile/profiles.json");
+    fs::write(&path, json!({"core":base,"hosts":profiles}).to_string()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let settings = store.settings().unwrap();
+    let mut after = settings.machines.clone();
+    after.default_host = Some(settings.hosts[1].key());
+    store.save_machines(&settings.machines, &after).unwrap();
+    peers
+}
+
+fn launch(root: &Path) -> Window {
+    let store = Store::open(root.join("profile")).unwrap();
+    let ui = Window::stored(
+        Desktop::new(store).unwrap(),
+        false,
+        Some(root.join("profile/script-state")),
+    );
+    ui.app.frames(24);
+    ui
+}
+
+fn connect(ui: &mut Window) {
+    ui.app.click("#connect");
+    ui.settle(|d| d.tab().harness.view.online && !d.rig.is_checking(&d.tab().host.name));
+    ui.app.frames(20);
+}
+
+fn trace(root: &Path, host: &str) -> Vec<Value> {
+    fs::read_to_string(root.join(format!("{host}.jsonl")))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn tab(ui: &mut Window, id: u64) {
+    ui.app.click(&format!("#jcode-tab-{id}"));
+    ui.settle(|d| d.tab().id == id);
+    ui.app.frames(24);
+}
+
+fn project(ui: &mut Window, root: &Path, letter: &str) {
+    let path = root.join(letter).display().to_string();
+    ui.app.click(r#"role:button "Choose host""#);
+    ui.app.frames(36);
+    ui.app
+        .fill(r#"role:textbox "Absolute path on this host""#, &path);
+    ui.settle(|d| d.tab().draft.cwd == path);
+    ui.app.click(r#"role:button "Close""#);
+    ui.app.frames(44);
+    let input = format!("First from {letter}");
+    ui.app.fill("#draft", &input);
+    ui.settle(|d| d.tab().draft.text == input);
+}
+
+fn pick_model(ui: &mut Window, model: &str) {
+    ui.app.click("#composer-model");
+    ui.settle(|d| d.tab().harness.view.models.iter().any(|m| m == model));
+    ui.app.frames(36);
+    ui.capture("model-catalog");
+    assert!(
+        !ui.app.tree().contains("option \"blocked"),
+        "{}",
+        ui.app.tree()
+    );
+    ui.app.click(&format!(r#"role:option "{model} Fixture""#));
+}
+
+fn route(ui: &mut Window, model: &str, effort: &str, speed: &str) {
+    pick_model(ui, model);
+    ui.settle(|d| d.tab().draft.route.model.as_deref() == Some(model));
+    ui.app.frames(32);
+    ui.app.keys("Escape");
+    ui.app.frames(24);
+    ui.app.click("#composer-effort");
+    ui.app.frames(24);
+    let choose = |ui: &mut Window, value: &str| {
+        let label = value[0..1].to_ascii_uppercase() + &value[1..];
+        ui.app.click(&format!(r#"role:option "{label}""#));
+    };
+    choose(ui, effort);
+    ui.settle(|d| d.tab().draft.route.effort.as_deref() == Some(effort));
+    ui.app.frames(25);
+    choose(ui, speed);
+    ui.settle(|d| json!(d.tab().draft.route.speed) == speed);
+    ui.app.frames(16);
+    let name = ui.desk.borrow().tab().host.name.clone();
+    ui.capture(&format!("settings-{name}-{model}"));
+    ui.app.keys("Escape");
+    ui.app.frames(30);
+    assert!(ui.app.find("#jcode-inspector").is_none());
+}
+
+#[test]
+fn two_projects_reverse_creation_queue_and_restart() {
+    let dir = tempfile::tempdir_in("/private/tmp").unwrap();
+    let root = dir.path();
+    let _peers = prepare(root, &["Alpha", "Beta"]);
+    let mut ui = launch(root);
+    connect(&mut ui);
+    project(&mut ui, root, "A");
+    let rect = ui.app.bounds("#draft");
+    ui.app.ui.dispatch(zgx::input::InputEvent::FilesDrop {
+        x: rect.x + 8.,
+        y: rect.y + 8.,
+        paths: vec![root.join("A/note.txt")].into(),
+    });
+    ui.settle(|d| d.tab().draft.files.len() == 1);
+    ui.app.frames(20);
+    ui.capture("01-draft-a");
+    let a = ui.desk.borrow().tab().id;
+    ui.app
+        .click(r##"#shell-sidebar >> role:button "New chat""##);
+    ui.app.frames(24);
+    ui.settle(|d| d.tabs.len() == 2 && d.tab().harness.view.online);
+    let b = ui.desk.borrow().tab().id;
+    assert!(ui.desk.borrow().tab().draft.text.is_empty());
+    assert!(!ui.app.text("#draft").contains("First from A"));
+    assert!(ui.desk.borrow().tab().draft.files.is_empty());
+    ui.app.frames(20);
+    ui.capture("02-blank-b");
+    project(&mut ui, root, "B");
+    route(&mut ui, "gpt-5.3-codex", "medium", "standard");
+    tab(&mut ui, a);
+    assert_eq!(ui.app.text("#draft"), "First from A");
+    {
+        let d = ui.desk.borrow();
+        assert_eq!(d.tab().draft.cwd, root.join("A").display().to_string());
+        assert_eq!(fs::read(&d.tab().draft.files[0]).unwrap(), b"attached to A");
+    }
+    route(&mut ui, "gpt-5.4", "high", "fast");
+    assert!(
+        !trace(root, "Alpha")
+            .iter()
+            .any(|e| e["req"] == "create_session")
+    );
+    ui.app.click("#send");
+    ui.settle(|_| {
+        trace(root, "Alpha")
+            .iter()
+            .any(|e| e["req"] == "create_session")
+    });
+    tab(&mut ui, b);
+    assert_eq!(ui.app.text("#draft"), "First from B");
+    ui.app.click("#send");
+    ui.settle(|d| {
+        d.tabs
+            .iter()
+            .all(|t| !t.draft.uncertain && t.harness.view.running && t.draft.text.is_empty())
+    });
+    assert_eq!(ui.desk.borrow().tab().id, b);
+    let rows = trace(root, "Alpha");
+    assert_eq!(
+        rows.iter().filter(|e| e["req"] == "create_session").count(),
+        2
+    );
+    let replies: Vec<_> = rows
+        .iter()
+        .filter(|e| e["ev"] == "attached" && e["operation"] == "create_session")
+        .map(|e| e["project"].as_str().unwrap())
+        .collect();
+    assert_eq!(replies, ["B", "A"]);
+    for (p, model, effort, speed, count) in [
+        ("A", "gpt-5.4", "high", "fast", 1),
+        ("B", "gpt-5.3-codex", "medium", "standard", 0),
+    ] {
+        use sha2::{Digest, Sha256};
+        let sends: Vec<_> = rows
+            .iter()
+            .filter(|e| e["req"] == "send_message" && e["project"] == p)
+            .collect();
+        assert_eq!(sends.len(), 1);
+        let send = sends[0];
+        assert_eq!(send["model"], model);
+        assert_eq!(send["effort"], effort);
+        assert_eq!(send["speed"], speed);
+        assert_eq!(send["attachments"], count);
+        assert_eq!(
+            send["content_sha256"],
+            format!("{:x}", Sha256::digest(format!("First from {p}")))
+        );
+    }
+    ui.app.frames(32);
+    let panes: Vec<_> = ui
+        .desk
+        .borrow()
+        .tabs
+        .iter()
+        .map(|t| t.pane.clone())
+        .collect();
+    let left = format!("#split-lane-{}", panes[0]);
+    let right = format!("#split-lane-{}", panes[1]);
+    let t = ui.app.bounds(&format!("#jcode-tab-{a}"));
+    right_click_at(&mut ui.app.ui, middle(t));
+    ui.app.frames(26);
+    ui.app.click(r#"role:menuitem "Open to the left""#);
+    ui.app.frames(50);
+    ui.settle(|d| d.visible == panes);
+    ui.app.frames(26);
+    ui.capture("03-split");
+    let original = ui.app.bounds(&left);
+    let divider = ui.app.bounds("#split-divider-row:/1");
+    let (x, y) = middle(divider);
+    drag_between(&mut ui.app.ui, (x, y), (x - 68., y));
+    ui.app.frames(40);
+    let width = ui.app.bounds(&left).width;
+    assert!(
+        (original.width - width - 68.).abs() < 3.,
+        "resize {} -> {width}",
+        original.width
+    );
+    assert!(ui.app.bounds(&right).x > ui.app.bounds(&left).x);
+    assert_eq!(ui.desk.borrow().tab().id, b);
+    ui.app.fill("#draft", "Queued in B");
+    ui.app.keys("Enter");
+    ui.settle(|d| d.tab().harness.view.queue.len() == 1 && d.tab().draft.text.is_empty());
+    ui.app.fill("#draft", "Keep this");
+    ui.settle(|d| d.tab().draft.text == "Keep this" && d.tabs[0].harness.view.decisions.len() == 1);
+    ui.app.frames(24);
+    assert_eq!(ui.desk.borrow().tab().id, b);
+    assert!(
+        ui.app.tree().contains("Updated src.rs"),
+        "{}",
+        ui.app.tree()
+    );
+    ui.app
+        .ui
+        .dispatch(zgx::input::InputEvent::Text(" draft in B".into()));
+    ui.app.frames(6);
+    ui.settle(|d| d.tab().draft.text == "Keep this draft in B");
+    ui.app.scroll(&format!("{right} >> #transcript"), -620.);
+    ui.app.frames(25);
+    let anchor = ui.app.host.shared("chat.transcript.anchor", Lua::Nil);
+    let reading = anchor.get().to_json();
+    assert_ne!(reading, "null", "a non-terminal message must be anchored");
+    let landmark = format!(r#"{right} >> #transcript >> "Check 5""#);
+    let reading_y = ui.app.bounds(&landmark).y;
+    ui.capture("04-background-ask");
+    ui.app.click(&left);
+    ui.settle(|d| d.tab().id == a);
+    ui.app.frames(42);
+    ui.capture("05-ask");
+    assert!(ui.app.tree().contains("Keep the edit in project A?"));
+    if ui.app.find("#jcode-inspector").is_some() {
+        ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+        ui.app.frames(46);
+    }
+    ui.settle(|d| d.visible == panes);
+    ui.app.frames(30);
+    let result = "#tool-result-tool:exec-a";
+    assert!(ui.app.find(result).is_some(), "{}", ui.app.tree());
+    ui.app.click(result);
+    ui.app.frames(28);
+    assert!(ui.app.tree().contains("Exit status 7"), "{}", ui.app.tree());
+    ui.capture("06-error");
+    ui.app.click(r#"role:button "Turn diff""#);
+    ui.app.frames(30);
+    assert!(ui.app.tree().contains("after-a"), "{}", ui.app.tree());
+    ui.capture("07-diff");
+    ui.app.click(r#"role:button "Back to result""#);
+    ui.app.frames(34);
+    assert!(ui.app.tree().contains("Test failed in project A"));
+    ui.app.click(&right);
+    ui.settle(|d| d.tab().id == b);
+    ui.app.frames(40);
+    assert_eq!(ui.app.text("#draft"), "Keep this draft in B");
+    assert_eq!(ui.desk.borrow().tab().harness.view.queue.len(), 1);
+    ui.capture("08-return");
+    let returned_y = ui.app.bounds(&landmark).y;
+    let restored = anchor.get().to_json();
+    assert!(
+        (reading_y - returned_y).abs() <= 2.,
+        "B reading y {reading_y} -> {returned_y}, anchor {reading} -> {restored}"
+    );
+    let viewport = ui.app.ui.runtime.signal((1320., 846.));
+    ui.app.host.window_size(viewport.clone());
+    viewport.set((700., 846.));
+    ui.app.ui.scene.borrow_mut().resize(700., 846.);
+    ui.app.frames(54);
+    ui.settle(|d| d.visible.is_empty());
+    assert!(ui.app.find(&left).is_none());
+    assert_eq!(ui.app.text("#draft"), "Keep this draft in B");
+    crate::ui_tests::capture(&mut ui.app, "09-narrow", 700, 846);
+    viewport.set((1320., 846.));
+    ui.app.ui.scene.borrow_mut().resize(1320., 846.);
+    ui.app.frames(54);
+    ui.settle(|d| d.visible == panes);
+    assert!((ui.app.bounds(&left).width - width).abs() <= 2.);
+    ui.capture("10-restored-width");
+    let restored_width_y = ui.app.bounds(&landmark).y;
+    assert!(
+        (reading_y - restored_width_y).abs() <= 2.,
+        "After resize y {reading_y} -> {restored_width_y}. Position on return {restored}, now {}",
+        anchor.get().to_json()
+    );
+    ui.app.host.save();
+    drop(ui);
+    let mut ui = launch(root);
+    {
+        let d = ui.desk.borrow();
+        assert_eq!(
+            d.tabs.iter().map(|t| t.pane.clone()).collect::<Vec<_>>(),
+            panes
+        );
+        assert_eq!(d.tab().pane, panes[1]);
+        assert!(
+            d.tabs
+                .iter()
+                .all(|t| !t.harness.view.online && t.harness.view.rows.is_empty())
+        );
+    }
+    ui.capture("11-offline");
+    connect(&mut ui);
+    ui.settle(|d| {
+        d.tabs.iter().all(|t| !t.harness.view.rows.is_empty())
+            && d.tab().harness.view.queue.len() == 1
+            && d.tabs[0].harness.view.decisions.len() == 1
+            && d.visible == panes
+    });
+    ui.app.frames(46);
+    assert!((ui.app.bounds(&left).width - width).abs() <= 2.);
+    {
+        let d = ui.desk.borrow();
+        for (tab, project, model, effort, speed) in [
+            (&d.tabs[0], "A", "gpt-5.4", "high", "fast"),
+            (&d.tabs[1], "B", "gpt-5.3-codex", "medium", "standard"),
+        ] {
+            let v = &tab.harness.view;
+            assert_eq!(
+                v.rows.first().unwrap().text,
+                format!("First from {project}")
+            );
+            assert_eq!(v.model.as_deref(), Some(model));
+            assert_eq!(v.effort.as_deref(), Some(effort));
+            assert_eq!(json!(v.speed), speed);
+        }
+        assert!(
+            d.tabs[1]
+                .harness
+                .view
+                .rows
+                .last()
+                .unwrap()
+                .text
+                .contains("Check 12")
+        );
+    }
+    ui.capture("12-reattached");
+    let after = ui
+        .app
+        .host
+        .shared("chat.transcript.anchor", Lua::Nil)
+        .get()
+        .to_json();
+    assert!(
+        ui.app.find(&landmark).is_some(),
+        "Lost reading position after reconnect {reading} -> {after}"
+    );
+    let resumed_y = ui.app.bounds(&landmark).y;
+    assert!(
+        (reading_y - resumed_y).abs() < 3.,
+        "After restart y {reading_y} -> {resumed_y} ({reading} -> {after})"
+    );
+    reconnect(&mut ui, root, &panes);
+    same_identity_on_other_machine(&mut ui, root, &panes);
+    assert_eq!(ui.app.text("#draft"), "Keep this draft in B");
+    assert_eq!(
+        trace(root, "Alpha")
+            .iter()
+            .filter(|e| e["req"] == "send_message")
+            .count(),
+        2
+    );
+    if let Some(out) = std::env::var_os("ASTRA_TEST_RENDER") {
+        let dest = PathBuf::from(out);
+        fs::copy(root.join("Alpha.jsonl"), dest.join("projects.jsonl")).unwrap();
+        fs::copy(root.join("Beta.jsonl"), dest.join("other-machine.jsonl")).unwrap();
+    }
+}
+
+#[test]
+fn refused_first_model_keeps_text_and_does_not_submit() {
+    let dir = tempfile::tempdir_in("/private/tmp").unwrap();
+    let root = dir.path();
+    let _peers = prepare(root, &["Refuse"]);
+    let mut ui = launch(root);
+    connect(&mut ui);
+    project(&mut ui, root, "A");
+    route(&mut ui, "gpt-5.4", "high", "fast");
+    ui.app.click("#send");
+    ui.settle(|d| d.tab().harness.view.route_blocked && !d.tab().draft.uncertain);
+    ui.app.frames(42);
+    ui.app.click(r#"role:button "Open Alerts""#);
+    ui.app.frames(30);
+    assert!(ui.app.tree().contains("Model unavailable"));
+    ui.capture("refused");
+    assert_eq!(ui.app.text("#draft"), "First from A");
+    ui.app.click("#draft");
+    ui.app.keys("Enter");
+    ui.app.frames(30);
+    ui.settle(|d| !d.tab().draft.uncertain);
+    assert_eq!(ui.app.text("#draft"), "First from A");
+    drop(ui);
+    let mut ui = launch(root);
+    connect(&mut ui);
+    ui.settle(|d| d.tab().harness.view.session_id.is_some());
+    ui.app.frames(35);
+    assert_eq!(ui.app.text("#draft"), "First from A");
+    assert!(
+        ui.desk.borrow().tab().harness.view.route_blocked,
+        "Refused model lost its guard on restart"
+    );
+    ui.app.click(r#"role:button "Open Alerts""#);
+    ui.app.frames(30);
+    assert!(ui.app.tree().contains("Select a model again"));
+    ui.capture("refused-after-restart");
+    ui.app.click("#draft");
+    ui.app.keys("Enter");
+    ui.app.frames(30);
+    ui.settle(|d| !d.tab().draft.uncertain);
+    assert_eq!(ui.app.text("#draft"), "First from A");
+    pick_model(&mut ui, "gpt-5.3-codex");
+    ui.settle(|d| {
+        !d.tab().harness.view.route_blocked
+            && d.tab().harness.view.model.as_deref() == Some("gpt-5.3-codex")
+            && !d.tab().draft.route.blocked
+    });
+    ui.app.frames(30);
+    ui.app.keys("Escape");
+    ui.app.frames(34);
+    assert_eq!(ui.app.text("#draft"), "First from A");
+    ui.capture("refused-after-new-choice");
+    let rows = trace(root, "Refuse");
+    assert_eq!(
+        rows.iter().filter(|e| e["req"] == "create_session").count(),
+        1
+    );
+    assert!(
+        rows.iter()
+            .any(|e| e["ev"] == "error" && e["operation"] == "set_model")
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|e| e["req"] == "send_message" || e["req"] == "queue_prompt")
+    );
+    if let Some(out) = std::env::var_os("ASTRA_TEST_RENDER") {
+        fs::copy(
+            root.join("Refuse.jsonl"),
+            PathBuf::from(out).join("refusal.jsonl"),
+        )
+        .unwrap();
+    }
+}
+
+fn reconnect(ui: &mut Window, root: &Path, panes: &[String]) {
+    let old = ui.desk.borrow().tab().token();
+    ui.app.click(r#"role:button "Choose host""#);
+    ui.app.frames(40);
+    ui.app
+        .click(r##"#jcode-inspector >> role:button "Reconnect""##);
+    ui.settle(|d| {
+        d.tab().token() != old
+            && d.tabs.iter().all(|t| !t.harness.view.rows.is_empty())
+            && d.tabs[0].harness.view.decisions.len() == 1
+            && d.tab().harness.view.queue.len() == 1
+    });
+    ui.app.frames(40);
+    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.frames(40);
+    ui.settle(|d| d.visible == panes);
+    assert_eq!(ui.app.text("#draft"), "Keep this draft in B");
+    let log = trace(root, "Alpha");
+    for (op, count) in [
+        ("hello", 6),
+        ("create_session", 2),
+        ("attach_session", 4),
+        ("send_message", 2),
+        ("queue_prompt", 1),
+        ("set_model", 2),
+        ("set_reasoning_effort", 2),
+        ("set_speed_mode", 2),
+        ("answer_question", 0),
+    ] {
+        assert_eq!(
+            log.iter().filter(|line| line["req"] == op).count(),
+            count,
+            "{op}"
+        );
+    }
+    ui.capture("12-reconnected");
+}
+
+fn same_identity_on_other_machine(ui: &mut Window, root: &Path, panes: &[String]) {
+    let (source, stamp) = {
+        let d = ui.desk.borrow();
+        (
+            d.tabs[0].token(),
+            d.tabs[0].harness.view.decisions[0].stamp.clone(),
+        )
+    };
+    host(ui, "Beta");
+    assert!(ui.desk.borrow().tab().draft.text.is_empty());
+    assert!(!ui.app.text("#draft").contains("Keep this draft in B"));
+    project(ui, root, "A");
+    ui.app.fill("#draft", "First from Beta");
+    ui.settle(|d| d.tab().draft.text == "First from Beta");
+    ui.app.click("#send");
+    ui.settle(|d| d.tab().harness.view.running && !d.tab().draft.uncertain);
+    ui.app.frames(30);
+    ui.app.fill("#draft", "Stay on Beta");
+    ui.settle(|d| d.tab().draft.text == "Stay on Beta");
+    let original = ui.desk.borrow();
+    let a = &original.tabs[0];
+    let current = original.tab();
+    assert_eq!(current.target, a.target);
+    assert_ne!(current.key(), a.key());
+    assert_eq!(current.harness.view.working_dir, a.harness.view.working_dir);
+    assert!(
+        original.state()["j"]["decisions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!original.decision_visible(a));
+    assert!(current.harness.view.queue.is_empty());
+    assert_eq!(a.harness.view.decisions.len(), 1);
+    assert_eq!(original.tabs[1].harness.view.queue.len(), 1);
+    drop(original);
+    // Direct guards supplement the visible interactions. Do not forward a
+    // callback captured before changing machines or another host's answer.
+    {
+        let mut d = ui.desk.borrow_mut();
+        let token = d.tab().token();
+        assert!(
+            d.act(json!({"token":source,"op":"send","arg":{"text":"Stay on Beta"}}))
+                .is_err()
+        );
+        assert!(d.act(json!({"token":token,"op":"decision","arg":{"source":source, "stamp":stamp,"kind":"answer"}}))
+                    .unwrap_err().contains("original decision connection"));
+    }
+    ui.capture("13-beta");
+    ui.app.click(r#"role:button "Choose host""#);
+    ui.app.frames(40);
+    ui.app.click(r#"role:button "Disconnect""#);
+    ui.settle(|d| !d.tab().harness.view.online);
+    ui.app.frames(38);
+    assert!(ui.desk.borrow().tab().harness.view.rows.is_empty());
+    assert!(!ui.app.tree().contains("First from Beta"));
+    assert_eq!(ui.app.text("#draft"), "Stay on Beta");
+    ui.capture("14-beta-offline");
+    ui.app.click(r##"#jcode-inspector >> role:button "Alpha""##);
+    ui.settle(|d| d.tab().harness.view.host_id.as_deref() == Some("Alpha"));
+    ui.app.frames(42);
+    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.frames(42);
+    ui.settle(|d| d.visible == panes);
+    assert_eq!(ui.app.text("#draft"), "Keep this draft in B");
+    assert_eq!(ui.desk.borrow().tabs[0].harness.view.decisions.len(), 1);
+    assert_eq!(ui.desk.borrow().tab().harness.view.queue.len(), 1);
+    assert!(!ui.app.tree().contains("Stay on Beta"));
+    ui.capture("15-alpha-still-connected");
+    let log = trace(root, "Beta");
+    assert_eq!(log.iter().filter(|e| e["req"] == "send_message").count(), 1);
+    assert!(
+        !log.iter()
+            .any(|e| e["req"] == "queue_prompt" || e["req"] == "answer_question")
+    );
+}
+
+#[test]
+fn connect_retries_a_failed_attach_after_a_successful_handshake() {
+    let dir = tempfile::tempdir_in("/private/tmp").unwrap();
+    let root = dir.path();
+    let _peers = prepare(root, &["Missing"]);
+    let mut ui = launch(root);
+    connect(&mut ui);
+    ui.app.click(r#"role:button "Choose host""#);
+    ui.app.frames(36);
+    ui.app.click("#session-by-id");
+    ui.app.frames(25);
+    ui.app.fill(r#"role:textbox "Session ID""#, "missing");
+    ui.app.click(r#"role:button "Open session""#);
+    let rejected = |d: &Desktop| {
+        let t = d.tab();
+        t.target.as_deref() == Some("missing")
+            && t.harness.view.error.is_some()
+            && t.harness.view.session_id.is_none()
+            && d.state()["j"]["online"] == false
+    };
+    ui.settle(rejected);
+    let first = ui.desk.borrow().tab().token();
+    ui.app.frames(30);
+    ui.app.click("#connect");
+    ui.settle(|d| rejected(d) && d.tab().token() != first);
+    let log = trace(root, "Missing");
+    assert_eq!(log.iter().filter(|e| e["req"] == "hello").count(), 3);
+    assert_eq!(
+        log.iter()
+            .filter(|e| e["ev"] == "error" && e["operation"] == "attach_session")
+            .count(),
+        2
+    );
+    assert!(!log.iter().any(|e| matches!(
+        e["req"].as_str(),
+        Some("create_session" | "send_message" | "queue_prompt")
+    )));
+}
+
+fn host(ui: &mut Window, name: &str) {
+    ui.app.click(r#"role:button "Choose host""#);
+    ui.app.frames(40);
+    ui.app
+        .click(&format!(r##"#jcode-inspector >> role:button "{name}""##));
+    ui.settle(|d| d.tab().harness.view.host_id.as_deref() == Some(name));
+    ui.app.frames(42);
+    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.frames(42);
+}
+
+#[test]
+fn machine_switch_returns_to_focused_draft_with_its_unsent_options() {
+    let dir = tempfile::tempdir_in("/private/tmp").unwrap();
+    let root = dir.path();
+    let _peers = prepare(root, &["Office", "Home"]);
+    let mut ui = launch(root);
+    connect(&mut ui);
+    project(&mut ui, root, "A");
+    route(&mut ui, "gpt-5.4", "high", "fast");
+    let a = ui.desk.borrow().tab().id;
+    ui.app
+        .click(r##"#shell-sidebar >> role:button "New chat""##);
+    ui.settle(|d| d.tabs.len() == 2 && d.tab().harness.view.online);
+    ui.app.frames(24);
+    project(&mut ui, root, "B");
+    tab(&mut ui, a);
+    host(&mut ui, "Home");
+    assert!(ui.desk.borrow().tab().draft.text.is_empty());
+    ui.app.fill("#draft", "Only at Home");
+    ui.settle(|d| d.tab().draft.text == "Only at Home");
+    host(&mut ui, "Office");
+    assert_eq!(ui.app.text("#draft"), "First from A");
+    assert_eq!(ui.desk.borrow().tab().id, a);
+    assert_eq!(ui.desk.borrow().tabs[1].draft.text, "First from B");
+    host(&mut ui, "Home");
+    assert_eq!(ui.app.text("#draft"), "Only at Home");
+    drop(ui);
+    let mut ui = launch(root);
+    assert_eq!(ui.app.text("#draft"), "Only at Home");
+    connect(&mut ui);
+    host(&mut ui, "Office");
+    assert_eq!(ui.app.text("#draft"), "First from A");
+    let d = ui.desk.borrow();
+    assert_eq!(
+        d.tab().harness.view.pending_model.as_deref(),
+        Some("gpt-5.4")
+    );
+    assert_eq!(d.tab().harness.view.effort.as_deref(), Some("high"));
+    assert_eq!(json!(d.tab().harness.view.speed), "fast");
+    assert!(d.tabs.iter().all(|t| t.target.is_none()));
+    assert!(d.tabs[1].draft.route.model.is_none());
+    for host in ["Office", "Home"] {
+        assert!(
+            !trace(root, host)
+                .iter()
+                .any(|e| e["req"] == "create_session")
+        );
+    }
+}

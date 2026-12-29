@@ -66,6 +66,81 @@ mod tests {
         assert!(!app.tree().contains("Discard"), "{}", app.tree());
     }
 
+    fn folder(app: &mut TestApp, root: &str, context: bool, disk: &str) {
+        app.host.set_state("folder", Value::from(root)).unwrap();
+        app.host.set_state("context", Value::Bool(context)).unwrap();
+        app.host.set_state("disk", Value::from(disk)).unwrap();
+        app.frames(18);
+        assert_eq!(app.error(), None);
+    }
+
+    #[test]
+    fn same_token_and_relative_path_keep_edits_in_their_own_folder() {
+        let mut app = workspace();
+        app.fill("#code-editor", "only in first");
+        app.frames(5);
+        assert!(app.tree().contains("Discard"), "{}", app.tree());
+        folder(&mut app, "/context", true, "a different file");
+        assert!(app.find("#astra-save").is_none());
+        assert!(!app.tree().contains("Discard"), "{}", app.tree());
+        assert!(app.tree().contains("Read only"));
+        app.host.set_state("panel", Value::from("Git")).unwrap();
+        app.frames(18);
+        assert!(app.tree().contains("modified.rs"));
+        assert!(app.find(r#"role:button "Stage""#).is_none());
+        app.host.set_state("panel", Value::from("Files")).unwrap();
+        folder(&mut app, "/workspace", false, "fn sample() {}");
+        assert!(app.tree().contains("Discard"), "{}", app.tree());
+        app.click("#astra-save");
+        app.frames(8);
+        assert!(
+            app.tree()
+                .contains("save/only in first@/workspace:a/b/file.rs#1"),
+            "{}",
+            app.tree()
+        );
+        // Stress the binding key even if two owner views reuse the same token.
+        folder(&mut app, "/another", false, "other base");
+        assert!(!app.tree().contains("Discard"), "{}", app.tree());
+        app.fill("#code-editor", "only in another");
+        app.frames(5);
+        folder(&mut app, "/workspace", false, "fn sample() {}");
+        app.click("#astra-discard");
+        app.frames(8);
+        folder(&mut app, "/another", false, "other base");
+        app.click("#astra-save");
+        app.frames(8);
+        assert!(
+            app.tree()
+                .contains("save/only in another@/another:a/b/file.rs#1"),
+            "{}",
+            app.tree()
+        );
+        folder(&mut app, "/workspace", false, "fn sample() {}");
+        assert!(!app.tree().contains("Discard"), "{}", app.tree());
+    }
+
+    #[test]
+    fn changed_owner_base_after_a_context_visit_keeps_unsaved_text_and_blocks_save() {
+        let mut app = workspace();
+        app.fill("#code-editor", "my patch");
+        app.frames(6);
+        folder(&mut app, "/context", true, "context base");
+        folder(&mut app, "/workspace", false, "another editor wrote here");
+        assert!(
+            app.tree().contains("File changed since this draft"),
+            "{}",
+            app.tree()
+        );
+        app.click("#astra-save");
+        app.frames(6);
+        assert!(!app.tree().contains("save/my patch"));
+        assert!(app.tree().contains("Discard"), "{}", app.tree());
+        app.click("#astra-discard");
+        app.frames(6);
+        assert!(!app.tree().contains("Discard"), "{}", app.tree());
+    }
+
     #[test]
     fn mount_compact_workspace() {
         let mut app = workspace();
@@ -93,7 +168,11 @@ mod tests {
         app.click("#astra-terminal-start");
         app.frames(20);
         assert_eq!(app.error(), None);
-        assert!(app.tree().contains("shell ready"), "{}", app.tree());
+        assert!(
+            app.find("#astra-terminal-surface").is_some(),
+            "{}",
+            app.tree()
+        );
         app.host.set_state("owner", Value::Bool(false)).unwrap();
         app.frames(20);
         assert_eq!(app.error(), None);
@@ -102,7 +181,7 @@ mod tests {
             "{}",
             app.tree()
         );
-        assert!(!app.tree().contains("shell ready"));
+        assert!(app.find("#astra-terminal-surface").is_none());
         app.host.set_state("history", Value::Bool(true)).unwrap();
         app.host.set_state("panel", Value::from("Git")).unwrap();
         app.frames(20);

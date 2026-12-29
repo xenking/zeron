@@ -1,0 +1,482 @@
+use super::*;
+use std::{env, fs, os::unix::fs::PermissionsExt, path::Path};
+
+fn launch(root: &Path) -> Window {
+    let store = Store::open(root.join("profile")).unwrap();
+    let mut ui = Window::new(Desktop::new(store).unwrap());
+    ui.app.frames(24);
+    ui.app.click(r#"role:button "Choose host""#);
+    ui.app.frames(44);
+    ui
+}
+
+#[test]
+fn connections_save_alias_change_default_reopen_iroh_and_revoke() {
+    // Run UI clicks in isolation. A blur or Save must never launch SSH.
+    let temp = tempfile::tempdir_in("/private/tmp").unwrap();
+    const KEY: &str = "ASTRA_MACHINE_UI_TEST";
+    const STUB: &str = r#"#!/bin/sh
+case "$*" in
+    *restore.invalid*) exec /usr/bin/nc -U "$HOME/peer.sock" ;;
+esac
+echo no >> "$HOME/ssh-called"
+exit 1
+"#;
+    let dir = if let Some(dir) = env::var_os(KEY) {
+        assert_eq!(env::var_os("PATH").as_ref(), Some(&dir));
+        assert_eq!(env::var_os("HOME").as_ref(), Some(&dir));
+        let dir = PathBuf::from(dir);
+        assert_eq!(fs::read_to_string(dir.join("ssh")).unwrap(), STUB);
+        dir
+    } else {
+        let ssh = temp.path().join("ssh");
+        fs::write(&ssh, STUB).unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = temp.path();
+        let (_core, base) = peer("rig_fixture.py", &["--session", "managed"]);
+        let (_harness, _) = peer(
+            "harness_fixture.py",
+            &[
+                "--socket",
+                root.join("peer.sock").to_str().unwrap(),
+                "--side-trace",
+                root.join("machine.jsonl").to_str().unwrap(),
+                "--label",
+                "Iroh",
+                "--desktop-tabs",
+            ],
+        );
+        Store::open(root.join("profile")).unwrap();
+        let profiles = root.join("profile/profiles.json");
+        fs::write(&profiles, json!({"core":base,"hosts":[]}).to_string()).unwrap();
+        fs::set_permissions(&profiles, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut child = Process::new(env::current_exe().unwrap());
+        child
+            .args(["--exact", thread::current().name().unwrap()])
+            .env_clear()
+            .env(KEY, temp.path())
+            .env("HOME", temp.path())
+            .env("PATH", temp.path())
+            .env("JCODE_HOME", temp.path().join("jcode"));
+        if let Some(dir) = env::var_os("ASTRA_TEST_RENDER") {
+            child.env("ASTRA_TEST_RENDER", dir);
+        }
+        let output = child.output().unwrap();
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && report.contains("1 passed"),
+            "{report}"
+        );
+        assert_eq!(
+            fs::read_to_string(temp.path().join("ssh-called")).unwrap(),
+            "no\n"
+        );
+        if let Some(out) = env::var_os("ASTRA_TEST_RENDER") {
+            fs::copy(
+                root.join("machine.jsonl"),
+                PathBuf::from(out).join("machine.jsonl"),
+            )
+            .unwrap();
+        }
+        return;
+    };
+
+    assert_eq!(jcode_sdk::user_jcode_home(), dir.join("jcode"));
+    fs::create_dir_all(dir.join("jcode")).unwrap();
+    // Even if a text field submits too early, the only relay is loopback.
+    fs::write(
+        dir.join("jcode/config.toml"),
+        "[iroh]\nrelay_urls = [\"https://127.0.0.1:9/\"]\n",
+    )
+    .unwrap();
+    ssh(&dir);
+    iroh(&dir);
+    ssh_restore(&dir);
+    let trace = fs::read_to_string(dir.join("machine.jsonl")).unwrap();
+    assert!(!trace.contains("Private fixture text"));
+    assert!(!trace.contains("Keep the SSH draft"));
+    assert_eq!(trace.matches("desktop_state_get").count(), 3);
+    for forbidden in [
+        "desktop_state_put",
+        "desktop_state_subscribe",
+        "send_message",
+        "create_session",
+        "queue_prompt",
+    ] {
+        assert!(!trace.contains(forbidden), "{forbidden}");
+    }
+}
+
+fn ssh(dir: &Path) {
+    let launch = || launch(dir);
+    let mut ui = launch();
+    ui.app.click("#ssh-settings");
+    ui.app.frames(20);
+    ui.app.type_text("#ssh-alias", "user@host.invalid");
+    ui.app.frames(12);
+    ui.app.click(r#"role:button "Save profile""#);
+    ui.settle(|d| d.hosts.len() == 2);
+    ui.app.frames(18);
+    assert!(ui.desk.borrow().tabs.iter().all(|t| !t.harness.view.online));
+    assert_eq!(ui.desk.borrow().tabs.len(), 1);
+    let key = ui.desk.borrow().hosts[1].key();
+    ui.app.click("#ssh-settings");
+    ui.app.click("#machine-default");
+    ui.app.frames(20);
+    ui.app.click(r#"role:button "Set default""#);
+    ui.settle(|d| d.machines.default_host.as_ref() == Some(&key));
+    ui.app.frames(20);
+    ui.capture("machine-01-ssh-saved");
+    drop(ui);
+
+    let mut ui = launch();
+    assert_eq!(ui.desk.borrow().machines.default_host.as_ref(), Some(&key));
+    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.frames(40);
+    ui.app.click(r#"role:button "New chat""#);
+    ui.settle(|d| d.tab().host.key() == key);
+    ui.app.frames(36);
+    assert!(!dir.join("ssh-called").exists());
+    ui.app.click("#connect");
+    ui.settle(|d| !d.tab().harness.view.online && d.tab().harness.view.error.is_some());
+    ui.app.frames(42);
+    assert_eq!(ui.desk.borrow().tab().host.key(), key);
+    assert!(ui.desk.borrow().tab().harness.view.catalog.is_empty());
+    assert!(ui.desk.borrow().tab().recovery.is_none());
+    assert!(dir.join("ssh-called").exists());
+    ui.app.click(r#"role:button "Choose host""#);
+    ui.app.frames(40);
+    assert!(ui.app.tree().contains("SSH · user@host.invalid"));
+    assert!(!ui.app.tree().contains("Restore Desktop tabs"));
+    ui.capture("machine-02-ssh-offline");
+    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.frames(34);
+    let id = ui.desk.borrow().tab().id;
+    ui.app.hover(&format!("#jcode-tab-{id}"));
+    ui.app.frames(32);
+    ui.app.click(r#"role:button "Close tab""#);
+    ui.settle(|d| d.tabs.len() == 1 && d.tab().host.profile.is_local());
+    ui.app.frames(32);
+    ui.app.click(r#"role:button "Choose host""#);
+    ui.app.frames(44);
+    assert!(ui.desk.borrow().tabs.iter().all(|t| !t.harness.view.online));
+    ui.app.click("#machine-default");
+    ui.app.frames(20);
+    ui.app.click(r#"role:button "Set default""#);
+    ui.settle(|d| d.machines.default_host.is_none());
+    ui.app.frames(18);
+    ui.app.click(r#"role:button "Forget profile""#);
+    ui.settle(|d| d.hosts.len() == 1);
+    ui.app.frames(20);
+    ui.capture("machine-03-ssh-forgotten");
+    assert_eq!(ui.app.error(), None);
+}
+
+// Use the real SDK and a disposable, direct Iroh endpoint. Authorization
+// belongs to the peer, independently of the profile saved in the application.
+fn iroh(root: &Path) {
+    use iroh::{Endpoint, EndpointAddr, RelayMode, endpoint::presets};
+    use iroh_tickets::endpoint::EndpointTicket;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let endpoint = runtime.block_on(async {
+        Endpoint::builder(presets::Minimal)
+            .clear_ip_transports()
+            .clear_address_lookup()
+            .alpns(vec![jcode_sdk::IROH_HARNESS_ALPN.to_vec()])
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await
+            .unwrap()
+    });
+    let addr = endpoint.bound_sockets()[0];
+    assert!(addr.ip().is_loopback());
+    let ticket =
+        EndpointTicket::new(EndpointAddr::new(endpoint.id()).with_ip_addr(addr)).to_string();
+    let (revoke, access) = tokio::sync::watch::channel(true);
+    let socket = root.join("peer.sock");
+    let listen = endpoint.clone();
+    let server = runtime.spawn(async move {
+        let mut client = None;
+        let mut authorized = 0;
+        let mut denied = 0;
+        while let Some(incoming) = listen.accept().await {
+            let Ok(peer) = incoming.await else {
+                continue;
+            };
+            assert_eq!(*client.get_or_insert(peer.remote_id()), peer.remote_id());
+            if !*access.borrow() {
+                denied += 1;
+                peer.close(1u32.into(), b"revoked");
+                continue;
+            }
+            authorized += 1;
+            let socket = socket.clone();
+            let mut allowed = access.clone();
+            tokio::spawn(async move {
+                let Ok((mut write, mut read)) = peer.accept_bi().await else {
+                    return;
+                };
+                let mut server = tokio::net::UnixStream::connect(socket).await.unwrap();
+                let (mut rx, mut tx) = server.split();
+                tokio::select! {
+                    _ = tokio::io::copy(&mut read,&mut tx)=> (),
+                    _ = tokio::io::copy(&mut rx,&mut write)=> (),
+                    _ = allowed.changed()=> peer.close(1u32.into(), b"revoked"),
+                }
+            });
+        }
+        (authorized, denied)
+    });
+    let mut ui = launch(root);
+    ui.app.click("#iroh-settings");
+    ui.app.frames(28);
+    ui.app.fill(r#"role:textbox "Name (optional)""#, "Lab");
+    ui.app
+        .fill(r#"role:textbox "Endpoint ID or ticket""#, &ticket);
+    let relay = "https://127.0.0.1:9/";
+    ui.app
+        .fill(r#"role:textbox "Relay URLs (optional)""#, relay);
+    ui.app.click(r#"role:button "Save profile""#);
+    ui.settle(|d| d.hosts.len() == 2);
+    assert_eq!(ui.desk.borrow().tabs.len(), 1);
+    assert_eq!(fs::read_to_string(root.join("machine.jsonl")).unwrap(), "");
+    ui.app.click("#iroh-settings");
+    ui.app.frames(32);
+    ui.capture("machine-04-iroh-saved");
+    drop(ui);
+
+    let mut ui = launch(root);
+    assert!(matches!(&ui.desk.borrow().hosts[1].profile,
+         Profile::Iroh {target,relay_urls} if target==&ticket && relay_urls==&[relay]));
+    ui.app.click(r##"#jcode-inspector >> role:button "Lab""##);
+    ui.settle(|d| d.tab().harness.view.catalog.len() == 1 && !d.rig.is_checking("fixture-host"));
+    ui.app.frames(38);
+    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.frames(36);
+    ui.app
+        .click(r##"#shell-sidebar >> role:button "Iroh · Workspace checks""##);
+    ui.settle(|d| !d.tab().harness.view.rows.is_empty());
+    ui.app.frames(36);
+    assert!(ui.app.tree().contains("The local checkout is ready."));
+    ui.capture("machine-05-iroh-connected");
+    drop(ui);
+
+    let mut ui = launch(root);
+    assert_eq!(ui.desk.borrow().tab().host.name, "Lab");
+    assert!(ui.desk.borrow().tab().harness.view.rows.is_empty());
+    ui.app
+        .click(r##"#jcode-inspector >> role:button "Connect""##);
+    ui.settle(|d| !d.tab().harness.view.rows.is_empty());
+    ui.app.frames(36);
+    ui.capture("machine-06-iroh-reopened");
+    ui.settle(|d| d.machine_info()["can_restore"] == true);
+    ui.app.frames(24);
+    assert_eq!(ui.desk.borrow().machine_info()["transport"], "Iroh");
+    let before = ui.desk.borrow().tabs.len();
+    let trace = root.join("machine.jsonl");
+    assert!(
+        !fs::read_to_string(&trace)
+            .unwrap()
+            .contains("desktop_state_get")
+    );
+    for number in 1..=2 {
+        ui.app
+            .click(r##"#jcode-inspector >> role:button "Restore Desktop tabs""##);
+        ui.settle(|d| {
+            d.restore_request.is_none()
+                && fs::read_to_string(&trace)
+                    .unwrap()
+                    .matches("desktop_state_get")
+                    .count()
+                    == number
+        });
+        ui.app.frames(16);
+        let d = ui.desk.borrow();
+        assert_eq!(d.tabs.len(), before + 1, "{}", d.notice);
+        assert_eq!(d.tab().target.as_deref(), Some("session_1"));
+        assert!(d.tab().harness.view.online);
+        let extra = d.tabs.last().unwrap();
+        assert_eq!(extra.draft.text, "Private fixture text");
+        assert_eq!(extra.host.key(), d.tab().host.key());
+        assert!(extra.target.is_none() && !extra.harness.view.online);
+    }
+    assert!(ui.app.tree().contains("No new tabs"));
+    assert!(ui.desk.borrow().notice.is_empty());
+    ui.capture("machine-06b-iroh-restored");
+    revoke.send(false).unwrap();
+    ui.settle(|d| {
+        d.tabs.iter().all(|t| {
+            !t.harness.view.online
+                && t.harness.view.rows.is_empty()
+                && t.harness.view.catalog.is_empty()
+        })
+    });
+    ui.app.frames(42);
+    assert_eq!(ui.desk.borrow().tab().host.name, "Lab");
+    assert!(!ui.app.tree().contains("The local checkout is ready."));
+    ui.capture("machine-07-iroh-revoked");
+    ui.app
+        .click(r##"#jcode-inspector >> role:button "Connect""##);
+    ui.settle(|d| d.tab().harness.view.error.is_some() && !d.tab().harness.view.online);
+    assert_eq!(ui.desk.borrow().tab().host.name, "Lab");
+    assert!(ui.desk.borrow().tab().recovery.is_none());
+    runtime.block_on(endpoint.close());
+    let (authorized, denied) = runtime.block_on(server).unwrap();
+    assert!(
+        authorized >= 2 && denied >= 1,
+        "{authorized} allowed, {denied} denied"
+    );
+}
+
+// A second, explicit SSH selection exercises SDK stdio framing without sshd,
+// user keys or a network. The only "ssh" on the child's PATH is STUB above.
+fn ssh_restore(root: &Path) {
+    let local = root.join("ssh-restore");
+    Store::open(local.join("profile")).unwrap();
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(root.join("profile/profiles.json")).unwrap()).unwrap();
+    config["hosts"] =
+        json!([{"name":"Lab SSH","profile":{"kind":"ssh","alias":"restore.invalid"}}]);
+    let path = local.join("profile/profiles.json");
+    fs::write(&path, config.to_string()).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut ui = launch(&local);
+    ui.app
+        .click(r##"#jcode-inspector >> role:button "Lab SSH""##);
+    ui.settle(|d| {
+        d.machine_info()["can_restore"] == true && d.tab().harness.view.catalog.len() == 1
+    });
+    ui.app.frames(24);
+    assert_eq!(ui.desk.borrow().machine_info()["transport"], "SSH");
+    let n = ui.desk.borrow().tabs.len();
+    ui.capture("machine-08-ssh-ready");
+    let trace = root.join("machine.jsonl");
+    let attempts = fs::read_to_string(&trace)
+        .unwrap()
+        .matches("attach_session")
+        .count();
+    ui.app
+        .click(r##"#jcode-inspector >> role:button "Restore Desktop tabs""##);
+    ui.settle(|d| d.restore_request.is_none() && d.tabs.len() == n + 2);
+    ui.app.frames(22);
+    ui.capture("machine-09-ssh-restored");
+    let d = ui.desk.borrow();
+    assert_eq!(d.tab().target.as_deref(), Some("session_1"));
+    assert_eq!(d.tab().host.name, "Lab SSH");
+    assert!(!d.tab().harness.view.online);
+    assert_eq!(d.tabs.last().unwrap().draft.text, "Private fixture text");
+    assert!(d.notice.is_empty());
+    let imported = d.tabs.last().unwrap().id;
+    drop(d);
+    ui.app.click(&format!("#jcode-tab-{imported}"));
+    ui.settle(|d| d.tab().id == imported);
+    ui.app.frames(22);
+    assert!(
+        ui.app.tree().contains("Private fixture text"),
+        "{}",
+        ui.app.tree()
+    );
+    ui.capture("machine-10-restored-draft");
+    drop(ui);
+    let mut ui = launch(&local);
+    let d = ui.desk.borrow();
+    assert_eq!(d.tab().draft.text, "Private fixture text");
+    assert!(d.tabs.iter().all(|t| !t.harness.view.online));
+    assert_eq!(
+        fs::read_to_string(trace)
+            .unwrap()
+            .matches("attach_session")
+            .count(),
+        attempts
+    );
+
+    // Only an explicit Connect may attach the restored session. Opening a
+    // second folder on this host leaves both the session and its draft intact.
+    let original = d
+        .tabs
+        .iter()
+        .find(|t| t.target.as_deref() == Some("session_1"))
+        .unwrap()
+        .id;
+    let before = d.tabs.len();
+    drop(d);
+    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.frames(36);
+    ui.app.click(&format!("#jcode-tab-{original}"));
+    ui.settle(|d| d.tab().id == original);
+    ui.app.frames(24);
+    ui.app.click("#connect");
+    ui.settle(|d| d.tab().folder_view()["remote_switch"] == true);
+    ui.app.frames(32);
+    ui.app.fill("#draft", "Keep the SSH draft");
+    ui.settle(|d| d.tab().draft.text == "Keep the SSH draft");
+    ui.app.click("#sidebar-add-project");
+    ui.app.frames(24);
+    ui.app.fill("#remote-folder-path", "/srv/second project");
+    ui.capture("machine-11-ssh-new-project");
+    ui.app.keys("Enter");
+    ui.settle(|d| d.tabs.len() == before + 1 && d.tab().harness.view.online);
+    ui.app.frames(24);
+    {
+        let d = ui.desk.borrow();
+        assert_eq!(d.tab().host.name, "Lab SSH");
+        assert!(d.tab().target.is_none() && d.tab().draft.text.is_empty());
+        assert_eq!(d.tab().draft.cwd, "/srv/second project");
+    }
+    ui.app.click(&format!("#jcode-tab-{original}"));
+    ui.settle(|d| d.tab().id == original);
+    ui.app.frames(24);
+    assert_eq!(
+        ui.desk.borrow().tab().harness.view.session_id.as_deref(),
+        Some("session_1")
+    );
+    assert_eq!(ui.app.text("#draft"), "Keep the SSH draft");
+}
+
+#[test]
+fn dedicated_desktop_read_rejects_a_different_hello_identity() {
+    use jcode_sdk::{ConnectOptions, JcodeClient, UnixTransport};
+    let dir = tempfile::tempdir_in("/private/tmp").unwrap();
+    let launch = |name: &str| {
+        let socket = dir.path().join(format!("{name}.sock"));
+        let trace = dir.path().join(format!("{name}.jsonl"));
+        let (peer, _) = peer(
+            "harness_fixture.py",
+            &[
+                "--socket",
+                socket.to_str().unwrap(),
+                "--host",
+                name,
+                "--side-trace",
+                trace.to_str().unwrap(),
+                "--desktop-tabs",
+            ],
+        );
+        (peer, socket, trace)
+    };
+    let (_one, origin, _) = launch("origin");
+    let (_two, replacement, trace) = launch("replacement");
+    let client = JcodeClient::connect_with(
+        Box::new(UnixTransport::connect(&origin).unwrap()),
+        ConnectOptions {
+            ensure_runtime: false,
+            ..ConnectOptions::default()
+        },
+    )
+    .unwrap();
+    let target = Profile::Local {
+        socket: replacement,
+    };
+    let error = target.desktop_snapshot(&client).unwrap_err();
+    assert!(error.contains("identity changed"));
+    let requests = fs::read_to_string(trace).unwrap();
+    assert!(requests.contains("hello"));
+    assert!(!requests.contains("desktop_state_get"));
+    let verified = Profile::Local { socket: origin };
+    let state = verified.desktop_snapshot(&client).unwrap();
+    assert_eq!(state.space, "desktop");
+    assert_eq!(state.rev, 5);
+}

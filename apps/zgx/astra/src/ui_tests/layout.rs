@@ -3,6 +3,17 @@ use super::*;
 use serde_json::Value as Json;
 use std::{cell::RefCell, rc::Rc};
 
+#[path = "header.rs"]
+mod header;
+#[path = "linked_work.rs"]
+mod linked_work;
+#[path = "sidebar.rs"]
+mod sidebar;
+#[path = "tool_result.rs"]
+mod tool_result;
+#[path = "transcript.rs"]
+mod transcript;
+
 const MODEL: &str = r#"#chat-composer >> role:button "Model""#;
 const CURRENT: &str = r#"#shell-sidebar >> role:button "Current work""#;
 const WAITING: &str = r#"#shell-sidebar >> role:button "Needs review""#;
@@ -57,6 +68,7 @@ fn shell_with_storage(width: f32, storage: Option<&std::path::Path>) -> Shell {
     state["draft"]["text"] = json!("Keep this draft");
     let j = &mut state["j"];
     j["online"] = json!(true);
+    j["capabilities"] = json!(["runtime_commands", "skill_message_v1"]);
     j["session_id"] = json!("current");
     j["working_dir"] = json!(project);
     j["model"] = json!(model);
@@ -116,6 +128,12 @@ fn responsive_long_names_keep_title_actions_and_composer_targets_separate_in_bot
                     "{selector} at {width}: {rect:?}"
                 );
             }
+            crate::ui_tests::capture(
+                &mut app,
+                &format!("controls-{}", width as u32),
+                width as u32,
+                HEIGHT as u32,
+            );
             let fleet = app.bounds("#fleet");
             let inbox = app.bounds("#inbox");
             assert!(fleet.x + fleet.width <= inbox.x + 0.5);
@@ -126,21 +144,22 @@ fn responsive_long_names_keep_title_actions_and_composer_targets_separate_in_bot
             let project = app.bounds("#jcode-project");
             let frame = app.bounds("#chat-composer");
             assert!(
-                project.x + project.width <= model.x + 1. && (project.x - menu.x).abs() <= 2.,
+                project.y + project.height <= app.bounds("#draft").y,
                 "project {project:?} model {model:?} menu {menu:?}"
             );
             assert!(
-                menu.x + menu.width < send.x
+                context.x + context.width <= menu.x
+                    && menu.x + menu.width < model.x
                     && menu.x >= frame.x
                     && send.x + send.width <= frame.x + frame.width + 1.
             );
             assert!(
-                model.x >= frame.x && model.x + model.width <= context.x + 1.,
+                context.x >= frame.x && model.x + model.width <= frame.x + frame.width + 1.,
                 "{model:?} {context:?} {frame:?}"
             );
             assert!(
-                (send.x + send.width - context.x - context.width).abs() <= 2.,
-                "send {send:?} context {context:?}"
+                (send.x + send.width - model.x - model.width).abs() <= 10.,
+                "send {send:?} context {context:?} model {model:?}"
             );
             let before = app.bounds("#jcode-composer-menu");
             app.hover("#jcode-composer-menu");
@@ -162,11 +181,10 @@ fn responsive_long_names_keep_title_actions_and_composer_targets_separate_in_bot
 }
 
 #[test]
-fn native_sidebar_two_lines_search_waiting_filter_and_account_actions_are_separate() {
+fn native_sidebar_single_line_search_active_and_account_actions_are_separate() {
     let Shell { mut app, actions } = shell(1320.);
     let search = r#"#shell-sidebar >> role:button "Search""#;
-    let waiting = "#jcode-waiting";
-    let header = app.bounds(waiting);
+    let header = app.bounds("#jcode-active");
     let find = app.bounds(search);
     let pending = app.bounds(WAITING);
     let current = app.bounds(CURRENT);
@@ -178,22 +196,17 @@ fn native_sidebar_two_lines_search_waiting_filter_and_account_actions_are_separa
     );
     assert!(find.y + find.height <= header.y + 1. && header.y + header.height <= pending.y);
     assert!(
-        pending.height >= 40.
-            && pending.height <= 48.
+        pending.height >= 26.
+            && pending.height <= 32.
             && pending.y + pending.height <= current.y + 1.
     );
     assert!(current.height == pending.height && current.y + current.height < account.y);
-    assert!(app.tree().contains("Waiting for you · 1"));
-    let detail = app.bounds(&format!(r#"{WAITING} >> ~"Awaiting reply""#));
-    assert!(
-        detail.y >= pending.y + pending.height / 2. - 2.
-            && detail.y + detail.height <= pending.y + pending.height + 1.,
-        "{detail:?} {pending:?}"
-    );
-    app.click(waiting);
+    assert!(app.find(r#"#jcode-active >> ~"1""#).is_some());
+    app.click("#jcode-active");
     app.frames(40);
     assert!(app.find(WAITING).is_some() && app.find(CURRENT).is_none());
-    app.click(waiting);
+    assert!(app.find(r#"#shell-sidebar >> ~"Needs you""#).is_some());
+    app.click("#jcode-projects");
     app.frames(40);
     assert!(app.find(CURRENT).is_some());
     app.host
@@ -320,8 +333,8 @@ fn project_and_flat_order_survive_reopening_a_private_window() {
 
 #[test]
 fn split_tabs_keep_hit_targets_when_hovering_scrolling_and_switching() {
-    const LEFT: &str = "#session-tab-current";
-    const RIGHT: &str = "#session-tab-pending";
+    const LEFT: &str = "#jcode-tab-1";
+    const RIGHT: &str = "#jcode-tab-2";
     let Shell { mut app, actions } = shell(1440.);
     let signal = app.host.shared("astra", Value::Nil);
     let mut state: Json = serde_json::from_str(&signal.get().to_json()).unwrap();
@@ -330,6 +343,11 @@ fn split_tabs_keep_hit_targets_when_hovering_scrolling_and_switching() {
         .unwrap()
         .push(json!({"id":"other","title":"Another view","status":"Idle"}));
     state["j"]["rows"]=Json::Array((0..90).map(|n| json!({"id":format!("row-{n}"),"role":if n%2==0 {"user"}else{"assistant"},"text":format!("Message {n} in a scrolling conversation.")})).collect());
+    state["pane"] = json!("current");
+    state["id"] = json!(1);
+    state["tabs"]=Json::Array(["current","pending","empty","other"].into_iter().enumerate().map(|(i,pane)| {
+        json!({"id":i+1,"pane":pane,"session":pane,"title":pane,"here":true,"online":true,"name":"This Mac","waiting":0,"running":false})
+    }).collect());
     signal.set(Value::from_json(&state.to_string()).unwrap());
     app.frames(20);
     let split = json!([
@@ -338,7 +356,7 @@ fn split_tabs_keep_hit_targets_when_hovering_scrolling_and_switching() {
     ]);
     app.host
         .set_state(
-            "inset_split_trees",
+            "jcode_split_trees",
             Value::from_json(&split.to_string()).unwrap(),
         )
         .unwrap();
@@ -390,10 +408,13 @@ fn split_tabs_keep_hit_targets_when_hovering_scrolling_and_switching() {
         let requests = actions
             .borrow_mut()
             .drain(..)
-            .filter(|event| event["op"] == "open")
+            .filter(|event| event["op"] == "tab")
             .collect::<Vec<_>>();
         assert_eq!(requests.len(), 1, "{requests:?}");
-        assert_eq!(requests[0]["arg"]["id"], expected);
+        let id = if expected == "current" { 1 } else { 2 };
+        assert_eq!(requests[0]["arg"]["id"], id);
+        state["pane"] = json!(expected);
+        state["id"] = json!(id);
         state["token"] = json!(format!("tab-{n}"));
         state["j"]["session_id"] = json!(expected);
         signal.set(Value::from_json(&state.to_string()).unwrap());
@@ -494,7 +515,12 @@ fn model_picker_escape_and_command_palette_return_to_the_unsent_draft() {
     app.click(MODEL);
     app.frames(30);
     assert!(!visible_dialogs(&mut app).is_empty());
-    assert!(app.find("#model-picker-account").is_some());
+    assert!(app.find("#model-picker-account").is_none()); // No account routes on this host.
+    app.keys("Escape");
+    app.frames(30);
+    app.keys("cmd+/");
+    app.frames(24);
+    assert!(!visible_dialogs(&mut app).is_empty(), "{}", app.tree());
     app.keys("Escape");
     app.frames(30);
     let visible = visible_dialogs(&mut app);
@@ -597,6 +623,7 @@ fn delayed_earlier_page_preserves_the_visible_message_after_reversing_scroll() {
         )
     };
     state["j"]["clean"] = json!(true);
+    state["j"]["capabilities"] = json!(["bounded_history_v1", "clean_history_v1"]);
     state["j"]["rows"] = rows(100);
     state["j"]["earlier"] = json!(true);
     let count = || {

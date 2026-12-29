@@ -272,7 +272,7 @@ impl Worker {
                     id,
                     role: "tool".into(),
                     live: true,
-                    detail: json!({}),
+                    detail: json!({"complete":false}),
                     ..Row::default()
                 });
                 self.view.rows.len() - 1
@@ -340,11 +340,13 @@ impl Worker {
                     ..Row::default()
                 });
             }
+            // Clean history is a server paging option. Preserve live tool events,
+            // including failures and ask settlements, in either display mode.
             ToolStart {
                 session_id,
                 call_id,
                 name,
-            } if session_id == id && !self.view.clean => {
+            } if session_id == id => {
                 let row = self.tool(call_id);
                 if row.detail["complete"] != true {
                     row.detail["name"] = json!(name);
@@ -355,7 +357,7 @@ impl Worker {
                 session_id,
                 call_id,
                 name,
-            } if session_id == id && !self.view.clean => {
+            } if session_id == id => {
                 let row = self.tool(call_id);
                 if row.detail["complete"] != true {
                     row.detail["name"] = json!(name);
@@ -369,7 +371,7 @@ impl Worker {
                 session_id,
                 call_id,
                 delta,
-            } if session_id == id && !self.view.clean => {
+            } if session_id == id => {
                 let row = self.tool(call_id);
                 if row.detail["complete"] != true {
                     match &mut row.detail["input"] {
@@ -382,7 +384,7 @@ impl Worker {
                 session_id,
                 call_id,
                 delta,
-            } if session_id == id && !self.view.clean => {
+            } if session_id == id => {
                 let row = self.tool(call_id);
                 if row.detail["complete"] != true {
                     row.text.push_str(&delta);
@@ -392,15 +394,13 @@ impl Worker {
                 session_id,
                 call_id,
                 codemode,
-            } if session_id == id && !self.view.clean => {
-                self.tool(call_id).detail["receipts"] = json!(codemode)
-            }
+            } if session_id == id => self.tool(call_id).detail["receipts"] = json!(codemode),
             ToolTokenUsage {
                 session_id,
                 call_id,
                 argument_tokens,
                 result_tokens,
-            } if session_id == id && !self.view.clean => {
+            } if session_id == id => {
                 self.tool(call_id).detail["tokens"] =
                     json!({"arguments":argument_tokens,"result":result_tokens})
             }
@@ -410,11 +410,9 @@ impl Worker {
                 ask: Some(record),
                 ..
             } if session_id == id => {
-                if !self.view.clean {
-                    let row = self.tool(call_id.clone());
-                    row.detail["name"] = json!("ask");
-                    row.detail["complete"] = json!(true);
-                }
+                let row = self.tool(call_id.clone());
+                row.detail["name"] = json!("ask");
+                row.detail["complete"] = json!(true);
                 self.settle_call(&call_id, json!(record));
             }
             ToolDone {
@@ -426,7 +424,7 @@ impl Worker {
                 codemode,
                 memory,
                 ask,
-            } if session_id == id && !self.view.clean => {
+            } if session_id == id => {
                 let row = self.tool(call_id);
                 if row.detail["complete"] == true {
                     return;
@@ -451,6 +449,15 @@ impl Worker {
                 }
                 row.detail["memory"] = json!(memory);
                 row.detail["ask"] = json!(ask);
+            }
+            SessionRenamed {
+                session_id,
+                display_title,
+                ..
+            } if session_id == id => {
+                if let Some(row) = self.view.catalog.iter_mut().find(|row| row.id == id) {
+                    row.title = display_title;
+                }
             }
             SessionStatus {
                 session_id, status, ..

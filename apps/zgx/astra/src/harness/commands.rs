@@ -25,6 +25,38 @@ impl Worker {
                     }
                 }
             }
+            Rename { id, title, profile } => {
+                self.supports("sessions")?;
+                if !self.view.catalog.iter().any(|row| row.id == id) {
+                    return Err("The selected session left the catalog.".into());
+                }
+                // The native bridge applies RenameSession to the attached chat.
+                // Opening a sidebar menu must not rebind the active composer.
+                if self.view.session_id.as_deref() == Some(&id) {
+                    self.client
+                        .rename_session(&id, Some(title))
+                        .map_err(reason)?;
+                } else {
+                    let client = profile.dial()?;
+                    if client.openrig_self_host_id() != self.client.openrig_self_host_id()
+                        || client.runtime_identity != self.client.runtime_identity
+                    {
+                        return Err("The selected server changed. Reconnect first.".into());
+                    }
+                    self.active()?;
+                    let session = client.attach_session(&id).map_err(reason)?;
+                    if session.session_id != id {
+                        let _ = client.detach_session(&session.session_id);
+                        return Err("The server returned a different session.".into());
+                    }
+                    let result = self
+                        .active()
+                        .and_then(|_| client.rename_session(&id, Some(title)).map_err(reason));
+                    let _ = client.detach_session(&id);
+                    result?;
+                }
+                self.catalog()?;
+            }
             Search { query } => {
                 if self.private {
                     return Err("Private connection is scoped to a single session".into());
@@ -62,6 +94,7 @@ impl Worker {
                             archived_at_ms: None,
                             updated_at_ms: Some(hit.timestamp_ms),
                             parent_id: None,
+                            agent_label: None,
                             spawn_grant: Value::Null,
                             swarm_status: None,
                             worker: None,
@@ -117,20 +150,10 @@ impl Worker {
                     _ => return Err("Expected the task list for this session.".into()),
                 }
             }
+            Side(action) => self.side(action)?,
             ForkTopic => {
                 let parent = self.id()?.to_owned();
-                let topic = self.client.fork_side_question(&parent).map_err(reason)?;
-                self.active()?;
-                if topic.parent_session_id != parent
-                    || topic.session_id == parent
-                    || topic.session_id.trim().is_empty()
-                {
-                    return Err("Jcode returned an invalid side topic".into());
-                }
-                self.view
-                    .topics
-                    .retain(|t| t.session_id != topic.session_id);
-                self.view.topics.insert(0, topic);
+                self.fork_topic(&parent)?;
             }
             Earlier => self.history(true)?,
             Clean { enabled, anchor } => {
@@ -174,7 +197,16 @@ impl Worker {
                     return Err(error);
                 }
             }
-            Send { text } => self.submit(text, "send", None, Vec::new(), None, false, vec![])?,
+            Send { text } => self.submit(
+                text,
+                "send",
+                None,
+                Vec::new(),
+                None,
+                false,
+                vec![],
+                Default::default(),
+            )?,
             New { working_dir, text } => {
                 if self.view.session_id.is_some() {
                     return Err("Open a new draft first".into());
@@ -187,6 +219,7 @@ impl Worker {
                     Some(working_dir),
                     false,
                     vec![],
+                    Default::default(),
                 )?;
             }
             Compose {
@@ -197,7 +230,17 @@ impl Worker {
                 files,
                 pastes,
                 working_dir,
-            } => self.submit(text, &mode, skill, files, working_dir, pinned, pastes)?,
+                context_folders,
+            } => self.submit(
+                text,
+                &mode,
+                skill,
+                files,
+                working_dir,
+                pinned,
+                pastes,
+                context_folders,
+            )?,
             Decide { votes } => self.decide(votes)?,
             AnswerImage {
                 stamp,
@@ -268,6 +311,11 @@ impl Worker {
                     self.view.routing = json!(self.client.routing_view().map_err(reason)?);
                 }
             }
+            SetModel { .. } | CancelModel | Effort { .. } | Speed { .. }
+                if self.view.session_id.is_none() =>
+            {
+                return self.view.draft_choice(command);
+            }
             SetModel { model } => {
                 if !self.view.models.contains(&model)
                     || (self.view.routes.iter().any(|r| r.model == model)
@@ -279,10 +327,6 @@ impl Worker {
                 {
                     return Err("Choose a model listed by this session".into());
                 }
-                if self.view.session_id.is_none() {
-                    self.view.pending_model = Some(model);
-                    return Ok(());
-                }
                 if self.view.running {
                     self.supports("queued_model_switch_v1")?;
                 }
@@ -290,13 +334,12 @@ impl Worker {
                     .client
                     .set_model_switch(self.id()?, &model)
                     .map_err(reason)?;
+                if matches!(state, api::ModelSwitchState::Applied) {
+                    self.view.route_blocked = false;
+                }
                 self.switch(state, Some(model));
             }
             CancelModel => {
-                if self.view.session_id.is_none() {
-                    self.view.pending_model = None;
-                    return Ok(());
-                }
                 self.supports("queued_model_switch_v1")?;
                 if self.view.pending_model.is_none() {
                     return Err("No pending model switch".into());
@@ -305,6 +348,7 @@ impl Worker {
                     .cancel_pending_model(self.id()?)
                     .map_err(reason)?;
                 self.view.pending_model = None;
+                self.view.route_blocked = false;
             }
             Effort { effort } => {
                 if self.view.pending_model.is_some()
@@ -342,11 +386,7 @@ impl Worker {
                 self.view.effort = Some(effort);
             }
             Speed { mode } => {
-                if self.view.pending_model.is_some()
-                    || !self.view.speed_options.iter().any(|s| {
-                        s.mode == mode && s.availability == api::SpeedAvailability::Available
-                    })
-                {
+                if self.view.pending_model.is_some() || !self.view.speed_available(mode) {
                     return Err("Speed unavailable for this account".into());
                 }
                 self.id()?;
@@ -489,7 +529,22 @@ impl Worker {
         true
     }
 
-    fn models(&mut self) -> Result {
+    pub(super) fn runtime_info(&mut self) -> Result {
+        let info = self.client.get_runtime_info(self.id()?).map_err(reason)?;
+        if info.session_id != self.id()? {
+            return Err("Mismatched runtime information".into());
+        }
+        self.view.model = info.model;
+        self.view.provider = info.provider;
+        self.view.account = info.account_label;
+        self.view.effort = info.reasoning_effort;
+        self.view.speed = Some(info.speed_mode);
+        self.view.speed_options = info.speed_options;
+        self.view.routes = info.routes;
+        Ok(())
+    }
+
+    pub(super) fn models(&mut self) -> Result {
         if let Some(id) = self.view.session_id.clone() {
             let (models, current) = self.client.list_models(&id).map_err(reason)?;
             self.view.models = models;
@@ -497,17 +552,9 @@ impl Worker {
                 self.view.model = current;
             }
             if self.client.supports("runtime_info") {
-                let info = self.client.get_runtime_info(&id).map_err(reason)?;
-                if info.session_id != id {
-                    return Err("Mismatched runtime information".into());
-                }
-                self.view.model = info.model.or_else(|| self.view.model.take());
-                self.view.provider = info.provider;
-                self.view.account = info.account_label;
-                self.view.effort = info.reasoning_effort;
-                self.view.speed = Some(info.speed_mode);
-                self.view.speed_options = info.speed_options;
-                self.view.routes = info.routes;
+                let fallback = self.view.model.clone();
+                self.runtime_info()?;
+                self.view.model = self.view.model.take().or(fallback);
             }
         } else {
             self.supports("draft_model_catalog")?;
@@ -519,6 +566,7 @@ impl Worker {
                 .collect();
             self.view.model = current;
             self.view.routes = routes;
+            self.view.draft_choices();
         }
         Ok(())
     }
@@ -648,16 +696,7 @@ impl Worker {
             }
             "topics" => {
                 let parent = self.id()?.to_owned();
-                let topics = self.client.list_side_questions(&parent).map_err(reason)?;
-                self.active()?;
-                self.view.topics = topics
-                    .into_iter()
-                    .filter(|t| {
-                        t.parent_session_id == parent
-                            && t.session_id != parent
-                            && !t.session_id.trim().is_empty()
-                    })
-                    .collect();
+                self.load_topics(&parent)?;
                 json!(self.view.topics)
             }
             "skills" | "mode" => {

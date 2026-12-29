@@ -1,4 +1,5 @@
 local ds = require("@ds")
+local prefs = require("@app/screens/settings/prefs")
 local route = require("@app/screens/shell/route")
 local state = ui.shared("astra", {})
 local M = {}
@@ -79,6 +80,12 @@ function M.workspace()
 		end }
 	end
 	return ds.Settings.Page { title = "Jcode",
+		ds.Settings.Group {
+			ds.Settings.Row {
+				label = ui.t("settings.notifications.sounds.label"),
+				control = ds.Switch { value = prefs.sounds, label = ui.t("settings.notifications.sounds.label") },
+			},
+		},
 		ds.Settings.Section { title = "Connection",
 			ds.Settings.Group {
 				entry("Hosts", "Hosts", "Choose a server or open a session by ID."),

@@ -126,6 +126,7 @@ local function Session(id: Id?): Node
 					places[left] = shared.anchor:peek()
 				end
 				local back = places[s]
+				if jcode and back then back = jcode.restore_anchor(back) end
 				shared.places:set(places)
 				entering = { id = s, at_end = back == nil }
 				offset:set(T.PAST_END)
@@ -226,6 +227,7 @@ local function Session(id: Id?): Node
 					min_h = 0,
 					relative = true,
 					T.Transcript {
+						reply_action = if jcode then require("@app/screens/chat/swarm").actions else nil,
 						on_wheel = if jcode then require("@app/screens/chat/markers").wheel else nil,
 						ref = list,
 						measure = function(): number

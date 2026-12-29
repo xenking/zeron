@@ -46,7 +46,7 @@ local function serving(j,account)
 end
 local function summary(j)
     local route=j.route_decision or {}
-    local result={j.model or "Choose a model"}
+    local result={(if not j.session_id then j.pending_model else nil) or j.model or "Choose a model"}
     if j.account or j.provider then table.insert(result,"Serving · "..(j.account or j.provider)) end
     if route.account then table.insert(result,"Next · "..route.account.." · "..(route.reason or "")) end
     if route.pending then table.insert(result,"Pending account · "..route.pending) end
@@ -66,6 +66,132 @@ local function meterData(j,account)
 end
 local function meters(j,account)
     return usage(meterData(j,account))
+end
+
+-- Account selection is session-scoped. Until the first turn the SDK publishes
+-- only the settings supported by every eligible account for the draft.
+function M.efforts(j)
+    if not j.session_id then return j.draft_efforts or {} end
+    if j.pending_model then return {} end
+    local match, count = nil, 0
+    for _, r in ipairs(j.routes or {}) do
+        if r.available and r.model == j.model and r.provider == j.provider then
+            count += 1
+            if not r.account or serving(j, r.account) or not j.account then match = r end
+        end
+    end
+    if not match or (not j.account and match.account and count > 1) then return {} end
+    return match.reasoning_efforts or {}
+end
+
+function M.speeds(j)
+    local modes = {}
+    if j.session_id and j.pending_model then return modes end
+    for _, option in ipairs(j.speed_options or {}) do
+        if option.availability == "available" then table.insert(modes, option.mode) end
+    end
+    return modes
+end
+
+function M.can_switch(j)
+    return not j.running or not j.session_id or table.find(j.capabilities or {}, "queued_model_switch_v1") ~= nil
+end
+
+local marks = {
+    anthropic="provider-anthropic", openai="provider-openai", gemini="provider-gemini",
+    google="provider-gemini", openrouter="provider-openrouter", xai="provider-xai", deepseek="provider-deepseek",
+}
+-- Only the compact toolbar uses these names. Routing, picker entries and
+-- tooltips always keep the exact ID, including provider prefixes and dates.
+local compact = {
+    ["claude-opus-4-5"]="Opus 4.5", ["claude-opus-4-6"]="Opus 4.6", ["claude-opus-4-8"]="Opus 4.8",
+    ["claude-opus-5"]="Opus 5", ["claude-opus-5-5"]="Opus 5.5", ["claude-opus-5-6"]="Opus 5.6",
+    ["claude-sonnet-4-6"]="Sonnet 4.6", ["claude-sonnet-5-5"]="Sonnet 5.5", ["claude-sonnet-5-6"]="Sonnet 5.6",
+    ["claude-haiku-4-5"]="Haiku 4.5", ["claude-haiku-5-5"]="Haiku 5.5",
+    ["gpt-5"]="GPT-5", ["gpt-5.4"]="GPT-5.4", ["gpt-5.5"]="GPT-5.5", ["gpt-5.6"]="GPT-5.6",
+    ["gpt-5.3-codex"]="GPT-5.3 Codex", ["gpt-5.6-sol"]="GPT-5.6 Sol", ["gpt-5.6-terra"]="GPT-5.6 Terra",
+}
+function M.model_label(id)
+    return compact[id] or id or "Jcode"
+end
+
+function M.mark(provider, model)
+    if not provider then return nil end
+    local key=string.lower(provider)
+    if key=="anthropic" and compact[model] and string.match(model,"^claude%-") then return "claude" end
+    return marks[key]
+end
+
+function M.available(j, model)
+    local listed = false
+    for _, route in ipairs(j.routes or {}) do
+        if route.model == model then
+            if route.available then return true end
+            listed = true
+        end
+    end
+    return not listed and table.find(j.models or {}, model) ~= nil
+end
+
+function M.blocked(j)
+    local id = j.pending_model or j.model
+    if not id then return nil end
+    local reason
+    for _, r in ipairs(j.routes or {}) do
+        if r.model ~= id then continue end
+        if r.available then return nil end
+        reason = r.detail or "Model unavailable"
+    end
+    return reason
+end
+
+function M.catalog(j)
+    local models, sources, providers, seen = {}, {}, {}, {}
+    local current = j.pending_model or j.model
+    local efforts, speeds = M.efforts(j), M.speeds(j)
+    local routes = {}
+    for _, route in ipairs(j.routes or {}) do
+        local group = routes[route.model] or {sources={}}
+        routes[route.model] = group
+        if not route.available then continue end
+        group.available = true
+        if not route.provider then continue end
+        local key = "provider/" .. route.provider
+        if not table.find(group.sources, key) then table.insert(group.sources, key) end
+        if not providers[key] then
+            providers[key] = {id=key, label=route.provider, mark=M.mark(route.provider), tab_label=route.provider}
+            table.insert(sources, providers[key])
+        end
+    end
+    for _, id in ipairs(j.models or {}) do
+        local group = routes[id]
+        if seen[id] or (group and not group.available) then continue end
+        seen[id] = true
+        local item = {value=id, label=id, harness="jcode", sources=if group then group.sources else {}, disabled=not M.can_switch(j)}
+        if #item.sources == 1 then
+            local source = providers[item.sources[1]]
+            item.provider = {id=source.id, name=source.label}
+            item.mark = source.mark
+        end
+        if id == current then
+            item.fast = table.find(speeds, "standard") ~= nil and table.find(speeds, "fast") ~= nil
+            if #efforts > 0 then
+                item.effort, item.efforts = j.effort or "default", {}
+                if not j.effort and not table.find(efforts, "default") then
+                    table.insert(item.efforts, {value="default", label="Default"})
+                end
+                for _, value in ipairs(efforts) do
+                    table.insert(item.efforts, {value=value, label=value})
+                end
+            end
+        end
+        table.insert(models, item)
+    end
+    local harnesses = {{id="jcode", label="Jcode", auto=false, tab_label="All"}}
+    if #sources > 1 then
+        for _, source in ipairs(sources) do table.insert(harnesses, source) end
+    end
+    return {state="ready", complete=true, models=models, harnesses=harnesses}
 end
 
 -- The native model picker owns its own keyboard focus, dropdown, private
@@ -159,7 +285,8 @@ end
 function M.models(c)
     local q,provider,showHidden=ui.use_state(""),ui.use_state(""),ui.use_state(false)
     local function key(r)
-        local host=string.match(c.state:get().bookmark_key or "","^[^:]+") or ""
+        local bookmark = c.state:get().bookmark_key or ""
+        local host = string.match(bookmark, "^draft:([^:]+)") or string.match(bookmark, "^[^:]+") or ""
         return host.."/"..(r.provider or "").."/"..(r.api_method or "").."/"..r.model
     end
     local function toggle(set,r)
@@ -197,14 +324,18 @@ function M.models(c)
     end
     local function selected(r)
         local j=c.j()
+        if not j.session_id then return r.available and r.model==(j.pending_model or j.model) end
         return r.available and j.model==r.model and j.provider==r.provider and
             (not r.account or serving(j,r.account)) and not j.pending_model
     end
     return column(title(function()return summary(c.j())end),
         text(function()return activeMeters(c.j())end),
-        ui.show(function()return c.j().pending_model~=nil end,function()
+        ui.show(function()return c.j().pending_model~=nil and c.j().session_id~=nil end,function()
             return row(text(function()return "Pending for next turn · "..(c.j().pending_model or "")end),
                 c.button("Cancel switch",function()c.cmd("cancel_model")end))
+        end),
+        ui.show(function()local j=c.j() return not j.session_id and (j.pending_model~=nil or j.route_blocked) end,function()
+            return row(c.button("Use server defaults",function()c.cmd("cancel_model")end))
         end),
         row(c.button("Quota",function()c.show("Usage")end),c.button("Routing",function()c.show("Routing")end,"ghost","route-accounts"),
             c.button(function()return if showHidden:get() then "Hide excluded" else "Show hidden" end,function()showHidden:toggle()end)),
@@ -214,7 +345,9 @@ function M.models(c)
             ui.column {w=112,gap=4,each(sources,function(name)
                 return c.button(name,function()provider:set(name)end,"secondary")
             end,function(name)return name end)},
-            ui.scroll {grow=1,basis=0,min_w=0,max_h=420,each(choices,function(r,_,now)
+            -- The inspector already scrolls. A second scroll view kept the
+            -- collapsed height after choosing a draft model and clipped its controls.
+            ui.column {grow=1,basis=0,min_w=0,each(choices,function(r,_,now)
                 return column(ds.Button {r.model,label=r.model,size="sm",tone="secondary",disabled=not r.available,
                     on_click=function()if r.available then c.cmd("set_model",{model=r.model})end end},
                     text(function()
@@ -229,9 +362,16 @@ function M.models(c)
                         c.button(function()return if hidden:get()[key(r)] then "Unhide" else "Hide" end,
                             function()toggle(hidden,r)end),action(c,r)),
                     ui.show(function()return selected(now:get())end,function()
-                        return column(title("Effort"),each(function()return now:get().reasoning_efforts or {}end,function(e)
+                        local function efforts()
+                            return (if c.j().session_id then now:get().reasoning_efforts else c.j().draft_efforts) or {}
+                        end
+                        return column(ui.show(function()return #efforts()>0 end,function()
+                            return title(function()return "Effort · "..(c.j().effort or "Default")end)
+                        end),each(efforts,function(e)
                             return c.button(e,function()c.cmd("effort",{effort=e})end,"secondary")
-                        end),title("Speed"),each(function()return c.j().speed_options end,function(v)
+                        end),ui.show(function()return #c.j().speed_options>0 end,function()
+                            return title(function()return "Speed · "..(c.j().speed or "Default")end)
+                        end),each(function()return c.j().speed_options end,function(v)
                             return column(ds.Button {v.mode,label=v.mode,size="sm",tone="secondary",
                                 disabled=v.availability~="available",on_click=function()c.cmd("speed",{mode=v.mode})end},
                                 if v.reason then text(v.reason) else nil)

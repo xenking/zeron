@@ -68,6 +68,17 @@ return function(props: Props): Node
 		return route.current:get().name == "plugin"
 	end
 
+	-- The stock page and the focused split share one editor. Reserve header
+	-- space inside the pane, so model changes never move the transcript.
+	local function headed(body: Node): Node
+		if not jcode then return body end
+		return ui.column {
+			w_full = true, h_full = true, min_w = 0, min_h = 0,
+			require("@app/screens/chat/swarm").back(),
+			require("@app/screens/chat/project_header")(),
+			ui.column { w_full = true, grow = 1, basis = 0, min_h = 0, relative = true, body },
+		}
+	end
 	local view = ui.presence(function(): string
 		if route.chat:get().name == "plugin" then
 			return "none"
@@ -87,6 +98,7 @@ return function(props: Props): Node
 		end)
 	end, { w_full = true, h_full = true })
 
+	local page_row = ui.ref()
 	local members = ui.computed(function(): { string }
 		local list = splits.members:get()
 		if #list > 0 then
@@ -96,11 +108,22 @@ return function(props: Props): Node
 		return if f then { f } else {}
 	end)
 	local grouped_now = ui.computed(function(): boolean
+        if jcode and (page_row.width or 0) < 720 then return false end
 		return #members:get() >= 2
 	end)
 	local function grouped(): boolean
 		return grouped_now:get()
 	end
+    if jcode then
+        local last=""
+        ui.effect(function()
+            local ids = if grouped() then members:get() else {}
+            local key = table.concat(ids,"/")
+            if last==key then return end
+            last=key
+            ui.invoke("astra",{token=ui.shared("astra",{} :: any):peek().token,op="panes",arg={ids=ids}})
+        end)
+    end
 	local function box_of(id: string?): any
 		local b = if id then splits.shown_frames:get()[id] else nil
 		return b or splits.WHOLE
@@ -211,7 +234,7 @@ return function(props: Props): Node
 		end,
 		ui.show(function(): boolean
 			return not grouped()
-		end, view),
+		end, headed(view)),
 	})
 	local chat_store = require("@app/screens/chat/store")
 	ui.effect(function()
@@ -221,7 +244,7 @@ return function(props: Props): Node
 		end
 	end)
 	ui.effect(function()
-		if grouped() then
+		if not jcode and grouped() then
 			chat_store.open(splits.focused:get())
 		end
 	end)
@@ -510,7 +533,7 @@ return function(props: Props): Node
 		local before = if sd > 0 then SIDEBAR_GAP + INSET else WINDOW_EDGE
 		return v - before - INSET - WINDOW_EDGE
 	end
-	local row_ref = ui.ref()
+	local row_ref = page_row
 	local function expanded(): boolean
 		return shown:get() and shell_view.expanded:get()
 	end
@@ -1075,7 +1098,7 @@ return function(props: Props): Node
 	}
 	local divider_ids = ui.computed(function(): { string }
 		local out: { string } = {}
-		if expanded() or splits.dragging:get() then
+		if (jcode and not grouped()) or expanded() or splits.dragging:get() then
 			return out
 		end
 		for _, d in splits.dividers:get() do
@@ -1088,27 +1111,26 @@ return function(props: Props): Node
 		local function focused(): boolean
 			return splits.focused:get() == id
 		end
-		-- The Jcode adapter owns one active attachment. Keep the original split
-		-- cards, tabs and composer but never start an upstream lane watcher or
-		-- display another attachment's transcript in an inactive card.
-		local function attached(): boolean
-			local state = ui.shared("astra", {} :: any):get()
-			return focused() and state.j.online and state.j.session_id == id
-		end
-		local function jcode_pane(): Node
-			local chat = splits.chat(id)
-			return ui.show(attached, function(): Node
-				return boundary.screen(boundary.named("shell.boundary.screen.session_page"), "@app/screens/chat", function(page): Node
-					return page.Session()
-				end)
-			end, function(): Node
-				return ui.column {
-					w_full = true, h_full = true, items = "center", justify = "center", gap = "$space.2", px = "$space.4",
-					ds.Text { function() return chat:get().title end, style = "body", wrap = true },
-					ds.Button { "Open chat", size = "sm", tone = "secondary", on_click = function() splits.focus(id) end },
-				}
-			end)
-		end
+        local function attached(): boolean
+            local state = ui.shared("astra", {} :: any):get()
+            return focused() and state.j.online and state.pane==id
+        end
+        local function jcode_pane(): Node
+            return ui.show(focused, function(): Node
+                return headed(ui.show(function()
+                    local s=ui.shared("astra",{} :: any):get()
+                    return s.pane==id and s.j.online and s.j.session_id~=nil
+                end, function()
+                    return boundary.screen(boundary.named("shell.boundary.screen.session_page"), "@app/screens/chat", function(page): Node
+                        return page.Session()
+                    end)
+                end,function()
+                    return ui.div {w_full=true,h_full=true}
+                end))
+            end,function()
+                return require("@app/screens/chat/peer")(id)
+            end)
+        end
 		local hovered = ui.use_state(false)
 		local near = ui.use_state(false)
 		local card_ref = ui.ref()

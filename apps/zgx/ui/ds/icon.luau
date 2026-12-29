@@ -14,6 +14,8 @@ export type Name =
 	| "settings"
 	| "trash-bin-minimalistic"
 	| "folder"
+	| "routing"
+	| "add-folder"
 	| "alt-arrow-down"
 	| "alt-arrow-left"
 	| "alt-arrow-right"

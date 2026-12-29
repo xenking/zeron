@@ -27,6 +27,7 @@ mod tests;
 #[derive(Default, Clone, PartialEq, Eq, Serialize)]
 pub struct View {
     pub section: String,
+    pub inspecting: bool,
     pub busy: bool,
     pub notice: String,
     pub rows: Vec<Row>,
@@ -40,6 +41,22 @@ pub struct Row {
     pub status: String,
     pub detail: String,
     pub actions: Vec<Button>,
+    pub focused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<WorkTag>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct WorkTag {
+    tab: &'static str,
+    owner: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct WorkKey {
+    host: String,
+    tab: &'static str,
+    id: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -137,6 +154,8 @@ impl Seat {
 #[derive(Clone, PartialEq, Eq)]
 enum Operation {
     Open(Seat),
+    Inspect(WorkKey),
+    OpenOwner(WorkKey, Seat),
     Conversation(Seat),
     Preview(String, String),
     Back,
@@ -285,7 +304,15 @@ fn next_id() -> String {
     format!("r{}", SEQUENCE.fetch_add(1, Ordering::Relaxed))
 }
 
-type Inventory = (BTreeSet<(String, String)>, BTreeSet<String>);
+/// Presentation only. Never use a sidebar label to route a request or grant access.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct SessionRole {
+    seat: String,
+    role: String,
+    status: Option<String>,
+}
+type RoleMap = BTreeMap<String, BTreeMap<String, SessionRole>>;
+type Inventory = (BTreeSet<(String, String)>, BTreeSet<String>, RoleMap);
 
 #[derive(Default)]
 struct Page {
@@ -294,12 +321,15 @@ struct Page {
     actions: BTreeMap<String, Operation>,
     managed: BTreeSet<(String, String)>,
     local_managed: BTreeSet<String>,
+    // None on pages such as Work that did not load a new Fleet.
+    roles: Option<RoleMap>,
 }
 
 #[derive(Default, Clone)]
 enum Detail {
     #[default]
     List,
+    Work(WorkKey),
     Conversation(Seat),
     Preview(String, String),
 }
@@ -382,6 +412,7 @@ pub struct Rig {
     view: View,
     managed: BTreeSet<(String, String)>,
     local_managed: BTreeSet<String>,
+    roles: RoleMap,
     actions: BTreeMap<String, Operation>,
     prompt: Option<Operation>,
     detail: Detail,
@@ -389,6 +420,7 @@ pub struct Rig {
     job: Option<Job>,
     writing: Arc<AtomicBool>,
     open: Option<(String, String)>,
+    focus: Option<(String, String)>,
     last_read: Instant,
     refresh: bool,
 }
@@ -428,6 +460,7 @@ impl Rig {
             view: View::default(),
             managed: BTreeSet::new(),
             local_managed: BTreeSet::new(),
+            roles: RoleMap::new(),
             actions: BTreeMap::new(),
             prompt: None,
             detail: Detail::List,
@@ -435,6 +468,7 @@ impl Rig {
             job: None,
             writing: Arc::default(),
             open: None,
+            focus: None,
             last_read: Instant::now(),
             refresh: false,
         }
@@ -458,6 +492,10 @@ impl Rig {
 
     pub fn view(&self) -> &View {
         &self.view
+    }
+
+    pub(crate) fn role(&self, host: &str, session: &str) -> Option<&SessionRole> {
+        self.roles.get(host)?.get(session)
     }
 
     /// A disconnected Core cannot release previously known seats for direct Harness sends.
@@ -500,7 +538,11 @@ impl Rig {
                     ..Default::default()
                 };
                 page.identify(&fleet);
-                let _ = tx.send((page.managed, page.local_managed));
+                let _ = tx.send((
+                    page.managed,
+                    page.local_managed,
+                    page.roles.unwrap_or_default(),
+                ));
             }
         });
     }
@@ -516,6 +558,11 @@ impl Rig {
     }
 
     pub fn show(&mut self, section: &str) {
+        self.show_for(section, None);
+    }
+
+    pub fn show_for(&mut self, section: &str, seat: Option<(String, String)>) {
+        self.focus = seat.filter(|_| section == "Fleet");
         self.cancel();
         self.open = None;
         self.detail = Detail::List;
@@ -571,6 +618,7 @@ impl Rig {
     fn read(&mut self, busy: bool) {
         self.refresh = false;
         let section = self.view.section.clone();
+        self.view.inspecting = matches!(self.detail, Detail::Work(_));
         let detail = self.detail.clone();
         let routes = self.routes.clone();
         self.start(busy, false, move |base, _| {
@@ -590,6 +638,13 @@ impl Rig {
             Operation::Open(seat) => {
                 self.start(true, false, move |base, _| {
                     Reply::Open(seat.check(&base).map(|_| seat))
+                });
+                return;
+            }
+            Operation::Inspect(key) => self.detail = Detail::Work(key),
+            Operation::OpenOwner(key, seat) => {
+                self.start(true, false, move |base, _| {
+                    Reply::Open(key.check(&base, &seat).map(|_| seat))
                 });
                 return;
             }
@@ -645,6 +700,10 @@ impl Rig {
         self.managed.append(&mut page.managed);
         self.local_managed.append(&mut page.local_managed);
         let mut changed = count != self.managed.len() + self.local_managed.len();
+        if let Some(roles) = page.roles {
+            changed |= roles != self.roles;
+            self.roles = roles;
+        }
         if self
             .prompt
             .as_ref()
@@ -653,6 +712,19 @@ impl Rig {
             self.cancel();
             changed = true;
             self.view.notice = "Offer changed. Review the current selection.".into();
+        }
+        if let Some((identity, native)) = &self.focus {
+            // Never pick the first seat when aliases map to the same executor.
+            let mut matches = page.rows.iter_mut().filter(|r| r.actions.iter().any(|a| {
+                matches!(page.actions.get(&a.id), Some(Operation::Open(seat))
+                    if &seat.native == native
+                    && executor(&self.routes, &seat.host, seat.endpoint.as_deref()) == Some(identity))
+            }));
+            if let Some(row) = matches.next()
+                && matches.next().is_none()
+            {
+                row.focused = true;
+            }
         }
         // Preserve opaque handles and focus if a read returns the same set of offered actions.
         let mut actions = BTreeMap::new();
@@ -681,8 +753,13 @@ impl Rig {
     pub fn poll(&mut self) -> bool {
         let count = self.managed.len() + self.local_managed.len();
         let pending = self.lookup.len();
-        self.lookup.retain(|_, rx| match rx.try_recv() {
-            Ok((pairs, local)) => {
+        self.lookup.retain(|id, rx| match rx.try_recv() {
+            Ok((pairs, local, mut roles)) => {
+                // A targeted HUD response must not overwrite a newer Fleet snapshot
+                // or publish projected labels belonging to another executor.
+                if let Some(own) = roles.remove(id) {
+                    self.roles.entry(id.clone()).or_insert(own);
+                }
                 self.managed.extend(pairs);
                 self.local_managed.extend(local);
                 false

@@ -41,7 +41,10 @@ ui += list((zgx / "ui/screens").glob("*/jcode.luau"))
 ui += [zgx / "ui/screens/settings/jcode.luau", zgx / "ui/app.luau", zgx / "ui/ds/composer.luau", zgx / "ui/screens/shell/page.luau",
        zgx / "ui/ds/lightbox.luau", zgx / "ui/ds/mermaid.luau"]
 ui += [zgx / f"ui/screens/chat/{module}.luau"
-       for module in ("markers", "pastes", "skills", "approvals", "dictation", "voice_preview", "routes", "results")]
+       for module in ("markers", "pastes", "skills", "approvals", "dictation", "voice_preview", "routes", "results",
+                      "peer", "project_header", "tool_result", "turn_diff", "side_question", "display_mode",
+                      "modes", "swarm", "quick_controls", "quick_context", "managed")]
+ui += [zgx / "ui/screens/shell/roles.luau"]
 entry = app / "src/main.rs"
 check('root.join("app.luau")' in entry.read_text(), entry, "Unexpected UI entry point")
 check('require("@app/screens/shell")' in (zgx / "ui/app.luau").read_text(),

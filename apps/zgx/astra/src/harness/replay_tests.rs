@@ -144,6 +144,31 @@ fn long_clean_full_history_overlaps_unicode_and_authors_survive_stream_replay() 
 }
 
 #[test]
+fn clean_server_history_keeps_the_live_tool_and_its_error() {
+    exercise(|w| {
+        w.view.clean = true;
+        w.history(false).unwrap();
+        event(
+            w,
+            json!({"ev":"tool_start","session_id":"s","call_id":"c","name":"exec"}),
+        );
+        event(
+            w,
+            json!({"ev":"tool_output_delta","session_id":"s","call_id":"c","delta":"prefix"}),
+        );
+        event(
+            w,
+            json!({"ev":"tool_done","session_id":"s","call_id":"c","name":"exec","output":" tail","error":"exit 7"}),
+        );
+        let row = w.view.rows.last().unwrap();
+        assert_eq!(row.id, "tool:c");
+        assert_eq!(row.text, "prefix tail");
+        assert_eq!(row.detail["error"], "exit 7");
+        assert_eq!(row.detail["failed"], true);
+    });
+}
+
+#[test]
 fn completed_tools_ignore_late_chunks_and_task_output_checks_scope() {
     let trace = exercise(|w| {
         event(
@@ -394,6 +419,7 @@ fn submit_pending(w: &mut Worker) -> String {
         pinned: false,
         files: vec![],
         pastes: vec![],
+        context_folders: Default::default(),
         working_dir: None,
     })
     .unwrap();

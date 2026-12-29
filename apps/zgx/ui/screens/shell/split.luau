@@ -14,7 +14,9 @@ export type Node = { kind: string, id: string?, children: { Node }?, shares: { n
 export type Edge = { p: number, q: number }
 export type Box = { left: Edge, right: Edge, top: Edge, bottom: Edge }
 
-local trees = ui.persist("inset_split_trees", {} :: { Node })
+local jcode = ui.shared("jcode", false):peek()
+local desktop = ui.shared("astra", {} :: any)
+local trees = ui.persist(if jcode then "jcode_split_trees" else "inset_split_trees", {} :: { Node })
 do
 	local open_tabs: { Node } = {}
 	for _, t in trees:peek() do
@@ -26,7 +28,7 @@ do
 		trees:set(open_tabs)
 	end
 end
-local old_order = ui.persist("shell_session_tabs", {} :: { string })
+local old_order = ui.persist(if jcode then "jcode_old_order" else "shell_session_tabs", {} :: { string })
 
 M.dragging = ui.shared("split.dragging", false)
 
@@ -266,6 +268,13 @@ end
 M.tree = { leaf = leaf, leaves = leaves, normalize = normalize, without = without, insert = insert, frames = frames_of, steady = steady }
 
 local known = steady(function(): { [string]: boolean }?
+    if jcode then
+        local out = {}
+        for _, tab in desktop:get().tabs or {} do
+            if tab.here then out[tab.pane] = true end
+        end
+        return out
+    end
 	local now = sessions.now:get()
 	if now.state ~= "ready" then
 		return nil
@@ -312,7 +321,8 @@ local function keyed(tree: Node, key: string): Node
 	return out
 end
 
-M.focused = ui.computed(function(): string?
+M.focused = steady(function(): string?
+    if jcode then return desktop:get().pane end
 	local c = route.chat:get()
 	return if c.name == "session" then c.session else nil
 end)
@@ -404,6 +414,24 @@ ui.effect(function()
 	end
 end)
 ui.effect(function()
+    if jcode then
+        local tabs = desktop:get().tabs
+        if not tabs then return end
+        local alive, found, list = {}, {}, {}
+        for _, tab in tabs do alive[tab.pane] = true end
+        for _, t in trees:peek() do
+            local kept: Node? = t
+            for _, pane in leaves(t) do
+                if not alive[pane] then kept = without(kept,pane) else found[pane]=true end
+            end
+            if kept then table.insert(list, keyed(kept,key_of(t))) end
+        end
+        for _, tab in tabs do
+            if not found[tab.pane] then table.insert(list,leaf(tab.pane)) end
+        end
+        if not same(trees:peek(),list) then trees:set(list) end
+        return
+    end
 	local id = M.focused:get()
 	if not id then
 		return
@@ -430,6 +458,7 @@ ui.effect(function()
 	end
 end)
 ui.effect(function()
+	if jcode then return end
 	local list = trees:get()
 	local focused = M.focused:peek()
 	local keep: Node? = nil
@@ -478,6 +507,15 @@ function M.current_key(): string?
 end
 
 function M.close_tabs(keys: { string })
+    if jcode then
+        local s=desktop:peek()
+        local panes={}
+        for _, key in keys do
+            for _,id in M.panes(key) do table.insert(panes,id) end
+        end
+        ui.invoke("astra",{op="close_panes",token=s.token,arg={ids=panes}})
+        return
+    end
 	local list: { Node } = {}
 	for _, t in trees:peek() do
 		if not table.find(keys, key_of(t)) then
@@ -812,7 +850,7 @@ function M.drop(id: string, target: string, side: string, focus: boolean)
 	end
 	trees:set(list)
 	if focus then
-		route.open_session(id)
+		M.focus(id)
 	end
 end
 
@@ -837,7 +875,7 @@ function M.join_tab(id: string, key: string)
 		end
 	end
 	trees:set(out)
-	route.open_session(id)
+	M.focus(id)
 end
 
 function M.close(id: string)
@@ -866,17 +904,40 @@ function M.close(id: string)
 	if focused == id then
 		local next_id = order[at + 1] or order[at - 1]
 		if next_id then
-			route.open_session(next_id)
+			M.focus(next_id)
 		end
 	end
 end
 
 function M.focus(id: string)
+    if jcode then
+        local s = desktop:peek()
+        for _, t in s.tabs do
+            if t.pane==id and t.here then
+                if t.id~=s.id then ui.invoke("astra",{op="tab",token=s.token,arg={id=t.id}}) end
+                return
+            end
+        end
+        return
+    end
 	route.open_session(id)
+end
+
+function M.tab(id: string): any
+    if jcode then
+        for _, t in desktop:get().tabs or {} do
+            if t.pane==id and t.here then return t end
+        end
+    end
+    return nil
 end
 
 function M.chat(id: string): any
 	return steady(function(): { title: string, agent: string? }
+        if jcode then
+            local t = M.tab(id)
+            return {title=if t then t.title else ""}
+        end
 		local now = sessions.now:get()
 		for _, list in { now.chats, now.archived or {} } do
 			for _, c in list do
@@ -897,6 +958,12 @@ function M.dragged(payload: any): string?
 		return payload.split_pane
 	end
 	if type(payload.session) == "string" then
+        if jcode then
+            for _,t in desktop:peek().tabs do
+                if t.here and (t.pane==payload.session or t.session==payload.session) then return t.pane end
+            end
+            return nil
+        end
 		return payload.session
 	end
 	return nil

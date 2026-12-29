@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{Binding, relative};
+pub(crate) mod overview;
 
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
 const DIFF: &[&str] = &[
@@ -37,7 +38,7 @@ pub(super) struct Status {
     pub changes: Vec<Change>,
 }
 
-pub(super) struct Comparison {
+pub(crate) struct Comparison {
     pub basis: String,
     pub diff: String,
 }
@@ -182,6 +183,18 @@ fn head(root: &Path) -> Result<String> {
 }
 
 fn read_status(root: &Path) -> Result<Status> {
+    // Git follows symlinked administration directories. Never import a
+    // different checkout through a .git link (worktree files are valid).
+    for ancestor in root.ancestors() {
+        match ancestor.join(".git").symlink_metadata() {
+            Ok(meta) => {
+                ensure!(!meta.is_symlink(), "Linked Git directories are unavailable");
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
     let prefix = git(root, &["rev-parse", "--show-prefix"])?;
     let prefix = prefix.trim_end_matches('\n');
     let head = head(root)?;
@@ -248,6 +261,7 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
         .args([
             "--no-pager",
             "--literal-pathspecs",
@@ -356,7 +370,10 @@ pub(super) fn receipts<'a>(
         "No recorded file changes in this view. Load full history to include tool results."
     );
     Ok(Comparison {
-        basis: format!("Turn · {count} recorded file tool result(s) · before → after"),
+        basis: format!(
+            "Turn diff · {count} recorded file change{}",
+            if count == 1 { "" } else { "s" }
+        ),
         diff,
     })
 }

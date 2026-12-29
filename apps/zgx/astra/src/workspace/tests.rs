@@ -265,7 +265,7 @@ fn two_checkouts_keep_same_relative_paths_index_diffs_and_ptys_isolated() {
     let mut panel = Workspace::default();
     for (name, root, marker) in workspaces {
         panel.bind(name, "same-id", root.to_str().unwrap(), true, None, &[]);
-        assert!(panel.view.terminal.is_empty() && !panel.view.terminal_open);
+        assert!(panel.terminal.is_none() && !panel.view.terminal_open);
         assert!(panel.view.head.is_empty() && panel.view.diff.is_empty());
         assert!(panel.view.path.is_empty() && panel.view.text.is_empty());
         ok(&mut panel, "open", "value");
@@ -284,17 +284,41 @@ fn two_checkouts_keep_same_relative_paths_index_diffs_and_ptys_isolated() {
         );
         assert!(git(right.path(), &["diff", "--cached", "--name-only"]).is_empty());
         ok(&mut panel, "terminal", "");
-        ok(&mut panel, "input", "/bin/cat value");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !panel.view.terminal.contains(marker) {
-            panel.poll();
-            assert!(Instant::now() < deadline, "{}", panel.view.terminal);
-            thread::sleep(Duration::from_millis(10));
-        }
-        if name == "right" {
-            assert!(!panel.view.terminal.contains("first checkout"));
-        }
+        exercise_shell(&mut panel, root, marker);
     }
+}
+
+// Mount the production terminal renderer on a ZGX test window. Its PTY is
+// live and the only commands read a synthetic marker under this checkout.
+fn exercise_shell(panel: &mut Workspace, root: &Path, marker: &str) -> zgx::terminal::Terminal {
+    use zgx_script::{ScriptHost, testing::TestApp};
+    let mut term = None;
+    let mut app = TestApp::new(|rt| {
+        let handle = panel.mount_terminal(rt).unwrap();
+        term = Some(handle.clone());
+        Workspace::install_terminal(move |_| Some(handle.clone()));
+        ScriptHost::inline(
+            rt,
+            "terminal",
+            r#"return ui.host_view { name = "jcode-terminal", id = "pty", w_full = true, h_full = true }"#,
+        )
+    });
+    app.ui.scene.borrow_mut().resize(510., 300.);
+    app.frames(8);
+    app.type_text("#pty", "/bin/cat value > result");
+    app.keys("Enter");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fs::read_to_string(root.join("result"))
+        .unwrap_or_default()
+        .trim()
+        != marker
+    {
+        app.frames(4);
+        assert_eq!(app.error(), None);
+        assert!(Instant::now() < deadline, "{}", app.tree());
+        thread::sleep(Duration::from_millis(10));
+    }
+    term.unwrap()
 }
 
 #[test]
@@ -304,16 +328,11 @@ fn owner_pty_runs_in_checkout_and_closes_with_binding() {
     let mut panel = owner(root.path());
     assert!(!panel.view.terminal_open);
     ok(&mut panel, "terminal", "");
-    ok(&mut panel, "input", "/bin/cat value");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !panel.view.terminal.contains("fixture-pty-42") {
-        panel.poll();
-        assert!(Instant::now() < deadline, "{}", panel.view.terminal);
-        thread::sleep(Duration::from_millis(10));
-    }
+    let term = exercise_shell(&mut panel, root.path(), "fixture-pty-42");
     panel.clear();
+    assert!(term.is_closed());
     assert!(!panel.view.terminal_open);
-    assert!(panel.view.terminal.is_empty());
+    assert!(panel.terminal.is_none());
     act(&mut panel, "input", "echo ignored");
     assert!(!panel.view.error.is_empty());
 }
@@ -477,6 +496,24 @@ fn same_absolute_path_two_sdk_hosts_keep_text_image_and_search_scoped() {
         ok(&mut panel, "open", &format!("{cwd}/README.md"));
         assert_eq!(panel.view.text, host);
         assert!(!panel.view.editable);
+        for command in [
+            "save",
+            "git",
+            "diff",
+            "stage",
+            "unstage",
+            "terminal",
+            "input",
+            "focus_terminal",
+        ] {
+            act(&mut panel, command, "README.md");
+            assert!(!panel.view.error.is_empty(), "{host}: {command}");
+            assert!(!panel.view.terminal_open && panel.view.changes.is_empty());
+            assert_eq!(
+                fs::read_to_string(dir.path().join("README.md")).unwrap(),
+                "local text"
+            );
+        }
         ok(&mut panel, "open", &format!("{cwd}/same.png"));
         let image = STANDARD.encode(png_data(host.as_bytes()[0]));
         assert_eq!(panel.view.image, format!("data:image/png;base64,{image}"));
@@ -746,4 +783,102 @@ fn native_transcript_links_open_session_text_and_png_without_local_fallback() {
         thread::sleep(Duration::from_millis(4));
     }
     assert_eq!(read(), "// Café ☕");
+}
+
+#[test]
+fn folder_overview_counts_net_staged_and_untracked_changes_once() {
+    let temp = tempdir().unwrap();
+    let tmp = temp.path().canonicalize().unwrap();
+    let a = tmp.join("a");
+    let nested = a.join("sub");
+    let b = tmp.join("b");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir(&b).unwrap();
+    git(&a, &["init", "-b", "first"]);
+    git(&b, &["init", "-b", "second"]);
+    fs::write(nested.join("tracked"), "old\nkeep\n").unwrap();
+    git(&a, &["add", "sub/tracked"]);
+    git(&a, &["commit", "-m", "Initial"]);
+    fs::write(nested.join("tracked"), "new\nkeep\n").unwrap();
+    git(&a, &["add", "sub/tracked"]);
+    fs::write(nested.join("tracked"), "new\nkeep\nextra\n").unwrap();
+    fs::write(nested.join("new file"), "one\ntwo").unwrap();
+    fs::write(b.join("new"), "first\n").unwrap();
+    git(&b, &["add", "new"]);
+    fs::write(b.join("new"), "first\nsecond\n").unwrap();
+    fs::write(b.join("binary"), [0, 1, 2]).unwrap();
+    let index = fs::read(a.join(".git/index")).unwrap();
+    let metadata = super::Overview::inspect(
+        a.to_str().unwrap(),
+        &[b.display().to_string(), nested.display().to_string()],
+    );
+    assert!(metadata.git && !metadata.partial);
+    assert_eq!(metadata.roots.len(), 3);
+    let first = &metadata.roots[0];
+    assert!(first.primary && first.available);
+    assert_eq!(
+        (&*first.branch, &*first.subject, &*first.author),
+        ("first", "Initial", "Fixture")
+    );
+    assert_eq!(first.head.len(), 8);
+    assert!(!first.time.is_empty());
+    assert_eq!((first.added, first.removed, first.untracked), (4, 1, 1));
+    assert!(
+        first
+            .changes
+            .iter()
+            .any(|c| c.staged && c.unstaged && c.path == "sub/tracked")
+    );
+    let second = &metadata.roots[1];
+    assert_eq!(&second.branch, "second");
+    assert!(second.head.is_empty());
+    assert_eq!((second.added, second.removed, second.untracked), (2, 0, 1));
+    assert_eq!(metadata.roots[2].added, 4);
+    assert_eq!(
+        (metadata.added, metadata.removed, metadata.untracked),
+        (6, 1, 2)
+    );
+    assert_eq!(fs::read(a.join(".git/index")).unwrap(), index);
+    let other = tmp.join("other");
+    fs::create_dir(&other).unwrap();
+    symlink(a.join(".git"), other.join(".git")).unwrap();
+    let imported = super::Overview::inspect(other.to_str().unwrap(), &[]);
+    assert!(!imported.git && imported.partial);
+    assert!(imported.roots[0].changes.is_empty());
+}
+
+#[test]
+fn folder_context_retains_read_access_only_and_drops_replaced_links() {
+    let temp = tempdir().unwrap();
+    let tmp = temp.path().canonicalize().unwrap();
+    let path = tmp.join("context");
+    let secret = tmp.join("outside");
+    fs::create_dir(&path).unwrap();
+    fs::create_dir(&secret).unwrap();
+    fs::write(path.join("item"), "context\n").unwrap();
+    fs::write(secret.join("item"), "other\n").unwrap();
+    git(&path, &["init", "-b", "context"]);
+    let mut panel = Workspace::default();
+    panel.bind_context("Mac", "s", path.to_str().unwrap(), None);
+    ok(&mut panel, "files", "");
+    ok(&mut panel, "open", "item");
+    assert!(panel.view.context_only && !panel.view.local_owner && !panel.view.editable);
+    assert_eq!(panel.view.text, "context\n");
+    ok(&mut panel, "git", "");
+    assert_eq!(panel.view.branch, "context");
+    ok(&mut panel, "diff", "item");
+    assert!(panel.view.diff.contains("+context"));
+    for name in ["save", "stage", "unstage", "terminal", "reveal"] {
+        act(&mut panel, name, "item");
+        assert!(panel.view.error.contains("read-only"), "{name}");
+    }
+    assert_eq!(fs::read(path.join("item")).unwrap(), b"context\n");
+    assert!(git(&path, &["diff", "--cached", "--name-only"]).is_empty());
+    fs::rename(&path, tmp.join("old")).unwrap();
+    symlink(&secret, &path).unwrap();
+    for name in ["files", "open", "git"] {
+        act(&mut panel, name, "item");
+        assert!(!panel.view.error.is_empty());
+        assert!(!panel.view.text.contains("other"));
+    }
 }

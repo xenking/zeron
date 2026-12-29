@@ -1,0 +1,328 @@
+use super::*;
+
+fn draft(root: &std::path::Path, scenario: &str) -> (Peer, Window) {
+    let (peer, started) = peer(
+        "commands.py",
+        &["--root", root.to_str().unwrap(), "--scenario", scenario],
+    );
+    assert_eq!(started, "Ready");
+    let mut d = Desktop::new(Store::open(root.join("profile")).unwrap()).unwrap();
+    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.hosts[0].profile = Profile::Local {
+        socket: root.join("api.sock"),
+    };
+    d.tabs[0].host = d.hosts[0].clone();
+    let mut ui = Window::make(d, true);
+    ui.app.click("#connect");
+    ui.settle(|d| {
+        assert!(
+            d.tab().harness.view.error.is_none(),
+            "{:?}",
+            d.tab().harness.view.error
+        );
+        !d.tab().harness.view.catalog.is_empty() && !d.rig.is_checking("fixture-host")
+    });
+    ui.app.frames(28);
+    (peer, ui)
+}
+
+fn start(root: &std::path::Path, scenario: &str) -> (Peer, Window) {
+    let (peer, mut ui) = draft(root, scenario);
+    ui.app
+        .click(r##"#shell-sidebar >> role:button "Coordinator""##);
+    ui.settle(|d| {
+        let v = &d.tab().harness.view;
+        assert!(v.error.is_none(), "{:?}", v.error);
+        v.session_id.as_deref() == Some("root")
+            && (if scenario == "modes" {
+                v.skill_context.pinned.len() == 3
+            } else {
+                !v.workers.is_empty()
+            })
+    });
+    ui.app.frames(30);
+    (peer, ui)
+}
+
+fn trace(dir: &std::path::Path, name: &str) -> String {
+    let log = std::fs::read_to_string(dir.join("trace.jsonl")).unwrap();
+    for op in [
+        "send_message",
+        "send_skill_message",
+        "create_session",
+        "queue_prompt",
+        "set_spawn_grant",
+    ] {
+        assert!(!log.contains(op), "{log}");
+    }
+    if let Some(root) = std::env::var_os("ASTRA_TEST_RENDER") {
+        std::fs::write(PathBuf::from(root).join(format!("{name}.jsonl")), &log).unwrap();
+    }
+    log
+}
+
+#[test]
+fn select_a_mode_or_next_skill_before_creation() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let (_peer, mut ui) = draft(tmp.path(), "modes");
+    ui.app.fill("#draft", "Keep this draft");
+    ui.app.frames(14);
+    ui.app.click("#jcode-composer-menu");
+    ui.settle(|d| d.tab().harness.view.skills.len() == 10);
+    ui.app.frames(22);
+    ui.capture("mode-menu");
+    ui.app.fill(r#"role:textbox "Find a skill""#, "quiet");
+    ui.app.frames(8);
+    ui.app.keys("Enter");
+    ui.settle(|d| d.tab().draft.skill.as_deref() == Some("quiet") && d.tab().draft.pinned);
+    ui.app.frames(12);
+    assert!(ui.app.tree().contains("quiet Unpin"), "{}", ui.app.tree());
+    ui.app.click(r#"role:option "quiet Unpin""#);
+    ui.settle(|d| d.tab().draft.skill.is_none());
+    ui.app.frames(14);
+    ui.app.keys("alt+Enter");
+    ui.settle(|d| d.tab().draft.skill.as_deref() == Some("quiet") && !d.tab().draft.pinned);
+    ui.app.frames(24);
+    ui.capture("mode-once");
+    ui.app.click("#next-skill");
+    ui.settle(|d| d.tab().draft.skill.is_none());
+    ui.app.frames(16);
+    ui.app.click("#jcode-composer-menu");
+    ui.app.frames(18);
+    ui.app.fill(r#"role:textbox "Find a skill""#, "verify");
+    ui.app.frames(10);
+    ui.app.keys("alt+Enter");
+    ui.settle(|d| d.tab().draft.skill.as_deref() == Some("verify-jcode") && d.tab().draft.pinned);
+    ui.app.keys("Escape");
+    ui.app.frames(26);
+    assert!(ui.app.find("#jcode-inspector").is_none());
+    assert_eq!(ui.app.text("#draft"), "Keep this draft");
+    let log = trace(tmp.path(), "draft-modes");
+    assert!(
+        log.contains("list_draft_skills") && !log.contains("toggle"),
+        "{log}"
+    );
+}
+
+#[test]
+fn mode_filter_toggle_and_escape() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let (_peer, mut ui) = start(tmp.path(), "modes");
+    ui.app.fill("#draft", "Verification draft");
+    ui.app.frames(12);
+    ui.capture("modes-before");
+    ui.app.fill("#draft", "/mode");
+    ui.settle(|d| d.tab().harness.view.skills.len() == 10);
+    ui.app.frames(25);
+    ui.capture("modes-open");
+    for name in [
+        "selfdev",
+        "swarm",
+        "poteto-mode",
+        "plan",
+        "debug",
+        "multitask",
+        "ask",
+        "quiet",
+        "verify-jcode",
+        "write-guide",
+    ] {
+        assert!(
+            ui.app.find(&format!("#mode-{name}")).is_some(),
+            "Missing {name} {}",
+            ui.app.tree()
+        );
+    }
+    for group in ["Active", "Modes", "Skills"] {
+        assert!(ui.app.tree().contains(group));
+    }
+    ui.app.fill("#draft", "/mode quiet");
+    ui.app.frames(18);
+    assert!(ui.app.find("#mode-quiet").is_some() && ui.app.find("#mode-plan").is_none());
+    ui.capture("modes-filtered");
+    ui.app.click("#mode-quiet");
+    ui.settle(|d| d.tab().harness.view.skill_context.pinned.len() == 4);
+    ui.app.frames(14);
+    ui.capture("modes-confirmed");
+    assert_eq!(ui.desk.borrow().tab().draft.text, "/mode quiet");
+    assert!(
+        ui.app
+            .tree()
+            .contains(r#"#draft textbox "Message" ="/mode quiet""#)
+    );
+    ui.app.keys("Tab");
+    ui.settle(|d| d.tab().harness.view.skill_context.pinned.len() == 3);
+    ui.app.frames(8);
+    ui.app.keys("Enter");
+    ui.settle(|d| d.tab().draft.text.is_empty());
+    ui.app.frames(15);
+    assert!(ui.app.find("#mode-quiet").is_none());
+    ui.app.fill("#draft", "/mode plan");
+    ui.app.frames(12);
+    ui.app.keys("Escape");
+    ui.app.frames(15);
+    assert!(ui.app.find("#mode-plan").is_none());
+    ui.app.fill("#draft", "Verification draft");
+    ui.app.frames(16);
+    ui.app.click("#jcode-composer-menu");
+    ui.app.frames(20);
+    ui.capture("mode-menu-confirmed");
+    ui.app.fill(r#"role:textbox "Find a skill""#, "quiet");
+    ui.app.frames(8);
+    assert!(ui.app.tree().contains("quiet Pin"), "{}", ui.app.tree());
+    ui.app.keys("Escape");
+    ui.app.frames(28);
+    assert!(
+        ui.app
+            .tree()
+            .contains(r#"#draft textbox "Message" ="Verification draft""#)
+    );
+    ui.capture("modes-closed");
+    let log = trace(tmp.path(), "modes");
+    assert_eq!(log.matches("toggle").count(), 2, "{log}");
+}
+
+fn swarm(scenario: &str, status: bool) {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let (_peer, mut ui) = start(tmp.path(), scenario);
+    ui.app.fill("#draft", "Preserve the coordinator draft");
+    ui.app.frames(14);
+    let before = ui.desk.borrow().tabs.len();
+    let name = format!(
+        "swarm-{scenario}-{}",
+        if status { "status" } else { "sidebar" }
+    );
+    let selector = if status {
+        assert!(ui.app.find("#swarm-status").is_some(), "{}", ui.app.tree());
+        ui.app.click("#swarm-status");
+        ui.app.frames(25);
+        if scenario == "flat" {
+            ui.app.click("#finished-workers");
+            ui.app.frames(14);
+            assert!(ui.app.tree().contains("Test runner"));
+            ui.capture("swarm-flat-finished");
+            ui.app.click("#finished-workers");
+            ui.app.frames(12);
+        } else {
+            ui.app.click("#agent-permissions");
+            ui.app.frames(12);
+            let text = ui.app.texts().join("\n");
+            for phrase in [
+                "/poteto-mode, /swarm · task · 4 agents · depth 2 · 120s",
+                "/swarm · task · 2 agents · depth 1",
+                "scout · No spawn · 60s",
+            ] {
+                assert!(text.contains(phrase), "{text}");
+            }
+            ui.capture("swarm-nested-grants");
+            ui.app.click("#agent-permissions");
+            ui.app.frames(12);
+        }
+        "#status-worker-fox".to_string()
+    } else {
+        let label = if scenario == "flat" {
+            "btw-enter"
+        } else {
+            "Validate the API"
+        };
+        format!(r##"#shell-sidebar >> role:button "{label}""##)
+    };
+    ui.capture(&name);
+    if scenario == "nested" {
+        let mut prev = -1.;
+        for (id, label) in [
+            ("heron", "Coordinate migration"),
+            ("owl", "Coordinate API review"),
+            ("fox", "Validate the API"),
+        ] {
+            let sel = if status {
+                format!("#status-worker-{id}")
+            } else {
+                format!(r##"#shell-sidebar >> role:button "{label}""##)
+            };
+            let title = if status {
+                sel.clone()
+            } else {
+                format!("{sel} >> .session-title")
+            };
+            let left = ui.app.bounds(&title).x;
+            assert!(left > prev, "Rows must be nested. {sel} {left} <= {prev}");
+            prev = left;
+        }
+    }
+    ui.app.click(&selector);
+    ui.settle(|d| {
+        assert!(
+            d.notice.is_empty() && d.tab().harness.view.error.is_none(),
+            "{} {:?}",
+            d.notice,
+            d.tab().harness.view.error
+        );
+        d.tab().harness.view.session_id.as_deref() == Some("fox")
+    });
+    ui.app.frames(20);
+    {
+        let d = ui.desk.borrow();
+        assert_eq!(d.tabs.len(), before + 1);
+        assert_eq!(
+            d.tabs
+                .iter()
+                .filter(|t| t.target.as_deref() == Some("fox"))
+                .count(),
+            1
+        );
+        let cwd = PathBuf::from(d.tab().harness.view.working_dir.as_ref().unwrap());
+        assert_eq!(cwd, tmp.path().join("worker"));
+        if scenario == "flat" {
+            assert!(cwd.join(".git").is_file());
+        }
+        assert!(d.tabs.iter().any(|t| t.target.as_deref() == Some("root")
+            && t.draft.text == "Preserve the coordinator draft"));
+    }
+    assert!(ui.app.find("#status-worker-fox").is_none());
+    ui.capture(&format!("{name}-focused"));
+    let parent = if scenario == "flat" {
+        "Coordinator"
+    } else {
+        "Coordinate API review"
+    };
+    assert!(
+        ui.app
+            .find(&format!(r#"#side-back >> ~"{parent}""#))
+            .is_some(),
+        "{}",
+        ui.app.tree()
+    );
+    if scenario == "flat" {
+        ui.app.click("#side-back");
+        ui.settle(|d| d.tab().harness.view.session_id.as_deref() == Some("root"));
+        ui.app.frames(20);
+        assert_eq!(
+            ui.desk.borrow().tab().draft.text,
+            "Preserve the coordinator draft"
+        );
+        assert!(ui.app.find("#side-back").is_none());
+        assert!(ui.app.find("#linked-work-openrig").is_none());
+    }
+    assert_eq!(
+        trace(tmp.path(), &name).matches("attach_session").count(),
+        2
+    );
+}
+
+#[test]
+fn swarm_flat_sidebar() {
+    swarm("flat", false)
+}
+#[test]
+fn swarm_flat_status() {
+    swarm("flat", true)
+}
+#[test]
+fn swarm_nested_sidebar() {
+    swarm("nested", false)
+}
+#[test]
+fn swarm_nested_status() {
+    swarm("nested", true)
+}

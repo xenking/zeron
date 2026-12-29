@@ -825,6 +825,7 @@ mod tests {
             pinned: false,
             files: vec![],
             pastes: vec![],
+            context_folders: Default::default(),
             working_dir: None,
         };
         w.command(compose("send", Some("inspect"))).unwrap();
@@ -857,6 +858,52 @@ mod tests {
         assert_eq!(sends[1]["active_skill"], "audit");
         assert_eq!(sends[2]["req"], "send_message");
         assert!(sends[2].get("active_skill").is_none());
+    }
+
+    #[test]
+    fn folder_context_is_serialized_separately_for_skills_and_the_queue() {
+        let temp = tempfile::tempdir().unwrap();
+        let primary = temp.path().canonicalize().unwrap();
+        let extra = primary.join("other");
+        std::fs::create_dir(&extra).unwrap();
+        let mut context = folders::Context::default();
+        context.paths.push(extra.display().to_string());
+        let (mut w, peer) = worker(true);
+        w.view.working_dir = Some(primary.display().to_string());
+        let compose = |mode: &str| Command::Compose {
+            text: "check".into(),
+            mode: mode.into(),
+            skill: Some("inspect".into()),
+            pinned: false,
+            files: vec![],
+            pastes: vec![],
+            context_folders: context.clone(),
+            working_dir: None,
+        };
+        w.command(compose("send")).unwrap();
+        w.accepted();
+        w.command(compose("queue")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while w.view.queue.is_empty() {
+            w.check_ack();
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        }
+        w.client.ping().unwrap();
+        drop(w);
+        let frames = peer.join().unwrap();
+        for req in ["send_skill_message", "queue_prompt"] {
+            let frame = frames.iter().find(|f| f["req"] == req).unwrap();
+            assert_eq!(frame["content"], "check");
+            assert_eq!(frame["active_skill"], "inspect");
+            assert!(
+                frame["system_reminder"]
+                    .as_str()
+                    .unwrap()
+                    .contains(extra.to_str().unwrap())
+            );
+            assert!(frame.get("attachments").is_none());
+        }
     }
 
     #[test]

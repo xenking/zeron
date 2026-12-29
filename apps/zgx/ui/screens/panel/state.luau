@@ -27,6 +27,8 @@ export type Session = { tabs: { Tab }, active: string?, visited: { string } }
 
 M.sessions = ui.state("panel_sessions", {} :: { [string]: Session })
 local next_id = ui.state("panel_next_id", 1)
+-- Remember the selected tool, never PTY text, commands or a launch request.
+local terminal_selected = if jcode:peek() then ui.persist("jcode.panel_terminal", {} :: { [string]: boolean }) else nil
 
 local EMPTY: Session = { tabs = {}, visited = {} }
 
@@ -67,8 +69,27 @@ local function peek(key: string): Session
 	return M.sessions:peek()[key] or EMPTY
 end
 
+local function bookmark(key: string, current: any): string?
+	if not current.j or not current.j.online or current.managed
+		or not current.workspace or not current.workspace.local_owner then return nil end
+	if current.j.session_id ~= current.workspace.session then return nil end
+	return if key == `jcode:{current.token}:{current.j.session_id}` then current.bookmark_key else nil
+end
+
 local function write(key: string, s: Session)
 	M.sessions:set_key(key, s)
+	if terminal_selected then
+		local id = bookmark(key, host:peek())
+		if id then
+			local selected = false
+			for _, tab in s.tabs do
+				if tab.id == s.active then selected = tab.kind == "terminal" break end
+			end
+			if (terminal_selected:peek()[id] == true) ~= selected then
+				terminal_selected:set_key(id, if selected then true else nil)
+			end
+		end
+	end
 end
 
 local function copy(s: Session): Session
@@ -173,6 +194,14 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	write(key, s)
 	M.want_keys(key, id)
 	return id
+end
+
+function M.restore_terminal(key: string?)
+	if not terminal_selected or not key then return end
+	local id = bookmark(key, host:get())
+	if id and terminal_selected:peek()[id] and peek(key) == EMPTY then
+		M.open(key, "terminal")
+	end
 end
 
 function M.activate(key: string, id: string?, keys: boolean?)
