@@ -4,6 +4,8 @@ use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
 pub(crate) type Store = Arc<Mutex<String>>;
+// An unreadable file, distinct from an empty text document.
+pub(crate) const UNREADABLE: &str = "\0denied";
 
 pub(crate) fn capabilities() -> Vec<String> {
     ["session_files", SESSION_FILE_REPLACE, SESSION_GIT_HEAD]
@@ -21,10 +23,13 @@ pub(super) fn respond(file: &Store, request: ApiRequest) -> ApiEvent {
     match request {
         ApiRequest::ListDirectory { session_id, .. } => ApiEvent::DirectoryEntries {
             session_id,
-            entries: vec![DirectoryEntry {
-                path: "remote.rs".into(),
-                is_dir: false,
-            }],
+            entries: ["remote.rs", "second.rs"]
+                .into_iter()
+                .map(|path| DirectoryEntry {
+                    path: path.into(),
+                    is_dir: false,
+                })
+                .collect(),
             truncated: false,
         },
         ApiRequest::SessionGitHead { session_id } if session_id != "denied" => {
@@ -40,7 +45,7 @@ pub(super) fn respond(file: &Store, request: ApiRequest) -> ApiEvent {
         }
         ApiRequest::ReadFile {
             session_id, path, ..
-        } => ApiEvent::FileContent {
+        } if text.as_str() != UNREADABLE => ApiEvent::FileContent {
             session_id,
             path,
             content: text.clone(),
@@ -69,6 +74,43 @@ pub(super) fn respond(file: &Store, request: ApiRequest) -> ApiEvent {
 }
 
 #[test]
+fn remote_reread_failure_retires_its_offer_and_previous_consent() {
+    let mut panel = Workspace::default();
+    let (client, file) = peer("preview");
+    panel.bind(
+        "server",
+        "session_1",
+        "/tmp/project",
+        false,
+        Some(client),
+        &capabilities(),
+    );
+    ok(&mut panel, "open", "remote.rs");
+    let first = panel.view.edit_offer.clone().unwrap();
+    *file.lock().unwrap() = UNREADABLE.into();
+    act(&mut panel, "open", "second.rs");
+    assert_eq!(panel.view.edit_offer.as_ref(), Some(&first));
+    act(&mut panel, "open", "remote.rs");
+    assert!(!panel.view.error.is_empty() && panel.view.edit_offer.is_none());
+    assert_eq!(panel.view.text, "preview");
+    act(&mut panel, "allow_edit", &first);
+    assert!(!panel.view.editable);
+    *file.lock().unwrap() = "preview".into();
+    ok(&mut panel, "open", "remote.rs");
+    let fresh = panel.view.edit_offer.clone().unwrap();
+    assert_ne!(first, fresh);
+    ok(&mut panel, "allow_edit", &fresh);
+    *file.lock().unwrap() = UNREADABLE.into();
+    act(&mut panel, "open", "remote.rs");
+    assert!(!panel.view.editable && panel.view.edit_offer.is_none());
+    *file.lock().unwrap() = "preview".into();
+    ok(&mut panel, "open", "remote.rs");
+    assert!(!panel.view.editable && panel.view.edit_offer.is_some());
+    act(&mut panel, "save", "stale write");
+    assert_eq!(*file.lock().unwrap(), "preview");
+}
+
+#[test]
 fn remote_edit_needs_a_fresh_offer_for_this_file_and_attachment() {
     let tmp = tempdir().unwrap();
     let cwd = tmp.path().to_str().unwrap();
@@ -85,7 +127,16 @@ fn remote_edit_needs_a_fresh_offer_for_this_file_and_attachment() {
         &capabilities(),
     );
     ok(&mut panel, "open", "remote.rs");
+    let first = panel.view.edit_offer.clone().unwrap();
+    ok(&mut panel, "open", "remote.rs");
+    assert_eq!(panel.view.edit_offer.as_deref(), Some(first.as_str()));
+    *file.lock().unwrap() = "changed on host".into();
+    ok(&mut panel, "open", "remote.rs");
     let stale = panel.view.edit_offer.clone().unwrap();
+    assert_ne!(first, stale);
+    act(&mut panel, "allow_edit", &first);
+    assert!(!panel.view.editable);
+    *file.lock().unwrap() = "server".into();
     assert!(!panel.view.editable);
     act(&mut panel, "save", "no consent");
     assert!(!panel.view.error.is_empty());

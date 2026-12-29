@@ -178,12 +178,13 @@ and relaunch the app. For local development only,
 ## Limits
 
 This is a test build. Check the selected host and session before a write.
-[Remote file editing and branch information](REMOTE-FILES.md) depend
-on separate grants from the attached Jcode bridge. The stock server
-can still open supported remote previews. Extra context folders allow
-inspection, including local Git diffs. Staging and terminal access
-require an owned local working folder. A restored terminal panel
-starts a new shell only on request.
+[Remote edits and Git](REMOTE-FILES.md) need separate grants from the
+attached Jcode bridge. Older servers retain supported file previews.
+A branch grant shows HEAD. The optional view mode enables Git status
+and diffs, and index mode permits single-file staging and unstaging.
+Extra context folders allow inspection, including local Git diffs.
+Terminal access requires an owned local working folder. A restored
+terminal panel starts a new shell only on request.
 Local file replacement checks the loaded version and preserves mode bits. It
 does not transfer extended attributes or ACLs. Capabilities and the
 effective account, limits and model come from the running server.

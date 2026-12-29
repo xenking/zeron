@@ -37,6 +37,14 @@ pub(crate) struct Highlight {
     pub end: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RemoteGit {
+    Head,
+    View,
+    Index,
+}
+
 #[derive(Default, Serialize)]
 pub struct WorkspaceView {
     pub host: String,
@@ -46,10 +54,12 @@ pub struct WorkspaceView {
     pub context_only: bool,
     pub can_browse: bool,
     pub remote_edit: bool,
+    pub(crate) remote_git: Option<RemoteGit>,
     pub busy: bool,
     pub notice: String,
     pub error: String,
 
+    pub request_revision: u32,
     pub tree_revision: u32,
     pub document_revision: u32,
     pub git_revision: u32,
@@ -73,6 +83,18 @@ pub struct WorkspaceView {
     pub diff: String,
 
     pub terminal_open: bool,
+}
+
+impl WorkspaceView {
+    fn clear_git_snapshot(&mut self) {
+        self.head.clear();
+        self.changes.clear();
+        self.branch.clear();
+        if !self.historical {
+            self.diff.clear();
+            self.basis.clear();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -123,7 +145,7 @@ struct Binding {
     client: Option<JcodeClient>,
     remote_files: bool,
     remote_refs: bool,
-    remote_git: bool,
+    remote_git: Option<RemoteGit>,
     remote_edit: bool,
     retired: AtomicBool,
 }
@@ -184,6 +206,10 @@ enum Update {
         clipped: bool,
     },
     Document(Document, Option<Highlight>),
+    DocumentUnavailable {
+        path: String,
+        error: String,
+    },
     Saved(String),
     RemoteRefused,
     Revealed,
@@ -240,7 +266,15 @@ impl Workspace {
         let remote_files = supports("session_files");
         let remote_refs = supports("file_references");
         let remote = !local_owner && !context_only && Path::new(cwd).is_absolute();
-        let remote_git = remote && supports(jcode_sdk::api::SESSION_GIT_HEAD);
+        let remote_git = if !remote || !supports(jcode_sdk::api::SESSION_GIT_HEAD) {
+            None
+        } else if !supports(jcode_sdk::api::SESSION_GIT_VIEW) {
+            Some(RemoteGit::Head)
+        } else if supports(jcode_sdk::api::SESSION_GIT_INDEX) {
+            Some(RemoteGit::Index)
+        } else {
+            Some(RemoteGit::View)
+        };
         let remote_edit = remote && remote_files && supports(jcode_sdk::api::SESSION_FILE_REPLACE);
         self.view = WorkspaceView {
             host: host.into(),
@@ -250,6 +284,7 @@ impl Workspace {
             context_only,
             can_browse: local_owner || context_only || remote_files,
             remote_edit,
+            remote_git,
             ..Default::default()
         };
         self.binding = Some(Arc::new(Binding {
@@ -275,7 +310,7 @@ impl Workspace {
     /// A remote HEAD tells us nothing about status, index or context folders.
     pub(crate) fn remote_head(&self) -> Option<impl FnOnce() -> Overview + Send + use<>> {
         let binding = self.binding.as_ref()?;
-        if !binding.remote_git || binding.current().is_err() {
+        if binding.remote_git.is_none() || binding.current().is_err() {
             return None;
         }
         let source = Arc::clone(binding);
@@ -386,6 +421,7 @@ impl Workspace {
         }
         self.view.error.clear();
         self.view.notice.clear();
+        self.view.request_revision = self.view.request_revision.wrapping_add(1);
         if let Err(error) = self.start(action, value, None) {
             self.view.error = format!("{error:#}");
         }
@@ -479,7 +515,16 @@ impl Workspace {
             "open" => {
                 let path = value.to_owned();
                 Box::new(move || {
-                    let mut doc = binding.open(&path)?;
+                    let mut doc = match binding.open(&path) {
+                        Ok(doc) => doc,
+                        Err(error) if binding.remote_edit => {
+                            return Ok(Update::DocumentUnavailable {
+                                path: relative(&binding.cwd, &path)?.to_owned(),
+                                error: format!("{error:#}"),
+                            });
+                        }
+                        Err(error) => return Err(error),
+                    };
                     if let Some(hint) = &highlight {
                         ensure!(
                             relative(&binding.cwd, &doc.path)? == hint.path
@@ -505,6 +550,10 @@ impl Workspace {
                 let path = self.view.path.clone();
                 let original = self.view.text.clone();
                 let text = value.to_owned();
+                // A write may reach the host even if its reply is lost. Re-read
+                // status the next time Git opens, preserving recorded turn diffs.
+                self.view.clear_git_snapshot();
+                self.view.git_revision = 0;
                 Box::new(move || match binding.save(&path, &original, &text) {
                     Ok(()) => Ok(Update::Saved(text)),
                     Err(_) if !binding.local_owner => Ok(Update::RemoteRefused),
@@ -523,7 +572,18 @@ impl Workspace {
                 let operation = action.to_owned();
                 let path = value.to_owned();
                 let head = self.view.head.clone();
-                let change = self.view.changes.iter().find(|c| c.path == path).cloned();
+                let change = self
+                    .view
+                    .changes
+                    .iter()
+                    .find(|c| c.matches_side(&path, action == "unstage"))
+                    .cloned();
+                // An interrupted index update can still have reached the host.
+                // Do not keep an actionable row or a clean claim until it replies.
+                if !binding.local_owner {
+                    self.view.clear_git_snapshot();
+                    self.view.git_revision += 1;
+                }
                 Box::new(move || {
                     binding
                         .status(&operation, &head, change.as_ref())
@@ -536,7 +596,12 @@ impl Workspace {
                 self.view.historical = false;
                 let mode = action.to_owned();
                 let target = value.to_owned();
-                Box::new(move || binding.compare(&mode, &target).map(Update::Comparison))
+                let head = self.view.head.clone();
+                Box::new(move || {
+                    binding
+                        .compare(&mode, &target, &head)
+                        .map(Update::Comparison)
+                })
             }
             "terminal" => {
                 if self.terminal.is_some() {
@@ -639,22 +704,34 @@ impl Workspace {
                     view.notice = "Directory listing truncated".into();
                 }
             }
+            Update::DocumentUnavailable { path, error } => {
+                self.approved.remove(&path);
+                if view.path == path {
+                    view.edit_offer = None;
+                    view.editable = false;
+                }
+                view.error = error;
+            }
             Update::Document(doc, highlight) => {
                 view.document_revision += 1;
-                if highlight.is_some() || view.path != doc.path || view.text != doc.text {
+                // Files re-reads the visible tab on return from Git. A click can
+                // already be queued for the same preview while that read is in flight.
+                let same_preview = view.path == doc.path && view.text == doc.text;
+                if highlight.is_some() || !same_preview {
                     view.highlight = highlight;
                 }
                 view.path = doc.path;
                 view.text = doc.text;
                 view.image = doc.image;
                 view.editable = doc.editable && !view.context_only;
-                view.edit_offer = None;
+                let previous = view.edit_offer.take().filter(|_| same_preview);
                 if view.remote_edit {
                     if !view.editable {
                         self.approved.remove(&view.path);
                     } else if !self.approved.contains(&view.path) {
                         view.editable = false;
-                        view.edit_offer = Some(uuid::Uuid::new_v4().to_string());
+                        view.edit_offer =
+                            Some(previous.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()));
                     }
                 }
                 if !view.editable {

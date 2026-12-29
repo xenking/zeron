@@ -21,7 +21,7 @@ ui.effect(function()
 end)
 
 local function scope(w)
-	return table.concat({ w.host, w.session, w.cwd, tostring(w.local_owner), tostring(w.context_only), tostring(w.can_browse) }, "\0")
+	return table.concat({ w.host, w.session, w.cwd, tostring(w.local_owner), tostring(w.context_only), tostring(w.can_browse), tostring(w.remote_git) }, "\0")
 end
 
 local conflict = "File changed since this draft. Copy your edits or discard them to load the new version."
@@ -166,6 +166,10 @@ end
 
 local diffContent = require("@app/screens/chat/turn_diff")
 
+local function remoteChanges(w)
+	return w.remote_git == "view" or w.remote_git == "index"
+end
+
 local function gitList(c)
 	local w = c.peek()
 	local rows = {}
@@ -187,13 +191,15 @@ local function gitList(c)
 					on_click = function() c.send(view, file.path) end,
 					ds.FadeText { label, grow = 1, text_size = "$font.size.sm", color = "$text.primary" },
 				},
-				if w.local_owner then button(if staged then "Unstage" else "Stage", function() c.send(action, file.path) end, "ghost") else nil,
+				if w.local_owner or w.remote_git == "index" then button(if staged then "Unstage" else "Stage", function() c.send(action, file.path) end, "ghost") else nil,
 			}
 		end
 		if file.unstaged then table.insert(rows, side(false)) end
 		if file.staged then table.insert(rows, side(true)) end
 	end
-	if #rows == 0 and w.git_revision > 0 then table.insert(rows, hint("Working tree clean")) end
+	if #rows == 0 and w.git_revision > 0 and (not remoteChanges(w) or w.head ~= "") then
+		table.insert(rows, hint(if remoteChanges(w) then "No visible changes" else "Working tree clean"))
+	end
 	return ui.scroll { w_full = true, h_full = true, ui.column { w_full = true, table.unpack(rows) } }
 end
 
@@ -204,7 +210,7 @@ local function history(c)
 		ui.row {
 			w_full = true, items = "center", gap = 6, shrink = 0,
 			ds.Text { "Turn diff", style = "heading", grow = 1 },
-			if w.local_owner then button("View checkout", function() c.send("git", "") end) else nil,
+			if w.local_owner or remoteChanges(w) then button("View checkout", function() c.send("git", "") end) else nil,
 		},
 		if w.basis ~= "" then hint(w.basis) else nil,
 		if w.diff ~= "" then ui.column {
@@ -215,15 +221,19 @@ end
 
 local function git(c)
 	local w = c.peek()
-	if not (w.local_owner or w.context_only) then return hint("Git requires a verified local checkout.") end
-	if w.git_revision == 0 and w.basis == "" and not w.busy and w.error == "" then
-		ui.after(0, function()
-			local current = c.peek()
-			if c.panel:peek() == "Git" and not current.busy and current.basis == "" and current.error == "" then
-				c.send("git", "")
-			end
-		end)
+	if not (w.local_owner or w.context_only or remoteChanges(w)) then
+		return hint("Git changes unavailable on this host.")
 	end
+	-- A file read or save may own the workspace when Git first opens.
+	local requested = false
+	ui.effect(function()
+		if requested or c.panel:get() ~= "Git" then return end
+		local current = c.view()
+		if current.git_revision == 0 and current.basis == "" and not current.busy and current.error == "" then
+			requested = true
+			c.send("git", "")
+		end
+	end)
 	return ui.column {
 		h_full = true, w_full = true, min_h = 0, gap = 6,
 		ui.row {
@@ -349,7 +359,7 @@ local workspace = ui.component(function(props)
 			ds.Segmented {
 				value = panel, fill = true, label = "Workspace panel",
 				options = { { value = "Files", label = "Files" }, { value = "Git", label = "Git" },
-					{ value = "Terminal", label = "Terminal" } },
+					if peek().local_owner and not peek().context_only then { value = "Terminal", label = "Terminal" } else nil },
 			},
 		},
 		ui.row {

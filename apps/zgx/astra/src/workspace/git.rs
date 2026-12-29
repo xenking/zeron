@@ -1,5 +1,5 @@
-//! Git runs only against the bound local checkout. Operations are literal
-//! pathspecs and never reuse an inherited GIT_DIR, index or remote helper.
+//! Remote operations stay on the attached SDK client. Local Git uses literal
+//! pathspecs and never reuses an inherited GIT_DIR, index or remote helper.
 use std::{
     fs::File,
     io::Read,
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Binding, relative};
 pub(crate) mod overview;
+mod remote;
 
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
 const DIFF: &[&str] = &[
@@ -32,6 +33,23 @@ pub struct Change {
     pub status: String,
     pub staged: bool,
     pub unstaged: bool,
+}
+
+impl Change {
+    // A staged removal can coexist with a new untracked file at the same path.
+    pub(super) fn matches_side(&self, path: &str, staged: bool) -> bool {
+        self.path == path && if staged { self.staged } else { self.unstaged }
+    }
+
+    fn new(path: String, old_path: String, status: String) -> Self {
+        Self {
+            path,
+            old_path,
+            staged: !status.starts_with([' ', '?']),
+            unstaged: !status.ends_with(' '),
+            status,
+        }
+    }
 }
 
 pub(super) struct Status {
@@ -59,6 +77,9 @@ impl Binding {
         expected_head: &str,
         selection: Option<&Change>,
     ) -> Result<Status> {
+        if !self.local_owner {
+            return self.remote_status(op, expected_head, selection);
+        }
         let root = self.owner_root()?;
         let status = read_status(&root)?;
         if op == "git" {
@@ -84,7 +105,15 @@ impl Binding {
         read_status(&self.owner_root()?)
     }
 
-    pub(super) fn compare(&self, mode: &str, target: &str) -> Result<Comparison> {
+    pub(super) fn compare(
+        &self,
+        mode: &str,
+        target: &str,
+        expected_head: &str,
+    ) -> Result<Comparison> {
+        if !self.local_owner {
+            return self.remote_comparison(mode, target, expected_head);
+        }
         if mode == "turn_diff" {
             // Only immutable object IDs supplied with the turn are meaningful.
             // HEAD, a branch, a timestamp or the current checkout is not a turn.
@@ -128,16 +157,8 @@ impl Binding {
             let selected = status
                 .changes
                 .iter()
-                .find(|c| c.path == target)
-                .context("Path no longer changed. Refresh Git")?;
-            ensure!(
-                if staged {
-                    selected.staged
-                } else {
-                    selected.unstaged
-                },
-                "No change on the selected side"
-            );
+                .find(|c| c.matches_side(target, staged))
+                .context("No change on the selected side. Refresh Git")?;
             if selected.status == "??" {
                 let path = root.join(target);
                 ensure!(
@@ -229,13 +250,7 @@ fn read_status(root: &Path) -> Result<Status> {
         } else {
             String::new()
         };
-        changes.push(Change {
-            path,
-            old_path,
-            staged: !status.starts_with([' ', '?']),
-            unstaged: !status.ends_with(' '),
-            status: status.into(),
-        });
+        changes.push(Change::new(path, old_path, status.into()));
     }
     Ok(Status {
         branch,

@@ -142,6 +142,21 @@ mod tests {
     }
 
     #[test]
+    fn git_opened_during_a_save_waits_for_the_workspace() {
+        let mut app = workspace();
+        app.host
+            .set_state("pending", Value::from("saving"))
+            .unwrap();
+        app.host.set_state("panel", Value::from("Git")).unwrap();
+        app.frames(16);
+        assert!(!app.tree().contains("git/@/workspace"));
+        app.host.set_state("pending", Value::from("ready")).unwrap();
+        app.frames(16);
+        assert_eq!(app.error(), None);
+        assert!(app.tree().contains("git/@/workspace"), "{}", app.tree());
+    }
+
+    #[test]
     fn mount_compact_workspace() {
         let mut app = workspace();
         assert!(app.tree().contains("Save"), "{}", app.tree());
@@ -191,8 +206,7 @@ mod tests {
         app.host.set_state("history", Value::Bool(false)).unwrap();
         app.frames(20);
         assert!(
-            app.tree()
-                .contains("Git requires a verified local checkout"),
+            app.tree().contains("Git changes unavailable on this host"),
             "{}",
             app.tree()
         );

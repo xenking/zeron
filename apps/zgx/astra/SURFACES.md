@@ -69,7 +69,7 @@ For a file reveal, let the user request it using an ordinary named event, then f
 
 ## Interoperability and limits
 
-Zeron opts in to `supports_applets` for ordinary chat connections. Jcode compiles Express into typed `jcode.applet/1` documents. The implementation reuses the [pinned Jcode types](https://github.com/xenking/jcode/tree/e798ad33a0c7afda8375fe3ae414274ef7b1dfaf/crates/jcode-applet-types) and native Zeron UI components. It has no GPUI or browser runtime dependency.
+Zeron opts in to `supports_applets` for ordinary chat connections. Jcode compiles Express into typed `jcode.applet/1` documents. The implementation reuses the [pinned Jcode types](https://github.com/xenking/jcode/tree/69988db80f1a3a264d84dcc33cd5ed61f0bdef62/crates/jcode-applet-types) and native Zeron UI components. It has no GPUI or browser runtime dependency.
 
 [A2UI inference formats](https://a2ui.org/concepts/inference-formats/) distinguish authoring syntax from the wire representation. [Niach's Rust compiler](https://github.com/Niach/a2ui-express-compiler-rust/tree/125bd3945ab93ee85dbae33a46d2a9490ed127ee) emits A2UI 1.0 surface messages. Those would require a separate mapping to Jcode nodes, state and actions. [Niach's gen-eui](https://github.com/Niach/a2ui-gen-eui/tree/356e8d4ca5ceec9e0dd14ef762a5fe49516779e6) generates Express with a local GGUF model. Both repositories use Apache-2.0. Neither dependency is bundled.
 

@@ -201,7 +201,7 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 			w.target = now.target
 		end
 	end)
-	ui.on_cleanup(Workspace.watch(w))
+	ui.on_cleanup(Workspace.watch(w, v))
 	ui.after(0, function()
 		if not w.listed then
 			Workspace.load(w, "")
@@ -345,7 +345,7 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 			on_allow_edit = if jcode then function(path: string, offer: string)
 				local d = v.doc:peek()
 				if d and d.path == path and d.edit_offer == offer then
-					Workspace.open(v, path, offer)
+					Workspace.allow_edit(v, path, offer)
 				end
 			end else nil,
 			drafts = w.drafts,

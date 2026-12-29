@@ -62,7 +62,7 @@ local function send(action, value, nextStep, path)
 	local w = s.workspace
 	pending.action, pending.value, pending.nextStep = action, value, nextStep
 	pending.tree, pending.doc, pending.busy = w.tree_revision, w.document_revision, false
-	pending.notice = s.notice
+	pending.request, pending.notice = w.request_revision, s.notice
 	ui.invoke("astra", { op = "workspace", token = s.token, arg = {
 		action = action, value = value, root = pending.target.root, path = path, revision = w.document_revision,
 	} })
@@ -82,10 +82,12 @@ local function pump(s)
 		return
 	end
 	if not action then return pending.start(w) end
-	if w.error ~= "" then return complete(nil, w.error) end
 	if s.notice and s.notice ~= "" and s.notice ~= pending.notice and (action == "save" or action == "allow_edit") then
 		return complete(nil, s.notice)
 	end
+	-- A queued wake can still carry the error or result of the previous request.
+	if pending.request == w.request_revision then return end
+	if w.error ~= "" then return complete(nil, w.error) end
 	local changed = if action == "files" or action == "toggle" then w.tree_revision ~= pending.tree
 		elseif action == "open" or action == "allow_edit" then w.document_revision ~= pending.doc
 		elseif action == "save" then w.notice == "Saved" and w.text == pending.value
@@ -266,8 +268,14 @@ function M.install()
 	api.guide = function(target, path)
 		local s = desktop:get()
 		local h = guide(s)
+		-- A guide already shown in another tab must not block a user's return.
+		if not path and h and h.id == shown and h.id ~= prepared then return nil end
 		if h and matches(target, s) and (not path or h.path == path) then return h, s.workspace.text end
 		return nil
+	end
+	api.current_offer = function(target, path, offer)
+		local s = desktop:peek()
+		return matches(target, s) and not s.j.read_only and s.workspace.path == path and s.workspace.edit_offer == offer
 	end
 	api.dismiss_guide = function(target, id)
 		local s = desktop:peek()

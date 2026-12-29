@@ -10,6 +10,7 @@ local disk = ui.state("disk", "fn sample() {}")
 local showImage = ui.state("showImage", false)
 local result = ui.state("result", "")
 local opened = ui.state("opened", false)
+local pending = ui.state("pending", "loaded")
 local state = ui.computed(function()
   local w = {
     historical = history:get(), tree_revision = 1, document_revision = 1, git_revision = 1, comparison_revision = 1,
@@ -20,6 +21,10 @@ local state = ui.computed(function()
     changes = { { path = "modified.rs", status = " M", old_path = "", staged = false, unstaged = true } },
     terminal_open = opened:get(), terminal = if opened:get() then "shell ready" else "",
   }
+  if pending:get() ~= "loaded" then
+    w.git_revision, w.basis, w.diff, w.changes = 0, "", "", {}
+    w.busy = pending:get() == "saving"
+  end
   if showImage:get() then
     w.image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     w.path, w.document_revision, w.text, w.editable = "test.png", 2, "", false

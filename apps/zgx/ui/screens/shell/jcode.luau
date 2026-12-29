@@ -194,6 +194,18 @@ function M.install()
     end)
     ui.effect(function()
         local name=panel:get()
+        if name=="Files" then
+            local s=state:peek()
+            local w=s.workspace
+            -- Return to the editor that owns the file, caret and unsaved draft.
+            -- Extra context folders have a separate read-only browser.
+            if w.can_browse and not w.context_only and not s.managed and s.j.online
+                and w.session~="" and w.session==s.j.session_id
+                and require("@app/screens/panel").show_files() then
+                panel:set("")
+                return
+            end
+        end
         if previous=="OpenRig" and name~="OpenRig" and not Trace.work_visible() then fire("rig",{action="show",value=""}) end
         if name~="" and previous=="" then require("@app/screens/shell/fit").panel_opened(false) end
         previous=name
@@ -245,7 +257,7 @@ function M.install()
     command("context","Context",nil,function()show("Context")end)
     command("workers","Workers",nil,function()show("Swarm")end)
     command("changes","Git changes",nil,function()show("Git")end)
-    command("files","Workspace",nil,function()show("Files")end)
+    command("files","Open files",nil,function()show("Files")end)
     command("dismiss","Dismiss inspector","cmd+.",function()
         if not Trace.key({key="Escape"}) then show("") end
     end)

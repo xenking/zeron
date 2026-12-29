@@ -20,7 +20,20 @@ These are bridge-wide grants for full-access clients attached to that session. T
 
 The bridge checks the session record, tool policy and pinned directory before writing. It compares the SHA-256 of the original UTF-8 bytes, then replaces an existing file by a same-directory rename. The directory must be separate from `JCODE_HOME`. Files must be owned, writable, single-link, regular files of at most 1 MiB. Hidden path components, symlinks, special mode bits, NULs and files with extended attributes on Linux or macOS are excluded. Locks are advisory. An uncooperative external writer can race the final check. Custom ACLs are not copied.
 
-Branch lookup needs a regular `.git/HEAD` with either a detached ID or a loose local branch reference. Linked worktrees, packed-only references, non-ASCII branch names and unborn branches may be unavailable. The bridge does not invoke Git or read a remote index.
+Branch lookup reads a regular `.git/HEAD` with either a detached ID or a loose local branch reference. Linked worktrees, packed-only references, non-ASCII branch names and unborn branches may be unavailable. The branch grant alone does not invoke Git or inspect the index.
+
+## Review a change on the host
+
+For a trusted, single-owner checkout, the operator may set `JCODE_HARNESS_GIT_MODE` alongside the Git session and directory. Leave it unset for branch information only.
+
+| Value | Additional access |
+| --- | --- |
+| `view` | `session_git_view_v1` shows status and separate staged and unstaged diffs |
+| `index` | Adds `session_git_index_v1` when permitted, for **Stage** and **Unstage** on one path at a time |
+
+Open **Git** for the attached working folder. Select a file to compare changes. On an index-enabled host, **Stage** adds that version to the host index and **Unstage** removes the selection from the index while keeping the working file. Neither operation commits or pushes. If the reply is lost, refresh status before deciding what to do. A recorded turn diff stays separate from this live view.
+
+Git operations use `/usr/bin/git` with an isolated configuration and no hooks. They require a conventional checkout with an existing index. Protected paths and submodules are omitted. **No visible changes** refers only to the returned paths. Large results, conflicts or unsupported layouts can make the view unavailable. The host checks HEAD and file status before changing the index, but a concurrent writer can still race the operation. Use a dedicated bridge and cooperating writers.
 
 ## Reproduce the paired window check
 
@@ -31,4 +44,4 @@ CARGO_NET_OFFLINE=true justrust check --local='A2UI validation on macOS' --locke
 python3 astra/fixtures/paired_workspace.py "$BIN/jcode" "$BIN/jcode-harness-api-bridge"
 ```
 
-The fixture creates temporary profiles, a Git checkout, an isolated daemon and two Unix bridges. It denies the runtime processes access to user profiles and external networking. The first bridge verifies default denial. The second checks attachment, branch, commit, path, consent and version checks. The native window test uses the remote editor over the private SDK socket. SSH and Iroh transport are outside this check. No prompt is submitted. Set `ASTRA_TEST_RENDER` to an empty directory to capture the native window.
+The fixture creates temporary profiles, a Git checkout, an isolated daemon and four Unix bridges. It denies the runtime processes access to user profiles and external networking. It checks default denial, branch-only access, read-only Git and opt-in index changes. The native window test edits a file, compares both sides of the index, stages and unstages the file over the private SDK socket. SSH and Iroh transport are outside this check. No prompt is submitted. Set `ASTRA_TEST_RENDER` to an empty directory to capture the native window.

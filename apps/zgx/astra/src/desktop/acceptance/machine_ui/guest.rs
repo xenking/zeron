@@ -137,6 +137,12 @@ fn guest_connections_and_trace() {
                     .any(|s| s == "history_trace_v1")
             );
         }
+        if mode == "iroh" && root.join("allow-guest-index").exists() {
+            assert_eq!(read("allow-guest-index"), work);
+            ui.verify_guest_git("review.rs", "SSH saved ✓", "lan-iroh", None);
+            assert!(ui.app.host.run_command("files"));
+            ui.app.frames(20);
+        }
         ui.settle(|d| d.tab().workspace.view.edit_offer.is_some());
         ui.app.frames(18);
         ui.app.click("#remote-file-edit");
@@ -149,5 +155,18 @@ fn guest_connections_and_trace() {
         ui.app.frames(16);
         assert!(ui.app.find("#session-file-save").is_none());
         ui.capture(&format!("lan-{mode}-saved"));
+        if mode == "ssh" && root.join("allow-guest-index").exists() {
+            assert_eq!(read("allow-guest-index"), work);
+            ui.verify_guest_git("review.rs", "SSH saved ✓", "lan-ssh", None);
+        } else if mode == "iroh" && root.join("allow-guest-index").exists() {
+            assert!(ui.app.host.run_command("changes"));
+            ui.settle(|d| {
+                let w = &d.tab().workspace.view;
+                !w.busy && w.git_revision > 0 && !w.head.is_empty() && w.changes.is_empty()
+            });
+            ui.app.frames(16);
+            assert!(ui.app.texts().iter().any(|s| s == "No visible changes"));
+            ui.capture("lan-iroh-restored");
+        }
     }
 }

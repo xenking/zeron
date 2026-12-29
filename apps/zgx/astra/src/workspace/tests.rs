@@ -324,6 +324,38 @@ fn git_literal_actions_staged_untracked_rename_and_immutable_turn_base() {
 }
 
 #[test]
+fn git_separates_recreated_paths_and_reloads_after_an_editor_save() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-b", "fixture"]);
+    fs::write(root.join("same.rs"), "first\n").unwrap();
+    git(root, &["add", "same.rs"]);
+    git(root, &["commit", "-m", "first"]);
+    git(root, &["rm", "--cached", "same.rs"]);
+    fs::write(root.join("same.rs"), "second\n").unwrap();
+
+    let mut panel = owner(root);
+    ok(&mut panel, "git", "");
+    assert_eq!(panel.view.changes.len(), 2);
+    ok(&mut panel, "staged", "same.rs");
+    assert!(panel.view.diff.contains("-first"));
+    ok(&mut panel, "diff", "same.rs");
+    assert!(panel.view.diff.contains("+second"));
+    ok(&mut panel, "stage", "same.rs");
+    assert_eq!(git(root, &["show", ":same.rs"]), "second");
+    ok(&mut panel, "unstage", "same.rs");
+    ok(&mut panel, "diff", "same.rs");
+    ok(&mut panel, "open", "same.rs");
+    ok(&mut panel, "save", "third\n");
+    assert_eq!(panel.view.git_revision, 0);
+    assert!(panel.view.changes.is_empty() && panel.view.head.is_empty());
+    assert!(panel.view.diff.is_empty() && panel.view.basis.is_empty());
+    ok(&mut panel, "git", "");
+    ok(&mut panel, "diff", "same.rs");
+    assert!(panel.view.diff.contains("+third"));
+}
+
+#[test]
 fn two_checkouts_keep_same_relative_paths_index_diffs_and_ptys_isolated() {
     let left = tempdir().unwrap();
     let right = tempdir().unwrap();

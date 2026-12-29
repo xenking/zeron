@@ -77,10 +77,19 @@ def verify(stack, base, daemon, bridge, routes=False):
         JCODE_OPENAI_COMPAT_DEFAULT_MODEL="fixture-only",
         JCODE_OPENAI_COMPAT_API_BASE="http://127.0.0.1:1/v1",
     )
+    # The /usr/bin/git shim reads Xcode metadata and loads libraries
+    # beside Developer. Allow only the selected toolchain on this Mac.
+    developer = Path(subprocess.check_output(
+        ["/usr/bin/xcode-select", "-p"], env=env, text=True).strip()).resolve(strict=True)
+    xcode = developer.parent
+    allow_xcode = ""
+    if xcode.parent.parent == Path("/Applications") and xcode.parent.suffix == ".app" and xcode.name == "Contents":
+        allow_xcode = f"(allow file-read* (subpath {json.dumps(str(xcode))}))"
     policy = f"""(version 1)(allow default)
     (deny network-bind (local ip))(deny network-outbound)
     (allow network-outbound (remote unix-socket (regex #"^{base}/")))
     (deny file-read* file-write* (subpath "/Users") (subpath "/Applications"))
+    {allow_xcode}
     (deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc"))"""
 
     def git(*args):
@@ -171,14 +180,32 @@ def verify(stack, base, daemon, bridge, routes=False):
         return request("replace_session_file", session_id=session_id, path=path,
                        expected_sha256=digest, content=content)["ev"]
 
+    def git_op(bridge, kind, **args):
+        return bridge("session_git", session_id=sid, action=dict(kind=kind, **args))
+
     assert owner("session_git_head", session_id=sid)["ev"] == "error"
+    assert git_op(owner, "status")["ev"] == "error"
     assert replace(owner, "denied") == "error"
+    granted = dict(JCODE_HARNESS_GIT_SESSION=sid, JCODE_HARNESS_GIT_ROOT=str(project))
+    meta, caps = open_bridge("metadata", **granted)
+    assert "session_git_view_v1" not in caps and "session_git_index_v1" not in caps
+    assert meta("attach_session", session_id=sid)["ev"] == "attached"
+    assert meta("session_git_head", session_id=sid)["head"] == head
+    assert git_op(meta, "status")["ev"] == "error"
+    reader, caps = open_bridge("viewer", **granted, JCODE_HARNESS_GIT_MODE="view")
+    assert "session_git_view_v1" in caps and "session_git_index_v1" not in caps
+    assert reader("attach_session", session_id=sid)["ev"] == "attached"
+    status = git_op(reader, "status")
+    assert status["ev"] == "session_git", status.get("message", "Git status unavailable")
+    assert status["result"]["changes"] == []
     client, caps = open_bridge(
-        "approved", JCODE_HARNESS_GIT_SESSION=sid, JCODE_HARNESS_GIT_ROOT=str(project),
+        "approved", **granted, JCODE_HARNESS_GIT_MODE="index",
         JCODE_HARNESS_EDIT_SESSION=sid, JCODE_HARNESS_EDIT_ROOT=str(project),
     )
     assert "session_git_head_v1" in caps and "session_file_replace_v1" in caps
+    assert "session_git_view_v1" in caps and "session_git_index_v1" in caps
     assert client("session_git_head", session_id=sid)["ev"] == "error"
+    assert git_op(client, "status")["ev"] == "error"
     assert replace(client, "too early") == "error"
     assert client("attach_session", session_id=sid)["ev"] == "attached"
     info = client("session_git_head", session_id=sid)
@@ -190,11 +217,16 @@ def verify(stack, base, daemon, bridge, routes=False):
     assert replace(client, "new ✓") == "ok"
     assert replace(client, "stale") == "error"
     assert source.read_text() == "new ✓"
-    print("PASS isolated Jcode server and bridge, verified HEAD and guarded replacement", flush=True)
+    assert git_op(reader, "status")["result"]["changes"] == [{"path": "edit.rs", "status": " M"}]
+    assert git_op(reader, "stage", path="edit.rs", status=" M", expected_head=head)["ev"] == "error"
+    assert git("diff", "--cached", "--name-only") == ""
+    print("PASS default, metadata, view and index permissions, verified HEAD and guarded replacement", flush=True)
 
     native_test("paired_workspace", "approved.sock", ASTRA_PAIRED_ID=sid)
     assert "Saved ✓" in source.read_text()
-    print("PASS native attached editor, consent and confirmed save")
+    assert git("diff", "--cached", "--name-only") == "" and git("rev-parse", "HEAD") == head
+    assert git("diff", "--name-only") == "edit.rs"
+    print("PASS native attached editor, consent, save, Git status, both diffs, stage and unstage")
 
 
 if __name__ == "__main__":

@@ -316,7 +316,7 @@ fn can_discover(socket: &Path) -> bool {
         && socket.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
-const SDK_REVISION: &str = "e798ad33a0c7afda8375fe3ae414274ef7b1dfaf";
+const SDK_REVISION: &str = "69988db80f1a3a264d84dcc33cd5ed61f0bdef62";
 const PREVIOUS_BUNDLE: &str = "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261";
 fn bundle_revisions() -> [&'static str; 4] {
     [

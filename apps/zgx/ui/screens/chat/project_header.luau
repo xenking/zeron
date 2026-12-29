@@ -196,8 +196,12 @@ local function header(peer)
 				on_click = function() open(current(), "Files", token) end },
 			{ icon = "file-diff", label = function()
 				local root = entry()
-				return "Changes   " .. (if root then totals(root) else "")
-			end, shown = function() local r = entry() return r and r.git and not r.head_only and r.can_browse end,
+				return if root and not root.head_only then "Changes   " .. totals(root) else "Changes"
+			end, shown = function()
+				local r = entry()
+				local access = (bound().workspace or {}).remote_git
+				return r and r.git and r.can_browse and (not r.head_only or access == "view" or access == "index")
+			end,
 				on_click = function() open(current(), "Git", token) end },
 			{ icon = "copy", label = "Copy project path", shown = show("path"),
 				on_click = function() local r = current() if r and r.path then ui.clipboard.write(r.path) end end },

@@ -705,7 +705,7 @@ local function show(v: View, path: string, f: api.File, mine: number, conflict: 
 	end)
 end
 
-function M.open(v: View, path: string?, offer: string?)
+function M.open(v: View, path: string?)
 	local w = v.w
 	v.opening += 1
 	local mine = v.opening
@@ -719,8 +719,7 @@ function M.open(v: View, path: string?, offer: string?)
 	if w.creating[path] then
 		return
 	end
-	local request = if offer then (api :: any).read(w.target, path, offer) else api.read(w.target, path)
-	request:after(function(f: api.File)
+	api.read(w.target, path):after(function(f: api.File)
 		if mine == v.opening then
 			show(v, path, f, mine)
 		end
@@ -739,10 +738,18 @@ function M.open(v: View, path: string?, offer: string?)
 	end)
 end
 
-local function reread(v: View, path: string, conflict: boolean?)
+local function lock_preview(v: View, d: Doc)
+	local preview = table.clone(d)
+	preview.readonly = true
+	preview.edit_offer, preview.edit_host = nil, nil
+	v.doc:set(preview)
+end
+
+local function reread(v: View, path: string, conflict: boolean?, offer: string?)
 	local w = v.w
 	local mine = v.opening
-	api.read(w.target, path):after(function(f: api.File)
+	local request = if offer then (api :: any).read(w.target, path, offer) else api.read(w.target, path)
+	request:after(function(f: api.File)
 		local d = v.doc:peek()
 		if mine ~= v.opening or not d or d.path ~= path then
 			return
@@ -753,10 +760,20 @@ local function reread(v: View, path: string, conflict: boolean?)
 		end
 		show(v, path, f, mine, conflict)
 	end, function(err: any)
-		if (api :: any).jcode and conflict and mine == v.opening then
-			w.problem:set(trouble("files.workspace.not_saved", path, err))
+		if not (api :: any).jcode or (w.target :: any).owner then return end
+		local d = v.doc:peek()
+		if mine ~= v.opening or not d or d.path ~= path or (offer and d.edit_offer ~= offer) then return end
+		-- Retain the buffer and its base. A failed refresh cannot certify a write.
+		lock_preview(v, d)
+		w.retry = function()
+			if mine == v.opening then reread(v, path, conflict) end
 		end
+		w.problem:set(trouble(if conflict then "files.workspace.not_saved" else "files.workspace.not_opened", path, err, true))
 	end)
+end
+
+function M.allow_edit(v: View, path: string, offer: string)
+	reread(v, path, false, offer)
 end
 
 function M.save(v: View, path: string, text: string)
@@ -852,7 +869,7 @@ function M.save(v: View, path: string, text: string)
 	end)
 end
 
-function M.resync(w: Workspace)
+function M.resync(w: Workspace, visible: View?)
 	enqueue(w, "")
 	for _, n in w.model.nodes do
 		if n.dir and n.parent >= 0 and n.loaded ~= false then
@@ -862,13 +879,17 @@ function M.resync(w: Workspace)
 	if next(w.queued) ~= nil then
 		arm_flush(w)
 	end
-	-- Zeron refreshes every cached file when a panel mounts. On Jcode all
-	-- tabs share one mailbox. During a guided jump an unrelated refresh
-	-- would replace the document validated for the foreground attachment.
-	local guide = if (api :: any).jcode then (api :: any).guide(w.target) else nil
+	-- Jcode has one document slot. A background read would replace the
+	-- foreground file and retire its edit offer or pending guide.
+	local jcode = (api :: any).jcode
+	local guide = if jcode then (api :: any).guide(w.target) else nil
 	for _, v in w.views do
+		if jcode and v ~= visible then continue end
 		local d = v.doc:peek()
 		if d and d.state == "ready" and (not guide or guide.path == d.path) then
+			if jcode and d.edit_offer and not (api :: any).current_offer(w.target, d.path, d.edit_offer) then
+				lock_preview(v, d)
+			end
 			reread(v, d.path)
 		end
 	end
@@ -964,7 +985,7 @@ function M.drain(w: Workspace, events: api.Events)
 	end
 end
 
-function M.watch(w: Workspace): () -> ()
+function M.watch(w: Workspace, visible: View?): () -> ()
 	if w.seen == 0 then
 		w.seen = ((api.events:peek() :: any)[w.key] or 1) - 1
 	end
@@ -972,7 +993,7 @@ function M.watch(w: Workspace): () -> ()
 		if not (r and r.kept) then
 			w.sequence = nil
 			if w.listed then
-				M.resync(w)
+				M.resync(w, visible)
 			end
 		end
 	end, function() end)
