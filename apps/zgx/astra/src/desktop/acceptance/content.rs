@@ -85,9 +85,11 @@ fn native_diagram_source_lightbox_zoom_and_theme_roundtrip() {
 
 #[test]
 fn native_invalid_diagram_retains_copyable_source() {
-    let bad = "not-a-diagram\n A[Пример]";
+    // A hyphenated word can parse as an edge. This edge lacks its source.
+    let bad = "flowchart LR\n --> A[Пример]";
     let mut ui = content(&format!("```mermaid\n{bad}\n```"), "assistant", Value::Null);
-    wait(&mut ui, "Copy code");
+    // Copy is available while rendering too. Check the actual error state.
+    wait(&mut ui, "Couldn't draw this diagram");
     ui.app.frames(20);
     ui.app.click(r#"role:button "Copy code""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard().trim(), bad);
