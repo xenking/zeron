@@ -7,18 +7,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - run: python3 scripts/ci/check-astra.py
   client:
     runs-on: macos-latest
     timeout-minutes: 60
+    env:
+      JUSTRUST_NO_TELEMETRY: "1"
+      JUSTRUST_NO_UPDATE: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - run: cargo install justrust --locked
+      - name: Check out the pinned justrust client
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: xenking/justrust
+          ref: 36b722336d1dea755bb25bc706fe06dc26e04769
+          persist-credentials: false
+          path: .ci-justrust
+          sparse-checkout: |
+            crates
+            docs
+            scripts
+            src
+      - run: cargo install --locked --path .ci-justrust
       - run: scripts/ci/test-zgx.sh rust
       - run: scripts/ci/test-zgx.sh tests
       - run: scripts/ci/test-zgx.sh ui
