@@ -3,6 +3,8 @@ pub mod build;
 pub mod chat;
 pub mod connections;
 pub mod cost;
+mod files;
+pub use files::{files_asset, files_request};
 mod host;
 pub mod inbox;
 pub mod managed;

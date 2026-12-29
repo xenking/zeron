@@ -21,6 +21,9 @@ const CAPACITY: usize = 256;
 const WINDOW: Duration = Duration::from_secs(5);
 
 fn allowed(area: &str, code: &str) -> bool {
+    if matches!(area, "mail" | "press" | "files") && matches!(code, "ready" | "attention") {
+        return true;
+    }
     if area == "rig" && matches!(code, "fleet" | "inbox" | "work") {
         return true;
     }

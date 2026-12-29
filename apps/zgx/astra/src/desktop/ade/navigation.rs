@@ -23,6 +23,13 @@ const PANELS: &[&str] = &[
     "Queue",
     "Hosts",
     "Routing",
+    "Mail",
+    "Shared files",
+    "Press",
+    "Agents",
+    "People",
+    "Messages",
+    "Sent",
     "Fleet",
     "Work",
     "Inbox",
@@ -78,7 +85,20 @@ impl Navigation {
             Self::Preference { .. } | Self::Settings { .. } => true,
             Self::Panel { panel } => matches!(
                 panel.as_str(),
-                "Hosts" | "Routing" | "Fleet" | "Work" | "Inbox" | "Needs" | "Decision"
+                "Hosts"
+                    | "Routing"
+                    | "Fleet"
+                    | "Work"
+                    | "Inbox"
+                    | "Needs"
+                    | "Decision"
+                    | "Mail"
+                    | "Shared files"
+                    | "Press"
+                    | "People"
+                    | "Agents"
+                    | "Messages"
+                    | "Sent"
             ),
             _ => false,
         }

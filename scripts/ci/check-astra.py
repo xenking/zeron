@@ -57,6 +57,9 @@ for path in paths:
     source = path.read_text()
     # A literal upstream placeholder for cloud project names.
     inspected = source.replace("/home/user/{short}", "") if path.name == "add_project.luau" else source
+    # Studio's Press endpoint includes a literal path segment named home.
+    if path.suffix == ".rs" and "desktop" in path.parts:
+        inspected = inspected.replace("/api/places/home/press/", "/api/places/PRESS/")
     check(not private.search(inspected), path, "Check for a private path or credential")
     if path.name == "package-zgx-macos.sh":
         continue

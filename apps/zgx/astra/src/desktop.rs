@@ -26,6 +26,9 @@ mod layout;
 mod machine_state;
 mod machines;
 mod recovery;
+mod rig_files;
+mod rig_mail;
+mod rig_press;
 mod search;
 mod tracing;
 mod voice;
@@ -304,6 +307,11 @@ pub(crate) struct Desktop {
     active: usize,
     next: u64,
     rig: Rig,
+    studio: String,
+    rig_mail: rig_mail::Mail,
+    rig_files: rig_files::Files,
+    rig_press: rig_press::Press,
+    rig_place: String,
     rig_origin: Option<String>,
     recording: Option<Recording>,
     role_voice: Option<voice::RoleClip>,
@@ -343,6 +351,11 @@ impl Desktop {
             next: 0,
             rig,
             rig_origin: None,
+            studio: rig_press::local_studio(settings.studio.as_deref())?,
+            rig_mail: Default::default(),
+            rig_files: Default::default(),
+            rig_press: Default::default(),
+            rig_place: String::new(),
             recording: None,
             role_voice: None,
             notice: String::new(),
@@ -534,6 +547,7 @@ impl Desktop {
             self.diagnostics_pending = false;
             dirty = true;
         }
+        dirty |= self.poll_places();
         let rig_changed = self.rig.poll();
         dirty |= rig_changed;
         if rig_changed {
@@ -957,6 +971,7 @@ impl Desktop {
             "machine_list":self.machine_list(),"hosts":self.hosts.iter().map(|h|&h.name).collect::<Vec<_>>(),"j":harness,
             "new_draft":tab.target.is_none() && tab.harness.view.session_id.is_none(),
             "reveal_memory":tab.reveal_memory,"can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":draft,"rig":self.rig.view(),"workspace":tab.workspace.view,
+            "rig_mail":self.mail_view(),"rig_press":self.press_view(),"rig_files":self.files_view(),
             "notice":self.notice,"recording":self.recording.is_some(),"rig_voice":self.role_voice_view(),"jump":self.jump})
     }
     fn invoke(&mut self, payload: &Lua) -> Result<(), String> {
@@ -1001,6 +1016,11 @@ impl Desktop {
             self.notice.clear();
             self.dirty = true;
             return self.decision_action(&event["arg"]);
+        }
+        if matches!(op, "rig_place" | "rig_files" | "rig_mail" | "rig_press") {
+            self.dirty = true;
+            self.notice.clear();
+            return self.place_action(op, &event["arg"]);
         }
         if op == "rig_voice" {
             self.dirty = true;
@@ -1106,6 +1126,11 @@ impl Desktop {
             }
             "connect" | "reconnect" | "disconnect" => {
                 self.recording = None;
+                if op == "disconnect" {
+                    self.rig_mail.reset();
+                    self.rig_files.reset();
+                    self.rig_press = Default::default();
+                }
                 let selected = tab.host.key();
                 for t in &mut self.tabs {
                     if t.host.key() != selected {

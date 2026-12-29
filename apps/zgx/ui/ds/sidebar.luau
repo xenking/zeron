@@ -99,6 +99,8 @@ export type Props = {
 	top: (number | () -> number)?,
 	on_new: ((project: string?, device: string?) -> ())?,
 	on_search: (() -> ())?,
+	place_open: (() -> boolean)?,
+	leave_place: (() -> ())?,
 	pages: State<{ any }>?,
 	on_page: ((page: any) -> ())?,
 	on_archive: ((id: string) -> ())?,
@@ -1212,7 +1214,7 @@ return ui.component(function(props: Props): Node
 			return not props.catalog_bar and details.branch:get() and cur().branch ~= nil
 		end, second_line, fades, function() return cur().role_color or "$text.tertiary" end)
 		local function is_open(): boolean
-			return selected:get() == s.id or in_split(s.id)
+			return not (props.place_open and props.place_open()) and (selected:get() == s.id or in_split(s.id))
 		end
 		local function markable(): boolean
 			return mark.state ~= nil and not in_flyout and not on_shelf:get()
@@ -1412,6 +1414,7 @@ return ui.component(function(props: Props): Node
 					return
 				end
 				mark.clear()
+				if props.leave_place then props.leave_place() end
 				selected:set(s.id)
 				if on_pick then
 					on_pick()
@@ -1994,12 +1997,15 @@ return ui.component(function(props: Props): Node
 				return row {
 					name = title,
 					class = "plugin-page-row",
+					selected = function(): boolean return now:get().selected == true end,
 					lead = ui.presence(function(): string
 						return now:get().icon or "widget"
 					end, function(icon: string): Node
 						return Icon { name = icon :: any, size = 16 }
 					end),
-					words = line(label(title)),
+					words = line(label(title), if now:peek().plugin == "openrig" then
+                            ui.text {function() return now:get().badge or "" end, color="$text.tertiary", text_size="$font.size.xs"}
+                        else nil),
 					on_click = function()
 						if props.on_page then
 							props.on_page(now:peek())

@@ -207,11 +207,12 @@ function M.install(show)
 	ui.effect(function()
 		local s, a = state:get(), data()
 		if not s.j or not s.token or not a.granted then previous=nil return end
-		local active = panel:get()
+		local place = ui.shared("astra.rig.place",""):get()
+        local active = if place == "Inbox" then "Mail" elseif place == "Files" then "Shared files" elseif place ~= "" then place else panel:get()
 		local clean = display.enabled(s.j,s.bookmark_key)
 		local page = route.current:get()
 		local t = trace:get()
-		local current = page.name == "session" and page.session == s.j.session_id and shared.shown:get() == s.bookmark_key
+		local current = place == "" and page.name == "session" and page.session == s.j.session_id and shared.shown:get() == s.bookmark_key
 		local visible = if current and not (t.open and not t.inline) then shared.visible:get() else {}
 		local focus = if page.name=="settings" then "settings:" .. (page.page or "") else active
 		local signature = s.token .. "/" .. focus .. "/" .. tostring(clean) .. "/" .. table.concat(visible, "\0")

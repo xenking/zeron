@@ -470,6 +470,7 @@ end)
 
 function M.new_chat(project: string?, device: string?, projecting: boolean?)
     if not projecting and ui.shared("jcode",false):peek() then
+        require("@app/screens/rig").close()
         local state = ui.shared("astra",{} :: any):peek()
         if state.token then
             ui.invoke("astra",{op="new",token=state.token,arg={project=project}})

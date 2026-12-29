@@ -177,6 +177,7 @@ ui.effect(function()
 		return
 	end
 	if id and id ~= route.chat:peek().session then
+		if jcode then require("@app/screens/rig").close() end
 		route.open_session(id)
 	end
 end)
@@ -1637,8 +1638,11 @@ M.Sidebar = ui.component(function(props: Props): Node
 		on_unarchive = if jcode then nil else function(id: string)
 			sessions.unarchive(id)
 		end,
-		pages = ui.shared("plugins.pages", {} :: { any }),
+		place_open = if jcode then require("@app/screens/rig").active else nil,
+		leave_place = if jcode then require("@app/screens/rig").close else nil,
+		pages = if jcode and not props.island then require("@app/screens/rig").pages else ui.shared("plugins.pages", {} :: { any }),
 		on_page = function(page: any)
+			if jcode and page.plugin == "openrig" then require("@app/screens/rig").go(page.id) return end
 			route.plugin_page(page.plugin, page.id)
 		end,
 		on_search = function()

@@ -7,3 +7,5 @@ The standalone manifest keeps the original dependencies. Unused captures were ex
 The local Work adapter also reads one workflow trace from its verified origin. Preserve its bounded read transport, host checks and optional execution history decoding on upgrades. See [the field map](../../TRACE-OPENRIG.md).
 
 Managed chat reads only the verified seat origin’s queue and human action feed. Keep the typed distinction between a versioned human answer and a runner permission. Writes still use the existing confirmed action and revision check.
+
+The Zeron files adapter restricts relative API routes, methods, response sizes and image signatures. Keep token selection private, redirect following disabled and the first hop bound to local Core.

@@ -22,6 +22,7 @@ pub struct Settings {
     #[serde(default)]
     pub hosts: Vec<Host>,
     pub core: Option<String>,
+    pub studio: Option<String>,
     #[serde(default)]
     pub seat_routes: Vec<crate::rig::Executor>,
 }

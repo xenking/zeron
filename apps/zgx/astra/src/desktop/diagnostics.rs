@@ -63,6 +63,26 @@ fn classify(event: &Value) -> Option<Tag> {
             "refresh" => ("trace", "refresh"),
             _ => return None,
         },
+        "rig_place" => match arg["value"].as_str()? {
+            "" => ("rig", "close"),
+            "Inbox" | "Sent" | "Messages" | "Replies" => ("rig", "inbox"),
+            "Files" => ("files", "open"),
+            "Press" | "People" | "Agents" => ("rig", "open"),
+            _ => return None,
+        },
+        "rig_mail" => match action {
+            "reply" | "answer" | "request" | "ask" => ("rig", "send"),
+            "layer" => ("rig", "change"),
+            "load" | "messages" => ("rig", "select"),
+            _ => return None,
+        },
+        "rig_press" => ("rig", "select"),
+        "rig_files" => match action {
+            "save" => ("files", "save"),
+            "refresh" | "latest" => ("files", "refresh"),
+            "open" | "root" | "roots" | "host" | "pinned" | "link" => ("files", "open"),
+            _ => return None,
+        },
         "rig" => match action {
             "show" if arg["value"] == "" => ("rig", "close"),
             "show" if arg["value"] == "Fleet" => ("rig", "fleet"),
@@ -413,6 +433,20 @@ mod tests {
     }
     #[test]
     fn classify_only_discrete_gestures_never_values_or_keystrokes() {
+        for action in ["request", "ask", "reply", "answer"] {
+            assert_eq!(
+                classify(&json!({"op":"rig_mail","arg":{"action":action,"text":"private"}})),
+                Some(("rig", "send"))
+            );
+        }
+        assert_eq!(
+            classify(&json!({"op":"rig_files","arg":{"action":"save","content":"private"}})),
+            Some(("files", "save"))
+        );
+        assert!(
+            classify(&json!({"op":"rig_mail","arg":{"action":"typing","text":"private"}}))
+                .is_none()
+        );
         for (kind, tag) in [
             ("cancel", ("session", "cancel")),
             ("interrupt", ("queue", "send")),

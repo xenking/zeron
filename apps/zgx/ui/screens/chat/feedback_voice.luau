@@ -147,6 +147,7 @@ end
 -- Core can be displaying a different seat or a managed attachment. Require
 -- a deliberate choice of a personal voice service for every such recording.
 function M.role(prompt, answer, props)
+	props.dictation = false
 	local owner = desktop:peek().token
 	serial += 1
 	local field = "role-" .. tostring(serial)
@@ -154,7 +155,7 @@ function M.role(prompt, answer, props)
 	local function view()
 		local s = desktop:get()
 		local v = s.rig_voice
-		if s.token == owner and v and v.prompt == prompt.id then return v end
+		if s.token == owner and v and (v.prompt == prompt.id or (prompt.mail and v.prompt == "mail")) then return v end
 		return {}
 	end
 	local function pending()

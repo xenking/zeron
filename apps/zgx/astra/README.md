@@ -1,9 +1,10 @@
-# Zeron Jcode 0.4.3 for macOS
+# Zeron Jcode 0.5.0 for macOS
 
 This fork runs Zeron's desktop interface against an existing Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
 and renders the standard shell, tab strip, sidebar, composer and work panels.
-OpenRig, Jcode details and Git share the resizable work panel with Files.
+OpenRig Studio opens in the same tab strip. Jcode details, Git, project
+files and Core inspectors use the resizable work panel.
 Open a section from the menu or with ⌘K. Closing it returns to the previous workspace.
 The internal Rust workspace member and bridge key are called `astra`.
 
@@ -63,7 +64,7 @@ to a server and model you intend to use. The server owns execution, queues,
 permissions and transcript history. Disconnecting drops the active history
 from the view. Check the server history before dismissing an uncertain send.
 A managed seat opens in read-only mode. Eligible OpenRig requests have
-actions in the chat. Inbox lists pending requests across seats.
+actions in the chat. **Jcode → Core requests** lists pending requests across seats.
 
 | Action | Shortcut or menu |
 | --- | --- |
@@ -79,6 +80,40 @@ actions in the chat. Inbox lists pending requests across seats.
 | [Agent controls](AGENT-CONTROL.md) | Jcode → Agent controls |
 | Hide the current panel | ⌘. |
 | Voice and Jcode preferences | ⌘, |
+
+## OpenRig
+
+Open **Inbox** (⇧⌘I) or **Files** in the sidebar. The OpenRig menu in
+the header switches sections. Escape follows a link back or returns to
+the previous chat. No connection is made to Studio at startup.
+
+- **Inbox**, **Your replies**, **Sent to agents** and **Agent messages**
+  use Studio. Pick the recipient before sending a new request. Studio
+  accepts text and links to shared files. Binary uploads are unavailable.
+  A pending delivery is never retried automatically. Check the thread
+  before resending. Comments and dictation go into the current draft.
+- **Press** displays local reading copies and internal links. Scripts and
+  remote assets stay inactive. **People** and **Agents** show the Studio
+  directory. A local seat can show its conversation and linked requests.
+  This does not sign into a seat or grant control of a managed chat.
+- **Files** uses shared roots from Core. ⌘E still opens project files.
+  Folder pins and in-progress edits live in this window. A paired host
+  must be available through the selected local Core. To save, choose Edit
+  and Save on a writable text file up to 256 KiB. A changed revision stops
+  the save. Compare the latest copy before discarding a draft.
+- The optional top-level `studio` key in `profiles.json` defaults to
+  `http://127.0.0.1:9440`. Use a trusted loopback origin without a path
+  or credentials. Core defaults to `http://127.0.0.1:7433`. Keep both
+  running separately. Studio never borrows the Core bearer token.
+
+For the opt-in window tests, point `ASTRA_TEST_FILES_LAUNCH` at a checkout
+of OpenRig with its build dependencies installed. Set
+`OPENRIG_STUDIO_TEST_DIR` to its `packages/studio` folder. Run from
+`apps/zgx` with Bun available. Tests use disposable data and local services.
+
+```sh
+justrust test --local="Native macOS windows" --locked --rerun --bin astra -- studio_ --ignored --test-threads=1
+```
 
 ## Working in chat
 
@@ -191,7 +226,8 @@ times measure the transitions the window observed. A send or choice records
 an attempt, never a server receipt. For call details use the chat trace.
 
 Switches between work panels and settings record a fixed category only.
-Fleet, Inbox and Work have separate codes. Typing and rendering stay silent.
+Fleet, Inbox and Work have separate codes. Mail, Press and shared files
+record completion or a notice without the contents. Typing and rendering stay silent.
 Repeated codes within five seconds share one summary with a sample count
 and maximum duration. A bounded queue can drop events under load. Closing
 the window drains it. A hard kill can lose the most recent events. A second

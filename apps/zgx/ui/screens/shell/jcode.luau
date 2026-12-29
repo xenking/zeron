@@ -19,8 +19,13 @@ local function cmd(kind, arg)
     a.kind = kind
     fire("command", a)
 end
+local places = require("@app/screens/rig")
 local sectionRequested=false
 local function show(name)
+    if name=="Mail" then places.go("Inbox") return end
+    if name=="Shared files" then places.go("Files") return end
+    if name=="Press" or name=="People" or name=="Agents" or name=="Sent" or name=="Messages" then places.go(name) return end
+    places.close()
     if name=="Fleet" or name=="Inbox" or name=="Needs" or name=="Work" then
         sectionRequested=panel:peek()~="OpenRig"
         fire("rig",{action="show",value=name})
@@ -170,6 +175,14 @@ function M.install()
     local old,previous,lastJump=nil,"",0
     -- These panel changes can happen entirely in the shell, without a server command.
     local lastPanel = ""
+    local placeTab = nil
+    ui.effect(function()
+        local id=state:get().id
+        if places.active() and (route.current:get().name == "settings" or panel:get() ~= "" or (placeTab and placeTab~=id)) then
+            places.close()
+        end
+        placeTab = id
+    end)
     ui.effect(function()
         local name = if route.current:get().name == "settings" then "Settings" else panel:get()
         if name == lastPanel then return end
@@ -274,7 +287,15 @@ function M.install()
     command("decision","Pending Jcode requests",nil,function()show("Decision")end)
     command("hosts","Connections","cmd+shift+h",function()show("Hosts")end)
     command("fleet","Fleet","cmd+shift+f",function()show("Fleet")end)
-    command("inbox","Inbox","cmd+shift+i",function()show("Inbox")end)
+    command("inbox","Core requests",nil,function()show("Inbox")end)
+    command("mail","Inbox","cmd+shift+i",function()places.go("Inbox")end)
+    command("sent","Sent to agents",nil,function()places.go("Sent")end)
+    command("messages","Agent messages",nil,function()places.go("Messages")end)
+    command("replies","Your replies",nil,function()places.go("Replies")end)
+    command("press","Press",nil,function()places.go("Press")end)
+    command("shared-files","Shared files",nil,function()places.go("Files")end)
+    command("people","People",nil,function()places.go("People")end)
+    command("agents","OpenRig agents",nil,function()places.go("Agents")end)
     command("agent-controls","Agent controls…",nil,function()route.settings("agent-controls")end)
     command("voice","Voice settings…",nil,function()route.settings("voice")end)
     command("models","Jcode models",nil,function()show("Models")end)
@@ -284,7 +305,7 @@ function M.install()
     command("changes","Git changes",nil,function()show("Git")end)
     command("files","Open files",nil,function()show("Files")end)
     command("dismiss","Dismiss inspector","cmd+.",function()
-        if not Trace.key({key="Escape"}) then show("") end
+        if not places.back() and not Trace.key({key="Escape"}) then show("") end
     end)
     command("session-trace","Session trace","cmd+alt+t",function()
         if j().session_id then fire("trace",{action="open_session"}) end
@@ -308,7 +329,7 @@ end
 function M.controls(size)
     return ui.row {gap="$zeron.island.gap",items="center",
         ds.IconButton {id="fleet",icon="remote-server",label="OpenRig Fleet",tooltip="OpenRig Fleet",tone="bar",w=size,h=size,on_click=function()show("Fleet")end},
-        ds.IconButton {id="inbox",icon="inbox",label="OpenRig Inbox",tooltip="OpenRig Inbox",tone="bar",w=size,h=size,on_click=function()show("Inbox")end}}
+        ds.IconButton {id="inbox",icon="inbox",label="OpenRig Inbox",tooltip="Core requests",tone="bar",w=size,h=size,on_click=function()show("Inbox")end}}
 end
 local titles = { Hosts = "Connections", Topics = "Side questions", Decision = "Requests", Swarm = "Active work",
     Mode = "Modes", Tools = "Tools and MCP", Results = "Turn results", Routing = "Accounts", Todos = "Tasks" }

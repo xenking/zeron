@@ -1,6 +1,6 @@
 [package]
 name = "astra"
-version = "0.4.3"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -27,6 +27,7 @@ chrono = { version = "0.4", default-features = false }
 cpal = "=0.17.3"
 hound = "3.5"
 ignore = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
 iroh-tickets = "=1.0.0"
 toml = "0.8"
@@ -46,6 +47,7 @@ uuid = { version = "1", features = ["v4"] }
 rustix = { version = "1", features = ["fs", "process"] }
 png = "0.18"
 zgx-gpu = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", default-features = false }
+html5ever = "0.40.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

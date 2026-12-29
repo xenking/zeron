@@ -318,6 +318,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 		end
 	end)
 	local function active(): boolean
+		if jcode and require("@app/screens/rig").active() then return false end
 		local s = if jcode then chat_of(splits.focused:get()) else route.session:get()
 		return s ~= nil and splits.current_key() == id
 	end
@@ -375,6 +376,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				hovered:set(inside)
 			end,
 			on_click = function()
+				if jcode then require("@app/screens/rig").close() end
 				splits.focus(face(id))
 			end,
 			on_aux_click = function(e: any)
@@ -524,6 +526,7 @@ function M.Strip(props: { window_x: (() -> number)?, width: (() -> number)?, sta
 		content = content,
 		offset = offset,
 		selected = function(): string?
+			if jcode and require("@app/screens/rig").active() then return nil end
 			return if jcode or route.session:get() then splits.current_key() else nil
 		end,
 		face = still_face,
@@ -639,6 +642,7 @@ function M.Strip(props: { window_x: (() -> number)?, width: (() -> number)?, sta
 						gap = "$zeron.space.hair",
 						animate = motion.tab_slide(),
 					}),
+					if jcode then require("@app/screens/rig").tab() else nil,
 				},
 			}),
 		}),

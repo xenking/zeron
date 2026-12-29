@@ -22,6 +22,7 @@ local Dock = require("@app/screens/chat/dock")
 local control = require("@ds/control")
 local Glass = require("@ds/glass")
 local jcode = ui.shared("jcode", false):peek()
+local rig_places = if jcode then require("@app/screens/rig") else nil
 local action_width = ui.shared("shell_titlebar_actions_w", 0)
 local function right_controls(): number
 	return math.max(24, action_width:get()) + 8 + ds.TitleBar.actions_right()
@@ -1492,7 +1493,7 @@ return function(props: Props): Node
 		h_full = true,
 		relative = true,
 		hidden = function(): boolean
-			return away()
+			return away() or (rig_places ~= nil and rig_places.active())
 		end,
 		on_mount = function(el: any)
 			splits.set_area(el)
@@ -1595,6 +1596,7 @@ return function(props: Props): Node
 		pointer_events = "none",
 		ui.div { id = "shell-drag", absolute = true, left = 0, right = 0, top = 0, h = TITLE_H, window_drag = true },
 		split_area,
+		if rig_places then rig_places.view() else nil,
 		if props.settings
 			then ui.column {
 				grow = 1,

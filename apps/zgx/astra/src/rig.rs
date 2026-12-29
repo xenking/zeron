@@ -581,6 +581,12 @@ impl Rig {
         Ok(Self::init(Some(base.trim_end_matches('/').to_owned())))
     }
 
+    pub(crate) fn local_origin(&self) -> Result<&str, String> {
+        self.base
+            .as_deref()
+            .ok_or_else(|| "Check the local OpenRig Core address.".into())
+    }
+
     fn init(base: Option<String>) -> Self {
         Self {
             base,

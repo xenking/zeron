@@ -366,6 +366,10 @@ mod machine_ui;
 mod multihost;
 mod navigation;
 mod projects;
+mod studio_files;
+mod studio_live;
+mod studio_mail;
+mod studio_press;
 
 #[test]
 fn native_diagnostics_settings_toggles_clears_and_does_not_connect() {

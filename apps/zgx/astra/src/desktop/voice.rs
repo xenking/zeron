@@ -174,13 +174,36 @@ impl Desktop {
             .find(|t| t.token() == token && self.voice_source(t))
     }
 
+    fn role_prompt_valid(&self, id: &str) -> bool {
+        if let Some(item) = id.strip_prefix("mail/") {
+            self.mail_visible() && !self.rig_mail.busy() && self.rig_mail.has_item(item)
+        } else {
+            !self.mail_visible()
+                && self
+                    .rig
+                    .view()
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|p| p.input != "Model ID" && p.id == id)
+        }
+    }
+
     pub(super) fn role_voice_view(&self) -> Value {
-        let Some(prompt) = &self.rig.view().prompt else {
+        let prompt = if self.mail_visible() {
+            self.role_voice
+                .as_ref()
+                .map_or("mail", |clip| clip.prompt.as_str())
+        } else if let Some(prompt) = self
+            .rig
+            .view()
+            .prompt
+            .as_ref()
+            .filter(|p| p.input != "Model ID")
+        {
+            prompt.id.as_str()
+        } else {
             return Value::Null;
         };
-        if prompt.input == "Model ID" {
-            return Value::Null;
-        }
         let mut seen = std::collections::HashSet::new();
         let sources: Vec<_> = self
             .tabs
@@ -189,7 +212,7 @@ impl Desktop {
             .map(|t| json!({"token":t.token(),"name":t.host.name}))
             .collect();
         let clip = self.role_voice.as_ref().and_then(|clip| {
-            if clip.owner != self.tab().token() || clip.prompt != prompt.id {
+            if clip.owner != self.tab().token() || clip.prompt != prompt {
                 return None;
             }
             let source = self.source(&clip.source)?;
@@ -200,7 +223,7 @@ impl Desktop {
             };
             Some(json!({"id":clip.id,"field":clip.field,"status":status,"source":source.host.name,"text":text}))
         });
-        json!({"prompt":prompt.id,"sources":sources,"clip":clip})
+        json!({"prompt":prompt,"sources":sources,"clip":clip})
     }
 
     pub(super) fn clear_role_voice(&mut self) {
@@ -210,12 +233,9 @@ impl Desktop {
     }
 
     pub(super) fn role_dictation(&mut self, arg: &Value) -> Result<(), String> {
-        let prompt = self
-            .rig
-            .view()
-            .prompt
-            .as_ref()
-            .filter(|p| p.input != "Model ID" && arg["prompt"] == p.id)
+        let prompt = arg["prompt"]
+            .as_str()
+            .filter(|id| self.role_prompt_valid(id))
             .ok_or("This OpenRig prompt changed.")?;
         if arg["action"] == "record" {
             let source = self
@@ -237,7 +257,7 @@ impl Desktop {
                     .filter(|f| !f.is_empty())
                     .ok_or("Select a feedback field.")?
                     .into(),
-                prompt: prompt.id.clone(),
+                prompt: prompt.to_owned(),
                 owner: self.tab().token(),
                 source: source.token(),
                 id: uuid::Uuid::new_v4().to_string(),
@@ -251,7 +271,7 @@ impl Desktop {
             .role_voice
             .as_ref()
             .filter(|c| {
-                c.prompt == prompt.id
+                c.prompt == prompt
                     && c.owner == self.tab().token()
                     && arg["clip"] == c.id
                     && arg["field"] == c.field
@@ -310,12 +330,7 @@ impl Desktop {
             return false;
         };
         if self.tab().token() != clip.owner
-            || self
-                .rig
-                .view()
-                .prompt
-                .as_ref()
-                .is_none_or(|p| p.id != clip.prompt)
+            || !self.role_prompt_valid(&clip.prompt)
             || self.source(&clip.source).is_none()
             || (matches!(clip.stage, Stage::Recording) && self.recording.is_none())
         {

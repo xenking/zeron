@@ -233,10 +233,11 @@ fn reply_turn_diff_is_unique_on_hover_and_waits_for_the_recorded_comparison() {
         "--- ui/screens/chat/composer.luau\n+++ ui/screens/chat/composer.luau\n@@ -1 +1 @@\n-old\n+new\n"
     );
     publish(&mut app, &s);
+    // The workspace can fall past the line budget of the full-window tree.
     assert!(
-        app.tree().contains("1 recorded file change"),
-        "{}",
-        app.tree()
+        app.shown(r#"#astra-workspace >> "Turn diff · 1 recorded file change""#),
+        "missing recorded comparison in the Git panel: {:?}",
+        app.texts()
     );
     assert_eq!(
         app.host.shared("astra.panel", Value::Nil).get().to_json(),

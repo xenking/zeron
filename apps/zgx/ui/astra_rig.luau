@@ -389,6 +389,11 @@ local Panel = ui.component(function(props)
 					} },
 					ds.Select { name = "State", size = "sm", w = 126, value = phase, options = options("state", "All states") },
 				},
+				ui.row {
+					w_full = true, justify = "end",
+					ds.Button { "Sent to agents", id = "work-open-sent", size = "sm", tone = "ghost",
+						on_click = function() require("@app/screens/rig").go("Sent") end },
+				},
 			}
 		end),
 		ui.show(focused, function()
