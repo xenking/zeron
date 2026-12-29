@@ -129,7 +129,7 @@ function M.render(block)
 			},
 			ui.text { summary, literal = true, text_size = "$font.size.sm", color = tone, min_w = 0, truncate = true },
 			ui.show(function() return item:get().stats ~= nil end, function()
-				return ui.row { items = "center", gap = 3, shrink = 0,
+				return ui.row { items = "center", gap = "$space.1", shrink = 0,
 					ui.text { function() return "+" .. ((item:get().stats or {}).added or 0) end,
 						text_size = "$font.size.xs", color = "$zeron.diff.added", tabular = true },
 					ui.text { function() return "−" .. ((item:get().stats or {}).removed or 0) end,

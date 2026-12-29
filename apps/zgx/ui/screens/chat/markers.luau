@@ -29,12 +29,31 @@ local function current()
 end
 
 local function key(s, id)
+	-- Live assistant text carries stream:<message_id>. History keeps only the
+	-- original ID. Preserve two distinct rows if both are already present.
+	local original = string.match(id, "^stream:(.+)$")
+	if original and not store.messages:index_of("id", original) then id = original end
 	local scoped = if string.sub(id, 1, 6) == "local:" then s.token else s.bookmark_key
 	return tostring(#scoped) .. "/" .. scoped .. "/" .. id
 end
 
 local function bookmarks(id)
 	return if string.sub(id, 1, 6) == "local:" then temporary else saved
+end
+
+local function private(item)
+	local detail = item.detail or {}
+	return detail.hidden or detail.memory or item.role == "memory" or string.sub(item.role, 1, 7) == "Memory "
+		or string.lower(detail.name or (detail.tool or {}).name or "") == "memory"
+end
+
+-- A settled decision starts a turn just like a user prompt. An outstanding
+-- request stays on its question card, and tool output is never a prompt.
+local function turn(row, item)
+	local detail = item.detail or {}
+	local tool = detail.tool or {}
+	return row.role == "user" or ((detail.ask or tool.ask) and detail.complete ~= false
+		and not detail.failed and not detail.error and not tool.is_error)
 end
 
 local function locate(s, rows)
@@ -51,7 +70,7 @@ end
 local function toggle_bookmark(s, index, expected)
 	local row = store.messages:peek()[index]
 	local raw = projected(s)[index]
-	if not row or not raw or raw.id ~= row.id or (expected and row.id ~= expected) then return end
+	if not row or not raw or raw.id ~= row.id or private(raw) or (expected and row.id ~= expected) then return end
 	local marks, id = bookmarks(row.id), key(s, row.id)
 	local next_marks = table.clone(marks:peek())
 	next_marks[id] = if next_marks[id] then nil else true
@@ -68,10 +87,12 @@ local function go(s, index, expected)
 	list:scroll_to_row(index, { align = "start" })
 end
 
-local function marked(s, rows, before)
+local function previous(s, rows, before, include_turns)
+	local raw = projected(s)
 	for i = before - 1, 1, -1 do
 		local id = rows[i].id
-		if bookmarks(id):peek()[key(s, id)] then return i end
+		if raw[i] and raw[i].id == id and not private(raw[i]) and
+			((include_turns and turn(rows[i], raw[i])) or bookmarks(id):peek()[key(s, id)]) then return i end
 	end
 	return nil
 end
@@ -88,13 +109,13 @@ end
 
 -- Only a user navigation command starts a fetch. A changing live tail is not
 -- proof that history arrived. Wait for the old first ID to move down the list.
-local function earlier(instance, s, rows, bookmark, remaining)
+local function earlier(instance, s, rows, kind, remaining)
 	if not s.j.earlier or not rows[1] or not s.j.rows[1] or remaining <= 0
-		or (bookmark and not off_page(s)) then return end
+		or (kind == "bookmark" and not off_page(s)) then return end
 	local request = {
 		token = s.token, scope = s.bookmark_key, clean = mode.enabled(s.j, s.bookmark_key),
 		head = rows[1].id, source = s.j.rows[1].id,
-		bookmark = bookmark, remaining = remaining - 1, error = s.j.error,
+		kind = kind, remaining = remaining - 1, error = s.j.error,
 	}
 	instance.pending = request
 	ui.after(15000, function()
@@ -118,14 +139,14 @@ local function resume(instance)
 	if #raw ~= #rows or not rows[1] or not raw[1] or raw[1].id ~= rows[1].id then return end
 	if s.j.rows[1].id == request.source and s.j.earlier then return end
 	instance.pending = nil
-	if request.keep_position then return end
+	if request.kind == "prefetch" then return end
 	for i, row in ipairs(rows) do
 		if row.id ~= request.head then continue end
-		local target = if request.bookmark then marked(s, rows, i) else i - 1
+		local target = if request.kind == "row" then i - 1 else previous(s, rows, i, request.kind == "turn")
 		if target and target > 0 then
 			go(s, target, rows[target].id)
-		elseif request.bookmark then
-			earlier(instance, s, rows, true, request.remaining)
+		elseif request.kind ~= "row" then
+			earlier(instance, s, rows, request.kind, request.remaining)
 		end
 		return
 	end
@@ -136,13 +157,13 @@ local function move(by, bookmark)
 	if not s or not active or active.which() ~= s.j.session_id then return end
 	local rows = store.messages:peek()
 	local index = locate(s, rows) or (if by < 0 then #rows + 1 else 0)
-	local target = if bookmark then marked(s, rows, index) else index + by
+	local target = if bookmark then previous(s, rows, index) else index + by
 	if target and rows[target] then
 		active.pending = nil
 		go(s, target, rows[target].id)
 	elseif by < 0 and not active.pending then
 		-- Bound one bookmark search even for stale or hidden IDs.
-		earlier(active, s, rows, bookmark, if bookmark then 8 else 1)
+		earlier(active, s, rows, if bookmark then "bookmark" else "row", if bookmark then 8 else 1)
 	end
 end
 
@@ -169,7 +190,49 @@ end
 
 local function preview(text)
 	local cut = utf8.offset(text, 181)
-	return if cut then string.sub(text, 1, cut - 1) .. "…" else text
+	local line = string.gsub(if cut then string.sub(text, 1, cut - 1) else text, "%s+", " ")
+	return if cut then line .. "…" else line
+end
+
+local function turn_preview(mark, rows, raw)
+	local start = mark.index
+	local row, item = rows[start], raw[start]
+	if not row or row.id ~= mark.id or not item or item.id ~= row.id or private(item) then return "" end
+	-- An explicit bookmark on an assistant row keeps that reply together
+	-- with its own prompt, even if a later response completed the turn.
+	local stop = #rows
+	if not turn(row, item) then
+		if string.lower(item.role) ~= "assistant" then return preview(row.text) end
+		stop = start
+		repeat
+			start -= 1
+			row, item = rows[start], raw[start]
+			if not row or not item or item.id ~= row.id then return preview(rows[stop].text) end
+		until not private(item) and turn(row, item)
+	end
+	local prompt = row.text
+	local detail = item.detail or {}
+	local ask = detail.ask or (detail.tool or {}).ask
+	if type(ask) == "table" then
+		local first = (ask.questions or {})[1]
+		prompt = if first and first.question then first.question else "Decision"
+	elseif not string.find(prompt, "%S") and row.attachments and row.attachments[1] then
+		prompt = row.attachments[1].name or "Image"
+	end
+	-- Prefer the final response, not a progress note before a tool call.
+	local answer
+	for i = start + 1, stop do
+		local next_item = raw[i]
+		if not next_item or next_item.id ~= rows[i].id then break end
+		if private(next_item) then continue end
+		if turn(rows[i], next_item) then break end
+		local d = next_item.detail or {}
+		if string.lower(next_item.role) == "assistant" and not d.tool and not d.command and not d.ask
+			and string.find(rows[i].text, "%S") then
+			answer = rows[i].text
+		end
+	end
+	return (if answer then preview(answer) .. "\n" else "") .. preview(prompt)
 end
 
 -- Only a scroll gesture should prefetch. Layout changes, restored positions
@@ -183,8 +246,7 @@ function M.wheel(e)
 		if active ~= instance or instance.pending or shared.offset:peek() > 240 then return end
 		local now = current()
 		if not now or now.token ~= s.token or now.bookmark_key ~= s.bookmark_key then return end
-		earlier(instance, now, store.messages:peek(), false, 1)
-		if instance.pending then instance.pending.keep_position = true end
+		earlier(instance, now, store.messages:peek(), "prefetch", 1)
 	end)
 	return false
 end
@@ -224,11 +286,11 @@ function M.rail(which, list, foot)
 		if not s or which() ~= s.j.session_id or not rail_visible:get() then return result end
 		local raw = source:get()
 		for i, row in ipairs(store.messages:get()) do
-			local id = key(s, row.id)
 			local item = raw[i]
-			local answer = item and item.id == row.id and (item.detail or {}).ask
-			if row.role == "user" or answer or bookmarks(row.id):get()[id] then
-				table.insert(result, { id = row.id, key = id, index = i, ordinal = #result + 1, user = row.role == "user" })
+			if not item or item.id ~= row.id or private(item) then continue end
+			local id = key(s, row.id)
+			if turn(row, item) or bookmarks(row.id):get()[id] then
+				table.insert(result, { id = row.id, key = id, index = i, ordinal = #result + 1 })
 			end
 		end
 		return result
@@ -238,7 +300,7 @@ function M.rail(which, list, foot)
 		local anchor = shared.anchor:get()
 		local pos = if anchor then store.messages:index_of("id", anchor.id) else nil
 		local picked = selected:get()
-		local at = if pos then 1 else #items
+		local at = if pos then 1 elseif #items > 1 then #items + 1 else #items
 		for i, mark in ipairs(items) do
 			if mark.key == picked then return i end
 			if pos and mark.index <= pos then at = i end
@@ -256,12 +318,32 @@ function M.rail(which, list, foot)
 		local at, h = current_mark:get(), height()
 		offset:set(math.max(0, (at - 0.5) * 14 - h / 2))
 	end)
+	local function latest()
+		if not current() or active ~= instance or not list:peek() then return end
+		instance.pending = nil
+		selected:set("")
+		require("@ds/transcript").latest()
+	end
 	local function scroll(e)
 		if not e.alt or not e.dy or e.dy == 0 then return false end
 		local s, items = current(), marks:peek()
 		if not s or active ~= instance or #items == 0 then return false end
-		local next_mark = items[math.clamp(current_mark:peek() + math.sign(e.dy), 1, #items)]
-		go(s, next_mark.index, next_mark.id)
+		local at = current_mark:peek()
+		local index = at + math.sign(e.dy)
+		local anchor = shared.anchor:peek()
+		if e.dy < 0 and items[at] and selected:peek() ~= items[at].key
+			and (not anchor or anchor.id ~= items[at].id or (anchor.dy or 0) < -1) then
+			index = at
+		end
+		local mark = items[index]
+		if mark then
+			instance.pending = nil
+			go(s, mark.index, mark.id)
+		elseif index < 1 and not instance.pending then
+			earlier(instance, s, store.messages:peek(), "turn", 8)
+		elseif index > #items then
+			latest()
+		end
 		return true
 	end
 	return ui.scroll {
@@ -283,29 +365,14 @@ function M.rail(which, list, foot)
 				px = ui.raw(2, "room for the highlighted tick"), py = 0, items = "center", justify = "end", cursor = "pointer",
 				on_hover = function(inside) hover:set(inside) end,
 				label = function() return (if pinned() then "Bookmarked message " else "Message ") .. mark.index end,
+				tooltip_placement = { side = "left", align = "center", offset = 4 }, tooltip_delay = 100,
 				tooltip = HoverCard.Tip { max_w = 340, px = "$space.3", py = "$space.2", gap = "$space.1",
 					ds.Text { function() return "Message " .. mark.ordinal .. " of " .. #marks:get() end,
 						style = "caption", weight = "$font.weight.medium" },
 					ds.Text { max_w = 340, wrap = true, function()
-					local s = current()
-					if not s or key(s, mark.id) ~= mark.key then return "" end
-					local rows = store.messages:get()
-					local row = rows[mark.index]
-					if not row or row.id ~= mark.id then return "" end
-					if not mark.user then return preview(row.text) end
-					local first, second = "", ""
-					local start = mark.index
-					while start > 1 and rows[start].role ~= "user" do start -= 1 end
-					if rows[start].role == "user" then second = preview(rows[start].text) end
-					for i = start, #rows do
-						if i > start and rows[i].role == "user" then break end
-						local raw = source:get()[i]
-						if raw and raw.id == rows[i].id and string.lower(raw.role) == "assistant" and rows[i].text ~= "" then
-							first = preview(rows[i].text)
-							if i == mark.index or mark.user then break end
-						end
-					end
-					return first .. (if first ~= "" and second ~= "" then "\n" else "") .. second
+						local s = current()
+						if not s or key(s, mark.id) ~= mark.key then return "" end
+						return turn_preview(mark, store.messages:get(), source:get())
 					end },
 					ds.Text { function()
 						return "Click to jump · ⌘ click to " .. (if pinned() then "remove bookmark" else "bookmark")
@@ -330,14 +397,9 @@ function M.rail(which, list, foot)
 				id = "rail-end", w = 23, h = 14, shrink = 0, bg = "#00000000", hover = { bg = "#00000000" },
 				px = ui.raw(2, "align with the message ticks"), py = 0, items = "center", justify = "end",
 				label = "Jump to end", tooltip = "Jump to end", cursor = "pointer",
-				on_click = function()
-					local el = list:peek()
-					if not current() or active ~= instance or not el then return end
-					instance.pending = nil
-					selected:set("")
-					el:scroll_to_row(store.messages:len(), { align = "end" })
-				end,
-				ui.div { w = 8, h = 3, rounded = "$radius.sm", bg = "$accent" },
+				on_click = latest,
+				ui.div { w = function() return if current_mark:get() > #marks:get() then 16 else 8 end,
+					h = 3, rounded = "$radius.sm", bg = "$accent" },
 			}
 		end),
 	}

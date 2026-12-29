@@ -1,6 +1,7 @@
 //! ZGX event handlers and the pinned SDK against disposable project servers.
 use super::*;
 
+mod chips;
 mod folders;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 use zgx_script::driver::{drag_between, middle, right_click_at};
@@ -132,6 +133,11 @@ fn route(ui: &mut Window, model: &str, effort: &str, speed: &str) {
     assert!(ui.app.find("#jcode-inspector").is_none());
 }
 
+fn composer_inset(ui: &mut Window) -> f32 {
+    let model = ui.app.bounds("#composer-model");
+    846. - model.y - model.height
+}
+
 #[test]
 fn two_projects_reverse_creation_queue_and_restart() {
     let dir = tempfile::tempdir_in("/private/tmp").unwrap();
@@ -239,6 +245,7 @@ fn two_projects_reverse_creation_queue_and_restart() {
     ui.settle(|d| d.visible == panes);
     ui.app.frames(26);
     ui.capture("03-split");
+    let started_inset = composer_inset(&mut ui);
     let original = ui.app.bounds(&left);
     let divider = ui.app.bounds("#split-divider-row:/1");
     let (x, y) = middle(divider);
@@ -315,13 +322,13 @@ fn two_projects_reverse_creation_queue_and_restart() {
     );
     let viewport = ui.app.ui.runtime.signal((1320., 846.));
     ui.app.host.window_size(viewport.clone());
-    viewport.set((700., 846.));
-    ui.app.ui.scene.borrow_mut().resize(700., 846.);
+    viewport.set((760., 846.));
+    ui.app.ui.scene.borrow_mut().resize(760., 846.);
     ui.app.frames(54);
     ui.settle(|d| d.visible.is_empty());
     assert!(ui.app.find(&left).is_none());
     assert_eq!(ui.app.text("#draft"), "Keep this draft in B");
-    crate::ui_tests::capture(&mut ui.app, "09-narrow", 700, 846);
+    crate::ui_tests::capture(&mut ui.app, "09-narrow", 760, 846);
     viewport.set((1320., 846.));
     ui.app.ui.scene.borrow_mut().resize(1320., 846.);
     ui.app.frames(54);
@@ -387,6 +394,11 @@ fn two_projects_reverse_creation_queue_and_restart() {
         );
     }
     ui.capture("12-reattached");
+    let docked_inset = composer_inset(&mut ui);
+    assert!(
+        started_inset > 0. && (started_inset - docked_inset).abs() <= 2.,
+        "Model row bottom inset changed after restoring chat {started_inset} -> {docked_inset}"
+    );
     let after = ui
         .app
         .host
@@ -705,6 +717,58 @@ fn machine_switch_returns_to_focused_draft_with_its_unsent_options() {
             !trace(root, host)
                 .iter()
                 .any(|e| e["req"] == "create_session")
+        );
+    }
+}
+
+#[test]
+fn copy_draft_here_preserves_both_projects_and_copies_text_to_a_fresh_tab() {
+    let dir = tempfile::tempdir_in("/private/tmp").unwrap();
+    let root = dir.path();
+    let _peers = prepare(root, &["Office", "Home"]);
+    let mut ui = launch(root);
+    connect(&mut ui);
+    project(&mut ui, root, "A");
+    route(&mut ui, "gpt-5.4", "high", "fast");
+    host(&mut ui, "Home");
+    project(&mut ui, root, "B");
+    let b = ui.desk.borrow().tab().id;
+    host(&mut ui, "Office");
+    ui.app.click(r#"role:button "Choose host""#);
+    ui.app.frames(40);
+    ui.app.click("#copy-draft-3");
+    ui.app.frames(36);
+    {
+        let d = ui.desk.borrow();
+        assert_eq!(d.tab().host.name, "Home");
+        assert_eq!(d.tabs.len(), 3);
+        assert_ne!(d.tab().id, b);
+    }
+    ui.settle(|d| d.tab().harness.view.online);
+    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.frames(44);
+    assert_eq!(ui.app.text("#draft"), "First from A");
+    {
+        let d = ui.desk.borrow();
+        assert!(d.tab().draft.cwd.is_empty());
+        assert!(d.tab().draft.context_folders.is_empty());
+        assert!(d.tab().draft.route.model.is_none() && d.tab().draft.route.effort.is_none());
+        assert!(d.tab().draft.files.is_empty() && d.tab().draft.skill.is_none());
+        assert_eq!(d.tabs[0].draft.text, "First from A");
+        assert_eq!(d.tabs[0].draft.route.model.as_deref(), Some("gpt-5.4"));
+    }
+    ui.capture("copy-draft-new-tab");
+    tab(&mut ui, b);
+    assert_eq!(ui.app.text("#draft"), "First from B");
+    assert_eq!(
+        ui.desk.borrow().tab().draft.cwd,
+        root.join("B").display().to_string()
+    );
+    for name in ["Home", "Office"] {
+        assert!(
+            !trace(root, name)
+                .iter()
+                .any(|r| r["req"] == "create_session")
         );
     }
 }

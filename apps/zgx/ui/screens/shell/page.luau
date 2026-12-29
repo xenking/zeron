@@ -108,7 +108,8 @@ return function(props: Props): Node
 		return if f then { f } else {}
 	end)
 	local grouped_now = ui.computed(function(): boolean
-        if jcode and (page_row.width or 0) < 720 then return false end
+		-- Keep the focused chat usable at the native 760 pt minimum window width.
+		if jcode and (page_row.width or 0) < 780 then return false end
 		return #members:get() >= 2
 	end)
 	local function grouped(): boolean

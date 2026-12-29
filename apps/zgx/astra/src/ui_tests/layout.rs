@@ -735,3 +735,42 @@ fn file_panel_is_restored_only_on_the_attached_host_and_without_message_text() {
         }
     }
 }
+
+#[test]
+fn default_clean_setting_and_per_host_full_override_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    for restart in [false, true] {
+        let Shell { mut app, .. } = shell_with_storage(1320., Some(dir.path()));
+        let signal = app.host.shared("astra", Value::Nil);
+        let mut s: Json = serde_json::from_str(&signal.get().to_json()).unwrap();
+        s["j"]["rows"] = json!([
+            {"id":"success","role":"tool","text":"Done","detail":{"name":"read","complete":true}},
+            {"id":"failure","role":"tool","text":"Error","detail":{"name":"exec","failed":true}},
+            {"id":"reply","role":"assistant","text":"Tests need attention"}
+        ]);
+        let select = |app: &mut TestApp, state: &mut Json, name: &str| {
+            state["bookmark_key"] = json!(format!("{name}:current"));
+            signal.set(Value::from_json(&state.to_string()).unwrap());
+            app.frames(32);
+            assert_eq!(app.error(), None);
+            assert!(app.find("#tool-result-failure").is_some());
+        };
+        select(&mut app, &mut s, "alpha");
+        assert!(app.find("#tool-result-success").is_some());
+        if !restart {
+            app.host
+                .set_state("settings_clean_chat_default", Value::Bool(true))
+                .unwrap();
+            app.frames(28);
+            assert!(app.find("#tool-result-success").is_none());
+            app.click("#transcript-full");
+            app.frames(22);
+            assert!(app.find("#tool-result-success").is_some());
+        }
+        select(&mut app, &mut s, "beta");
+        assert!(app.find("#tool-result-success").is_none());
+        select(&mut app, &mut s, "alpha");
+        assert!(app.find("#tool-result-success").is_some());
+        app.host.save();
+    }
+}

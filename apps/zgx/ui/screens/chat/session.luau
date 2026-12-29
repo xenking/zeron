@@ -84,6 +84,7 @@ end
 local function Session(id: Id?): Node
 	local which = resolve(id :: any)
 	local list = if jcode then ui.ref() else nil
+	local first = if jcode then ui.use_state(nil :: string?) else nil
 	local function open_link(target: string)
 		local chat = string.match(target, "^zeron%-chat:([%w%-_]+)$")
 		if chat then
@@ -238,6 +239,7 @@ local function Session(id: Id?): Node
 						messages = store.messages,
 						offset = offset,
 						keep = shared.anchor,
+						first_visible = first,
 						session = shared.shown,
 						was_at_end = function(id: string): boolean?
 							return if entering and entering.id == id then entering.at_end else nil
@@ -287,6 +289,7 @@ local function Session(id: Id?): Node
 						end),
 						find = Find.marks(),
 					},
+					if first then require("@app/screens/chat/pinned_dictation")(first, list, room.foot) else nil,
 					if jcode then require("@app/screens/chat/markers").rail(which, list, room.foot) else nil,
 					Find.Bar(),
 				},

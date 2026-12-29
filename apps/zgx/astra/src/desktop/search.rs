@@ -127,7 +127,7 @@ impl Search {
             .chain(others)
             .filter(|t| allowed(t))
         {
-            let key = tab.host.key();
+            let key = tab.host.session_scope();
             if seen.contains(&key) {
                 continue;
             }
@@ -186,7 +186,7 @@ impl Search {
                     && allowed(tab)
                     && tab.harness.view.generation == target.generation
                     && tab.harness.view.host_id == target.identity
-                    && tab.host.key() == target.key
+                    && tab.host.session_scope() == target.key
             });
             let result = if !live {
                 if matches!(&target.state,State::Done(answer) if answer.status=="Disconnected") {

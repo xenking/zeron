@@ -320,7 +320,8 @@ fn rejects_insecure_remote_and_unverified_local_targets() {
     assert!(
         Profile::Paired {
             origin: "http://127.0.0.1".into(),
-            token: "example".into()
+            token: "example".into(),
+            revocation: PathBuf::new(),
         }
         .dial()
         .is_err()

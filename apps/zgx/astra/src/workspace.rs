@@ -1,9 +1,11 @@
 //! Per-attachment workbench. The UI can submit gestures, never a transport,
 //! checkout root, shell program or permission. Rebinding retires the old mailbox.
 use std::{
+    fs::File,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
@@ -68,9 +70,36 @@ pub struct Workspace {
     terminal: Option<Shell>,
 }
 
+// Pin the directory on first use, off the UI thread. The path alone can be
+// reused by a different checkout while an editor or Git panel is open.
+struct Checkout {
+    path: PathBuf,
+    directory: File,
+    device: u64,
+    inode: u64,
+}
+
+impl Checkout {
+    fn open(path: PathBuf) -> Result<Self> {
+        let directory = File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&path)
+            .context("Workspace unavailable")?;
+        let meta = directory.metadata()?;
+        Ok(Self {
+            path,
+            directory,
+            device: meta.dev(),
+            inode: meta.ino(),
+        })
+    }
+}
+
 struct Binding {
     session: String,
     cwd: PathBuf,
+    checkout: OnceLock<Checkout>,
     local_owner: bool,
     context_only: bool,
     client: Option<JcodeClient>,
@@ -90,16 +119,28 @@ impl Binding {
     }
 
     fn owner_root(&self) -> Result<PathBuf> {
+        Ok(self.checkout()?.path.clone())
+    }
+
+    fn checkout(&self) -> Result<&Checkout> {
         self.current()?;
         ensure!(self.local_owner, "Requires a verified local owner");
         ensure!(self.cwd.is_absolute(), "No absolute working directory");
         let root = self.cwd.canonicalize().context("Workspace unavailable")?;
-        ensure!(root.is_dir(), "Workspace is not a directory");
         ensure!(
             !self.context_only || root == self.cwd,
             "Context folder changed. Choose it again."
         );
-        Ok(root)
+        if self.checkout.get().is_none() {
+            let _ = self.checkout.set(Checkout::open(root.clone())?);
+        }
+        let checkout = self.checkout.get().context("Workspace unavailable")?;
+        let meta = self.cwd.metadata().context("Workspace unavailable")?;
+        ensure!(
+            root == checkout.path && meta.dev() == checkout.device && meta.ino() == checkout.inode,
+            "Workspace folder changed. Reconnect before continuing."
+        );
+        Ok(checkout)
     }
 
     fn remote(&self) -> Result<&JcodeClient> {
@@ -189,6 +230,7 @@ impl Workspace {
         self.binding = Some(Arc::new(Binding {
             session: session.into(),
             cwd: PathBuf::from(cwd),
+            checkout: OnceLock::new(),
             local_owner: local_owner || context_only,
             context_only,
             client,
@@ -285,6 +327,8 @@ impl Workspace {
             "Workspace busy, try again when ready"
         );
 
+        // A scan or diff can outlive the directory name it started from.
+        let source = Arc::clone(&binding);
         let job: Box<dyn FnOnce() -> Result<Update> + Send> = match action {
             "files" => {
                 let query = value.to_owned();
@@ -369,7 +413,7 @@ impl Workspace {
                 if self.terminal.is_some() {
                     return Ok(());
                 }
-                Box::new(move || terminal::options(&binding.owner_root()?).map(Update::Terminal))
+                Box::new(move || terminal::options(binding.checkout()?).map(Update::Terminal))
             }
             _ => bail!("Unknown workspace action"),
         };
@@ -377,7 +421,21 @@ impl Workspace {
         thread::Builder::new()
             .name("workspace".into())
             .spawn(move || {
-                let _ = tx.send(job());
+                let result = job().and_then(|update| {
+                    if source.local_owner
+                        && matches!(
+                            update,
+                            Update::Files { .. }
+                                | Update::Expanded { .. }
+                                | Update::Git(_)
+                                | Update::Comparison(_)
+                        )
+                    {
+                        source.checkout()?;
+                    }
+                    Ok(update)
+                });
+                let _ = tx.send(result);
             })?;
         self.pending = Some(rx);
         self.view.busy = true;

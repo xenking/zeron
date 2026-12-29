@@ -138,6 +138,17 @@ return function(c,allowed)
             return false
         end
         local function first_change() return (Skills.context(view.j()).pending or {})[1] end
+        local function icon()
+            if first_change() then return "clock-circle" end
+            local first = pins(c)[1]
+            if not first then return "tuning" end
+            for _, skill in ipairs(view.j().skills or {}) do
+                local name, glyph = Skills.info(skill)
+                if name == first and glyph then return glyph end
+            end
+            local _, fallback = Skills.info(first)
+            return fallback or "pin"
+        end
         local function label()
             local change = first_change()
             if change then return change.name .. " · " .. (if change.enabled then "Pin" else "Unpin") .. " after this turn" end
@@ -177,7 +188,7 @@ return function(c,allowed)
                 trigger=function(state)
                     menu=state
                     return chip("jcode-composer-menu",label,menu.toggle,
-                        ds.Icon {name=function()return if first_change() then "clock-circle" else "tuning" end,size=15,
+                        ds.Icon {name=icon,size=15,
                             color=function()return if first_change() or #pins(c)>0 then "$accent" else "currentColor" end},
                         ui.show(function()return (first_change() or #pins(c)>0) and view.width()>=520 end,
                             ui.text {short,color="$accent",max_w=84,truncate=true}))

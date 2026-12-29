@@ -413,6 +413,16 @@ struct Binding {
     client: Arc<Mutex<Option<JcodeClient>>>,
 }
 
+/// A reusable socket or SSH alias is an address. When the daemon provides
+/// its identity, include it in the namespace for saved session data.
+pub(crate) fn session_scope(route: &str, identity: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+    match identity {
+        Some(id) => format!("{:x}", Sha256::digest(format!("{route}\0{id}"))),
+        None => route.to_owned(),
+    }
+}
+
 #[derive(Default)]
 pub struct Harness {
     pub view: View,
@@ -510,7 +520,11 @@ impl Harness {
                             profile.is_local(),
                             managed || matches!(profile, Profile::Private { .. }),
                         );
-                        worker.queue_markers = queue_markers;
+                        worker.queue_markers = queue_markers.map(|mut markers| {
+                            markers.host =
+                                session_scope(&markers.host, worker.view.host_id.as_deref());
+                            markers
+                        });
                         worker.full_history = full_history;
                         if !worker.private {
                             worker.view.route_blocked = route.blocked;
@@ -1097,11 +1111,12 @@ impl Worker {
     }
 }
 
+const PAIR_REVOKED: &str =
+    "Access revoked. Pair this device again, then reopen Zeron with the updated profile.";
+
 fn reason(error: sdk::Error) -> String {
     match error.kind {
-        sdk::ErrorKind::Paired(sdk::PairedFailure::Revoked) => {
-            "Access revoked. Pair this device again before connecting.".into()
-        }
+        sdk::ErrorKind::Paired(sdk::PairedFailure::Revoked) => PAIR_REVOKED.into(),
         sdk::ErrorKind::Paired(sdk::PairedFailure::AtCapacity) => {
             "Host at capacity. Try again later.".into()
         }

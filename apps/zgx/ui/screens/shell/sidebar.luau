@@ -524,7 +524,7 @@ local function catalog_bar(count: () -> number, expanded: State<boolean>): Node
 	local function tab(active: boolean, title: string): Node
 		return ui.button {
 			id = if active then "jcode-active" else "jcode-projects", label = title,
-			h = 24, px = 7, py = 0, gap = 5, items = "center", rounded = "$radius.sm",
+			h = 24, px = "$zeron.space.tight", py = 0, gap = "$space.1", items = "center", rounded = "$radius.sm",
 			color = function() return if active_only:get() == active then "$text.primary" else "$text.tertiary" end,
 			bg = function() return if active and active_only:get() then "$hover" else "#00000000" end,
 			hover = { bg = "$hover", color = "$text.primary" },
@@ -547,7 +547,7 @@ local function catalog_bar(count: () -> number, expanded: State<boolean>): Node
 		}
 	end
 	return ui.row {
-		w_full = true, h = 24, gap = 2, items = "center",
+		w_full = true, h = 24, gap = "$zeron.space.hair", items = "center",
 		tab(false, "Projects"), tab(true, "Active"), ui.div { grow = 1 },
 		if add then ui.show(add.can_open, function()
 			return ds.IconButton {

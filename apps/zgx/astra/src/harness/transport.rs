@@ -31,6 +31,9 @@ pub enum Profile {
     Paired {
         origin: String,
         token: String,
+        // Derived only by the private Store. Never trust a path from JSON.
+        #[serde(skip)]
+        revocation: PathBuf,
     },
 }
 
@@ -85,9 +88,13 @@ impl Profile {
         {
             return Err("This connection cannot restore Desktop tabs.".into());
         }
-        let peer = self
-            .open_transport()
-            .map_err(|_| "Could not reach the selected machine.")?;
+        let peer = self.open_transport().map_err(|error| {
+            if error == PAIR_REVOKED {
+                PAIR_REVOKED
+            } else {
+                "Could not reach the selected machine."
+            }
+        })?;
         if active.is_closed()
             || peer.openrig_self_host_id() != active.openrig_self_host_id()
             || peer.server != active.server
@@ -187,12 +194,26 @@ impl Profile {
                 let stream = sdk::IrohTransport::open(connection).map_err(reason)?;
                 JcodeClient::connect_with(Box::new(Versioned(stream)), options)
             }
-            Self::Paired { origin, token } => {
+            Self::Paired { origin, token, revocation } => {
                 let debug = std::env::var("ASTRA_DEBUG_LOOPBACK").as_deref() == Ok("1");
                 if !paired_origin(origin, debug) || token.trim().is_empty() {
                     return Err("Expected a paired HTTPS origin and its credential".into());
                 }
-                JcodeClient::connect_paired_harness(origin, token, options)
+                // All handshakes, including one-shot requests, share this
+                // check. Release the lock before using the established client.
+                let (mut marker, revoked) = crate::profile::lock_pairing(revocation)
+                    .map_err(|_| "Cannot verify the device pairing. Check profile permissions.")?;
+                if revoked {
+                    return Err(PAIR_REVOKED.into());
+                }
+                let result = JcodeClient::connect_paired_harness(origin, token, options);
+                if let Err(error) = &result
+                    && matches!(error.kind, sdk::ErrorKind::Paired(sdk::PairedFailure::Revoked))
+                {
+                    marker.write_all(b"1").and_then(|_| marker.sync_all())
+                        .map_err(|_| "Access revoked. Could not save this status. Replace the pairing before reconnecting.")?;
+                }
+                result
             }
         }
         .map_err(reason)?;

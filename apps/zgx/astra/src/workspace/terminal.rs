@@ -101,7 +101,7 @@ fn login_shell(configured: Option<String>) -> String {
     "/bin/sh".into()
 }
 
-pub(super) fn options(root: &Path) -> Result<TerminalOptions> {
+pub(super) fn options(root: &super::Checkout) -> Result<TerminalOptions> {
     let configured = if cfg!(test) {
         Some("/bin/sh".into())
     } else {
@@ -110,8 +110,8 @@ pub(super) fn options(root: &Path) -> Result<TerminalOptions> {
     launch(root, login_shell(configured))
 }
 
-fn launch(root: &Path, shell: String) -> Result<TerminalOptions> {
-    let dir = root.to_str().context("Invalid workspace path")?;
+fn launch(root: &super::Checkout, shell: String) -> Result<TerminalOptions> {
+    let dir = root.path.to_str().context("Invalid workspace path")?;
     let meta = Path::new(&shell)
         .metadata()
         .context("Configured shell is unavailable")?;
@@ -123,11 +123,16 @@ fn launch(root: &Path, shell: String) -> Result<TerminalOptions> {
     // disappeared and pass paths only as data. Keep app secrets out of the
     // shell environment, including those for the server and the OpenRig bridge.
     let command = r#"cd -P "$ZERON_ROOT" && [ "$PWD" = "$ZERON_ROOT" ] || exit 1
+[ "$(/usr/bin/stat -f '%d:%i' .)" = "$ZERON_DIRECTORY_ID" ] || exit 1
 exec /usr/bin/env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" \
     PATH="$PATH" LANG="$LANG" TMPDIR="$TMPDIR" TERM="$TERM" \
     COLORTERM="$COLORTERM" SHELL="$ZERON_SHELL" "$ZERON_SHELL" -l"#;
     let mut env = vec![
         ("ZERON_ROOT".into(), dir.into()),
+        (
+            "ZERON_DIRECTORY_ID".into(),
+            format!("{}:{}", root.device, root.inode),
+        ),
         ("ZERON_SHELL".into(), shell),
     ];
     #[cfg(test)]
@@ -135,7 +140,7 @@ exec /usr/bin/env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" \
     env.push(("BASH_ENV".into(), String::new()));
     Ok(TerminalOptions {
         command: Some(command.into()),
-        working_directory: Some(root.to_path_buf()),
+        working_directory: Some(root.path.clone()),
         env,
         ..Default::default()
     })
@@ -155,7 +160,12 @@ fn configured_shell_receives_local_directory_without_interpolating_paths_or_cred
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
-    let options = launch(&root, login_shell(Some(script.to_str().unwrap().into()))).unwrap();
+    let checkout = super::Checkout::open(root.clone()).unwrap();
+    let options = launch(
+        &checkout,
+        login_shell(Some(script.to_str().unwrap().into())),
+    )
+    .unwrap();
     let run = || {
         Command::new("/bin/sh")
             .arg("-c")
@@ -174,6 +184,10 @@ fn configured_shell_receives_local_directory_without_interpolating_paths_or_cred
         format!("{}|-l|none", root.display())
     );
     fs::rename(&root, base.join("moved")).unwrap();
+    let result = run();
+    assert!(!result.status.success() && result.stdout.is_empty());
+    // The renderer can mount the PTY after another checkout took this name.
+    fs::create_dir(&root).unwrap();
     let result = run();
     assert!(!result.status.success() && result.stdout.is_empty());
 }

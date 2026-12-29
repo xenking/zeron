@@ -88,13 +88,23 @@ fn exercise(test: impl FnOnce(&mut Worker)) -> Vec<Value> {
     drop(worker);
     server.join().unwrap()
 }
+
+// Exercise the production SDK history decoder for synthetic TestApp rows.
+impl Row {
+    pub(crate) fn replay_for_test(message: Value) -> Self {
+        let mut row = None;
+        exercise(|worker| row = Some(worker.saved(serde_json::from_value(message).unwrap())));
+        row.unwrap()
+    }
+}
+
 fn event(worker: &mut Worker, ev: Value) {
     worker.event(serde_json::from_value(ev).unwrap())
 }
 
 #[test]
 fn long_clean_full_history_overlaps_unicode_and_authors_survive_stream_replay() {
-    for _ in 0..2 {
+    for message_id in [Some("new"), None] {
         exercise(|w| {
             w.view.clean = true;
             w.history(false).unwrap();
@@ -126,13 +136,29 @@ fn long_clean_full_history_overlaps_unicode_and_authors_survive_stream_replay() 
                     .all(|(i, r)| r.id == format!("s:{i}"))
             );
             assert_eq!(w.view.rows[399].detail["tool"]["duration_ms"], 178);
-            for text in ["Привет ", "😃", "一"] {
+            // A byte cursor left over from "a" lies inside the following
+            // multi-byte character. ReasoningDone is not a text boundary.
+            let mut answer = String::new();
+            for (block, delta) in [("a", "При"), ("猫", "вет "), ("123", "😃"), ("Я", "一")]
+            {
                 event(
                     w,
-                    json!({"ev":"text_delta","message_id":"new","session_id":"s","text":text}),
+                    json!({"ev":"reasoning_delta","session_id":"s","text":block}),
                 );
+                event(w, json!({"ev":"reasoning_done","session_id":"s"}));
+                event(
+                    w,
+                    json!({"ev":"text_delta","message_id":message_id,"session_id":"s","text":delta}),
+                );
+                answer.push_str(delta);
+                assert_eq!(w.view.rows.len(), 403);
+                assert_eq!(w.view.rows.last().unwrap().text, answer);
             }
-            assert_eq!(w.view.rows.last().unwrap().text, last.text);
+            event(
+                w,
+                json!({"ev":"text_done","message_id":message_id,"session_id":"s"}),
+            );
+            assert_eq!(answer.as_bytes(), last.text.as_bytes());
             w.history(false).unwrap();
             assert_eq!(
                 w.view.rows.iter().filter(|r| r.text == last.text).count(),

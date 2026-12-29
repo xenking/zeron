@@ -51,7 +51,7 @@ struct Tab {
 impl Tab {
     fn key(&self) -> String {
         match &self.target {
-            Some(id) => format!("{}:{id}", self.host.key()),
+            Some(id) => format!("{}:{id}", self.host.session_scope()),
             None => format!("draft:{}:{}", self.host.key(), self.pane),
         }
     }
@@ -125,6 +125,22 @@ impl Tab {
             }
         }
         if self.host.self_host_id.is_none() && view.host_id.is_some() {
+            // A session restored from a legacy peer has no trusted identity.
+            // Do not attach its private draft to a newly identified daemon.
+            if let Some(id) = &self.target {
+                if self.draft.base.is_some() || self.edited.is_some() {
+                    self.harness.disconnect();
+                    self.end_connection();
+                    return Err(
+                        "Host identity changed. Reopen the session on the selected machine.".into(),
+                    );
+                }
+                let scope =
+                    crate::harness::session_scope(&self.host.key(), view.host_id.as_deref());
+                self.draft = store
+                    .load(&format!("{scope}:{id}"))
+                    .map_err(|_| "Cannot read the private draft. Check its permissions.")?;
+            }
             self.host.self_host_id = view.host_id.clone();
         }
         if !self.managed
@@ -317,7 +333,7 @@ impl Desktop {
     }
     fn select(
         &mut self,
-        host: Host,
+        mut host: Host,
         target: Option<String>,
         managed: bool,
         connect: bool,
@@ -329,11 +345,28 @@ impl Desktop {
             .filter(|_| managed)
             .map(|t| t.id);
         let key = host.key();
+        // A fresh tab from the default profile must inherit the same bound
+        // destination as its siblings, even if the alias was reconfigured.
+        if let Some(pinned) = self
+            .tabs
+            .iter()
+            .filter(|t| t.host.key() == key)
+            .find_map(|t| t.host.self_host_id.as_ref())
+        {
+            if host
+                .self_host_id
+                .as_ref()
+                .is_some_and(|next| next != pinned)
+            {
+                return Err("Host identity changed. Check the selected profile.".into());
+            }
+            host.self_host_id = Some(pinned.clone());
+        }
         if target.is_some()
             && let Some(index) = self
                 .tabs
                 .iter()
-                .position(|t| t.host.key() == key && t.target == target)
+                .position(|t| t.host.session_scope() == host.session_scope() && t.target == target)
         {
             self.focus(index);
             let tab = &mut self.tabs[index];
@@ -509,11 +542,11 @@ impl Desktop {
         if tab.managed || !tab.harness.view.online {
             return Some(id.into());
         }
-        let key = tab.host.key();
+        let key = tab.host.session_scope();
         let mut parents = std::collections::HashMap::new();
         for t in &self.tabs {
             let v = &t.harness.view;
-            if t.managed || !v.online || t.host.key() != key {
+            if t.managed || !v.online || t.host.session_scope() != key {
                 continue;
             }
             for topic in &v.topics {
@@ -667,7 +700,7 @@ impl Desktop {
         let mut catalog = &tab.harness.view.catalog;
         if catalog.is_empty() && tab.harness.view.online {
             if let Some(other) = self.tabs.iter().find(|t| {
-                t.host.key() == tab.host.key()
+                t.host.session_scope() == tab.host.session_scope()
                     && t.harness.view.online
                     && !t.harness.view.catalog.is_empty()
             }) {
@@ -678,7 +711,7 @@ impl Desktop {
         let mut indices = std::collections::HashMap::new();
         for t in &self.tabs {
             let key = (
-                t.host.key(),
+                t.host.session_scope(),
                 self.root(t),
                 t.managed,
                 t.target.is_none().then_some(&t.pane),
@@ -694,7 +727,7 @@ impl Desktop {
             let view=&t.harness.view;
             let title=if view.online {t.target.as_ref().and_then(|id|view.catalog.iter().find(|r|r.id==*id)).map(|r|r.title.as_str()).or(t.target.as_deref()).unwrap_or_else(||t.draft_title())}else if t.target.is_none(){t.draft_title()}else{"Offline"};
             let waiting=group.iter().map(|g|g.harness.view.decisions.len()).sum::<usize>();
-            let here=t.host.key()==tab.host.key();
+            let here=t.host.session_scope()==tab.host.session_scope();
             let cwd=if here && !t.managed { view.working_dir.as_deref().or_else(||t.target.is_none().then_some(t.draft.cwd.as_str())) }else{None};
             json!({"id":t.id,"pane":t.pane,"here":here,"existing":t.target.is_some(),"session":view.session_id,"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
         }).collect::<Vec<_>>();
@@ -946,43 +979,40 @@ impl Desktop {
                 {
                     return Err("Choose an unsent personal draft and a different host.".into());
                 }
-                let copied = copy.then(|| (tab.draft.text.clone(), tab.draft.pastes.clone()));
-                let key = h.key();
-                let focused = self.host_focus.get(&key);
-                let index = self
-                    .tabs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| t.host.key() == key && (!copy || t.target.is_none()))
-                    .max_by_key(|(_, t)| focused == Some(&t.pane))
-                    .map(|(i, _)| i);
-                if let Some(index) = index {
-                    self.focus(index);
-                    let selected = &mut self.tabs[index];
-                    if !selected.harness.view.online && selected.harness.view.status != "Connecting"
-                    {
-                        selected.connect();
-                    }
-                } else {
-                    self.select(h, None, false, true)?;
-                }
-                if let Some((text, pastes)) = copied {
+                if copy {
+                    // Existing destination tabs may have folders, attachments
+                    // or a model selected even when their editor looks empty.
+                    let text = tab.draft.text.clone();
+                    let pastes = tab.draft.pastes.clone();
+                    self.select(h, None, false, false)?;
                     let target = &mut self.tabs[self.active];
-                    if !target.draft.text.is_empty()
-                        || !target.draft.files.is_empty()
-                        || target.draft.uncertain
-                        || target.draft.skill.is_some()
-                    {
-                        return Err(
-                            "This host already has a draft. The source draft is unchanged.".into(),
-                        );
-                    }
                     target.draft.text = text;
                     target.draft.pastes = pastes;
                     target.draft.mode = "send".into();
-                    target.draft.pinned = false;
                     target.edited = Some(Instant::now());
                     target.save(&self.store)?;
+                    target.connect();
+                } else {
+                    let key = h.key();
+                    let focused = self.host_focus.get(&key);
+                    let index = self
+                        .tabs
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, t)| t.host.key() == key)
+                        .max_by_key(|(_, t)| focused == Some(&t.pane))
+                        .map(|(i, _)| i);
+                    if let Some(index) = index {
+                        self.focus(index);
+                        let selected = &mut self.tabs[index];
+                        if !selected.harness.view.online
+                            && selected.harness.view.status != "Connecting"
+                        {
+                            selected.connect();
+                        }
+                    } else {
+                        self.select(h, None, false, true)?;
+                    }
                 }
             }
             "restore_tabs" => self.restore_tabs()?,

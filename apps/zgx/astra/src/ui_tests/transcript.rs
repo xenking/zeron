@@ -1,6 +1,9 @@
 //! Exercise the native shell's transcript and display controls.
 use super::*;
 
+#[path = "transcript/disclosures.rs"]
+mod disclosures;
+
 fn publish(app: &mut TestApp, state: &Json) {
     app.host
         .shared("astra", Value::Nil)

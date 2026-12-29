@@ -247,3 +247,62 @@ fn two_profiles_same_session_partial_search_and_disconnect() {
     action(&ui, "tab", json!({"id":blue})).unwrap();
     assert_eq!(await_history(&mut ui, "alpha", "Cobalt", "Coral"), blue);
 }
+
+#[test]
+fn reusing_one_socket_and_session_id_only_recovers_the_matching_hosts_text() {
+    let tmp = tempfile::tempdir_in("/private/tmp").unwrap();
+    let path = tmp.path().join("same.sock");
+    let (_core, base) = peer("rig_fixture.py", &[]);
+    for (name, expected, edit) in [
+        ("Cobalt", "", "Cobalt draft"),
+        ("Coral", "", "Coral draft"),
+        ("Cobalt", "Cobalt draft", ""),
+    ] {
+        let (_peer, _) = peer(
+            "harness_fixture.py",
+            &[
+                "--socket",
+                path.to_str().unwrap(),
+                "--host",
+                name,
+                "--label",
+                name,
+            ],
+        );
+        let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        d.rig = Rig::new(&base).unwrap();
+        // The profile has no configured ID. Learn it from the SDK Hello.
+        d.hosts[0].profile = Profile::Local {
+            socket: path.clone(),
+        };
+        d.hosts[0].name = "Lab".into();
+        d.tabs[0].host = d.hosts[0].clone();
+        let mut ui = Window::new(d);
+        ui.app.click("#connect");
+        ui.settle(|d| !d.tab().harness.view.catalog.is_empty());
+        palette(&mut ui, false, "checks");
+        ui.settle(|d| ready(d, "checks", 1));
+        select(&mut ui, &format!("Lab · {name} · Workspace checks"));
+        ui.settle(|d| d.tab().harness.view.session_id.as_deref() == Some("session_1"));
+        ui.app.frames(36);
+        assert_eq!(ui.desk.borrow().tab().draft.text, expected);
+        if expected.is_empty() {
+            assert!(!ui.app.text("#draft").contains("draft"));
+        } else {
+            assert_eq!(ui.app.text("#draft"), expected);
+        }
+        if !edit.is_empty() {
+            ui.app.fill("#draft", edit);
+            ui.settle(|d| d.tab().draft.text == edit);
+        }
+        ui.capture(&format!(
+            "same-address-{name}-{}",
+            if expected.is_empty() { "new" } else { "return" }
+        ));
+        action(&ui, "close", json!({})).unwrap();
+        ui.settle(|d| d.tabs.len() == 1 && d.tab().target.is_none());
+        drop(ui);
+        drop(_peer);
+        std::fs::remove_file(&path).unwrap();
+    }
+}

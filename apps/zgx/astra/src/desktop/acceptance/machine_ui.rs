@@ -1,6 +1,8 @@
 use super::*;
 use std::{env, fs, os::unix::fs::PermissionsExt, path::Path};
 
+mod paired;
+
 fn launch(root: &Path) -> Window {
     let store = Store::open(root.join("profile")).unwrap();
     let mut ui = Window::new(Desktop::new(store).unwrap());
@@ -177,7 +179,13 @@ fn ssh(dir: &Path) {
 fn iroh(root: &Path) {
     use iroh::{Endpoint, EndpointAddr, RelayMode, endpoint::presets};
     use iroh_tickets::endpoint::EndpointTicket;
+    use std::os::unix::fs::MetadataExt;
 
+    let key = root.join("jcode/iroh/secret.key");
+    assert!(
+        !key.try_exists().unwrap(),
+        "SSH must not create an Iroh identity"
+    );
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let endpoint = runtime.block_on(async {
         Endpoint::builder(presets::Minimal)
@@ -251,8 +259,15 @@ fn iroh(root: &Path) {
     let mut ui = launch(root);
     assert!(matches!(&ui.desk.borrow().hosts[1].profile,
          Profile::Iroh {target,relay_urls} if target==&ticket && relay_urls==&[relay]));
+    assert!(
+        !key.try_exists().unwrap(),
+        "Save and restart must not dial Iroh"
+    );
     ui.app.click(r##"#jcode-inspector >> role:button "Lab""##);
     ui.settle(|d| d.tab().harness.view.catalog.len() == 1 && !d.rig.is_checking("fixture-host"));
+    let identity = key.symlink_metadata().unwrap();
+    assert!(identity.is_file());
+    assert_eq!(identity.mode() & 0o777, 0o600);
     ui.app.frames(38);
     ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
     ui.app.frames(36);
@@ -325,6 +340,7 @@ fn iroh(root: &Path) {
     assert!(ui.desk.borrow().tab().recovery.is_none());
     runtime.block_on(endpoint.close());
     let (authorized, denied) = runtime.block_on(server).unwrap();
+    assert_eq!(key.symlink_metadata().unwrap().ino(), identity.ino());
     assert!(
         authorized >= 2 && denied >= 1,
         "{authorized} allowed, {denied} denied"

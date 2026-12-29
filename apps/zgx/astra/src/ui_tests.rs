@@ -268,6 +268,7 @@ fn native_markers_follow_message_ids_across_page_and_profile_changes() {
 }
 
 mod layout;
+mod rail;
 mod skills;
 
 pub(crate) fn capture(app: &mut TestApp, name: &str, width: u32, height: u32) {

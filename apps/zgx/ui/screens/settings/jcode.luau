@@ -82,6 +82,11 @@ function M.workspace()
 	return ds.Settings.Page { title = "Jcode",
 		ds.Settings.Group {
 			ds.Settings.Row {
+				label = "Clean chat by default",
+				description = "Hide successful tool calls unless you choose Full transcript in a chat.",
+				control = ds.Switch { value = prefs.clean_chat, label = "Clean chat by default" },
+			},
+			ds.Settings.Row {
 				label = ui.t("settings.notifications.sounds.label"),
 				control = ds.Switch { value = prefs.sounds, label = ui.t("settings.notifications.sounds.label") },
 			},

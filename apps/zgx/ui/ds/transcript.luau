@@ -27,6 +27,7 @@ export type Message = {
 	attachments: { UserMessage.Attachment }?,
 	at: string?,
 	copy: string?,
+	dictated: boolean?,
 	reply_owner: string?,
 	model: string?,
 	tools: { Tool }?,
@@ -62,6 +63,7 @@ export type Props = {
 	on_jump_width: ((w: number?) -> ())?,
 	beside: (() -> number?)?,
 	keep: State<Anchor?>?,
+	first_visible: State<string?>?,
 	compact: (() -> boolean)?,
 	measure: (number | () -> number)?,
 	side: number?,
@@ -1712,12 +1714,18 @@ local function Transcript(props: Props): Node
 		here = { id = at.id, dy = at.dy, index = index }
 		el:scroll_to_row(index, { align = "start" })
 		local back = { id = at.id, dy = at.dy }
+		local wheel = wheeled_at
 		returning = back
 		local function correct()
 			if returning ~= back then
 				return
 			end
-			put_back(at.id)
+			-- A shared ref may still point at the previous tab during mount.
+			-- Retry once the new list can materialize the saved row.
+			if not put_back(at.id) and props.ref and wheel == wheeled_at then
+				local view, i = list:peek(), messages:index_of("id", at.id)
+				if view and i then view:scroll_to_row(i, { align = "start" }) end
+			end
 		end
 		ui.after(16, correct)
 		ui.after(48, correct)
@@ -1789,12 +1797,14 @@ local function Transcript(props: Props): Node
 		end
 		local best: any = nil
 		local stable: any = nil
-		if not at_end:peek() then
+		local user_visible = false
+		if not at_end:peek() or props.first_visible then
 			for id, r in rows do
 				local row = r.outer:peek()
 				if row and row.y and row.height and row.y + row.height > el.y then
 					local item = { id = id, y = row.y, index = r.index:peek() }
 					if not best or row.y < best.y then best = item end
+					if r.m.role == "user" and row.y < el.y + el.height - foot() then user_visible = true end
 					-- A tool at the top can disappear in Clean chat. Keep the
 					-- first visible turn's text at its original screen position.
 					local block = r.m.blocks and r.m.blocks[1]
@@ -1803,7 +1813,12 @@ local function Transcript(props: Props): Node
 				end
 			end
 		end
-		best = stable or best
+		-- A pinned prompt can remain visible at the live edge without changing
+		-- the saved reading position or covering a newer prompt.
+		if props.first_visible then
+			props.first_visible:set(if best and not (at_end:peek() and user_visible) then best.id else nil)
+		end
+		best = if at_end:peek() then nil else stable or best
 		here = if best then { id = best.id, dy = best.y - el.y, index = best.index } else nil
 		if keep then
 			keep:set(if best then { id = best.id, dy = best.y - el.y } else nil)
@@ -2261,6 +2276,7 @@ local function Transcript(props: Props): Node
 						UserMessage {
 							id = m.id,
 							text = m.text,
+							full = m.dictated,
 							attachments = m.attachments,
 							now = function(): any
 								return state:get()
@@ -2414,6 +2430,7 @@ local function Transcript(props: Props): Node
 		freeze_at = nil
 		freeze_budget = 0
 		ui.batch(function()
+			if props.first_visible then props.first_visible:set(nil) end
 			at_end:set(not restoring)
 			placing:set(restoring)
 			held:set { id = "", h = 0 }

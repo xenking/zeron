@@ -1,6 +1,8 @@
 //! Exercise the in-memory renderer in the same shell that owns the transcript.
 use super::*;
 
+mod disclosures;
+
 fn content(text: &str, role: &str, detail: Value) -> Window {
     let dir = tempfile::tempdir().unwrap();
     let mut d = Desktop::new(Store::open(dir.path().join("test")).unwrap()).unwrap();

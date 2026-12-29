@@ -4,6 +4,13 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root/apps/zgx"
 if [[ -z "${ASTRA_BIN:-}" ]]; then
+  # Strip builder paths from panic locations in Rust and its dependencies.
+  # Cargo's encoded form keeps checkout paths containing spaces intact.
+  if [[ -z "${CARGO_ENCODED_RUSTFLAGS:-}" && -n "${RUSTFLAGS:-}" ]]; then
+    read -r -a flags <<< "$RUSTFLAGS"
+    CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\037'; printf %s "${flags[*]}")"
+  fi
+  export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$'\037'}--remap-path-prefix=$HOME=/builder"$'\037'"--remap-path-prefix=$root=/src"
   justrust build --local="macOS bundle with native ZGX and CoreAudio" --release --locked
 fi
 bin="${ASTRA_BIN:-$PWD/target/release/astra}"
@@ -17,6 +24,8 @@ res="$contents/Resources"
 mkdir -p "$contents/MacOS" "$res/ui" "$res/Notices"
 install -m 755 "$bin" "$contents/MacOS/Zeron Jcode"
 cp -R ui/{ds,assets,locales,account,screens,templates} "$res/ui/"
+# The fork has no upstream updater or its About page.
+rm "$res/ui/screens/settings/about.luau"
 cp ui/{.luaurc,theme.luau,app.luau,astra_panels.luau,astra_workspace.luau,astra_rig.luau} "$res/ui/"
 cp "$root"/{LICENSE,THIRD_PARTY_NOTICES.md} fonts/Geist-OFL.txt "$res/Notices/"
 cp astra/vendor/jcode-desktop-openrig/LICENSE "$res/Notices/OpenRig.txt"
@@ -46,6 +55,10 @@ plutil -lint "$contents/Info.plist"
 [[ -z "$(find "$app" -type l -print -quit)" ]]
 if LC_ALL=C grep -aEq 'zeron-engine|staging\.zeron\.sh|https://(api\.)?zeron\.sh/' "$contents/MacOS/Zeron Jcode"; then
   echo "Unexpected upstream launch or network target" >&2
+  exit 1
+fi
+if LC_ALL=C grep -aFq -e "$HOME/" -e "$root/" "$contents/MacOS/Zeron Jcode"; then
+  echo "Private build path in executable. Rebuild with this script." >&2
   exit 1
 fi
 codesign --force --sign - --timestamp=none "$app"

@@ -10,6 +10,7 @@ export type Attachment = { kind: "image" | "file" | "chat", name: string, src: s
 export type Now = { attachments: { Attachment }?, here: boolean? }
 export type Props = {
 	text: string,
+	full: boolean?,
 	attachments: { Attachment }?,
 	now: (() -> Now?)?,
 	id: string?,
@@ -179,10 +180,10 @@ return ui.component(function(props: Props): Node
 	local line = ui.theme.get("zeron.prose.line") :: number
 	local folded_h = LINES * line
 	local long = ui.computed(function(): boolean
-		return (body.height or 0) > folded_h + 0.5
+		return not props.full and (body.height or 0) > folded_h + 0.5
 	end)
 	local function folded(): boolean
-		if is_open() then
+		if props.full or is_open() then
 			return false
 		end
 		return (body.height or 0) <= 0 or long:get()

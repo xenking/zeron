@@ -26,8 +26,11 @@ fn entry() -> Result<PathBuf, Box<dyn std::error::Error>> {
     let dir = exe.parent().ok_or("Missing executable directory")?;
     let root = if dir.ends_with("Contents/MacOS") {
         dir.join("../Resources/ui")
-    } else {
+    } else if cfg!(debug_assertions) {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui")
+    } else {
+        // An unpackaged target/release binary can use its adjacent checkout.
+        dir.join("../../ui")
     };
     let path = root.join("app.luau");
     if !path.is_file() {

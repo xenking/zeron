@@ -32,6 +32,14 @@ pub(super) fn project(view: &mut Value, reveal: bool) {
                 row["text"] = json!("Content hidden");
             }
             row["role"] = json!(label);
+        } else if matches!(row["role"].as_str(), Some("user" | "human"))
+            && let Some(text) = row["text"].as_str()
+            && let (visible, true) = jcode_session_types::strip_transcription(text)
+        {
+            // A saved voice prompt may end with instructions meant only for the model.
+            let prompt = jcode_sdk::transcript::user_prompt_text(&visible).unwrap_or_default();
+            row["text"] = Value::String(prompt.to_owned());
+            row["dictated"] = Value::Bool(true);
         } else if row["role"] == "assistant"
             && let Some(text) = row["text"].as_str()
             && let std::borrow::Cow::Owned(clean) = super::citations::clean(text)

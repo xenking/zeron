@@ -172,13 +172,19 @@ end
 
 -- Live neighbours share the focused transcript's projection, without
 -- replacing the active composer, image owner or keyboard target.
-function M.messages(j, owner, scope)
+function M.messages(j, owner, scope, passive)
 	local messages, live, reply = {}, { id = "", text = "" }, nil
 	local rows = require("@app/screens/chat/display_mode").rows(j, scope)
 	for i, row in ipairs(rows) do
 		local role = string.lower(row.role)
 		local mine = role == "user" or role == "human"
 		local body = if role == "tool" then Results.summary(row, (j.background or {}).tasks) else row.text
+		if mine and row.dictated then
+			body = string.gsub(body, "%[#image (%d+)%]", "[Image #%1]")
+			body = string.gsub(body, "%[#img_(%x+)%]", function(hash)
+				return if #hash == 32 then "[Image]" else nil
+			end)
+		end
 		if not mine and role ~= "assistant" and role ~= "tool" then body = "**" .. row.role .. "**\n\n" .. body end
 		local streaming = j.running and row == j.rows[#j.rows] and role == "assistant"
 		if streaming then live = { id = row.id, text = body } end
@@ -199,11 +205,12 @@ function M.messages(j, owner, scope)
 			end
 		end
 		local detail = row.detail or {}
-		local copyable = (mine or role == "assistant") and not streaming and not detail.hidden
+		local copyable = not passive and (mine or role == "assistant") and not streaming and not detail.hidden
 			and not detail.memory and not detail.command and not detail.tool and not detail.ask
 			and body and string.find(body, "%S")
 		messages[i] = { id = row.id, role = if mine then "user" else "assistant", text = body,
 			copy = if copyable then body else nil,
+			dictated = if mine then row.dictated else nil,
 			attachments = attachments, blocks = blocks,
 			streaming = streaming, model = if streaming then j.model else nil }
 		if role == "assistant" then reply = messages[i] end

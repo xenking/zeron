@@ -24,13 +24,13 @@ local function formatted(value,level)
     return table.concat(lines,"\n")
 end
 local function column(...)
-    return ui.column {w_full=true,gap=10,...}
+    return ui.column {w_full=true,gap="$zeron.space.snug",...}
 end
 local function row(...)
-    return ui.row {w_full=true,gap=4,items="center",flex_wrap=true,...}
+    return ui.row {w_full=true,gap="$space.1",items="center",flex_wrap=true,...}
 end
 local function each(get,build,key)
-    return ui.each(ui.computed(get),build,{key=key,gap=6,w_full=true})
+    return ui.each(ui.computed(get),build,{key=key,gap="$zeron.space.tight",w_full=true})
 end
 local function card(...)
     return ui.column {p="$space.3",w_full=true,gap="$space.2",rounded="$radius.lg",bg="$zeron.secondary.bg",...}
@@ -102,7 +102,7 @@ local function hosts(c)
                         local s=c.state:get()
                         return s.new_draft and s.draft.text~="" and not s.draft.uncertain
                     end,function()
-                        return c.button("Copy draft here",function()c.fire("host",{index=index,key=machine.key,copy_text=true})end)
+                        return c.button("Copy draft here",function()c.fire("host",{index=index,key=machine.key,copy_text=true})end,"ghost","copy-draft-"..index)
                     end))
             end)
         end),
@@ -344,7 +344,7 @@ local function swarm(c)
 end
 
 function M.view(c)
-    return ui.column {grow=1,basis=0,gap=8,min_h=0,w_full=true,
+    return ui.column {grow=1,basis=0,gap="$space.2",min_h=0,w_full=true,
         ui.scroll {grow=1,basis=0,w_full=true,
             ui.switch(c.panel,{
                 Hosts=function()return hosts(c)end, Models=function()return models(c)end,

@@ -49,6 +49,9 @@ and the remote Jcode stdio bridge first. The client does not install remote
 software or fall back to this Mac. Use **Save profile** to keep a profile and
 **Default machine for new chats** to choose the destination of ⌘N.
 A session and its permissions always stay on their original host.
+When available, the server identity also scopes private session drafts,
+reading positions and removed queue entries. Older peers without an
+identity can only be distinguished by their configured address.
 
 On a compatible connection **Restore Desktop tabs** reads the host's Desktop
 state once. It can bring over sessions, folders and supported plain-text
@@ -95,11 +98,14 @@ A managed seat opens in read-only mode. Answer its OpenRig requests in Inbox.
   **Work**, filter by owner and state. Inspect a workflow to open the
   current executor. **Back to Fleet** returns to that seat when it can
   be matched to a single verified route.
+* **Settings → Jcode → Clean chat by default** hides successful tool calls.
+  The stock Full and Clean buttons override that preference for one chat.
+  Jcode errors and requests stay visible in either view.
 * Expand a tool in the conversation to inspect its output or error.
   **Turn diff** opens the changes recorded for that turn. **Back to
   result** returns to the call.
-* **Connections** lets you copy unsent text and its pasted blocks to an
-  empty draft on another host. The original stays in place. The project,
+* **Connections** lets you copy unsent text and its pasted blocks to a
+  new tab on another host. Existing drafts stay in place. The project,
   file attachments, model and skill choices belong to the original host.
 * **Turn results and diffs** shows collapsed tool calls, individual Code
   Mode steps, task output and recorded changes. Jcode may supply only a
@@ -154,7 +160,9 @@ Replace all example values and omit any section you do not use.
 
 The local Core origin defaults to loopback. Explicit executor aliases are
 trusted operator settings. A Core response cannot grant a new connection.
-A paired profile requires HTTPS. For local development only,
+A paired profile requires HTTPS. A revoked credential is blocked across
+restarts. Pair the device again, update the token in the private profile
+and relaunch the app. For local development only,
 `ASTRA_DEBUG_LOOPBACK=1` also permits HTTP on a literal loopback IP.
 
 ## Limits

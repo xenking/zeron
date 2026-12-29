@@ -5,13 +5,16 @@ local Tooltip = require("@ds/tooltip")
 local shared = require("@app/screens/chat/shared")
 local desktop = ui.shared("astra", {})
 local clean = ui.persist("chat.jcode.clean", {})
+local prefs = require("@app/screens/settings/prefs")
 local M = {}
 local function limited(j)
 	return j.clean and not table.find(j.capabilities or {}, "bounded_history_v1")
 end
 
 function M.enabled(j, scope)
-	return j.clean == true or clean:get()[scope] == true
+	if j.clean == true then return true end
+	local mode = clean:get()[scope]
+	return if mode == nil then prefs.clean_chat:get() else mode
 end
 
 local function visible(row)
@@ -44,7 +47,7 @@ local function set(enabled)
 	if not j or not j.online or not j.session_id or not scope or shared.shown:peek() ~= scope then return end
 	if M.enabled(j, scope) == enabled or limited(j) then return end
 	local next_modes = table.clone(clean:peek())
-	next_modes[scope] = if enabled then true else nil
+	next_modes[scope] = enabled
 	clean:set(next_modes)
 	if j.clean then
 		-- Older restored tabs may only hold a server-filtered page. Keep the

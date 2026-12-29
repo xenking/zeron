@@ -1,7 +1,9 @@
 //! Git runs only against the bound local checkout. Operations are literal
 //! pathspecs and never reuse an inherited GIT_DIR, index or remote helper.
 use std::{
+    fs::File,
     io::Read,
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -77,9 +79,9 @@ impl Binding {
         if op == "unstage" && !change.old_path.is_empty() {
             args.push(&change.old_path);
         }
-        self.current()?;
-        git(&root, &args)?;
-        read_status(&root)
+        let checkout = self.checkout()?;
+        run_git(&root, &args, Some(checkout.directory.try_clone()?))?;
+        read_status(&self.owner_root()?)
     }
 
     pub(super) fn compare(&self, mode: &str, target: &str) -> Result<Comparison> {
@@ -251,8 +253,21 @@ fn scoped(path: &str, prefix: &str) -> Result<String> {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {
-    let mut child = Command::new("/usr/bin/git")
-        .current_dir(root)
+    run_git(root, args, None)
+}
+
+fn run_git(root: &Path, args: &[&str], pinned: Option<File>) -> Result<String> {
+    let mut command = Command::new("/usr/bin/git");
+    if let Some(directory) = pinned {
+        // An index mutation must not resolve the checkout by name again.
+        // SAFETY: the child runs only async-signal-safe fchdir on an owned fd.
+        unsafe {
+            command.pre_exec(move || rustix::process::fchdir(&directory).map_err(Into::into));
+        }
+    } else {
+        command.current_dir(root);
+    }
+    let mut child = command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("LC_ALL", "C")

@@ -231,7 +231,7 @@ local function header(peer)
 			end,
 			on_choose = function(value) selected:set(value) path = value end,
 			head = ui.column {
-				w_full = true, px = 7, py = 6, gap = "$space.1",
+				w_full = true, px = "$space.2", py = "$zeron.space.tight", gap = "$space.1",
 				ds.Text { if index == 1 then "Working folder" else "Context folder", style = "caption", tone = "secondary" },
 				ds.Text { info("path"), style = "body", weight = "$font.weight.medium", wrap = true },
 				ui.show(show("git"), ds.Text { function() return git_label(entry()) end, style = "caption", tone = "secondary", truncate = true }),

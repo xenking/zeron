@@ -33,6 +33,9 @@ pub struct Host {
 }
 
 impl Host {
+    pub fn session_scope(&self) -> String {
+        crate::harness::session_scope(&self.key(), self.self_host_id.as_deref())
+    }
     pub fn key(&self) -> String {
         let route = match &self.profile {
             Profile::ThisMac { socket } | Profile::Local { socket } => {
@@ -91,6 +94,28 @@ fn open_private(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+/// Serialize attempts for a single credential across tabs and app instances.
+/// The marker is empty until an explicit refusal. It never contains a secret.
+pub(crate) fn lock_pairing(path: &Path) -> Result<(File, bool)> {
+    ensure!(path.is_absolute(), "Pairing has no private store");
+    let marker = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let info = marker.metadata()?;
+    ensure!(
+        info.is_file() && owner(&info) && info.nlink() == 1,
+        "Invalid pairing state"
+    );
+    marker.lock()?;
+    let revoked = marker.metadata()?.len() != 0;
+    Ok((marker, revoked))
+}
+
 impl Store {
     pub(crate) fn queue_markers(&self) -> PathBuf {
         self.0.clone()
@@ -129,7 +154,22 @@ impl Store {
             settings.hosts.push(remote.host());
         }
         let mut keys = std::collections::HashSet::new();
-        for host in &settings.hosts {
+        for host in &mut settings.hosts {
+            if let Profile::Paired {
+                origin,
+                token,
+                revocation,
+            } = &mut host.profile
+                && let Ok(url) = url::Url::parse(origin)
+            {
+                let address = url.origin().ascii_serialization();
+                let key = Sha256::new()
+                    .chain_update(address)
+                    .chain_update([0])
+                    .chain_update(token.as_bytes())
+                    .finalize();
+                *revocation = self.0.join(format!("paired-{key:x}.state"));
+            }
             if matches!(host.profile, Profile::Ssh { .. }) {
                 host.profile.validate_remote().map_err(anyhow::Error::msg)?;
             }

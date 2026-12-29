@@ -205,8 +205,7 @@ impl Binding {
             ..Default::default()
         };
         if self.local_owner {
-            let root = self.owner_root()?;
-            let (parent, leaf) = parent_of(&root, path)?;
+            let (parent, leaf) = parent_of(&self.checkout()?.directory, path)?;
             let file = open_file(&parent, leaf, false)?;
             let meta = file.metadata()?;
             let bytes = read_limited(file, MAX_IMAGE)?;
@@ -282,7 +281,7 @@ impl Binding {
         let root = self.owner_root()?;
         let target = root.join(relative(&self.cwd, path)?).canonicalize()?;
         ensure!(target.starts_with(root), "Path outside workspace");
-        self.current()?;
+        self.checkout()?;
         ensure!(
             Command::new("/usr/bin/open")
                 .arg("-R")
@@ -295,12 +294,12 @@ impl Binding {
     }
 
     pub(super) fn save(&self, path: &str, original: &str, text: &str) -> Result<()> {
-        let root = self.owner_root()?;
+        let root = self.checkout()?;
         ensure!(
             text.len() <= MAX_TEXT && !text.contains('\0'),
             "Invalid text or file too large"
         );
-        let (parent, leaf) = parent_of(&root, relative(&self.cwd, path)?)?;
+        let (parent, leaf) = parent_of(&root.directory, relative(&self.cwd, path)?)?;
         let before = open_file(&parent, leaf, true)?.metadata()?;
         ensure!(
             before.nlink() == 1 && !before.permissions().readonly(),
@@ -335,7 +334,7 @@ impl Binding {
                     && read_limited(current, MAX_TEXT)? == original.as_bytes(),
                 "File changed on disk. Reopen before saving"
             );
-            self.current()?;
+            self.checkout()?;
             renameat(&parent, tmp.as_str(), &parent, leaf)?;
             Ok(())
         })();
@@ -346,9 +345,9 @@ impl Binding {
     }
 }
 
-fn parent_of<'a>(root: &Path, relative: &'a str) -> Result<(File, &'a Path)> {
+fn parent_of<'a>(root: &File, relative: &'a str) -> Result<(File, &'a Path)> {
     let path = Path::new(relative);
-    let mut dir = File::open(root)?;
+    let mut dir = root.try_clone()?;
     for name in path.parent().context("Missing parent")?.iter() {
         dir = File::from(openat(
             &dir,

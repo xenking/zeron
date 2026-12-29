@@ -100,6 +100,76 @@ fn compact_tree_search_and_atomic_utf8_save_in_selected_checkout() {
 }
 
 #[test]
+fn replaced_checkout_does_not_inherit_the_open_file_index_or_terminal() {
+    for linked in [false, true] {
+        let temp = tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let original = base.join("checkout");
+        let moved = base.join("moved");
+        let other = base.join("other");
+        for root in [&original, &other] {
+            fs::create_dir(root).unwrap();
+            git(root, &["init", "-b", "fixture"]);
+            fs::write(root.join("note"), "same bytes").unwrap();
+        }
+        let mut panel = owner(&original);
+        ok(&mut panel, "open", "note");
+        ok(&mut panel, "git", "");
+        fs::rename(&original, &moved).unwrap();
+        if linked {
+            symlink(&other, &original).unwrap();
+        } else {
+            fs::rename(&other, &original).unwrap();
+        }
+        for (op, value) in [
+            ("save", "wrong checkout"),
+            ("stage", "note"),
+            ("terminal", ""),
+            ("files", ""),
+            ("files", "note"),
+            ("open", "note"),
+            ("diff", "note"),
+            ("git", ""),
+        ] {
+            act(&mut panel, op, value);
+            assert!(
+                panel.view.error.contains("folder changed"),
+                "{op}: {}",
+                panel.view.error
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(original.join("note")).unwrap(),
+            "same bytes"
+        );
+        assert!(git(&original, &["ls-files"]).is_empty());
+        assert_eq!(
+            fs::read_to_string(moved.join("note")).unwrap(),
+            "same bytes"
+        );
+        assert!(git(&moved, &["ls-files"]).is_empty());
+        assert!(!panel.view.terminal_open && !panel.view.error.is_empty());
+        assert_eq!(panel.view.text, "same bytes");
+        if !linked {
+            panel.bind(
+                "mac",
+                "same-id",
+                original.to_str().unwrap(),
+                true,
+                None,
+                &[],
+            );
+            ok(&mut panel, "open", "note");
+            ok(&mut panel, "save", "new attachment");
+            assert_eq!(
+                fs::read_to_string(original.join("note")).unwrap(),
+                "new attachment"
+            );
+        }
+    }
+}
+
+#[test]
 fn changed_deleted_linked_and_read_only_documents_remain_intact() {
     let root = tempdir().unwrap();
     let outside = tempdir().unwrap();

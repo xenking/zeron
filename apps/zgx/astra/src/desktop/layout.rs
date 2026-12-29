@@ -140,7 +140,7 @@ impl Desktop {
         for t in &self.tabs {
             if t.id == self.tab().id
                 || !self.visible.contains(&t.pane)
-                || t.host.key() != self.tab().host.key()
+                || t.host.session_scope() != self.tab().host.session_scope()
             {
                 continue;
             }
@@ -162,8 +162,23 @@ impl Desktop {
             } else {
                 None
             };
-            peers.insert(t.pane.clone(),json!({"online":online,"view":view,"folders":t.folder_view(),"bookmark":t.key(),"text":t.draft.text,"cwd":t.draft.cwd,
-                "question":question,"waiting":if online{v.decisions.len()}else{0},"token":t.token()}));
+            // Rendering an unfocused draft needs labels, never staged paths.
+            let files: Vec<_> = t
+                .draft
+                .files
+                .iter()
+                .filter_map(|path| path.file_name()?.to_str())
+                .collect();
+            peers.insert(
+                t.pane.clone(),
+                json!({
+                    "online":online, "view":view, "folders":t.folder_view(),
+                    "bookmark":t.key(), "text":t.draft.text, "cwd":t.draft.cwd,
+                    "files":files, "question":question,
+                    "waiting":if online { v.decisions.len() } else { 0 },
+                    "token":t.token(),
+                }),
+            );
         }
         Value::Object(peers)
     }
