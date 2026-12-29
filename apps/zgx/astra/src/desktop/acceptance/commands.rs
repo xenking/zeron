@@ -230,11 +230,28 @@ fn swarm(scenario: &str, status: bool) {
     };
     ui.capture(&name);
     if scenario == "nested" {
+        let mut prev = -1.;
+        if !status {
+            let mut title = |name: &str| {
+                ui.app.bounds(&format!(
+                    r##"#shell-sidebar >> role:button "{name}" >> .session-title"##
+                ))
+            };
+            let root = title("Coordinator");
+            let first = title("Review release notes");
+            let next = title("Coordinate migration");
+            assert!(root.x < first.x && root.y < first.y);
+            assert_eq!(first.x, next.x, "Sibling chats must share a branch");
+            assert!(ui.app.host.run_command("theme"));
+            ui.app.frames(34);
+            ui.capture("swarm-nested-light");
+            assert!(ui.app.host.run_command("theme"));
+            ui.app.frames(34);
+        }
         let d = ui.desk.borrow();
         let v = &d.tab().harness.view;
         assert!(!v.catalog.iter().any(|r| r.id == "owl"));
         assert!(v.workers.iter().any(|w| w.session_id == "owl"));
-        let mut prev = -1.;
         for (id, label) in [
             ("heron", "Coordinate migration"),
             ("owl", "Coordinate API review"),

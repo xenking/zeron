@@ -500,7 +500,6 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
 			branch = c.branch,
 			parent = if jcode then (c :: any).parent else nil,
-			depth = if jcode then (c :: any).swarm_depth else nil,
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
 		}) :: any)
 	end

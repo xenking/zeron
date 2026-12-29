@@ -67,7 +67,7 @@ local function project(s)
         local role=roles.for_session(s,row.id,row.agent_label,row.parent_id,title)
         local c={id=row.id, title=title,project=add(cwd),cwd=cwd,device=device,
             role_name=role and role.name,role_icon=role and role.icon,role_color=role and role.color,
-            swarm_project=if depth>0 and root and not root.archived then add(root.working_dir) else nil,swarm_depth=depth,
+            swarm_project=if depth>0 and root and not root.archived then add(root.working_dir) else nil,
             updated=updated,created=updated,agent="jcode",harness="jcode",harness_session=row.id,
             provider_mark=if here then routes.mark(v.provider,v.model) else nil,
             status=if waiting then "input" elseif busy then "working" else nil,

@@ -48,7 +48,6 @@ export type Session = {
 	branch: string?,
 	subagents: number?,
 	parent: string?,
-	depth: number?,
 	pr: PullRequest?,
 	created: (number | string)?,
 	shelf: string?,
@@ -1350,7 +1349,7 @@ return ui.component(function(props: Props): Node
 			indent = function(): number
 				if not place or in_flyout or railed() or (props.active_only and props.active_only:get()) then return 0 end
 				local tree = if place.tree_of then place.tree_of() else place.tree
-				return (if tree then gutter(tree) else 0) + 12 * math.min(5,cur().depth or 0)
+				return if tree then gutter(tree) else 0
 			end,
 			leads = function(): boolean
 				if props.catalog_bar and not railed() and tiled() then return false end
@@ -2390,6 +2389,35 @@ return ui.component(function(props: Props): Node
 					chains[s.id] = c
 				end
 			end
+			-- Resolve the visible preorder, after filtering, pinning and paging.
+			-- An absent parent must never leave a branch to an unrelated chat.
+			local parents, levels, last = {} :: {number}, {} :: {number}, {} :: {[number]: number}
+			if trunk then
+				for i, s in sessions do
+					local p = if s.parent then i - 1 else 0
+					while p > 0 and sessions[p].id ~= s.parent do p = parents[p] end
+					parents[i] = p
+					levels[i] = if p == 0 then 0 else levels[p] + 1
+					last[p] = i
+				end
+			end
+			local function final(i: number): boolean
+				local parent = parents[i]
+				return last[parent] == i and (parent ~= 0 or not tail)
+			end
+			local function branch(i: number): number
+				local offset = math.min(levels[i], 5) * (SessionRow.BEND + SLOT / 2)
+				return (trunk :: () -> number)() + offset
+			end
+			local function continuations(i: number): {number}
+				local lines = {}
+				local p = parents[i]
+				while p > 0 do
+					if levels[p] < 5 and not final(p) then table.insert(lines, branch(p)) end
+					p = parents[p]
+				end
+				return lines
+			end
 			local j = 0
 			local moving = d
 			for i, s in sessions do
@@ -2407,8 +2435,9 @@ return ui.component(function(props: Props): Node
 					by = row_by,
 					list = list,
 					index = if dragged then j + 1 else j,
-					last = i == #sessions and not tail,
-					trunk = trunk,
+					last = if trunk then final(i) else i == #sessions and not tail,
+					trunk = if trunk then function() return branch(i) end else nil,
+					through = if trunk and parents[i] > 0 then function() return continuations(i) end else nil,
 					base = function(): number
 						return session_h(s, row_by) + gap_after
 					end,
