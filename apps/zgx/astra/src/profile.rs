@@ -292,8 +292,13 @@ impl Store {
         dir.try_lock()?;
         let result = (|| -> Result<()> {
             let current = self.load(key)?.base;
+            // Ordinary saves may converge on identical bytes. The pending
+            // marker authorizes a send, so only its first writer can claim it.
+            ensure!(
+                current == draft.base || (!draft.uncertain && current == Some(fingerprint)),
+                "Draft changed in another window. Check that chat before sending."
+            );
             if current != Some(fingerprint) {
-                ensure!(current == draft.base, "Draft changed in another window");
                 self.replace(key, |tmp| {
                     tmp.write_all(&bytes)?;
                     Ok(())

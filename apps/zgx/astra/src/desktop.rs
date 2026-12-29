@@ -589,9 +589,11 @@ impl Desktop {
             {
                 if let Err(error) = tab.save(&self.store) {
                     self.diagnostics.event("draft", "failed", None, 1);
+                    dirty |= self.notice != error;
                     self.notice = error;
-                    tab.edited = Some(Instant::now());
-                    dirty = true;
+                    // Keep unsaved edits, but avoid a tight loop on a conflict
+                    // or full disk. A new keystroke resets the normal debounce.
+                    tab.edited = Some(Instant::now() + Duration::from_secs(5));
                 }
             }
         }
@@ -1458,10 +1460,11 @@ impl Desktop {
                     return Err("Wait for the existing session to attach.".into());
                 }
                 tab.draft.uncertain = true;
-                tab.edited = Some(Instant::now());
+                let previous_edit = tab.edited.replace(Instant::now());
                 if let Err(error) = tab.save(&self.store) {
                     self.diagnostics.event("draft", "failed", None, 1);
                     tab.draft.uncertain = false;
+                    tab.edited = previous_edit;
                     return Err(error);
                 }
                 tab.sending_context = side.is_none();

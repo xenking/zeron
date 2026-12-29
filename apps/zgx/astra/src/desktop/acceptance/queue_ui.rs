@@ -6,6 +6,10 @@ use zgx::input::InputEvent;
 fn start(root: &Path, scenario: &str) -> (Peer, Window) {
     let (peer, ready) = peer("queue_ui.py", &[root.to_str().unwrap(), scenario]);
     assert_eq!(ready, "Ready");
+    (peer, connected_window(root))
+}
+
+fn connected_window(root: &Path) -> Window {
     let mut d = Desktop::new(Store::open(root.join("profile")).unwrap()).unwrap();
     d.rig = Rig::new("http://127.0.0.1:1").unwrap();
     d.hosts[0].profile = Profile::Local {
@@ -16,7 +20,7 @@ fn start(root: &Path, scenario: &str) -> (Peer, Window) {
     ui.app.click("#connect");
     ui.settle(|d| !d.tab().harness.view.catalog.is_empty() && !d.rig.is_checking("queue-host"));
     ui.app.frames(24);
-    (peer, ui)
+    ui
 }
 
 fn open(ui: &mut Window, project: &str) -> u64 {
@@ -89,6 +93,41 @@ fn trace(root: &Path, name: &str) -> Vec<Value> {
         );
     }
     rows
+}
+
+#[test]
+fn two_windows_cannot_both_send_the_same_pending_draft() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = tmp.path();
+    let (_peer, mut a) = start(root, "ime");
+    open(&mut a, "A");
+    draft(&mut a, "Queue this once");
+    a.settle(|d| d.tab().edited.is_none());
+    let mut b = connected_window(root);
+    open(&mut b, "A");
+    b.settle(|d| d.tab().draft.text == "Queue this once");
+    // Both copies still show the saved draft. Do not pump the first ACK
+    // until the second window tries to send those same bytes.
+    for window in [&mut a, &mut b] {
+        window.app.click("#draft");
+        window.app.keys("Enter");
+        window.app.frames(4);
+    }
+    assert!(a.desk.borrow().tab().draft.uncertain);
+    assert!(
+        b.desk.borrow().tab().sending.is_none(),
+        "Second window submitted"
+    );
+    assert!(b.desk.borrow().notice.contains("another window"));
+    assert_eq!(b.desk.borrow().tab().draft.text, "Queue this once");
+    a.settle(|d| !d.tab().draft.uncertain && d.tab().draft.text.is_empty());
+    assert_eq!(
+        trace(root, "window-send")
+            .iter()
+            .filter(|r| r["req"] == "queue_prompt")
+            .count(),
+        1
+    );
 }
 
 #[test]
