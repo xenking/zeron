@@ -79,22 +79,87 @@ fn r1_large_session_and_turn_page_without_dropping_the_selected_call() {
     }
     assert_eq!(history.len(), 10_000);
     w.desk.borrow_mut().tabs[0].harness.view.trace = history;
-    let opened = Instant::now();
-    click(&mut w, "#trace-open");
+
+    let idle = |w: &Window| {
+        let start = Instant::now();
+        w.app.frames(30);
+        start.elapsed().as_nanos() / 30
+    };
+    // One replacement in the producer snapshot through Desktop::poll,
+    // trace_update and the offscreen shell. No network or daemon is timed.
+    let publish = |w: &mut Window, id: &str, title: &str, visible: bool| {
+        let mut next = w.desk.borrow().tab().harness.view.trace.clone();
+        let mut row = next.span(id).unwrap().clone();
+        row.title = title.into();
+        let start = Instant::now();
+        assert!(next.upsert(row));
+        {
+            let mut desktop = w.desk.borrow_mut();
+            desktop.tabs[0].harness.view.trace = next;
+            desktop.dirty = true;
+        }
+        w.settle(|_| true);
+        let us = start.elapsed().as_micros();
+        assert_eq!(w.app.texts().iter().any(|s| s == title), visible, "{id}");
+        us
+    };
+    let open = |w: &mut Window, target: &str, leave: &str| {
+        let once = |w: &mut Window| {
+            let start = Instant::now();
+            click(w, target);
+            start.elapsed().as_micros()
+        };
+        let cold = once(w);
+        let rss = process_rss_kib();
+        let mut warm = 0;
+        for _ in 0..3 {
+            click(w, leave);
+            warm += once(w);
+        }
+        (cold, warm / 3, rss)
+    };
+    let scroll = |w: &mut Window, first: &str| {
+        let start = Instant::now();
+        w.app.scroll(first, 150.);
+        let p = frame(w);
+        let us = start.elapsed().as_micros();
+        assert!(p["data"]["offset"].as_u64().unwrap() > 0);
+        assert_eq!(click(w, "#trace-page-up")["data"]["offset"], 0);
+        us
+    };
+    let search = |w: &mut Window, query: &str| {
+        let start = Instant::now();
+        w.app.fill("#trace-search", query);
+        w.settle(|d| d.trace_page()["data"]["matches"] == 1);
+        start.elapsed().as_micros()
+    };
+
+    let closed_rss = process_rss_kib();
+    let closed_idle_ns = idle(&w);
+    let closed_session_us = publish(&mut w, "t1", "Pending review", false);
+    let closed_turn_us = publish(&mut w, "read-1", "Pending read", false);
+    let (session_us, session_warm_us, session_rss) = open(&mut w, "#trace-open", "#trace-close");
     let session = frame(&mut w);
-    let session_us = opened.elapsed().as_micros();
     assert_eq!(session["data"]["totals"]["turns"], 20);
     assert_eq!(session["data"]["total"], 20);
     assert!(session["data"]["limit"].as_u64().unwrap() < 20);
+    let session_idle_ns = idle(&w);
+    let session_live_us = publish(&mut w, "t1", "Live review", true);
+    let session_scroll_us = scroll(&mut w, "#trace-row-t1");
     let p = click(&mut w, "#trace-page-down");
     assert!(p["data"]["offset"].as_u64().unwrap() > 0);
     assert!(w.app.find("#trace-row-t20").is_some());
     click(&mut w, "#trace-page-up");
+    let session_search_us = search(&mut w, "Review 20");
+    assert!(w.app.find("#trace-row-t20").is_some());
+    click(&mut w, "#trace-reset");
     click(&mut w, "#trace-row-t1");
-    let opened = Instant::now();
-    let turn = click(&mut w, "#trace-turn-jump");
-    let turn_us = opened.elapsed().as_micros();
+    let (turn_us, turn_warm_us, turn_rss) = open(&mut w, "#trace-turn-jump", "#trace-back");
+    let turn = frame(&mut w);
     assert_eq!(turn["data"]["total"], 500);
+    let turn_idle_ns = idle(&w);
+    let turn_live_us = publish(&mut w, "read-1", "Live read", true);
+    let turn_scroll_us = scroll(&mut w, "#trace-row-read-1");
     let started = Instant::now();
     let p = click(&mut w, "#trace-page-down");
     let page_us = started.elapsed().as_micros();
@@ -114,17 +179,22 @@ fn r1_large_session_and_turn_page_without_dropping_the_selected_call() {
     assert_eq!(compact["data"]["selected"], id);
     let row = w.app.bounds(&selector);
     assert!(row.y + row.height < 846., "{row:?}");
-    let started = Instant::now();
-    w.app.fill("#trace-search", "Read file 500");
-    w.settle(|d| d.trace_page()["data"]["matches"] == 1);
-    let search_us = started.elapsed().as_micros();
+    let search_us = search(&mut w, "Read file 500");
     assert_eq!(frame(&mut w)["data"]["rows"][0]["id"], "read-500");
     click(&mut w, "#trace-row-read-500");
     let back = click(&mut w, "#trace-back");
     assert_eq!(back["mode"], "session");
     assert_eq!(back["data"]["selected"], "t1");
+    click(&mut w, "#trace-close");
+    assert!(w.app.find("#trace-page").is_none());
+    let final_rss = process_rss_kib();
     println!(
-        "trace_native events=10000 steps=500 session_us={session_us} turn_us={turn_us} page_us={page_us} search_us={search_us}"
+        "trace_native events=10000 steps=500 session_us={session_us} turn_us={turn_us} page_us={page_us} search_us={search_us} \
+         session_warm_us={session_warm_us} session_search_us={session_search_us} session_scroll_us={session_scroll_us} \
+         turn_warm_us={turn_warm_us} turn_scroll_us={turn_scroll_us} \
+         closed_session_us={closed_session_us} session_live_us={session_live_us} closed_turn_us={closed_turn_us} turn_live_us={turn_live_us} \
+         closed_idle_ns={closed_idle_ns} session_idle_ns={session_idle_ns} turn_idle_ns={turn_idle_ns} \
+         closed_rss_kib={closed_rss:?} session_rss_kib={session_rss:?} turn_rss_kib={turn_rss:?} final_rss_kib={final_rss:?}"
     );
 }
 

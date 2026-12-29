@@ -143,6 +143,7 @@ From `apps/zgx` with dependencies already available, run
 ```sh
 CARGO_NET_OFFLINE=true justrust check --local='Trace validation on macOS' --locked -p astra --tests -j 3
 CARGO_NET_OFFLINE=true justrust test --local='Trace validation on macOS' --locked --rerun -j 3 -p astra --bin astra -- rig::trace::
+CARGO_NET_OFFLINE=true justrust test --local='Trace validation on macOS' --locked --rerun -j 3 -p astra --bin astra -- r1_fifty_parallel_owners_use_a_bounded_window --nocapture --test-threads=1
 CARGO_NET_OFFLINE=true justrust test --local='Trace validation on macOS' --locked --rerun -j 3 -p astra --bin astra -- rig_live::decisions
 CARGO_NET_OFFLINE=true justrust test --local='Trace validation on macOS' --locked --rerun -j 3 -p astra --bin astra -- r1_fifty_owners_use_one_live_feed_across_reopens --nocapture --test-threads=1
 CARGO_NET_OFFLINE=true justrust test --local='Trace validation on macOS' --locked --rerun -j 3 -p astra --bin astra -- r1_large_session_and_turn_page --nocapture --test-threads=1
