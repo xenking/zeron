@@ -688,6 +688,9 @@ fn native_transcript_links_open_session_text_and_png_without_local_fallback() {
     let service = Rc::clone(&panel);
     let reveals = Rc::new(RefCell::new(Vec::new()));
     let recorder = reveals.clone();
+    // Only an explicitly requested pass on a disposable macOS runner may open Finder.
+    let system_finder = std::env::var("ASTRA_CI_FINDER").as_deref() == Ok("1")
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted");
     let mut app = TestApp::new(|rt| {
         let host = ScriptHost::new(
             rt,
@@ -704,14 +707,17 @@ fn native_transcript_links_open_session_text_and_png_without_local_fallback() {
                 let mut ws = service.borrow_mut();
                 assert_eq!(ev["token"], ws.view.host);
                 let action = ev["arg"]["action"].as_str().unwrap();
-                // Stop at the platform boundary. Never launch Finder in this test.
                 if action == "reveal" {
                     assert!(ws.view.local_owner);
                     recorder.borrow_mut().push((
                         ws.view.host.clone(),
                         ev["arg"]["value"].as_str().unwrap().to_owned(),
                     ));
-                    ws.view.notice = "Revealed in Finder".into();
+                    if system_finder {
+                        ws.dispatch(action, ev["arg"]["value"].as_str().unwrap());
+                    } else {
+                        ws.view.notice = "Revealed in Finder".into();
+                    }
                     return;
                 }
                 assert!(
@@ -829,6 +835,33 @@ fn native_transcript_links_open_session_text_and_png_without_local_fallback() {
         reveals.borrow().as_slice(),
         &[("local".to_owned(), "source.rs".to_owned())]
     );
+    if system_finder {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while panel.borrow().view.busy {
+            assert!(Instant::now() < deadline, "Finder did not open");
+            panel.borrow_mut().poll();
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(panel.borrow().view.notice, "Revealed in Finder");
+        let result = Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(
+                r#"on run argv
+                set targetFile to (POSIX file (item 1 of argv)) as alias
+                repeat 40 times
+                    tell application "Finder" to set chosen to selection as alias list
+                    if chosen is {targetFile} then return "matched"
+                    delay 0.1
+                end repeat
+                return "not selected"
+            end run"#,
+            )
+            .arg(tmp.path().join("source.rs"))
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert_eq!(result.stdout, b"matched\n");
+    }
     app.click(r#"role:link "the source""#);
     for _ in 0..24 {
         panel.borrow_mut().poll();
