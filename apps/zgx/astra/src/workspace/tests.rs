@@ -874,7 +874,9 @@ fn native_transcript_links_open_session_text_and_png_without_local_fallback() {
                     if system_finder {
                         ws.dispatch(action, ev["arg"]["value"].as_str().unwrap());
                     } else {
-                        ws.view.notice = "Revealed in Finder".into();
+                        // The local fake completes synchronously, like any accepted request.
+                        ws.view.request_revision += 1;
+                        ws.apply(super::Update::Revealed);
                     }
                     return;
                 }

@@ -80,6 +80,8 @@ export type Props = { key: string, tab: string, project: any?, session: any?, [a
 -- ZGX terminal and grants it only after a local owner explicitly starts it.
 local function workspace_terminal(props: Props): Node
 	local token = host:peek().token
+	local files = require("@app/screens/files/jcode")
+	local requested = ui.use_state(nil :: string?)
 	ui.on_cleanup(state.focuser(props.key, props.tab, function()
 		if owner(token) and host:peek().workspace.terminal_open then send(token, "focus_terminal") end
 	end))
@@ -91,6 +93,16 @@ local function workspace_terminal(props: Props): Node
 	end
 	ui.effect(function()
 		local mode = screen()
+		local root = requested:get()
+		if root then
+			local w = host:peek().workspace
+			if mode ~= "stopped" or w.cwd ~= root or state.of(props.key).active ~= props.tab then
+				requested:set(nil)
+			elseif not w.busy and not files.pending() then
+				requested:set(nil)
+				send(token, "terminal")
+			end
+		end
 		local tab = state.find(props.key, props.tab)
 		if mode == "running" and tab and tab.device ~= token then
 			state.set_terminal(props.key, props.tab, token, token, nil)
@@ -111,7 +123,7 @@ local function workspace_terminal(props: Props): Node
 				return ds.EmptyState {
 					icon = "terminal", size = "sm", fill = true, title = ui.t("panel.terminal.label") :: any,
 					body = host:peek().workspace.cwd,
-					action = { label = "Start terminal", on_click = function() send(token, "terminal") end },
+					action = { label = "Start terminal", on_click = function() requested:set(host:peek().workspace.cwd) end },
 				}
 			end
 			return ui.host_view {

@@ -204,8 +204,20 @@ fn native_files_and_terminal_use_the_attached_checkout() {
     });
     assert!(fixture_git(&root, &["diff", "--cached", "--name-only"]).is_empty());
     assert_eq!(fs::read_to_string(source.path()).unwrap(), edited);
-    assert!(ui.app.host.run_command("dismiss"));
+    assert!(ui.app.host.run_command("files"));
     ui.app.frames(12);
+    ui.settle(|d| !d.tab().workspace.view.busy);
+    assert!(ui.app.find("#files-pane").is_some());
+    let editor = ui
+        .app
+        .find("#code-editor")
+        .unwrap_or_else(|| panic!("{}", ui.app.tree()));
+    assert_eq!(
+        ui.app.ui.editor(editor).unwrap().editor.borrow().text(),
+        edited
+    );
+    assert!(ui.app.find("#astra-workspace").is_none());
+    gesture(&mut ui, "shell.toggle_files_tab", "cmd+e");
     gesture(&mut ui, "shell.toggle_terminal", "cmd+j");
     assert!(!ui.desk.borrow().tab().workspace.view.terminal_open);
     ui.app.click(r#"role:button "Start terminal""#);
@@ -361,4 +373,20 @@ fn relaunch_restores_only_the_owner_terminal_tab_without_a_process() {
     assert!(restored.find(start).is_some(), "{}", restored.tree());
     assert!(restored.find("#panel-terminal-surface").is_none());
     assert!(!desk.tab().workspace.view.terminal_open);
+
+    // An explicit start during a file read must not launch a shell later in
+    // another checkout. The action recorder above rejects any such launch.
+    let shared = restored.host.shared("astra", Lua::Nil);
+    let mut snapshot: Value = serde_json::from_str(&shared.get().to_json()).unwrap();
+    snapshot["workspace"]["busy"] = json!(true);
+    shared.set(Lua::from_json(&snapshot.to_string()).unwrap());
+    restored.frames(8);
+    restored.click(start);
+    restored.frames(8);
+    snapshot["workspace"]["cwd"] = json!("/different-checkout");
+    snapshot["workspace"]["busy"] = json!(false);
+    shared.set(Lua::from_json(&snapshot.to_string()).unwrap());
+    restored.frames(18);
+    assert_eq!(restored.error(), None);
+    assert!(restored.find(start).is_some());
 }

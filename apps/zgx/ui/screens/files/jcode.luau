@@ -56,6 +56,12 @@ local function complete(value, message)
 	signal()
 end
 
+-- A Files refresh can be in flight before the host publishes its busy flag.
+function M.pending()
+	wake:get()
+	return pending ~= nil or #queue > 0
+end
+
 local function send(action, value, nextStep, path)
 	local s = desktop:peek()
 	if not matches(pending.target, s) then return complete(nil, "offline") end

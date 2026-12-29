@@ -230,7 +230,10 @@ fn context_files_only_open_for_the_requested_tab_session_and_root() {
         );
         let panel = app.host.shared("astra.panel", Value::Nil);
         assert_ne!(panel.get().to_json(), r#""Files""#);
-        s["workspace"]["cwd"] = json!("/fixture/jcode");
+        // Selecting an extra root replaces the working checkout with a read-only context.
+        let mut context = crate::workspace::Workspace::default();
+        context.bind_context("This Mac", "current", "/fixture/jcode", None);
+        s["workspace"] = json!(context.view);
         match change {
             "rejected" => s["workspace"]["cwd"] = json!("/fixture/jcode-desktop"),
             "switched" => s["token"] = json!("different-tab"),
