@@ -1130,6 +1130,30 @@ const PAIR_REVOKED: &str =
     "Access revoked. Pair this device again, then reopen Zeron with the updated profile.";
 
 fn reason(error: sdk::Error) -> String {
+    // OpenSSH diagnostics may include private paths, usernames or remote text.
+    if error.message.contains("SSH harness connection closed") {
+        let detail = error
+            .message
+            .split_once("SSH stderr:")
+            .map_or("", |(_, s)| s);
+        return if detail.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
+            || detail.contains("Host key verification failed")
+        {
+            "SSH host key could not be verified. Confirm it with the host owner."
+        } else if detail.contains("Permission denied (") {
+            "SSH authentication failed. Check your account and key."
+        } else if detail.contains("exec request failed")
+            || detail.contains("jcode: command not found")
+            || detail.contains("jcode: not found")
+        {
+            "Could not start the remote Jcode bridge. Check Jcode on this host."
+        } else if matches!(error.kind, sdk::ErrorKind::StartupTimeout) {
+            "SSH connection timed out. Check the host and try again."
+        } else {
+            "SSH connection closed. Check host access and the remote Jcode bridge."
+        }
+        .into();
+    }
     match error.kind {
         sdk::ErrorKind::Paired(sdk::PairedFailure::Revoked) => PAIR_REVOKED.into(),
         sdk::ErrorKind::Paired(sdk::PairedFailure::AtCapacity) => {

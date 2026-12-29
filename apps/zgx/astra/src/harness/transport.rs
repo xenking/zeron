@@ -588,6 +588,28 @@ mod policy_tests {
     }
 
     #[test]
+    fn ssh_diagnostics_explain_the_failure_without_showing_stderr() {
+        use sdk::{Error, ErrorKind};
+        for (detail, expected) in [
+            ("REMOTE HOST IDENTIFICATION HAS CHANGED!", "host key"),
+            ("Host key verification failed.", "host key"),
+            ("Permission denied (publickey).", "authentication"),
+            ("exec request failed on channel 0", "remote Jcode"),
+            ("jcode: command not found", "remote Jcode"),
+            ("unknown diagnostic", "SSH connection"),
+        ] {
+            let message = format!(
+                "SSH harness connection closed (exit status: 255). SSH stderr: private-data\n{detail}"
+            );
+            let text = reason(Error::new(ErrorKind::Disconnected, message));
+            assert!(text.contains(expected), "{text}");
+            assert!(!text.contains("private-data"));
+        }
+        let local = Error::new(ErrorKind::Disconnected, "Local fixture closed");
+        assert_eq!(reason(local.clone()), local.to_string());
+    }
+
+    #[test]
     fn ssh_uses_system_alias_and_verified_noninteractive_sdk_bridge() {
         use std::{env, fs, os::unix::fs::PermissionsExt};
         const STUB: &str = r#"#!/usr/bin/python3
