@@ -61,13 +61,39 @@ fn choice_receipt_requires_exact_selections_even_with_model_formatting() {
 }
 
 fn received(v: &crate::harness::View, expected: &str) -> bool {
-    !v.running
-        && v.rows.iter().any(|r| {
-            (r.role == "assistant" && answer_matches(&r.text, expected))
-                || ((r.detail["name"] == "user_response" && r.detail["complete"] == true
-                    || r.detail["tool"]["name"] == "user_response")
-                    && answer_matches(&r.detail.to_string(), expected))
-        })
+    if v.running {
+        return false;
+    }
+    // Match the visible reply. The user_response envelope can contain the
+    // expected value even if the tool failed or returned a different answer.
+    let mut display = json!({"rows": v.rows});
+    crate::desktop::display::project(&mut display, false);
+    display["rows"].as_array().unwrap().iter().any(|r| {
+        r["role"] == "assistant"
+            && r["text"]
+                .as_str()
+                .is_some_and(|t| answer_matches(t, expected))
+    })
+}
+
+#[test]
+fn choice_receipt_reads_the_visible_tool_answer() {
+    use crate::harness::{Row, View};
+    let expected = "Mac + Linux / Stable";
+    let payload = json!({"content":expected});
+    let mut v = View::default();
+    let mut row = Row::default();
+    row.role = "tool".into();
+    row.detail = json!({"name":"user_response","input":payload.to_string(),"complete":true});
+    v.rows.push(row);
+    assert!(received(&v, expected));
+    v.rows[0].detail["failed"] = json!(true);
+    assert!(!received(&v, expected));
+    v.rows[0].detail = json!({"tool":{"name":"user_response","id":"test","input":payload}});
+    assert!(received(&v, expected));
+    v.rows[0].detail["tool"]["input"]["content"] = json!("Mac + Windows + Linux / Stable");
+    assert!(!received(&v, expected));
+    assert!(!received(&v, "test"));
 }
 
 fn send_prompt(w: &mut Window, prompt: &str) {
