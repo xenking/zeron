@@ -33,6 +33,9 @@ fn studio(replies: Vec<(&'static str, Value)>) -> Studio {
                     _ => panic!("Missing {route}"),
                 }
             };
+            // macOS can inherit O_NONBLOCK from the listener. Only accept()
+            // should poll, since the request may arrive after the handshake.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
