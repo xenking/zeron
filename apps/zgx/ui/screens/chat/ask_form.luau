@@ -16,11 +16,12 @@ end
 return function(_c, d, inputs, first, inputState)
 	local attempted = ui.use_state(false)
 	local fields, values = {}, {}
-	for _, f in ipairs(d.fields) do
+	for i, f in ipairs(d.fields) do
 		fields[f.id] = f
 		-- Clearing an optional selector must also clear its default after a remount.
 		local cleared = "cleared:" .. f.id
-		local state = inputState(inputs, f.id, if inputs and inputs[cleared] then nil else initial(f))
+		local slot = if Voice.sensitive(f.id .. " " .. f.label .. " " .. (f.placeholder or "")) then nil else "f" .. i
+		local state = inputState(inputs, f.id, if inputs and inputs[cleared] then nil else initial(f), slot, f.options, f.kind)
 		if inputs and f.kind == "choice" and f.initial ~= nil then
 			ui.effect(function() inputs[cleared] = state:get() == nil end)
 		end

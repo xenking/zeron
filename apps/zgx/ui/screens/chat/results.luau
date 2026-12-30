@@ -1,4 +1,4 @@
--- Tool text is data. Only a session-scoped task ID can request more output.
+-- Tool text is data. Resolve only an existing task or result in the current session.
 local ds = require("@ds")
 local desktop = ui.shared("astra", {})
 local M = {}
@@ -124,10 +124,10 @@ function M.detail(c, now, turn, inline)
     local function tool() return now:get().role == "tool" end
     local original = desktop:peek()
     local owner, host, session = original.token, original.j.host_id, original.j.session_id
-    local stored = ui.use_state(nil)
+    local stored, sequence = ui.use_state(nil), ui.use_state(0)
     local function allowed()
         local s = desktop:get()
-        return host and s.token == owner and s.j.host_id == host and s.j.session_id == session
+        return (host or s.j.local_owner) and s.token == owner and s.j.host_id == host and s.j.session_id == session
             and s.j.online and not s.j.read_only and not s.managed
     end
     local function expanded()
@@ -141,11 +141,20 @@ function M.detail(c, now, turn, inline)
     local function inspect()
         local row = now:peek()
         if not allowed() or not row.result_ref then return end
-        if (expanded() or {}).text then stored:set(nil) return end
+        local previous = expanded() or {}
+        if previous.loading then return end
+        if previous.text then stored:set(nil) return end
         local handle = row.result_ref.handle
-        local value = ui.call_sync("jcode.stored_result",
-            {token=owner, host=host, session=session, id=row.id, handle=handle})
-        stored:set({id=row.id, handle=handle, text=value})
+        local ticket = sequence:peek() + 1
+        sequence:set(ticket)
+        stored:set({id=row.id, handle=handle, loading=ticket})
+        local function finish(value)
+            if open:peek() and (expanded() or {}).loading == ticket then
+                stored:set({id=row.id, handle=handle, text=value})
+            end
+        end
+        ui.call("jcode.stored_result", {token=owner, host=host, session=session, id=row.id, handle=handle})
+            :after(finish, function() finish(nil) end)
     end
     local function output(row)
         local data = expanded()
@@ -185,7 +194,11 @@ function M.detail(c, now, turn, inline)
             ui.show(function() return open:get() and now:get().result_ref ~= nil and allowed() end, function()
                 return ui.row {gap="$space.1",flex_wrap=true,
                     ui.show(function() return ((now:get().result_ref or {}).bytes or 0) <= 1048576 end, function()
-                        return c.button(function() return if (expanded() or {}).text then "Show preview" else "Open stored result" end, inspect)
+                        return c.button(function()
+                            local data = expanded() or {}
+                            if data.loading then return "Loading…" end
+                            return if data.text then "Show preview" else "Open stored result"
+                        end, inspect)
                     end),
                     c.button("Copy result link",function()
                         local link = now:peek().result_ref
@@ -234,12 +247,15 @@ function M.detail(c, now, turn, inline)
                         ui.show(function() return err() ~= "" end,function() return text(err,"danger") end),
                     }
                 end),
-                ui.show(function() return now:get().result_ref ~= nil and not (expanded() or {}).text end, function()
+                ui.show(function()
+                    local ref, page = now:get().result_ref, expanded()
+                    return ref ~= nil and (not allowed() or ref.bytes > 1048576
+                        or (page ~= nil and not page.text and not page.loading))
+                end, function()
                     return text(function()
                         if not allowed() then return "Stored output requires access to the original session." end
                         if ((now:get().result_ref or {}).bytes or 0) > 1048576 then return "Preview only · Stored result exceeds 1 MiB." end
-                        if expanded() then return "Jcode has no direct download. Ask for all lines or bytes with read_result." end
-                        return "Preview · Open after read_result has returned all lines or bytes."
+                        return "Full output unavailable for this session."
                     end)
                 end),
                 text(function() return output(now:get()) end, "primary"),

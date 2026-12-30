@@ -31,7 +31,8 @@ function M.attach(messages, rows, j, owner, passive)
 		local a = card.anchor or {}
 		local index = 0
 		if a.kind == "tool_call" then
-			index = calls[a.call_id] or anchors["tool:" .. a.call_id] or #rows
+			index = calls[a.call_id] or anchors["tool:" .. a.call_id]
+			if index == nil then continue end
 			local row = rows[index]
 			local detail = row and row.detail or {}
 			local tool = detail.tool or {}
@@ -40,7 +41,8 @@ function M.attach(messages, rows, j, owner, passive)
 				replaced[index] = true
 			end
 		elseif a.kind == "after_message" then
-			index = anchors[a.message_id] or anchors["stream:" .. a.message_id] or #rows
+			index = anchors[a.message_id] or anchors["stream:" .. a.message_id]
+			if index == nil then continue end
 		end
 		local key = tostring(owner) .. "/surface/" .. card.id
 		local block = { id = key, kind = "jcode_surface", card = card, token = owner, session = j.session_id,

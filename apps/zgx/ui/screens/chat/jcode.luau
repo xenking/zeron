@@ -141,7 +141,12 @@ function M.append_review(owner, session, path, line, body)
 	return true
 end
 
-local skillAdapter = { state = desktop, cmd = command, cwd = M.cwd, text = M.text, skill = M.skill, pinned = M.pinned }
+local function clear_command(text)
+	return string.match(text, "^%s*/cls%s*$") or string.match(text, "^%s*/clear%-view%s*$")
+end
+
+local skillAdapter = { state = desktop, cmd = command, cwd = M.cwd, text = M.text, skill = M.skill,
+	pinned = M.pinned, local_command = clear_command }
 local slash = {
     ["/voice"] = "Voice",
 	["/models"] = "Models", ["/context"] = "Context", ["/skills"] = "Skills",
@@ -155,6 +160,14 @@ function M.send()
 	if submitting or not editable(s) or not s.j.online then return false end
 	if s.recording or s.j.transcribing or s.j.transcript or s.j.rollout then return false end
 	local text = words()
+	-- /cls and /clear-view only affect this attachment. /clear is a
+	-- separate server operation and must never match by prefix.
+	if clear_command(text) then
+		require("@app/screens/chat/markers").clear_view(s)
+		M.text:set("")
+		M.sync()
+		return false
+	end
 	local target = slash[string.match(text, "^%s*(/[%a]+)%s*$") or ""]
     if #s.draft.files==0 and (string.match(text,"^%s*/btw%s*$") or string.match(text,"^%s*btw%s*$")) then
         target="Topics"
@@ -200,6 +213,7 @@ end
 -- replacing the active composer, image owner or keyboard target.
 function M.messages(j, owner, scope, passive)
 	local messages, live, reply = {}, { id = "", text = "" }, nil
+	j = require("@app/screens/chat/markers").view(j, owner, scope)
 	local rows = require("@app/screens/chat/display_mode").rows(j, scope)
 	for i, row in ipairs(rows) do
 		local role = string.lower(row.role)
@@ -551,6 +565,7 @@ function M.controls(session_id, model_open, slide)
 		mentions = Skills.mentions(skillAdapter, slash),
 		mention_enabled = function(trigger)
 			return (trigger == "/" or trigger == "$") and allowed() and not submitting and not modes.visible()
+				and not clear_command(M.text:get())
 		end,
 		on_mention = function(item)
 			if item.owner ~= token or not allowed() or submitting then return end

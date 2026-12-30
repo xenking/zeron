@@ -188,6 +188,15 @@ fn typed_choices(question: &sdk::AskQuestion) -> bool {
 
 impl Worker {
     fn drop_card(&mut self, id: &str) {
+        if let Some(draft) = self
+            .view
+            .decisions
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| d.draft.as_ref())
+        {
+            draft.retire();
+        }
         self.session.cards.remove(id);
         self.view.decisions.retain(|c| c.id != id);
     }
@@ -224,7 +233,8 @@ impl Worker {
         let Some(session) = self.view.session_id.as_deref() else {
             return;
         };
-        let (decision, card) = match event {
+        let mut opener = None;
+        let (mut decision, mut card) = match event {
             ApiEvent::AskRequest {
                 session_id,
                 request_id,
@@ -328,7 +338,9 @@ impl Worker {
                 if blocked {
                     title.push_str("\nAnswer in the authorized Jcode client.");
                 }
-                let requester = requester_label.or_else(|| opened_by.map(|o| o.client));
+                let requester =
+                    requester_label.or_else(|| opened_by.as_ref().map(|o| o.client.clone()));
+                opener = opened_by;
                 let decision = Decision {
                     id,
                     kind: name,
@@ -344,6 +356,7 @@ impl Worker {
                     fields,
                     layout,
                     images: Vec::new(),
+                    draft: None,
                     groupable,
                 };
                 (
@@ -438,6 +451,7 @@ impl Worker {
                     fields: Vec::new(),
                     layout: None,
                     images: Vec::new(),
+                    draft: None,
                     groupable: false,
                 };
                 (decision, Card::Gate { gate_id, options })
@@ -499,6 +513,11 @@ impl Worker {
             _ => return,
         };
         self.drop_card(&decision.id);
+        if let Card::Ask(ask) = &mut card
+            && let Err(e) = self.restore_answer_draft(&mut decision, ask, opener)
+        {
+            self.view.decision_notice = Some(e);
+        }
         self.session
             .decision_revisions
             .insert(decision.id.clone(), decision.revision);

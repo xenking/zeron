@@ -120,6 +120,46 @@ fn model_popup_returns_to_the_replaced_draft_before_send() {
 }
 
 #[test]
+fn model_sources_edits_stay_in_the_focused_filter() {
+    window(|app, state, trace| {
+        sample(state);
+        publish(app, state);
+        let models = r#"role:textbox "Search""#;
+        app.fill("#draft", "Keep this private");
+        app.click("#composer-model");
+        app.frames(28);
+        app.fill(models, "Codex");
+        app.click("#model-sources");
+        app.frames(8);
+        let target = app.ui.focused_editor().unwrap();
+        app.ui.paste_into(&target, Some("OpenAI Team"));
+        app.frames(8);
+        assert_eq!(app.text("#model-sources"), "OpenAI Team");
+        app.keys("alt+Backspace");
+        app.frames(8);
+        assert_eq!(app.text("#model-sources").trim(), "OpenAI");
+        app.keys("cmd+Backspace");
+        app.frames(8);
+        assert!(target.value().get().is_empty());
+        assert_eq!(app.text(models), "Codex");
+        app.fill("#model-sources", "Personal");
+        app.click(models);
+        app.keys("cmd+a");
+        app.keys("Backspace");
+        app.frames(8);
+        assert!(app.ui.focused_editor().unwrap().value().get().is_empty());
+        assert_eq!(app.text("#model-sources"), "Personal");
+        assert_eq!(app.text("#draft"), "Keep this private");
+        assert!(
+            !trace
+                .borrow()
+                .iter()
+                .any(|event| event["arg"]["kind"] == "route")
+        );
+    });
+}
+
+#[test]
 fn picker_sources_keyboard_filters_without_committing_a_route() {
     window(|app, state, trace| {
         sample(state);

@@ -98,6 +98,24 @@ pub(super) fn populated(width: f32) -> (Shell, Json) {
 }
 
 #[test]
+fn project_menu_arrow_keys_activate_the_visible_folder_action() {
+    let (Shell { mut app, actions }, _) = populated(1440.);
+    app.click("#context-folder");
+    app.frames(20);
+    assert!(app.tree().contains("Remove from context"));
+    app.keys("ArrowUp");
+    app.keys("Enter");
+    app.frames(20);
+    let log = actions.borrow();
+    let removed: Vec<_> = log
+        .iter()
+        .filter(|v| v["op"] == "folders" && v["arg"]["action"] == "remove")
+        .collect();
+    assert_eq!(removed.len(), 1, "{log:?}");
+    assert_eq!(removed[0]["arg"]["value"], "/fixture/jcode");
+}
+
+#[test]
 fn title_two_branches_and_controls_stay_with_the_composer() {
     for width in [1440., 1050., 832.] {
         let (Shell { mut app, actions }, _) = populated(width);

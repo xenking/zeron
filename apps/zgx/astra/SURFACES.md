@@ -90,11 +90,11 @@ For a file reveal, let the user request it using an ordinary named event, then f
 
 ## Interoperability and limits
 
-Zeron opts in to `supports_applets` for ordinary chat connections. Jcode compiles Express into typed `jcode.applet/1` documents. The implementation reuses the [pinned Jcode types](https://github.com/xenking/jcode/tree/88771be98d687ac155ff7372de0277014737665f/crates/jcode-applet-types) and native Zeron UI components. It has no GPUI or browser runtime dependency.
+Zeron opts in to `supports_applets` for ordinary chat connections. Jcode compiles Express into typed `jcode.applet/1` documents. The implementation reuses the [pinned Jcode types](https://github.com/xenking/jcode/tree/5dbd6da36bf4ca3e3449ced9a0a3e810a24b7f65/crates/jcode-applet-types) and native Zeron UI components. It has no GPUI or browser runtime dependency.
 
 [A2UI inference formats](https://a2ui.org/concepts/inference-formats/) distinguish authoring syntax from the wire representation. [Niach's Rust compiler](https://github.com/Niach/a2ui-express-compiler-rust/tree/125bd3945ab93ee85dbae33a46d2a9490ed127ee) emits A2UI 1.0 surface messages. Those would require a separate mapping to Jcode nodes, state and actions. [Niach's gen-eui](https://github.com/Niach/a2ui-gen-eui/tree/356e8d4ca5ceec9e0dd14ef762a5fe49516779e6) generates Express with a local GGUF model. Both repositories use Apache-2.0. Neither dependency is bundled.
 
-- Inline tool and message anchors stay in the transcript. Panel, composer, sidebar and overlay placements appear inline. Background instances stay hidden. Expansion is a local, dismissible modal.
+- An inline card follows its tool call or message. If the anchor is on an earlier history page, the card waits for that page. Panel, composer, sidebar and overlay placements appear inline. Background instances stay hidden. Expansion is a local, dismissible modal.
 - Text and Markdown are literal. Diff blocks use Zeron's read-only diff renderer. Wide tables and tabs scroll horizontally. `Scroll` keeps its own vertical viewport, bounded to 40–480 points. Icons come from Zeron's bundled set. Inline PNG and JPEG data must have matching headers and fit the image limits. Other formats use alt text. HTML and unknown nodes show fallback text in applets.
 - No scripts, WebView, external image fetches, file reads, host prompts, clipboard writes or host URL actions. The only supported host action is an explicit `host.close` button. Field changes and navigation stay local. An explicit click submits the declared control.
 - Only active, writable attachments can submit. The worker resolves opaque handles, owner, source key, revision, allowed input types and options before calling `AppletAction`. The protocol has no expected-revision argument, so the client cannot make a server-side atomic comparison. It drains queued events before dispatch, invalidates old handles after an answer or update, and never retries uncertain delivery.
@@ -112,6 +112,11 @@ python3 -BI astra/fixtures/interactive_turn.py /path/to/jcode session \
 ```
 
 The `session` case asks Haiku for a multiple choice and a single choice, then switches to Sonnet in the model picker for the second turn. The other cases are `choices`, `form`, `reply`, `report` and `tabs`. For the last two, use `--model claude-sonnet-5-6`. An unexpected model output can fail a case. The test compares recorded request counters and costs with the trace before and after a client restart. It checks that the draft did not enter server history. `--summary` accepts a new filename for the counters. `ASTRA_TEST_RENDER` optionally saves screenshots locally. Keep captures private until reviewed.
+
+With `choices` or `form`, add `--resume-answer` to close the client before
+submitting. The test reopens the same request in a fresh window, checks
+the selected options or edited fields, then submits once. The final
+restart checks the transcript and usage separately.
 
 ## Run a complete review locally
 

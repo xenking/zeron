@@ -81,6 +81,7 @@ function M.mentions(c, slash)
 	ui.effect(function()
 		local s = c.state:get()
 		local query = c.text:get()
+		if c.local_command and c.local_command(query) then return end
 		local key = if string.match(query, "^%s*[/$][%w%._:%-]*$") or string.match(query, "^%s*/mode%s") then s.token .. "/" .. c.cwd:get() else nil
 		if key and key ~= requested then M.refresh(c) end
 		requested = key

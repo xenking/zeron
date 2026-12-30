@@ -16,6 +16,33 @@ local rail_visible = ui.persist("chat.jcode.user_rail", true)
 M.rail_visible = rail_visible
 M.viewport = ui.state("chat.jcode.viewport", 0)
 
+-- /cls is a local view boundary. Do not edit the server snapshot, retain
+-- message bodies, or carry the boundary into a new connection.
+local cleared = ui.shared("chat.jcode.cleared_views", {})
+function M.view(j, owner, scope)
+	local cut = cleared:get()[owner]
+	if not cut or cut.scope ~= scope then return j end
+	local view = table.clone(j)
+	view.rows, view.surfaces, view.earlier = {}, {}, false
+	local rows, start = j.rows or {}, 1
+	for i = #rows, 1, -1 do
+		if cut.rows[rows[i].id] then start = i + 1 break end
+	end
+	for i = start, #rows do table.insert(view.rows, rows[i]) end
+	for _, card in ipairs(j.surfaces or {}) do
+		if not cut.cards[card.id] then table.insert(view.surfaces, card) end
+	end
+	return view
+end
+
+-- Earlier messages first restores the page that is already in memory.
+function M.restore_view(s)
+	local cut = cleared:peek()[s.token]
+	if not cut or cut.scope ~= s.bookmark_key then return false end
+	cleared:set_key({s.token}, nil)
+	return true
+end
+
 local function projected(s)
 	local raw = mode.rows(s.j, s.bookmark_key)
 	if #(s.j.surfaces or {}) == 0 then return raw end
@@ -34,6 +61,11 @@ local function current()
 	if page.name ~= "session" or not s.j or not s.j.online or not s.j.session_id
 		or not session or page.session ~= s.j.session_id or session.id ~= page.session
 		or shared.shown:get() ~= s.bookmark_key then return nil end
+	local view = M.view(s.j, s.token, s.bookmark_key)
+	if view ~= s.j then
+		s = table.clone(s)
+		s.j = view
+	end
 	return s
 end
 
@@ -48,6 +80,34 @@ end
 
 local function bookmarks(id)
 	return if string.sub(id, 1, 6) == "local:" then temporary else saved
+end
+
+function M.clear_view(s)
+	if not s.token or not s.bookmark_key or not s.j.session_id then return end
+	local cut = { scope = s.bookmark_key, rows = {}, cards = {} }
+	for _, row in ipairs(s.j.rows or {}) do
+		cut.rows[row.id] = true
+		local original = string.match(row.id, "^stream:(.+)$")
+		if original then cut.rows[original] = true end
+	end
+	for _, card in ipairs(s.j.surfaces or {}) do cut.cards[card.id] = true end
+	local function forget(marks, scope)
+		local prefix = tostring(#scope) .. "/" .. scope .. "/"
+		local keep = {}
+		for id, value in pairs(marks:peek()) do
+			if string.sub(id, 1, #prefix) ~= prefix then keep[id] = value end
+		end
+		marks:set(keep)
+	end
+	ui.batch(function()
+		forget(saved, s.bookmark_key)
+		forget(temporary, s.token)
+		if active and active.which() == s.j.session_id then active.pending = nil end
+		selected:set("")
+		shared.anchor:set(nil)
+		shared.offset:set(require("@ds/transcript").PAST_END)
+		cleared:set_key({s.token}, cut)
+	end)
 end
 
 local function private(item)

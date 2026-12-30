@@ -164,20 +164,43 @@ fn isolated_interactive_turn() {
     let prompt = spec["prompt"].as_str().unwrap();
     let expected = spec["expected"].as_str().unwrap();
     assert!(!expected.trim().is_empty() && !prompt.contains(expected));
-    assert!(w.desk.borrow().tab().harness.view.rows.is_empty());
     assert!(matches!(
         scenario,
         "reply" | "choices" | "form" | "report" | "tabs"
     ));
-    send_prompt(&mut w, prompt);
     let draft = "Keep this draft private";
-    w.app.fill("#draft", draft);
-    w.app.frames(20);
+    let resume = spec["resume_answer"] == true;
+    if !resume {
+        assert!(w.desk.borrow().tab().harness.view.rows.is_empty());
+        send_prompt(&mut w, prompt);
+        w.app.fill("#draft", draft);
+        w.app.frames(20);
+    }
     if scenario == "choices" || scenario == "form" {
-        wait(&mut w, |v| v.decisions.len() == 1);
+        if resume {
+            observe(&mut w, &base, |v| v.decisions.len() == 1);
+        } else {
+            wait(&mut w, |v| v.decisions.len() == 1);
+        }
         let d = w.desk.borrow().tab().harness.view.decisions[0].clone();
-        w.capture("interaction-prompt");
-        if scenario == "choices" {
+        if !resume {
+            w.capture("interaction-prompt");
+        }
+        if resume {
+            w.app.frames(25);
+            assert_eq!(w.app.text("#draft"), draft);
+            assert!(!d.blocked && d.owner == SESSION);
+            if scenario == "choices" {
+                assert!(w.app.find("#ask-review").is_some());
+                let review = w.app.texts().join("\n");
+                for value in ["Mac", "Linux", "Stable"] {
+                    assert!(review.contains(value));
+                }
+            } else {
+                assert_eq!(w.app.text(&format!("#decision-{}-note", d.stamp)), expected);
+            }
+            w.capture("interaction-resumed");
+        } else if scenario == "choices" {
             assert_eq!(d.questions.len(), 2);
             assert!(d.questions[0].multi_select && !d.questions[1].multi_select);
             assert_eq!(d.questions[0].options.len(), 3);
@@ -199,6 +222,10 @@ fn isolated_interactive_turn() {
             w.app.fill(&format!("#decision-{}-note", d.stamp), expected);
             w.app.frames(12);
             w.capture("interaction-typed");
+        }
+        if spec["hold_answer"] == true {
+            assert!(!resume);
+            return;
         }
         click(&mut w, &format!("#submit-{}", d.stamp));
         wait(&mut w, |v| v.decisions.is_empty());

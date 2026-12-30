@@ -318,7 +318,7 @@ fn can_discover(socket: &Path) -> bool {
         && socket.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
-const SDK_REVISION: &str = "88771be98d687ac155ff7372de0277014737665f";
+const SDK_REVISION: &str = "5dbd6da36bf4ca3e3449ced9a0a3e810a24b7f65";
 const BUNDLE_050: &str = "92b23c83b0ca637c6d556f76c9341bf808218b78";
 const BUNDLE_042: &str = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5";
 const PREVIOUS_BUNDLE: &str = "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261";

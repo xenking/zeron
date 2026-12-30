@@ -1,4 +1,4 @@
-# Zeron Jcode 0.6.0 for macOS
+# Zeron Jcode 0.6.1 for macOS
 
 This fork runs Zeron's desktop interface against an existing Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -35,6 +35,12 @@ The separate Hello test reads the local bridge identity and pings it
 without requesting its session list. The Iroh integration test requires
 a dedicated local relay and disposable certificate. Only the test build
 can trust that certificate, and only in its marked test directory.
+
+Run `python3 -BI astra/fixtures/stored_result.py /path/to/jcode` from
+`apps/zgx` with a daemon built at the pinned revision. The fixture verifies
+the bytes returned to the result card, then checks the response after
+the file is removed. Pass `--legacy` with an older daemon to check preview-only
+behavior.
 
 ## Connect
 
@@ -137,6 +143,13 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   is room. Longer descriptions and narrow windows use a list. Choose
   several options when allowed, add a comment to a choice or type your
   own answer. Use **Review** to revisit a question before submitting.
+  When a verified host offers the same pending question after a restart,
+  the private Zeron profile restores your selections, notes and images.
+  Images and notes follow their options. Changing your selection leaves
+  the other choices available for editing and out of the submitted answer.
+  A new revision or a different session cannot reuse that draft.
+  Reopening never submits it. Responding or discarding clears the draft
+  once the server retires the request.
   Jcode [forms and reports](SURFACES.md) stay in the chat. Expanding a
   report preserves its current tab, selections and feedback.
 * Click a chat title to rename it. The sidebar menu also lets you move
@@ -150,6 +163,9 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
 * **Settings → Jcode → Clean chat by default** hides successful tool calls.
   The stock Full and Clean buttons override that preference for one chat.
   Jcode errors and requests stay visible in either view.
+* Use `/cls` or `/clear-view` to hide the messages on this connection and
+  remove this chat's bookmarks. **Earlier messages** brings the hidden
+  messages back. The server history stays intact.
 * Expand a tool in the conversation to inspect its output or error.
   **Turn diff** opens the changes recorded for that turn. **Back to
   result** returns to the call.
@@ -157,8 +173,13 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   new tab on another host. Existing drafts stay in place. The project,
   file attachments, model and skill choices belong to the original host.
 * **Turn results and diffs** shows collapsed tool calls, individual Code
-  Mode steps, task output and recorded changes. Jcode may supply only a
-  tail of the output. Memory contents are hidden until explicitly revealed.
+  Mode steps, task output and recorded changes. For a saved tool output,
+  **Open stored result** first checks the pages already in this session.
+  A verified local owner using a server with `stored_result_v1` can also
+  request up to 1 MiB of UTF-8 text on demand. The original successful call,
+  read permission, size and digest must match. This never starts a turn.
+  On older or remote connections, incomplete results keep the preview.
+  Memory contents are hidden until explicitly revealed.
   Switching away from that chat restores the hidden view.
 * Type `/btw` and a question for a separate topic on the selected host.
   **Follow-up** continues the same topic. **Open in sidechat** opens its

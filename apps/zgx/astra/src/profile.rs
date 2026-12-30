@@ -83,7 +83,7 @@ fn owner(m: &fs::Metadata) -> bool {
     m.uid() == rustix::process::geteuid().as_raw() && m.mode() & 0o077 == 0
 }
 
-fn open_private(path: &Path) -> Result<File> {
+pub(crate) fn open_private(path: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

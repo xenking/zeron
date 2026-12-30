@@ -141,11 +141,15 @@ def exercise(stack, base, args):
     query, caps = connect(stack, pair.api)
     assert any(cap.startswith(f"local_session_daemon_v1={pid}:") for cap in caps)
     assert [s["session_id"] for s in query("list_sessions")["sessions"]] == [SESSION]
-    for restore in (False, True):
-        if restore:
-            (base / "dialog.json").write_text(json.dumps(dict(spec, restore=True)))
+    steps = [dict(hold_answer=True), dict(resume_answer=True)] if args.resume_answer else [{}]
+    for step in [*steps, dict(restore=True)]:
+        (base / "dialog.json").write_text(json.dumps(dict(spec, **step)))
         pair.native_test("isolated_interactive_turn", ASTRA_APPLET_HOME=str(base),
                          ASTRA_APPLET_PID=str(pid), ASTRA_API_PID=str(bridge))
+        if step.get("hold_answer"):
+            assert list((base / "profile").glob("ask-*.json")), "No private answer draft"
+        elif args.resume_answer:
+            assert not list((base / "profile").glob("ask-*")), "Submitted answer still on disk"
     result = json.loads((base / "outcome.json").read_text())
     assert result["returned"] and result["draft_preserved"]
     for file in (saved, saved.with_suffix(".journal.jsonl")):
@@ -160,7 +164,7 @@ def exercise(stack, base, args):
                 "cached_input", "cost_nanos", "cost_kind", "by_model", "usage_partial")
         with args.summary.open("x") as file:
             json.dump(dict(scenario=args.case, provider_calls=count, tools=result["tools"],
-                           draft_preserved=True, restored=True, one_session=True,
+                           draft_preserved=True, restored=True, one_session=True, resumed_answer=args.resume_answer,
                            totals={k: restored[k] for k in keys}), file, indent=2)
             file.write("\n")
     print(f"PASS {args.case}, {count} provider receipts, draft intact, history restored")
@@ -174,9 +178,12 @@ if __name__ == "__main__":
     parser.add_argument("case", choices=TOOLS)
     parser.add_argument("--model", choices=("claude-haiku-5-5", "claude-sonnet-5-6"), required=True)
     parser.add_argument("--auth-file", type=Path, required=True, help="Private Claude auth.json for this test")
+    parser.add_argument("--resume-answer", action="store_true", help="Restart the client after editing an Ask response, before Submit")
     parser.add_argument("--summary", type=Path, help="New file for counters only, without identifiers or conversation text")
     parser.add_argument("--accept-provider-usage", action="store_true", required=True)
     args = parser.parse_args()
+    if args.resume_answer and args.case not in ("choices", "form"):
+        parser.error("Use --resume-answer with choices or form")
     if args.summary and (args.summary.exists() or not args.summary.parent.is_dir()):
         parser.error("Use a new summary file in an existing directory")
     if args.case == "session" and args.model != "claude-haiku-5-5":

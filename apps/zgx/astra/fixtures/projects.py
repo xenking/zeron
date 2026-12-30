@@ -157,6 +157,16 @@ class Handler(socketserver.StreamRequestHandler):
         pass
 
     def action(self, session, packet):
+        if (packet['req'] == 'ask_response' and options.host == 'DraftResume'
+                and session.pending == ['review-a'] and packet.get('request_id') == 'review-a'):
+            response = packet.get('response', {})
+            answers = response.get('answers', [])
+            if (response.get('revision') == 1 and len(answers) == 1
+                    and answers[0].get('selected') == ['Undo']
+                    and answers[0].get('comments') == {'Undo': 'Restore this review'}):
+                session.pending.clear()
+                self.send('ok', packet['id'])
+                return
         self.reject(packet, 'Unsupported fixture action')
 
     def dispatch(self, packet):

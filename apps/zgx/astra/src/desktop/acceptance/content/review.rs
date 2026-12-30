@@ -288,7 +288,7 @@ fn stored_result_uses_only_verified_bytes_in_the_current_session() {
             j.rows.push(head);
         }
         ui.app.click(r#"role:button "Open stored result""#);
-        wait(&mut ui, "Jcode has no direct download");
+        wait(&mut ui, "Full output unavailable for this session");
         ui.app.frames(14);
         assert!(!ui.app.tree().contains("All checks passed."), "{fault}");
     }
@@ -379,7 +379,7 @@ fn stored_result_combines_the_original_lines_and_overlapping_byte_pages() {
         .rows
         .push(head("changed", b"wrong"));
     ui.app.click(r#"role:button "Open stored result""#);
-    wait(&mut ui, "Jcode has no direct download");
+    wait(&mut ui, "Full output unavailable for this session");
     assert!(!ui.app.tree().contains("Show preview"));
     assert_eq!(ui.app.error(), None);
 }

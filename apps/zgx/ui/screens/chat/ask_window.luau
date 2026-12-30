@@ -31,8 +31,9 @@ end
 -- revision. They survive tab changes but do not enter the main editor.
 local function answerState(p, i, q)
     local input = p.inputs
-    local selected = p.inputState(input, "selected-" .. i, {})
-    local other = p.inputState(input, "other-" .. i, "")
+    local private = Voice.sensitive(q.question .. " " .. (q.header or ""))
+    local selected = p.inputState(input, "selected-" .. i, {}, "s" .. i, q.options, "selected")
+    local other = p.inputState(input, "other-" .. i, "", if private then nil else "o" .. i)
     local a = { own = other, ownRef = ui.ref(), comments = {} }
 
     function a.checked(k)
@@ -54,8 +55,9 @@ local function answerState(p, i, q)
     for k, option in ipairs(q.options) do
         if not a.landing and recommended(option) then a.landing = k end
         local key = i .. "-" .. option.label
-        local text = p.inputState(input, "comment-" .. key, "")
-        a.comments[k] = { text = text, ref = ui.ref(), open = p.inputState(input, "open-" .. key, false) }
+        local slot = if private or Voice.sensitive(option.label) then nil else "n" .. i .. "-" .. k
+        local text = p.inputState(input, "comment-" .. key, "", slot)
+        a.comments[k] = { text = text, ref = ui.ref(), open = p.inputState(input, "open-" .. key, trimmed(text:peek()) ~= "") }
         local before = text:peek()
         ui.effect(function()
             local value = text:get()
@@ -63,8 +65,27 @@ local function answerState(p, i, q)
             before = value
         end)
     end
+    function a.attached(label)
+        if not label then
+            if q.allow_other and not q.multi_select and #selected:peek() > 0 then selected:set({}) end
+            return
+        end
+        for k, option in ipairs(q.options) do
+            if option.label == label then a.pick(k, false) break end
+        end
+    end
+    function a.includes(image)
+        if image.label then return table.find(selected:get(), image.label) ~= nil end
+        return q.allow_other and (q.multi_select or #selected:get() == 0)
+    end
+    function a.hasImage()
+        for _, image in ipairs(p.now:get().images or {}) do
+            if image.question == i and a.includes(image) then return true end
+        end
+        return false
+    end
     function a.filled()
-        return #selected:get() > 0 or trimmed(other:get()) ~= ""
+        return #selected:get() > 0 or trimmed(other:get()) ~= "" or a.hasImage()
     end
     function a.response()
         local labels, notes = {}, {}
@@ -129,8 +150,31 @@ return ui.component(function(p)
     local last = if count > 1 then count + 1 else 1
     local answers = {}
     for i, q in ipairs(questions) do answers[i] = answerState(p, i, q) end
-    local tab = p.inputState(p.inputs, "page", 1)
-    local function landing(i) return if answers[i] then answers[i].landing or 1 else count + 1 end
+    -- A cancelled picker leaves the answer alone. A restored image is already
+    -- bound to its draft and must not undo a later manual selection.
+    local seen = {}
+    for _, image in ipairs(d.images or {}) do seen[image.id] = true end
+    ui.effect(function()
+        local current = p.now:get()
+        if current.stamp ~= d.stamp or current.source ~= d.source then return end
+        for _, image in ipairs(current.images or {}) do
+            local answer = answers[image.question]
+            if answer and not seen[image.id] then
+                seen[image.id] = true
+                answer.attached(image.label)
+            end
+        end
+    end)
+    local tab = p.inputState(p.inputs, "page", 1, "p")
+    local function landing(i)
+        local a, q = answers[i], questions[i]
+        if not q then return count + 1 end
+        for k = 1, #q.options do
+            if a.checked(k) then return k end
+        end
+        if q.allow_other and a.filled() then return #q.options + 1 end
+        return a.landing or 1
+    end
     local cursor = ui.use_state(landing(tab:peek()))
     local rows, content, frame, body = {}, ui.ref(), ui.ref(), ui.ref()
     local offset, focused = ui.use_state(0), ui.use_state(false)
@@ -274,10 +318,21 @@ return ui.component(function(p)
             end }
     end
     local function images()
-        return ui.each(ui.computed(function() return p.now:get().images or {} end), function(image)
+        local visible = ui.computed(function()
+            local list = {}
+            for _, image in ipairs(p.now:get().images or {}) do
+                local answer = answers[image.question]
+                if answer and (tab:get() <= count or answer.includes(image)) then table.insert(list, image) end
+            end
+            return list
+        end)
+        return ui.each(visible, function(image)
             return ui.row { w_full = true, gap = "$space.1", items = "center",
                 ds.Icon { name = "gallery", size = 14 },
                 ds.Text { image.name, style = "caption", truncate = true, grow = 1, min_w = 0 },
+                ui.show(function() return not answers[image.question].includes(image) end, function()
+                    return ds.Text { "Not included", tone = "secondary", style = "caption" }
+                end),
                 ds.Text { "Q" .. image.question .. " · " .. (image.label or "Other"),
                     tone = "secondary", style = "caption", truncate = true, min_w = 0 },
                 ds.IconButton { id = "ask-remove-" .. image.id, icon = "close", label = "Remove image", size = "sm", tone = "quiet",
@@ -413,7 +468,8 @@ return ui.component(function(p)
                     table.insert(out, if note then label .. " · " .. note else label)
                 end
                 if answer.other then table.insert(out, answer.other) end
-                return if #out > 0 then table.concat(out, "\n") else "Unanswered"
+                if #out > 0 then return table.concat(out, "\n") end
+                return if a.hasImage() then "Image attached" else "Unanswered"
             end
             rows[i] = ui.ref()
             list[i] = ui.row {

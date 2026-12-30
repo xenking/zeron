@@ -73,6 +73,40 @@ fn report(app: &mut TestApp, source: &str, read_only: bool) -> Json {
 }
 
 #[test]
+fn a_card_outside_the_loaded_page_waits_for_its_original_anchor() {
+    let (Shell { mut app, actions }, _) = header::populated(1240.);
+    let mut state = report(&mut app, REPORT, false);
+    let original = state["j"]["rows"].clone();
+    let tail = json!([{"id":"later","role":"assistant","text":"The next answer"}]);
+    let expand = r#"role:button "Expand report""#;
+    assert!(app.find(expand).is_some());
+    state["j"]["rows"] = tail.clone();
+    publish(&mut app, &state);
+    assert!(app.texts().join("\n").contains("The next answer"));
+    assert!(app.find(expand).is_none());
+
+    state["j"]["rows"] = original;
+    publish(&mut app, &state);
+    assert!(app.find(expand).is_some());
+    state["j"]["surfaces"][0]["anchor"] = json!({"kind":"after_message","message_id":"earlier"});
+    state["j"]["rows"] = tail;
+    publish(&mut app, &state);
+    assert!(app.find(expand).is_none());
+    state["j"]["rows"].as_array_mut().unwrap().insert(
+        0,
+        json!({"id":"stream:earlier","role":"assistant","text":"The original answer"}),
+    );
+    publish(&mut app, &state);
+    assert!(app.find(expand).is_some());
+    assert!(
+        !actions
+            .borrow()
+            .iter()
+            .any(|a| a["arg"]["kind"] == "surface")
+    );
+}
+
+#[test]
 fn inline_report_and_expanded_view_share_state_without_sending_on_render() {
     let (Shell { mut app, actions }, _) = header::populated(1350.);
     let state = report(&mut app, REPORT, false);

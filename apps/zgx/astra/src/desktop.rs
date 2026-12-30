@@ -95,14 +95,23 @@ impl Tab {
         }
         Ok(())
     }
+    fn save_answers(&self, force: bool) -> Result<(), String> {
+        for decision in &self.harness.view.decisions {
+            if let Some(draft) = &decision.draft {
+                draft.flush(force)?;
+            }
+        }
+        Ok(())
+    }
     fn save(&mut self, store: &Store) -> Result<(), String> {
+        let answers = self.save_answers(true);
         if self.edited.is_some() {
             store
                 .save(&self.key(), &mut self.draft)
                 .map_err(|e| format!("Draft not saved. {e}"))?;
             self.edited = None;
         }
-        Ok(())
+        answers
     }
     fn end_connection(&mut self) {
         self.feedback = None;
@@ -627,6 +636,10 @@ impl Desktop {
                 tab.observe(&self.diagnostics, &self.rig);
             }
             dirty |= tab.poll_folders(i == self.active || self.visible.contains(&tab.pane));
+            if let Err(error) = tab.save_answers(false) {
+                dirty |= self.notice != error;
+                self.notice = error;
+            }
             if tab
                 .edited
                 .is_some_and(|e| e.elapsed() > Duration::from_millis(180))
@@ -741,11 +754,12 @@ impl Desktop {
     }
 
     fn decision_action(&mut self, arg: &Value) -> Result<(), String> {
-        if self
-            .tab()
-            .feedback
-            .as_ref()
-            .is_some_and(|f| f.blocks_decision(arg))
+        if arg["kind"] != "ask_draft"
+            && self
+                .tab()
+                .feedback
+                .as_ref()
+                .is_some_and(|f| f.blocks_decision(arg))
         {
             return Err("Finish or discard dictation for this answer first.".into());
         }
@@ -759,6 +773,19 @@ impl Desktop {
             .ok_or("The original decision connection is no longer available")?;
         let source = &mut self.tabs[index];
         let view = &source.harness.view;
+        if arg["kind"] == "ask_draft" {
+            // A final input callback can race a withdrawal. It has no network authority.
+            if let Some(d) = view.decisions.iter().find(|d| {
+                !d.blocked
+                    && d.kind == "question"
+                    && arg["stamp"] == d.stamp
+                    && Some(&d.owner) == view.session_id.as_ref()
+            }) && let Some(draft) = &d.draft
+            {
+                draft.edit(d, arg["key"].as_str().unwrap_or_default(), &arg["value"])?;
+            }
+            return Ok(());
+        }
         if let Some(id) = &view.session_id {
             source.check_direct_route(&self.rig, id)?;
         }
@@ -937,6 +964,11 @@ impl Desktop {
                 for d in &source.harness.view.decisions {
                     let mut card = json!(d);
                     card["source"] = json!(source.token());
+                    if let Some(draft) = &d.draft
+                        && !d.blocked
+                    {
+                        card["saved_input"] = draft.values();
+                    }
                     if d.kind == "routing" && source.id != tab.id {
                         let owner = &source.harness.view;
                         card["route_owner"] = json!({"model":owner.model,"routes":owner.routes,"routing":owner.routing});
@@ -1032,6 +1064,9 @@ impl Desktop {
                 self.tabs[self.active].trace.notice = Some(error);
             }
             return Ok(());
+        }
+        if op == "ask_draft" && event["arg"]["kind"] == "ask_draft" {
+            return self.decision_action(&event["arg"]);
         }
         if op == "decision" {
             self.notice.clear();
@@ -1928,6 +1963,7 @@ mod guard_tests {
                     fields: vec![],
                     layout: None,
                     images: vec![],
+                    draft: None,
                     groupable: false,
                 });
             }

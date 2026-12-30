@@ -32,7 +32,7 @@ fn prepare(root: &Path, hosts: &[&str]) -> Vec<Peer> {
         if *name != "Alpha" {
             args.push("--no-delay");
         }
-        if *name == "Trace" {
+        if matches!(*name, "Trace" | "DraftResume") {
             args.push("--manual-review");
         }
         if *name == "Refuse" {
@@ -782,4 +782,78 @@ fn copy_draft_here_preserves_both_projects_and_copies_text_to_a_fresh_tab() {
                 .any(|r| r["req"] == "create_session")
         );
     }
+}
+
+#[test]
+fn decision_draft_survives_native_shutdown_but_not_an_acknowledged_reply() {
+    let dir = tempfile::tempdir_in("/private/tmp").unwrap();
+    let root = dir.path();
+    let _peers = prepare(root, &["DraftResume"]);
+    fs::write(root.join("release-review"), b"").unwrap();
+    let mut ui = launch(root);
+    connect(&mut ui);
+    project(&mut ui, root, "A");
+    ui.app.click("#send");
+    ui.settle(|d| d.tab().harness.view.decisions.len() == 1);
+    ui.app.frames(18);
+    let before = ui.desk.borrow().tab().harness.view.decisions[0]
+        .stamp
+        .clone();
+    ui.app.click("#ask-comment-1-2");
+    ui.app.frames(10);
+    ui.app
+        .fill(&format!("#comment-{before}-1-2"), "Restore this review");
+    ui.app.frames(8);
+    // Deliberately quit before the idle save interval.
+    ui.app.host.save();
+    drop(ui);
+
+    let mut ui = launch(root);
+    assert!(!ui.app.tree().contains("Restore this review"));
+    connect(&mut ui);
+    ui.settle(|d| d.tab().harness.view.decisions.len() == 1);
+    ui.app.frames(28);
+    let after = ui.desk.borrow().tab().harness.view.decisions[0]
+        .stamp
+        .clone();
+    assert_ne!(before, after);
+    assert_eq!(
+        ui.app.text(&format!("#comment-{after}-1-2")),
+        "Restore this review"
+    );
+    let log = trace(root, "DraftResume");
+    assert_eq!(log.iter().filter(|e| e["req"] == "send_message").count(), 1);
+    assert!(!log.iter().any(|e| matches!(
+        e["req"].as_str(),
+        Some("ask_response" | "answer_question" | "queue_prompt" | "ask_draft")
+    )));
+    ui.capture("ask-restored");
+    // Enter must confirm the restored second option, not the first row.
+    ui.app.keys("Enter");
+    ui.settle(|d| d.tab().harness.view.decisions.is_empty());
+    ui.app.frames(20);
+    let tree = ui.app.tree();
+    assert!(
+        tree.lines()
+            .any(|line| line.contains(" focused") && line.contains("#draft")),
+        "Focus did not return to the composer after the last acknowledgement"
+    );
+    assert!(
+        !fs::read_dir(root.join("profile")).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("ask-"))
+    );
+    drop(ui);
+
+    let mut ui = launch(root);
+    connect(&mut ui);
+    ui.settle(|d| !d.tab().harness.view.rows.is_empty());
+    ui.app.frames(20);
+    assert!(ui.desk.borrow().tab().harness.view.decisions.is_empty());
+    assert!(!ui.app.tree().contains("Restore this review"));
+    let log = trace(root, "DraftResume");
+    assert_eq!(log.iter().filter(|e| e["req"] == "ask_response").count(), 1);
+    assert_eq!(log.iter().filter(|e| e["req"] == "send_message").count(), 1);
 }

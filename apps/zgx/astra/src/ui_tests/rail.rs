@@ -24,7 +24,13 @@ fn window(root: &std::path::Path) -> (TestApp, Json, Rc<Cell<usize>>) {
         host.shared("astra", Value::from_json(&state.to_string()).unwrap());
         host.action("astra", move |event| {
             let event: Json = serde_json::from_str(&event.to_json()).unwrap();
-            if event["op"] == "command" && event["arg"]["kind"] == "earlier" {
+            if event["op"] == "send"
+                || event["op"] == "command"
+                    && matches!(
+                        event["arg"]["kind"].as_str(),
+                        Some("earlier" | "clear" | "queue" | "skill_catalog")
+                    )
+            {
                 count.set(count.get() + 1);
             }
         });
@@ -305,4 +311,96 @@ fn dense_rail_scrolls_to_a_prompt_and_the_context_menu_toggles_its_bookmark() {
     assert!(app.find(FIRST).is_some());
     assert_eq!(requests.get(), 0);
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn local_clear_commands_drop_only_the_current_views_bookmarks_and_keep_new_rows() {
+    for (command, running) in [("/cls", false), ("/clear-view", true)] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, mut s, calls) = window(root.path());
+        s["j"]["running"] = json!(running);
+        s["j"]["earlier"] = json!(true);
+        s["j"]["capabilities"] = json!([
+            "bounded_history_v1",
+            "queued_prompt_fifo_v1",
+            "runtime_commands"
+        ]);
+        s["j"]["rows"] = json!([
+            {"id":"same","role":"user","text":"Before local clear"},
+            {"id":"local:2:1","role":"user","text":"Temporary row"},
+            {"id":"stream:reply","role":"assistant","text":"Already read"}
+        ]);
+        show(&app, &s);
+        pin(&mut app, FIRST);
+        pin(&mut app, r#"role:button "Message 2""#);
+        let mut other = s.clone();
+        other["token"] = json!("other-2");
+        other["bookmark_key"] = json!("second-host:alpha");
+        other["j"]["rows"] = json!([{"id":"same","role":"user","text":"Other host"}]);
+        show(&app, &other);
+        pin(&mut app, FIRST);
+        show(&app, &s);
+        assert!(app.tree().contains("Bookmarked message 1"));
+        assert!(app.tree().contains("Bookmarked message 2"));
+        app.fill("#draft", command);
+        app.frames(8);
+        if running {
+            app.click("#send");
+        } else {
+            app.keys("Enter");
+        }
+        app.frames(24);
+        let tree = app.tree();
+        assert_eq!(calls.get(), 0, "{tree}");
+        assert!(
+            !tree.contains("Before local clear") && !tree.contains("Already read"),
+            "{tree}"
+        );
+        assert!(!tree.contains("Bookmarked message"));
+        assert!(app.find(FIRST).is_none());
+        let temp = app.host.shared("chat.jcode.temporary_marks", Value::Nil);
+        assert!(!temp.get().to_json().contains("local:2:1"));
+
+        // A late history page or stream-to-history ID transition must not
+        // revive cleared rows. New messages can still be read and bookmarked.
+        s["j"]["running"] = json!(false);
+        s["j"]["rows"][2]["id"] = json!("reply");
+        let rows = s["j"]["rows"].as_array_mut().unwrap();
+        rows.insert(0, json!({"id":"old","role":"user","text":"Even older"}));
+        rows.push(json!({"id":"new","role":"user","text":"After local clear"}));
+        show(&app, &s);
+        assert!(app.tree().contains("After local clear"));
+        assert!(!app.tree().contains("Even older"));
+        assert!(app.find(FIRST).is_some());
+        assert!(app.host.run_command("jcode.previous"));
+        assert!(app.host.run_command("jcode.previous"));
+        app.frames(8);
+        assert_eq!(calls.get(), 0);
+        pin(&mut app, FIRST);
+        show(&app, &other);
+        assert!(app.tree().contains("Other host"));
+        assert!(app.tree().contains("Bookmarked message 1"));
+        show(&app, &s);
+        assert!(!app.tree().contains("Before local clear"));
+        assert!(app.tree().contains("Bookmarked message 1"));
+        if running {
+            assert!(app.host.run_command("history"));
+            app.frames(16);
+            assert_eq!(calls.get(), 0);
+        } else {
+            s["token"] = json!("fresh-3");
+            show(&app, &s);
+        }
+        assert!(app.tree().contains("Before local clear"));
+        assert!(!app.tree().contains("Bookmarked message 2"));
+        assert!(app.tree().contains("Bookmarked message 5"));
+        // /clear is a different command. This fake host never acknowledges
+        // it, so neither the transcript nor its bookmark may change locally.
+        app.fill("#draft", "/clear");
+        app.click("#send");
+        app.frames(8);
+        assert!(app.tree().contains("Before local clear"));
+        assert!(app.tree().contains("Bookmarked message 5"));
+        assert_eq!(app.error(), None);
+    }
 }

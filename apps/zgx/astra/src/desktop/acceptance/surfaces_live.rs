@@ -135,7 +135,8 @@ fn isolated_window(voice: bool, scope: &str) -> (Window, PathBuf, Value) {
     desk.tabs[0].target = Some(SESSION.into());
     desk.tabs[0].connect();
     let mut w = Window::new(desk);
-    settle(&mut w, &base, |view| {
+    observe(&mut w, &base, |view| {
+        assert!(dialog["resume_answer"] == true || view.decisions.is_empty());
         view.online && view.session_id.as_deref() == Some(SESSION)
     });
     let client = w.desk.borrow().tab().harness.client().unwrap();

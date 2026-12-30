@@ -280,6 +280,7 @@ function M.install()
         end
     end)
     command("history","Earlier messages",nil,function()
+        if require("@app/screens/chat/markers").restore_view(state:peek()) then return end
         if j().earlier then cmd("earlier") end
     end)
     command("root","Go to root chat",nil,function()

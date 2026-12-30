@@ -1,5 +1,7 @@
 //! Drive the pinned SDK over an isolated Unix peer. The peer has no input,
 //! automation, network, credentials, or real computer-control implementation.
+#[path = "decision_draft_tests.rs"]
+mod drafts;
 #[path = "decision_layout_tests.rs"]
 mod layout;
 
@@ -294,7 +296,7 @@ fn native_fields_and_images_are_scoped_to_the_question_and_explicit_answer() {
         w.answer_image(&d.stamp, 1, Some("B".into()), file.path())
             .unwrap();
         drop(file);
-        assert!(w.decide(vec![vote(w, "ask:img", "A")]).is_err());
+        assert!(w.decide(vec![vote(w, "ask:img", "Removed")]).is_err());
         assert_eq!(w.view.decisions[0].images.len(), 1);
         let mut answer = vote(w, "ask:img", "B");
         answer.comment = "Image note".into();

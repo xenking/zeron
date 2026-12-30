@@ -137,8 +137,8 @@ local function commentField(c,d,text,label,slot,editor)
         end))
 end
 
--- Only editable question inputs may cross an attachment change. Keep them
--- private to this window. An answer, attachment or permission is never replayed.
+-- An editable question can have a private local draft. Permissions and
+-- submitted answers never survive a change of attachment.
 local drafts={}
 local desktop=ui.shared("astra",{})
 local function draftKey(s,d)
@@ -188,16 +188,60 @@ local function questionDraft(c,d)
     local old=drafts[key]
     local refresh=old and ordered and old.ordered==ordered and d.revision>old.revision
         and s.token==old.token and d.source==old.source
-    local inputs=if old and (old.shape==shape or refresh) then old.inputs else {}
-    drafts[key]={shape=shape,inputs=inputs,token=s.token,source=d.source,seen=os.time(),
+    local attached=old and old.token==s.token and old.source==d.source and old.stamp==d.stamp
+    local legacy=not d.saved_input and (s.j.local_owner or s.j.host_id)
+    local same=old and old.shape==shape and (attached or legacy)
+    local inputs=if same or refresh then old.inputs else {}
+    drafts[key]={shape=shape,inputs=inputs,token=s.token,source=d.source,stamp=d.stamp,seen=os.time(),
         ordered=ordered,revision=d.revision}
     return inputs
 end
 
-local function inputState(inputs,key,initial)
-    local state=ui.use_state(if inputs and inputs[key]~=nil then inputs[key] else initial)
-    if inputs then ui.effect(function()inputs[key]=state:get()end) end
-    return state
+-- Keep labels, option values and field names out of the profile. The worker
+-- verifies the complete offer before exposing the saved positions.
+local function choiceValue(value,options,mode,restore)
+    if not options then return value end
+    local function map(v)
+        for i,option in ipairs(options) do
+            local item=if mode=="selected" then option.label else option.value
+            if restore and i==v then return item end
+            if not restore and item==v then return i end
+        end
+        return nil
+    end
+    if mode=="choice" then
+        if restore then return map(value) end
+        return map(value) or 0
+    end
+    local list={}
+    if type(value)=="table" then
+        for _,v in ipairs(value) do
+            local item=map(v)
+            if item~=nil then table.insert(list,item) end
+        end
+    end
+    return if restore or #list>0 then list else 0
+end
+
+local function inputState(c,d)
+    local saved,token=d.saved_input,c.state:peek().token
+    return function(inputs,key,initial,slot,options,mode)
+        if inputs and inputs[key]~=nil then initial=inputs[key]
+        elseif saved and slot and saved[slot]~=nil and not (mode=="choice" and inputs and inputs["cleared:"..key]) then
+            initial=choiceValue(saved[slot],options,mode,true)
+        end
+        local state=ui.use_state(initial)
+        local before=state:peek()
+        if inputs then ui.effect(function()
+            local v=state:get()
+            inputs[key]=v
+            if before==v or not saved or not slot or c.state:peek().token~=token then return end
+            before=v
+            ui.invoke("astra",{token=token,op="ask_draft",arg={kind="ask_draft",source=d.source,
+                stamp=d.stamp,key=slot,value=choiceValue(v,options,mode,false)}})
+        end) end
+        return state
+    end
 end
 
 local Ask = require("@app/screens/chat/ask_window")
@@ -269,7 +313,7 @@ local Decision=ui.component(function(p)
     if d.kind=="question" and not d.blocked then
         return Ask { c=c,d=d,now=now,invoke=invoke,submit=submit,pager=p.pager,
             first=p.pager~=nil or d.stamp==c.state:peek().j.decisions[1].stamp,
-            inputs=questionDraft(c,d),inputState=inputState,
+            inputs=questionDraft(c,d),inputState=inputState(c,d),
             pending=function()return pending(c,d)end,origin=origin,comment=commentField }
     end
     local nodes={ui.row {w_full=true,items="center",gap="$space.2",

@@ -17,6 +17,7 @@ use std::{
 use uuid::Uuid;
 
 mod account_usage;
+mod answer_draft;
 mod approvals;
 pub(crate) mod btw;
 mod commands;
@@ -326,6 +327,9 @@ pub struct Decision {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<Value>,
     pub images: Vec<Value>,
+    // Projected only for a verified editable decision, never in a passive snapshot.
+    #[serde(skip)]
+    pub(crate) draft: Option<answer_draft::Draft>,
     pub groupable: bool,
 }
 
