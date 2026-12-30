@@ -4,6 +4,8 @@ python3 -BI astra/fixtures/stream_live.py /path/to/jcode --out /tmp/stream-resul
 Pass --test-binary to reuse an astra test executable built with justrust.
 --parallel adds 52 simultaneous replies. Source and View samples are grouped by tab,
 then by marker. Frame times always cover the foreground tab only.
+--iroh routes the same cases through a direct loopback QUIC peer. It requires
+--test-binary for sandboxing. Use separate output directories per transport.
 """
 
 import argparse
@@ -14,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -86,8 +89,10 @@ def run_case(args, binaries, base, tabs, chunks, interval, streams=1):
         server.chunks, server.interval = chunks, interval
         Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
-        pair = Pair(base, binaries, provider=server.server_port)
+        pair = Pair(base, binaries, provider=server.server_port, key=secrets.token_hex(24))
         config = dict(tabs=tabs, chunks=chunks, interval_ms=interval * 1000, streams=streams)
+        if args.iroh:
+            config["iroh"] = True
         if args.cycle:
             config["cycle"] = True
         (base / "timing.json").write_text(json.dumps(config))
@@ -110,12 +115,23 @@ def run_case(args, binaries, base, tabs, chunks, interval, streams=1):
             env["JCODE_HOME"] = str(base / "client")
             policy = f'(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote unix-socket (literal "{pair.api}")))'
             policy += '(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc"))'
+            if args.iroh:
+                # Only the in-process peer gets the bridge path. A default SDK
+                # connection must fail rather than bypassing the measured route.
+                env.pop("OPENAI_COMPAT_API_KEY")
+                env["JCODE_API_SOCKET"] = str(base / "client/no-local-api.sock")
+                env["JCODE_SOCKET"] = str(base / "client/no-local-daemon.sock")
+                env["JCODE_RUNTIME_DIR"] = str(base / "client")
+                policy += '(allow network-outbound (remote udp "localhost:*"))'
+                policy += f'(deny file-read* file-write* (subpath "{base}/jcode"))'
             subprocess.run(["/usr/bin/sandbox-exec", "-p", policy, args.test_binary, "--ignored",
                             "--exact", TEST, "--test-threads=1"], env=env, cwd=base,
                            check=True, timeout=100)
         else:
             pair.native_test(TEST, **config_env)
         samples = json.loads((base / "client.json").read_text())
+        if args.iroh:
+            assert samples.get("iroh_connections", 0) >= tabs, "missing authenticated Iroh connections"
         deadline = time.monotonic() + 8
         for i in range(streams):
             expected = " ".join(f"S{i * chunks + k:04}ж" for k in range(chunks))
@@ -155,8 +171,11 @@ def run_case(args, binaries, base, tabs, chunks, interval, streams=1):
         name += "-cycle"
     (args.out / (name + ".json")).write_text(json.dumps(report) + "\n")
     key = "switch_p95_ms" if args.cycle else "frame_p95_ms"
-    return dict(case=name, chunks=chunks, streams=streams, exact=True, view_p95_ms=report["view_p95_ms"],
+    case = dict(case=name, chunks=chunks, streams=streams, exact=True, view_p95_ms=report["view_p95_ms"],
                 **{key: report[key]})
+    if args.iroh:
+        case["iroh_connections"] = samples["iroh_connections"]
+    return case
 
 
 def digest(path):
@@ -173,11 +192,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jcode", type=Path)
     parser.add_argument("--test-binary", type=Path)
+    parser.add_argument("--iroh", action="store_true", help="Use direct loopback Iroh (requires --test-binary)")
     parser.add_argument("--parallel", action="store_true", help="Also stream 52 replies of 120 markers together")
     parser.add_argument("--cycle", action="store_true", help="Switch through all 52 live replies using Ctrl+Tab")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--max-frame-p95-ms", type=float)
     args = parser.parse_args()
+    if args.iroh and not args.test_binary:
+        parser.error("--iroh requires --test-binary for a private, sandboxed client")
     if args.cycle and (args.parallel or args.max_frame_p95_ms is not None):
         parser.error("--cycle runs separately and measures tab switching")
     os.umask(0o077)
@@ -187,6 +209,8 @@ def main():
     binaries = [args.jcode.resolve(strict=True), args.jcode.with_name("jcode-harness-api-bridge").resolve(strict=True)]
     result = dict(binaries={p.name: digest(p) for p in binaries + ([args.test_binary] if args.test_binary else [])},
                   clock="Unix microseconds, synthetic SSE to offscreen TestApp", cases=[])
+    if args.iroh:
+        result["transport"] = "iroh-loopback"
     root = Path(tempfile_dir).resolve() if (tempfile_dir := os.getenv("TMPDIR")) else Path("/private/tmp")
     if not re.fullmatch(r"/private/tmp(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*", str(root)) or len(str(root)) > 56:
         root = Path("/private/tmp")

@@ -314,15 +314,22 @@ fn ssh(dir: &Path) {
 
 // Use the real SDK and a disposable, direct Iroh endpoint. Authorization
 // belongs to the peer, independently of the profile saved in the application.
-struct Loopback {
+pub(super) struct Loopback {
     runtime: tokio::runtime::Runtime,
     endpoint: iroh::Endpoint,
-    ticket: String,
+    pub(super) ticket: String,
     revoke: tokio::sync::watch::Sender<bool>,
     server: tokio::task::JoinHandle<(usize, usize)>,
 }
 
-fn loopback(socket: PathBuf) -> Loopback {
+impl Loopback {
+    pub(super) fn finish(self) -> (usize, usize) {
+        self.runtime.block_on(self.endpoint.close());
+        self.runtime.block_on(self.server).unwrap()
+    }
+}
+
+pub(super) fn loopback(socket: PathBuf) -> Loopback {
     use iroh::{Endpoint, EndpointAddr, RelayMode, endpoint::presets};
     use iroh_tickets::endpoint::EndpointTicket;
 

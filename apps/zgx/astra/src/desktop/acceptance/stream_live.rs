@@ -22,11 +22,26 @@ fn isolated_stream_timing() {
     assert_eq!(env::var("ZGX_OFFSCREEN").as_deref(), Ok("1"));
     assert_eq!(env::var("JCODE_TEST_SESSION").as_deref(), Ok("1"));
     assert_eq!(jcode_sdk::user_jcode_home(), base.join("client"));
-    let socket = jcode_sdk::api_socket_path();
-    assert_eq!(socket, base.join("runtime/verified.sock"));
-    assert!(socket.canonicalize().unwrap().starts_with(&base));
     let options: Value =
         serde_json::from_slice(&fs::read(base.join("timing.json")).unwrap()).unwrap();
+    let socket = base.join("runtime/verified.sock");
+    assert_eq!(socket.canonicalize().unwrap(), socket);
+    let peer = if options["iroh"] == true {
+        assert_eq!(env::var("ZGX_NO_ACTIVATE").as_deref(), Ok("1"));
+        assert_eq!(env::var("ZGX_CLIPBOARD").as_deref(), Ok("memory"));
+        assert_eq!(
+            PathBuf::from(env::var_os("HOME").unwrap()),
+            base.join("home")
+        );
+        let unused = base.join("client/no-local-api.sock");
+        assert_eq!(jcode_sdk::api_socket_path(), unused);
+        assert!(!unused.try_exists().unwrap());
+        assert!(!base.join("client/iroh").try_exists().unwrap());
+        Some(super::machine_ui::loopback(socket.clone()))
+    } else {
+        assert_eq!(jcode_sdk::api_socket_path(), socket);
+        None
+    };
     let count = options["tabs"].as_u64().unwrap() as usize;
     let chunks = options["chunks"].as_u64().unwrap() as usize;
     assert!(matches!(count, 1 | 52) && matches!(chunks, 120 | 4096));
@@ -45,7 +60,14 @@ fn isolated_stream_timing() {
         .collect();
     let mut desk = Desktop::new(Store::open(base.join("profile")).unwrap()).unwrap();
     desk.rig = Rig::new("http://127.0.0.1:1").unwrap();
-    desk.hosts[0].profile = Profile::Local { socket };
+    desk.hosts[0].profile = match &peer {
+        Some(p) => Profile::Iroh {
+            target: p.ticket.clone(),
+            // Same private policy as the tab test. No public relay or discovery.
+            relay_urls: vec!["https://127.0.0.1:9/".into()],
+        },
+        None => Profile::Local { socket },
+    };
     desk.tabs.clear();
     let start = Instant::now();
     for i in 0..count {
@@ -191,18 +213,38 @@ fn isolated_stream_timing() {
         }
     }
     let received: Vec<_> = received.into_iter().flatten().collect();
-    let report = if cycle {
+    let mut report = if cycle {
         assert_eq!(switches.len(), count);
         json!({"view_us":received,"switch_frame_us":switches,"sent_us":sent})
     } else {
         json!({"view_us":received,"frame_us":visible,"sent_us":sent})
     };
     #[cfg(target_os = "macos")]
-    let report = {
+    {
         samples.push(super::perf_tabs::memory("complete", Some(&window), None));
-        let mut report = report;
         report["memory"] = serde_json::Value::Array(samples);
-        report
-    };
+    }
+    if let Some(peer) = peer {
+        use std::os::unix::fs::MetadataExt;
+
+        assert_eq!(d.machine_info()["transport"], "Iroh");
+        for t in &d.tabs {
+            assert!(
+                matches!(&t.host.profile, Profile::Iroh { target, .. } if target == &peer.ticket)
+            );
+        }
+        let key = base
+            .join("client/iroh/secret.key")
+            .symlink_metadata()
+            .unwrap();
+        assert!(key.is_file() && key.mode() & 0o777 == 0o600);
+        drop(d);
+        drop(window);
+        let (accepted, denied) = peer.finish();
+        assert_eq!(denied, 0);
+        // One authenticated connection per tab, plus auxiliary channels.
+        assert!(accepted >= count);
+        report["iroh_connections"] = json!(accepted);
+    }
     fs::write(base.join("client.json"), report.to_string()).unwrap();
 }
