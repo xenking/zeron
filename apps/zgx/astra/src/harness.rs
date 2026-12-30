@@ -296,9 +296,12 @@ fn catalog_preserves_archive_metadata_independently_of_saved() {
 pub struct Row {
     pub id: String,
     pub role: String,
+    #[serde(serialize_with = "history_images::visible")]
     pub text: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) images: Vec<history_images::Image>,
+    #[serde(skip)]
+    pending_images: Option<Box<history_images::Pending>>,
     #[serde(skip_serializing_if = "Value::is_null")]
     pub detail: Value,
     pub timestamp_ms: Option<i64>,

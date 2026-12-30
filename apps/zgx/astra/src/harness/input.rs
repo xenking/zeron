@@ -47,6 +47,7 @@ impl QueueMarkers {
 pub(super) struct Sending {
     pub(super) started: Instant,
     text: String,
+    pub(super) images: Option<Box<history_images::Pending>>,
     queued: Option<QueuedPrompt>,
     context_folders: folders::Context,
     ack: Option<Receiver<sdk::Result<()>>>,
@@ -184,6 +185,9 @@ impl Worker {
             self.view.delivery = "Accepted".into();
             self.view.retry_ready = false;
             self.append("user", sent.text);
+            if let Some(images) = sent.images {
+                images.attach(self.view.rows.last_mut().unwrap());
+            }
             self.trace_accepted();
             self.session.observed_turn = self
                 .view
@@ -342,6 +346,7 @@ impl Worker {
         self.session.sending = Some(Sending {
             started: Instant::now(),
             text: String::new(),
+            images: None,
             queued: Some(prompt),
             context_folders,
             ack: Some(rx),
@@ -459,6 +464,7 @@ impl Worker {
         self.session.sending = Some(Sending {
             started: Instant::now(),
             text: pastes::expand(&prompt.content, &pastes::extract(&prompt.attachments)),
+            images: history_images::Pending::new(&prompt),
             queued: None,
             context_folders: Default::default(),
             ack: None,

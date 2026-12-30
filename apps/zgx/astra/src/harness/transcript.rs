@@ -82,7 +82,7 @@ fn carry_observations(previous: &[Row], saved: &mut [Row]) {
                 .filter(|r| sdk::transcript::is_human(&r.role));
             from.zip(prompts.next())
                 .filter(|(a, b)| {
-                    a.text == b.text
+                    history_images::same_prompt(b, a)
                         && !b.id.starts_with("local:")
                         && !reply.id.starts_with("local:")
                         && prompts.next().is_none()
@@ -238,6 +238,7 @@ impl Worker {
         Row {
             id: message.id.unwrap_or_else(|| self.row_id()),
             images: Vec::new(),
+            pending_images: None,
             role,
             text,
             timestamp_ms: message.timestamp_ms,
@@ -314,20 +315,27 @@ impl Worker {
         self.active()?;
         // Image ordinals refer to the original page, before deduplication
         // and before a user row may be relabelled as an agent or coordinator.
-        let images = history_images::by_row(&messages, images);
+        let (attached, mut boundaries) =
+            history_images::by_row(&messages, if self.private { vec![] } else { images });
         let mut unique = HashSet::new();
         let mut metadata = metadata.into_iter();
-        let mut rows: Vec<Row> = messages
-            .into_iter()
-            .zip(images)
-            .map(|(m, images)| {
-                let mut row = self.saved(m);
-                row.images = images;
-                row.history_trace = metadata.next().flatten().map(Arc::new);
-                row
-            })
-            .filter(|r| unique.insert(r.id.clone()))
-            .collect();
+        let mut rows = Vec::with_capacity(messages.len() + boundaries.len());
+        let mut boundary = |index, rows: &mut Vec<Row>| {
+            if let Some(images) = boundaries.remove(&index).filter(|v| !v.is_empty()) {
+                rows.push(history_images::standalone(images, false));
+            }
+        };
+        let end = messages.len();
+        for (index, (message, images)) in messages.into_iter().zip(attached).enumerate() {
+            boundary(index, &mut rows);
+            let mut row = self.saved(message);
+            history_images::labels(&mut row.text, &images);
+            row.images = images;
+            row.history_trace = metadata.next().flatten().map(Arc::new);
+            rows.push(row);
+        }
+        boundary(end, &mut rows);
+        rows.retain(|r| unique.insert(r.id.clone()));
         if earlier {
             let known: HashSet<&str> = self.view.rows.iter().map(|r| r.id.as_str()).collect();
             rows.retain(|r| !known.contains(r.id.as_str()));
@@ -353,7 +361,7 @@ impl Worker {
                             a.trace_call_id()
                                 .is_some_and(|id| b.trace_call_id() == Some(id))
                         } else {
-                            a.role == b.role && a.text == b.text
+                            a.role == b.role && history_images::same_prompt(a, b)
                         }
                     })
                 })
@@ -410,7 +418,7 @@ impl Worker {
         self.trace_answer(&anchor);
     }
 
-    fn tool(&mut self, call_id: String) -> &mut Row {
+    pub(super) fn tool(&mut self, call_id: String) -> &mut Row {
         let id = format!("tool:{call_id}");
         let index = self
             .view
@@ -463,6 +471,18 @@ impl Worker {
             return;
         };
         match event {
+            SidePaneImages { session_id, images } if session_id == id && !self.private => {
+                self.side_images(images);
+            }
+            UserImageIds {
+                session_id,
+                original_content,
+                content,
+                image_ids,
+                image_ordinals,
+            } if session_id == id && !self.private => {
+                self.user_images(&original_content, &content, image_ids, &image_ordinals);
+            }
             AppletState {
                 session_id,
                 snapshot,
@@ -651,6 +671,9 @@ impl Worker {
                     row.detail["receipts"] = json!(receipt);
                 }
                 row.detail["memory"] = json!(memory);
+                if memory.is_some() || name.eq_ignore_ascii_case("memory") {
+                    row.images.clear();
+                }
                 row.detail["ask"] = json!(ask);
             }
             SessionRenamed {

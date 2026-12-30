@@ -63,6 +63,7 @@ pub(super) fn exercise_pages(
             let mut response = match req["req"].as_str().unwrap() {
                 "hello" => {
                     let mut capabilities = vec![
+                        "sessions",
                         "bounded_history_v1",
                         "clean_history_v1",
                         "history_row_ids",
@@ -74,6 +75,10 @@ pub(super) fn exercise_pages(
                     json!({"ev":"hello_ok","version":1,"server":"synthetic","capabilities":capabilities})
                 }
                 "cancel_rollout" => json!({"ev":"ok"}),
+                "send_message" => {
+                    trace.push(req);
+                    continue;
+                }
                 "get_history_page" => serve(&req),
                 "watch_background_tasks" => {
                     json!({"ev":"background_tasks","session_id":"s","snapshot":{
@@ -779,7 +784,7 @@ fn restored_history_does_not_offer_a_video_to_the_image_viewer() {
         )
         .unwrap()
     });
-    let groups = json!(history_images::by_row(&[prompt], images.into()));
+    let groups = json!(history_images::by_row(&[prompt], images.into()).0);
     for (i, name) in ["Video 1", "Image 1", "Video 2", "Image 2"]
         .iter()
         .enumerate()
