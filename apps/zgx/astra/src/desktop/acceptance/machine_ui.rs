@@ -136,19 +136,13 @@ fn connections_save_alias_change_default_reopen_iroh_and_revoke() {
     const KEY: &str = "ASTRA_MACHINE_UI_TEST";
     const STUB: &str = r#"#!/bin/sh
 case "$*" in
-    *ControlMaster=yes*restore.invalid*)
-        while [ "$#" -gt 1 ] && [ "$1" != "-S" ]; do shift; done
-        exec /usr/bin/python3 -I -c '
-import socket, sys
-with socket.socket(socket.AF_UNIX) as listener:
-    listener.bind(sys.argv[1])
-    listener.listen()
-    while True:
-        listener.accept()[0].close()' "$2" ;;
-    *restore.invalid*) exec /usr/bin/nc -U "$HOME/peer.sock" ;;
+    *SessionType=default*ControlMaster=yes*restore.invalid*"api --stdio")
+        echo primary >> "$HOME/restore-channels" ;;
+    *SessionType=default*ControlMaster=no*ProxyCommand=/bin/false*restore.invalid*"api --stdio")
+        echo companion >> "$HOME/restore-channels" ;;
+    *) echo no >> "$HOME/ssh-called"; exit 1 ;;
 esac
-echo no >> "$HOME/ssh-called"
-exit 1
+exec /usr/bin/nc -U "$HOME/peer.sock"
 "#;
     let dir = if let Some(dir) = env::var_os(KEY) {
         assert_eq!(env::var_os("PATH").as_ref(), Some(&dir));
@@ -199,6 +193,8 @@ exit 1
             fs::read_to_string(temp.path().join("ssh-called")).unwrap(),
             "no\n"
         );
+        let channels = fs::read_to_string(root.join("restore-channels")).unwrap();
+        assert!(channels.starts_with("primary\ncompanion\n"), "{channels}");
         if let Some(out) = env::var_os("ASTRA_TEST_RENDER") {
             fs::copy(
                 root.join("machine.jsonl"),
