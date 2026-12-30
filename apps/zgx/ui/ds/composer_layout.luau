@@ -3,6 +3,8 @@ local M = {}
 local LINE, ONE_LINE = 22, 47
 local TEXT_TOP, TEXT_BOTTOM, TEXT_MIN, TEXT_MAX = 16, 4, 76, 260
 local CONTROL, TEXT_SIDE, TEXT_OPEN_SIDE = 28, 8, 16
+local STEP = CONTROL + TEXT_SIDE
+local INLINE_CONTROLS = CONTROL + 2 * STEP
 local INSET_LINE = (ONE_LINE - CONTROL) / 2
 local ACTIONS, ACTIONS_OVER, HYSTERESIS = 42, 3, 32
 M.BORDER = 1
@@ -14,6 +16,7 @@ export type Input = {
 	width: number,
 	sample: Sample?,
 	trailing_width: number,
+	attach_right: boolean?,
 	control_corner: number,
 	header_height: number,
 	header_gap: number,
@@ -44,8 +47,17 @@ export type Geometry = {
 	controls: Controls,
 }
 
-function M.measurement(width: number)
-	return { left = TEXT_OPEN_SIDE, width = math.max(0, width - M.BORDER * 2 - TEXT_OPEN_SIDE * 2) }
+local function open_right(attach_corner: number?): number
+	return if attach_corner then attach_corner - CONTROL / 2 + 2 * STEP else TEXT_OPEN_SIDE
+end
+
+function M.measurement(width: number, attach_corner: number?)
+	return { left = TEXT_OPEN_SIDE, width = math.max(0, width - M.BORDER * 2 - TEXT_OPEN_SIDE - open_right(attach_corner)) }
+end
+
+function M.attach_inset(text_right: number, inset: number): number
+	-- The recording controls can still be shrinking after the mic returns.
+	return math.min(text_right - STEP, inset + 2 * STEP)
 end
 
 function M.estimate(text: string, line_height: number): Sample?
@@ -107,7 +119,10 @@ end
 function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 	local chrome = chrome_of(p.control_corner)
 	local tail = if p.trailing_width > 0 then p.trailing_width else CONTROL * 2 + TEXT_SIDE
-	local line_left = INSET_LINE + CONTROL + TEXT_SIDE
+	-- The spinner and recording controls replace the attachment, so they can
+	-- use the same space without forcing an extra line.
+	if p.attach_right then tail = math.max(tail, INLINE_CONTROLS) end
+	local line_left = if p.attach_right then TEXT_OPEN_SIDE else INSET_LINE + STEP
 	local line_right = TEXT_SIDE + tail + INSET_LINE
 	local room = p.width - M.BORDER * 2 - line_left - line_right
 	local forced = p.expanded or p.cargo or p.asking or p.dictating
@@ -123,7 +138,9 @@ function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 		else
 			expanded = p.sample.unwrapped_width > room
 		end
-		next_text_expanded = expanded
+		-- A temporarily wider recording strip must not latch the editor open
+		-- via the normal text hysteresis when dictation is cancelled.
+		if not p.attach_right or tail <= INLINE_CONTROLS then next_text_expanded = expanded end
 	end
 	local head = if p.cargo or p.asking then math.max(0, p.header_height) else 0
 	local line_height = if p.sample then math.max(1, p.sample.line_height) else LINE
@@ -135,7 +152,7 @@ function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 	local height = if expanded then box + head_adjustment + chrome.actions_height + M.BORDER * 2 else ONE_LINE + M.BORDER * 2
 	local natural_height = if expanded then natural_box + head_adjustment + chrome.actions_height + M.BORDER * 2 else height
 	local left = if expanded then TEXT_OPEN_SIDE else line_left
-	local right = if expanded then TEXT_OPEN_SIDE else line_right
+	local right = if expanded then open_right(if p.attach_right then p.control_corner else nil) else line_right
 	local inset = if expanded then chrome.inset else INSET_LINE
 	return {
 		width = math.max(0, p.width),
@@ -157,7 +174,11 @@ function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 			height = if expanded then box - TEXT_TOP - TEXT_BOTTOM else compact_line,
 		},
 		controls = {
-			leading = { left = inset, bottom = inset, height = CONTROL },
+			-- With inline dictation the editor has no leading obstruction to
+			-- animate around. Lift the attachment one row above the microphone.
+			leading = if p.attach_right
+				then { left = 0, bottom = inset + (if expanded then STEP else 0), height = 0 }
+				else { left = inset, bottom = inset, height = CONTROL },
 			trailing = { right = inset, bottom = inset - 2, height = 32 },
 			voice = {
 				left = inset + CONTROL + TEXT_SIDE,

@@ -863,12 +863,16 @@ return ui.component(function(props: Props): Node
 		return if props.keep then ui.state(`composer:{props.keep}:{key}`, initial) else ui.use_state(initial)
 	end
 	local pill_w = kept("pill_w", 0)
+	local function control_corner(): number
+		return control.nest("$zeron.composer.radius", Layout.BORDER)
+	end
 	local metrics = TextMetrics.use {
 		value = value,
 		keep = props.keep,
 		editor = field,
 		width = function(peek: boolean?): number
-			return Layout.measurement(if peek then pill_w:peek() else pill_w:get()).width
+			local width = if peek then pill_w:peek() else pill_w:get()
+			return Layout.measurement(width, if inline_wave then control_corner() else nil).width
 		end,
 		estimate = function(line_height: number): Layout.Sample?
 			local line = ui.theme.get("zeron.composer.line")
@@ -1061,7 +1065,8 @@ return ui.component(function(props: Props): Node
 			width = pill_w:get(),
 			sample = metrics.sample:get(),
 			trailing_width = trailing_seen:get(),
-			control_corner = control.nest("$zeron.composer.radius", Layout.BORDER),
+			attach_right = inline_wave ~= nil,
+			control_corner = control_corner(),
 			header_height = head_h_seen:get(),
 			header_gap = head_gap(),
 			expanded = with_chip or read(props.expanded) == true,
@@ -1150,6 +1155,7 @@ return ui.component(function(props: Props): Node
 	local attach_button = if context_trigger then ui.presence(side, function(at: string): Node
 		return context_trigger(attach_disabled, at)
 	end) else Button {
+		id = if inline_wave then "composer-attach" else nil,
 		tone = "secondary",
 		shape = "pill",
 		size = "sm",
@@ -2049,9 +2055,13 @@ return ui.component(function(props: Props): Node
 		},
 		ui.div {
 			absolute = true,
-			left = presented(function(g) return g.controls.leading.left end),
+			left = if inline_wave then nil else presented(function(g) return g.controls.leading.left end),
+			right = if inline_wave then presented(function(g)
+				return Layout.attach_inset(g.text.right, g.controls.trailing.right)
+			end) else nil,
 			bottom = presented(function(g) return g.controls.leading.bottom end),
 			ui.show(function()
+				if inline_wave and (dictating() or (spoken.waiting and spoken.waiting())) then return false end
 				return not asking()
 			end, attach),
 		},
@@ -2509,7 +2519,7 @@ return ui.component(function(props: Props): Node
 			local _ = ui.theme.current:get()
 			return Layout.calculate({
 				width = pill_w:peek(), sample = nil, trailing_width = trailing_seen:get(),
-				control_corner = control.nest("$zeron.composer.radius", Layout.BORDER),
+				control_corner = control_corner(),
 				header_height = 0, header_gap = 0, expanded = read(props.expanded) == true,
 				cargo = false, asking = false, dictating = false, multiline = false,
 			}, false).height

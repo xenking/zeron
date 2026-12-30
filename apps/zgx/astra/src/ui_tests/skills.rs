@@ -597,3 +597,102 @@ fn dictation_is_inline_and_never_opens_or_shrinks_the_chat() {
         assert!(events.borrow().iter().all(|e| e["op"] != "send"));
     }
 }
+
+#[test]
+fn jcode_composer_stacks_attach_over_the_mic_on_wrap_and_keeps_the_editor() {
+    for width in [832, 1320] {
+        let (mut app, mut state, events) = fixture(width as f32);
+        prepare_text(&mut app, width, 840);
+        state["j"]["skill_context"]["pinned"] = json!([]);
+        apply(&mut app, &state);
+        app.fill("#draft", "Review the draft");
+        app.frames(40);
+        let editor = app.ui.focused_editor().unwrap();
+        let check = |app: &mut TestApp, stacked: bool| {
+            let attach = app.bounds("#composer-attach");
+            let mic = app.bounds("#voice-start");
+            let send = app.bounds("#send");
+            let draft = app.bounds("#draft");
+            assert!(
+                draft.x + draft.width <= attach.x && mic.x + mic.width < send.x,
+                "{width}: {draft:?}, {attach:?}, {mic:?}, {send:?}"
+            );
+            if stacked {
+                assert!(
+                    (attach.x - mic.x).abs() < 1. && attach.y + attach.height < mic.y,
+                    "{width}: expected stack {attach:?}, {mic:?}"
+                );
+            } else {
+                assert!(
+                    attach.x + attach.width < mic.x && (attach.y - mic.y).abs() < 1.,
+                    "{width}: expected row {attach:?}, {mic:?}"
+                );
+            }
+            assert_eq!(app.ui.focused_editor().unwrap().node, editor.node);
+        };
+        capture(&mut app, &format!("composer-compact-{width}"), width, 840);
+        check(&mut app, false);
+        editor.set_selection(6, 6);
+        app.keys("shift+Enter");
+        app.frames(40);
+        check(&mut app, true);
+        assert_eq!(editor.value().get(), "Review\n the draft");
+        app.keys("cmd+z");
+        app.frames(40);
+        check(&mut app, false);
+        assert_eq!(editor.value().get(), "Review the draft");
+        assert_eq!(editor.selection(), (6, 6));
+        let long = "Review the changes in both versions and explain the differences. ".repeat(4);
+        app.fill("#draft", &long);
+        app.frames(40);
+        capture(&mut app, &format!("composer-wrapped-{width}"), width, 840);
+        check(&mut app, true);
+        assert_eq!(editor.value().get(), long);
+        app.fill("#draft", "Review");
+        app.frames(40);
+        check(&mut app, false);
+        editor.set_selection(3, 3);
+        app.click("#composer-attach");
+        let actions = events.borrow();
+        let mut attached = actions.iter().filter(|e| e["op"] == "attach");
+        assert_eq!(
+            attached.next().unwrap()["arg"]["selection"],
+            json!({"text":"Review","start":3,"end":3})
+        );
+        assert!(attached.next().is_none());
+        assert!(events.borrow().iter().all(|e| e["op"] != "send"));
+        assert_eq!(app.error(), None);
+    }
+}
+
+#[test]
+fn jcode_composer_recording_reuses_the_attachment_slot_without_losing_selection() {
+    let (mut app, mut state, _) = fixture(832.);
+    prepare_text(&mut app, 832, 840);
+    let text = "Please review the updated release notes.";
+    state["draft"]["text"] = json!(text);
+    apply(&mut app, &state);
+    app.click("#draft");
+    let editor = app.ui.focused_editor().unwrap();
+    editor.set_selection(7, 13);
+    let before = app.bounds("#composer-attach");
+    app.click("#voice-start");
+    state["recording"] = json!(true);
+    apply(&mut app, &state);
+    assert!(app.find("#composer-attach").is_none());
+    let wave = app.bounds("#voice-wave");
+    assert!(wave.x + wave.width < app.bounds("#voice-cancel").x);
+    capture(&mut app, "composer-recording-832", 832, 840);
+    app.click("#voice-finish");
+    state["recording"] = json!(false);
+    state["j"]["transcribing"] = json!(true);
+    apply(&mut app, &state);
+    assert!(app.find("#composer-attach").is_none());
+    app.click("#voice-discard-pending");
+    state["j"]["transcribing"] = json!(false);
+    apply(&mut app, &state);
+    app.frames(40);
+    assert_eq!(app.bounds("#composer-attach"), before);
+    assert_eq!(editor.value().get(), text);
+    assert_eq!(editor.selection(), (7, 13));
+}
