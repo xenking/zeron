@@ -334,6 +334,7 @@ fn live_review_previews_revised_words_and_respects_a_new_keyboard_focus() {
 fn readonly_and_sensitive_fields_offer_no_microphone() {
     let (Shell { mut app, actions }, _) = header::populated(1024.);
     let _ = report(&mut app, r#"root = Input("note", "Notes")"#, true);
+    assert!(app.find(r#"role:button "Pin report""#).is_none());
     assert!(app.find(r#"role:button "Dictate feedback""#).is_none());
     let _ = report(
         &mut app,
@@ -380,6 +381,173 @@ fn feedback_draft_is_scoped_to_the_card_and_its_current_tab() {
     app.click(open);
     app.frames(12);
     assert_eq!(app.text(note), "What should change?");
+}
+
+#[test]
+fn pinned_report_keeps_one_editor_and_one_submission_in_wide_and_narrow_windows() {
+    for width in [1350., 760.] {
+        let (Shell { mut app, actions }, _) = header::populated(width);
+        let mut state = report(&mut app, REPORT, false);
+        state["draft"]["text"] = json!("My chat draft");
+        publish(&mut app, &state);
+        let changes = r#"role:button "Request changes""#;
+        let note = r#"role:textbox "What should change?""#;
+        let pin = r#"role:button "Pin report""#;
+        app.click(r#"role:tab "Timing""#);
+        app.frames(10);
+        app.click(changes);
+        app.frames(12);
+        app.fill(note, "Keep the draft");
+        app.click(pin);
+        app.frames(50);
+        assert_eq!(app.error(), None);
+        let side = app.bounds("#pinned-surface");
+        let draft = app.bounds("#draft");
+        let submit = app.bounds(changes);
+        assert!(
+            side.x >= draft.x + draft.width && side.x + side.width <= width,
+            "{width} {side:?} {draft:?}"
+        );
+        assert!(
+            submit.x >= side.x
+                && submit.x + submit.width <= width
+                && submit.y + submit.height < HEIGHT,
+            "{width} {side:?} {submit:?}"
+        );
+        assert!(app.find(pin).is_none());
+        assert_eq!(
+            app.tree()
+                .matches("textbox \"What should change?\"")
+                .count(),
+            1
+        );
+        assert_eq!(app.text(note), "Keep the draft");
+        assert!(app.texts().join("\n").contains("Tools · 25s"));
+        app.click(r#"role:tab "Checks""#);
+        app.frames(12);
+        app.fill(note, "Cover the retry");
+        capture(
+            &mut app,
+            &format!("surface-pinned-{}", width as u32),
+            width as u32,
+            HEIGHT as u32,
+        );
+        app.click(r#"role:button "Return report to chat""#);
+        app.frames(45);
+        assert!(app.find("#pinned-surface").is_none());
+        assert_eq!(app.text(note), "Cover the retry");
+        assert_eq!(app.text("#draft"), "My chat draft");
+        app.click(pin);
+        app.frames(45);
+        assert!(
+            !actions
+                .borrow()
+                .iter()
+                .any(|a| a["arg"]["kind"] == "surface")
+        );
+        app.double_click(changes);
+        app.frames(10);
+        // Closing the inspector while a reply is in flight must not re-arm it.
+        app.click(r#"role:button "Return report to chat""#);
+        app.frames(45);
+        assert!(app.find("#pinned-surface").is_none());
+        app.click(changes);
+        let calls = actions.borrow();
+        let mut sent = calls.iter().filter(|a| a["arg"]["kind"] == "surface");
+        let action = sent.next().unwrap();
+        assert_eq!(
+            action["arg"]["values"],
+            json!({"note":"Cover the retry","section":"checks"})
+        );
+        assert_eq!(action["arg"]["card"], state["j"]["surfaces"][0]["id"]);
+        assert!(sent.next().is_none());
+        drop(calls);
+        // A local rejection keeps the existing revision available for edits.
+        state["notice"] = json!("Harness is busy or offline");
+        publish(&mut app, &state);
+        app.click(pin);
+        app.frames(45);
+        assert_eq!(app.text(note), "Cover the retry");
+        assert!(app.find("#pinned-surface").is_some());
+        state["notice"] = json!("");
+        state["j"]["surfaces"][0]["id"] = json!("new-token");
+        state["j"]["surfaces"][0]["revision"] = json!("8");
+        publish(&mut app, &state);
+        assert!(app.find("#pinned-surface").is_none() && app.find(note).is_none());
+    }
+}
+
+#[test]
+fn pinned_report_survives_virtualization_and_closes_on_owner_change() {
+    let (Shell { mut app, actions }, _) = header::populated(1350.);
+    let source = REPORT.replace(
+        "Tab(\"checks\", \"Checks\", [",
+        &format!(
+            "Tab(\"checks\", \"Checks\", [{}",
+            "Text(\"A passing check\"),".repeat(25)
+        ),
+    );
+    let state = report(&mut app, &source, false);
+    let note = r#"role:textbox "What should change?""#;
+    let pin = r#"role:button "Pin report""#;
+    let body = format!(
+        "#surface-body-{}",
+        state["j"]["surfaces"][0]["id"].as_str().unwrap()
+    );
+    let position = |app: &mut TestApp| {
+        let scroll = app.find(&body).unwrap();
+        app.ui.scroll_report(scroll).unwrap().0
+    };
+    app.scroll(&body, 175.);
+    app.frames(24);
+    let before = position(&mut app);
+    assert!(before > 60.);
+    app.click(pin);
+    app.frames(48);
+    let mut later = state.clone();
+    later["j"]["rows"] = json!([{"id":"later","role":"assistant","text":"Next answer"}]);
+    publish(&mut app, &later);
+    assert!(app.find("#surface-back").is_none());
+    app.click(r#"role:button "Request changes""#);
+    app.frames(12);
+    app.fill(note, "Working note");
+    publish(&mut app, &state);
+    app.click("#surface-back");
+    app.frames(48);
+    assert_eq!(app.text(note), "Working note");
+    let after = position(&mut app);
+    assert!((before - after).abs() < 2., "{before} -> {after}");
+    app.click(pin);
+    app.frames(48);
+    publish(&mut app, &later);
+    app.fill(note, "While away");
+    assert!(app.host.run_command("dismiss"));
+    app.frames(48);
+    assert!(app.find("#pinned-surface").is_none());
+    publish(&mut app, &state);
+    assert_eq!(app.text(note), "While away");
+    app.click(pin);
+    app.frames(48);
+    assert!(app.host.run_command("cache"));
+    app.frames(40);
+    assert!(app.find("#jcode-inspector").is_some() && app.find("#pinned-surface").is_none());
+    assert!(app.host.run_command("dismiss"));
+    app.frames(48);
+    app.click(pin);
+    app.frames(48);
+    let mut other = state.clone();
+    other["token"] = json!("other");
+    other["j"]["session_id"] = json!("restore");
+    publish(&mut app, &other);
+    assert!(app.find("#pinned-surface").is_none() && app.find(note).is_none());
+    publish(&mut app, &state);
+    assert_eq!(app.text(note), "While away");
+    assert!(
+        !actions
+            .borrow()
+            .iter()
+            .any(|a| a["arg"]["kind"] == "surface")
+    );
 }
 
 #[test]

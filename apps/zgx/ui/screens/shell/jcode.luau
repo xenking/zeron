@@ -237,6 +237,7 @@ function M.install()
         if visible and not inspecting then require("@app/screens/shell/fit").panel_opened(false) end
         inspecting=visible
     end)
+    require("@app/screens/chat/surfaces").install()
     ui.effect(function()
         local name=panel:get()
         if name=="Files" then
@@ -358,7 +359,7 @@ function M.inspector(width)
             id="jcode-inspector", absolute=true,top=0,bottom=0,right=0,w=width,
             rounded="$zeron.inset.radius",border=1,border_color="$zeron.inset.edge",bg="$zeron.inset.bg",
             px="$space.3",py="$space.2",gap="$space.2",overflow="hidden",
-            ui.show(function()return panel:get()~="OpenRig" end,function()
+            ui.show(function()return panel:get()~="OpenRig" and panel:get()~="Report" end,function()
                 return ui.row { w_full=true,items="center",pl="$space.1",
                     ds.Text {function()return titles[panel:get()] or panel:get()end,style="body",weight="$font.weight.semibold",grow=1},
                     ds.IconButton { icon="close",label="Close",tooltip="Close  ⌘.",tone="quiet",on_click=function()show("")end },
@@ -369,6 +370,7 @@ function M.inspector(width)
             end),
             ui.switch(panel,{
                 Decision=function()return panels.decisions(kit)end,
+                Report=function()return require("@app/screens/chat/surfaces").inspector()end,
                 Git=files, Files=files, Terminal=files,
                 OpenRig=function()return require("@app/astra_rig")(state,fire,panel)end,
             },function()return panels.view(kit)end)}

@@ -23,6 +23,8 @@ Use `wait: true` only when blocked on the owner's answer. Otherwise omit `wait` 
 
 ## Present a report
 
+Reports open inline. Use **Pin report** beside the expand icon to work on the report next to the chat. Select its row in the chat, close the inspector or press `⌘.` to return it to the conversation. The draft and selected tab stay local until you submit a response.
+
 A richer example for the `express` string follows. Keep the caption and checks accurate. Omit timing or a diff when their sources are unavailable. Use the same `mount` arguments as above. For a read-only final report omit the input and buttons, and leave `wait` unset.
 
 ```text

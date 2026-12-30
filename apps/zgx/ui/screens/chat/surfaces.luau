@@ -13,6 +13,37 @@ local M = {}
 -- Keep only bounded, window-local drafts. A replacement or an acknowledged
 -- reply gets a fresh opaque ID from Rust and can never inherit older input.
 local drafts = {}
+-- The inspector borrows the same form as the transcript. Only an opaque
+-- row key is reactive. Field values never leave the window.
+local inspector = ui.shared("astra.panel", "")
+local selected = ui.state("chat.jcode.pinned_report", "")
+local pinned
+
+local function dock(owner)
+	if pinned and not pinned.row then pinned.remember() end
+	pinned = owner
+	ui.batch(function()
+		selected:set(if owner then owner.first.id else "")
+		if owner then inspector:set("Report") elseif inspector:peek() == "Report" then inspector:set("") end
+	end)
+end
+
+function M.install()
+	local fit = require("@app/screens/shell/fit")
+	local route = require("@app/screens/shell/route")
+	ui.effect(function()
+		if selected:get() == "" or not pinned then return end
+		if inspector:get() ~= "Report" or not pinned.current(desktop:get())
+			or route.current:get().name == "settings" or not fit.current:get().right then dock(nil) end
+	end)
+end
+
+function M.inspector()
+	return ui.presence(function() return selected:get() end, function(id)
+		if not pinned or pinned.first.id ~= id then return ui.div {} end
+		return pinned.panel("side")
+	end, { w_full = true, grow = 1, basis = 0, min_h = 0 })
+end
 
 function M.attach(messages, rows, j, owner, passive)
 	-- Clean chat may have filtered the tool row. Keep the card in its turn
@@ -281,24 +312,23 @@ local function content(node, ctx)
 	return M.presentation(node, ctx.render)
 end
 
-function M.render(block)
+local function report(block)
 	local first = block:peek()
 	local card = first.card
 	local root = card.view
 	local title = if card.title == "" or card.title == "Applet" then root.title or "Interactive reply" else card.title
-	local expanded = ui.use_state(false)
-	local wanted = ui.shared("astra.show.card","")
-	ui.effect(function()
-		if first.passive or wanted:get() ~= first.id then return end
-		local s = desktop:peek()
-		if s.token == first.token and s.ade and s.ade.granted then expanded:set(true) end
-		wanted:set("")
-	end)
+	local owner = { first = first, title = title, expanded = ui.use_state(false), row = block }
+	local offset = ui.use_state(0)
 	local comment = ui.use_state(false)
 	local attempted = ui.use_state(false)
 	local sent = ui.use_state(card.notice == "Sent to Jcode")
-	local ctx = { locked = first.passive or card.disabled, values = {}, fields = {}, tasks = function() return block:get().tasks end, voice = {},
+	local sending = ui.use_state(false)
+	local ctx = { locked = first.passive or card.disabled, values = {}, fields = {}, voice = {},
 		token = first.token, session = first.session, id = "surface/" .. card.id .. "/" .. card.revision }
+	function ctx.tasks()
+		if owner == pinned then return (desktop:get().j.todos or {}).todos end
+		return owner.row and owner.row:get().tasks
+	end
 	bind(root, ctx)
 	local function current(s)
 		if s.token ~= first.token or s.managed or not s.j or not s.j.online
@@ -308,28 +338,33 @@ function M.render(block)
 		end
 		return false
 	end
-	if not ctx.locked and first.token and next(ctx.values) then
+	owner.current = current
+	if not ctx.locked and first.token then
 		for i = #drafts, 1, -1 do
 			local d = drafts[i]
 			if d.id == first.id and d.session == first.session and d.revision == card.revision then
 				table.remove(drafts, i)
 				comment:set(d.comment)
+				offset:set(d.offset)
+				sending:set(d.sending)
 				for key, value in pairs(ctx.values) do value:set(d.values[key]) end
 				break
 			end
 		end
-		ui.on_cleanup(function()
-			local s = desktop:peek()
-			if s.token == first.token and not current(s) then return end
-			local values = {}
-			for key, value in pairs(ctx.values) do values[key] = value:peek() end
-			if #ui.json.encode(values) > 32 * 1024 then return end
-			table.insert(drafts, { id = first.id, session = first.session, revision = card.revision,
-				values = values, comment = comment:peek() })
-			if #drafts > 64 then table.remove(drafts, 1) end
-		end)
+	end
+	function owner.remember()
+		local s = desktop:peek()
+		if ctx.locked or not first.token or (s.token == first.token and not current(s)) then return end
+		if not next(ctx.values) and offset:peek() == 0 and not sending:peek() then return end
+		local values = {}
+		for key, value in pairs(ctx.values) do values[key] = value:peek() end
+		if #ui.json.encode(values) > 32 * 1024 then return end
+		table.insert(drafts, { id = first.id, session = first.session, revision = card.revision,
+			values = values, comment = comment:peek(), offset = offset:peek(), sending = sending:peek() })
+		if #drafts > 64 then table.remove(drafts, 1) end
 	end
 	local function pending()
+		if sending:get() then return true end
 		for _, id in pairs(ctx.voice) do if Voice.pending(id) then return true end end
 		return false
 	end
@@ -344,7 +379,8 @@ function M.render(block)
 		return nil
 	end
 	local function send(node)
-		if ctx.locked or pending() or not node.control or block:peek().id ~= first.id or not current(desktop:peek()) then return end
+		if ctx.locked or pending() or not node.control or not current(desktop:peek()) then return end
+		if owner ~= pinned and (not owner.row or owner.row:peek().id ~= first.id) then return end
 		local values = {}
 		if not node.close then
 			attempted:set(true)
@@ -357,6 +393,7 @@ function M.render(block)
 				values[key] = v
 			end
 		end
+		sending:set(true)
 		ui.invoke("astra", { token = first.token, op = "command", arg = {
 			kind = "surface", session = first.session, card = card.id, revision = card.revision,
 			control = node.control, values = if next(values) then values else nil,
@@ -438,35 +475,82 @@ function M.render(block)
 			end),
 		}
 	end
-	local function panel(big)
+	function owner.panel(mode)
+		local big, side = mode == "expanded", mode == "side"
+		-- Rust rotates the card ID for delivered and ambiguous actions.
+		-- A rejected command may leave the same controls available.
+		ui.effect(function()
+			local s = desktop:get()
+			if sending:peek() and (s.j.error or (s.notice and s.notice ~= "")) then sending:set(false) end
+		end)
 		local body = {}
 		for i, node in ipairs(contentRows) do body[i] = ctx.render(node) end
 		return ui.column {
-			id = if big then "expanded-surface" else nil,
-			w_full = true, max_w = if big then nil else 620, p = "$space.4", gap = "$space.3",
-			bg = if big then "$zeron.dialog.solid" else "$zeron.secondary.bg",
-			rounded = "$radius.xl", border = 1, border_color = "$border",
+			id = if side then "pinned-surface" elseif big then "expanded-surface" else nil,
+			w_full = true, min_h = 0, h_full = side, max_w = if big or side then nil else 620,
+			p = if side then "$space.1" else "$space.4", gap = "$space.3",
+			bg = if side then nil elseif big then "$zeron.dialog.solid" else "$zeron.secondary.bg",
+			rounded = "$radius.xl", border = if side then 0 else 1, border_color = "$border",
 			ui.row {
-				w_full = true, gap = "$space.3", items = "center",
+				w_full = true, gap = "$space.2", items = "center", shrink = 0,
 				ui.div { w = 32, h = 32, shrink = 0, items = "center", justify = "center", rounded = "$radius.md", bg = "$zeron.tone.accent.wash",
 					ds.Icon { name = "document", size = 17, color = "$accent" } },
 				ui.column { grow = 1, min_w = 0, gap = "$space.1", words(title, "heading"),
 					if subtitle then words(subtitle, "caption", "dim") elseif card.forwarded then words("Agent reply", "caption", "dim") else nil },
-				ds.IconButton { icon = if big then "close" else "expand-arrows",
-					label = if big then "Close report" else "Expand report", tone = "quiet", size = "sm",
-					disabled = if big then nil else pending,
-					on_click = function() expanded:set(not big) end },
+				if not side and not big and not ctx.locked then ds.IconButton {
+					icon = "pin", label = "Pin report", tooltip = "Pin beside chat", tone = "quiet", size = "sm",
+					disabled = pending, on_click = function()
+						if not pending() and current(desktop:peek()) then dock(owner) end
+					end,
+				} else nil,
+				ds.IconButton { icon = if big or side then "close" else "expand-arrows",
+					label = if side then "Return report to chat" elseif big then "Close report" else "Expand report",
+					tooltip = if side then "Return to chat  ⌘." else nil, tone = "quiet", size = "sm",
+					disabled = if big or side then nil else pending,
+					on_click = function() if side then dock(nil) else owner.expanded:set(not big) end end },
 			},
-			if #body > 0 then ui.scroll { w_full = true, max_h = if big then 470 else 310,
+			if #body > 0 then ui.scroll { w_full = true, min_h = 0,
+				id = if not big then "surface-body-" .. card.id else nil,
+				offset = if big or side then ui.use_state(offset:peek()) else offset,
+				grow = if side then 1 else nil, basis = if side then 0 else nil, max_h = if side then nil elseif big then 470 else 310,
 				ui.column { w_full = true, gap = "$space.2", body } } else nil,
 			ui.show(problem, function() return words(function() return problem() or "" end, "caption", "danger") end),
 			if #actions > 0 then footer() elseif card.notice then words(card.notice, "caption", "dim") else nil,
 		}
 	end
-	return ui.column { w_full = true, panel(false),
-		ui.modal { open = expanded, label = title, w = 820, p = 0,
+	return owner
+end
+
+function M.render(block)
+	local first = block:peek()
+	local owner = if pinned and pinned.first.id == first.id and not first.passive
+		and pinned.first.session == first.session and pinned.first.card.revision == first.card.revision
+		then pinned else report(block)
+	owner.row = block
+	ui.on_cleanup(function()
+		if owner.row ~= block then return end
+		owner.row = nil
+		if owner ~= pinned then owner.remember() end
+	end)
+	local wanted = ui.shared("astra.show.card","")
+	ui.effect(function()
+		if first.passive or wanted:get() ~= first.id then return end
+		local s = desktop:peek()
+		if s.token == first.token and s.ade and s.ade.granted and owner ~= pinned then owner.expanded:set(true) end
+		wanted:set("")
+	end)
+	return ui.column { w_full = true,
+		ui.show(function() return selected:get() == first.id and not first.passive end, function()
+			return ui.button { id = "surface-back", label = "Show report in chat", on_click = function() dock(nil) end,
+				w_full = true, min_w = 0, items = "center", gap = "$space.2", p = "$space.3", cursor = "pointer",
+				rounded = "$radius.lg", bg = "$zeron.secondary.bg", hover = { bg = "$hover" },
+				ds.Icon { name = "pin", size = 14, color = "$accent" },
+				ui.text { owner.title, literal = true, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm" },
+				ds.Icon { name = "alt-arrow-right", size = 13, color = "$text.secondary" } }
+		end, function() return owner.panel("inline") end),
+		ui.modal { open = owner.expanded, label = owner.title, w = 820, p = 0,
 			rounded = "$zeron.dialog.radius", bg = "$zeron.dialog.solid",
-			build = function() return panel(true) end } }
+			build = function() return owner.panel("expanded") end } }
 end
 
 return M
