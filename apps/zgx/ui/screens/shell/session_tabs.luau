@@ -73,6 +73,9 @@ end)
 
 local function stack_of(key: string): { string }
 	local peers = splits.panes(key)
+    if jcode and #peers == 1 then
+        return if chat_of(peers[1]) then peers else {}
+    end
 	local out: { string } = {}
 	for _, r in recent:get() do
 		if #out < STACK and table.find(peers, r) and chat_of(r) then

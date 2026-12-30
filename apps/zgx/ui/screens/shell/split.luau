@@ -519,7 +519,20 @@ M.tabs = steady(function(): { string }
 	return out
 end)
 
+local by_key = if jcode then ui.computed(function(): { [string]: { string } }
+    local index = {}
+    for _, t in trees:get() do
+        local key = key_of(t)
+        if not index[key] then index[key] = leaves(t) end
+    end
+    return index
+end) else nil
+
 function M.panes(key: string): { string }
+    if by_key then
+        local panes = by_key:get()[key]
+        return if panes then table.clone(panes) else {}
+    end
 	local t = tab_with_key(trees:get(), key)
 	return if t then leaves(t) else {}
 end
@@ -946,13 +959,17 @@ function M.focus(id: string)
 	route.open_session(id)
 end
 
-function M.tab(id: string): any
-    if jcode then
-        for _, t in desktop:get().tabs or {} do
-            if t.pane==id and t.here then return t end
-        end
+-- Keep only this host's panes, preserving the first match for each ID.
+local by_pane = if jcode then steady(function(): { [string]: any }
+    local index = {}
+    for _, t in desktop:get().tabs or {} do
+        if t.here and not index[t.pane] then index[t.pane] = t end
     end
-    return nil
+    return index
+end) else nil
+
+function M.tab(id: string): any
+    return if by_pane then by_pane:get()[id] else nil
 end
 
 function M.chat(id: string): any

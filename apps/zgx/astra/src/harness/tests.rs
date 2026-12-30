@@ -34,6 +34,15 @@ fn fixture(
                 }
                 "ping" => json!({"ev":"pong"}),
                 "list_sessions" => {
+                    if host == "burst" {
+                        // Emit before the explicit list reply so the reader
+                        // has queued the entire burst when catalog returns.
+                        for index in 0..550 {
+                            let delta = json!({"v":1,"ev":"text_delta","session_id":"same",
+                                "message_id":"burst","text":format!("{index}ж ")});
+                            writeln!(stream, "{delta}").unwrap();
+                        }
+                    }
                     if host == "slow" && !trace.iter().any(|r: &Value| r["req"] == "list_sessions")
                     {
                         trace.push(request);
@@ -548,5 +557,44 @@ fn attach_can_finish_before_sender_publishes_generation() {
             .filter(|r| r["req"] == "attach_session")
             .count(),
         1
+    );
+}
+
+#[test]
+fn full_batches_yield_to_commands_without_sleep_and_preserve_every_delta() {
+    let (Profile::Local { socket }, server) = fixture(1, "burst", false) else {
+        unreachable!()
+    };
+    let stream = sdk::UnixTransport::connect(&socket).unwrap();
+    let options = sdk::ConnectOptions {
+        ensure_runtime: false,
+        ..Default::default()
+    };
+    let client = JcodeClient::connect_with(Box::new(stream), options).unwrap();
+    let mut worker = Worker::new(client, 1, Arc::new(AtomicU64::new(1)), true, false);
+    worker.attach(1, "same", Some("burst"), false).unwrap();
+    worker.catalog().unwrap();
+    for _ in 0..2 {
+        assert_eq!(worker.pump_events(), (true, Duration::ZERO));
+    }
+    let idle = Duration::from_millis(25);
+    assert_eq!(worker.pump_events(), (true, idle));
+    assert_eq!(worker.pump_events(), (false, idle));
+    let expected: String = (0..550).map(|i| format!("{i}ж ")).collect();
+    let text: String = worker
+        .view
+        .rows
+        .iter()
+        .filter(|row| row.role == "assistant")
+        .map(|row| row.text.as_str())
+        .collect();
+    assert_eq!(text, expected);
+    drop(worker);
+    assert!(
+        !server
+            .join()
+            .unwrap()
+            .iter()
+            .any(|r| r["req"] == "send_message")
     );
 }

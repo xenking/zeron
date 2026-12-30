@@ -1025,6 +1025,22 @@ impl Worker {
         }
     }
 
+    // A full batch may have more data waiting. Still yield to commands,
+    // retries and publishing before draining the next batch.
+    fn pump_events(&mut self) -> (bool, Duration) {
+        for processed in 0..256 {
+            let Some(event) = self
+                .events
+                .as_ref()
+                .and_then(|e| e.next_timeout(Duration::ZERO))
+            else {
+                return (processed != 0, Duration::from_millis(25));
+            };
+            self.event(event);
+        }
+        (true, Duration::ZERO)
+    }
+
     fn run(&mut self, rx: Receiver<(u64, Action)>, publish: &impl Fn(View)) {
         publish(self.view.clone());
         if !self.private
@@ -1062,17 +1078,8 @@ impl Worker {
             if pulse.elapsed() > Duration::from_secs(30) {
                 pulse = Instant::now();
             }
-            for _ in 0..256 {
-                let Some(event) = self
-                    .events
-                    .as_ref()
-                    .and_then(|e| e.next_timeout(Duration::ZERO))
-                else {
-                    break;
-                };
-                self.event(event);
-                dirty = true;
-            }
+            let (updated, wait) = self.pump_events();
+            dirty |= updated;
             if self.session.refresh {
                 self.session.refresh = false;
                 if let Err(e) = self.history(false) {
@@ -1089,7 +1096,7 @@ impl Worker {
                 publish(self.view.clone());
                 dirty = false;
             }
-            let (generation, action) = match rx.recv_timeout(Duration::from_millis(25)) {
+            let (generation, action) = match rx.recv_timeout(wait) {
                 Ok(action) => action,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if self
