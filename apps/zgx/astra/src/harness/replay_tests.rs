@@ -68,6 +68,7 @@ pub(super) fn exercise_pages(
                         "clean_history_v1",
                         "history_row_ids",
                         "background_tasks_v1",
+                        "file_attachments_v1",
                     ];
                     if trace_capability {
                         capabilities.push("history_trace_v1");

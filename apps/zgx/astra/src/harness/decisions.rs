@@ -127,7 +127,7 @@ fn routes(options: Vec<Offer>) -> (Vec<String>, Vec<Choice>) {
 // Jcode expands a reply attachment to an opaque session URI plus a quoted
 // name and a byte count. Keep the original record for history and the model.
 // This display label never grants file access, even if typed by hand.
-fn reply_label(tail: &str) -> Option<(String, &str)> {
+fn reply_label(tail: &str) -> Option<(String, usize, &str)> {
     let (id, tail) = tail.split_at_checked(32)?;
     if !id.bytes().all(|c| c.is_ascii_alphanumeric()) {
         return None;
@@ -143,6 +143,7 @@ fn reply_label(tail: &str) -> Option<(String, &str)> {
     }
     // The server uses Rust Debug quoting, including \u{...} for combining
     // marks, plus \u005b for a literal marker. It rejects path separators.
+    let token_len = 32 + 1 + ext;
     let tail = tail[ext..].strip_prefix(" (\"")?;
     let end = tail
         .as_bytes()
@@ -179,15 +180,25 @@ fn reply_label(tail: &str) -> Option<(String, &str)> {
     if tail[..digits].parse::<u32>().ok()? > 10 << 20 {
         return None;
     }
-    Some((name, tail[digits..].strip_prefix(" bytes)")?))
+    Some((name, token_len, tail[digits..].strip_prefix(" bytes)")?))
 }
 
-fn reply_text(mut text: &str) -> String {
+#[cfg(test)]
+fn reply_text(text: &str) -> String {
+    reply_display(text, &mut history_files::Files::default())
+}
+
+pub(super) fn reply_display(mut text: &str, files: &mut history_files::Files) -> String {
     const PREFIX: &str = "session-file://";
     let mut out = String::new();
     while let Some((before, tail)) = text.split_once(PREFIX) {
         out.push_str(before);
-        if let Some((name, rest)) = reply_label(tail) {
+        if let Some((name, end, rest)) = reply_label(tail) {
+            if let Some(n) = files.reply(&name, &format!("{PREFIX}{}", &tail[..end])) {
+                out.push_str(&format!("[#file {n}]"));
+                text = rest;
+                continue;
+            }
             out.push('[');
             out.push_str(&name);
             out.push(']');
@@ -203,6 +214,11 @@ fn reply_text(mut text: &str) -> String {
 
 // This is intentionally independent of prose in the model's output.
 pub(super) fn settlement(record: &Value) -> String {
+    settlement_with_files(record, &mut history_files::Files::default())
+}
+
+pub(super) fn settlement_with_files(record: &Value, files: &mut history_files::Files) -> String {
+    let mut reply_text = |text: &str| reply_display(text, files);
     let mut lines = Vec::new();
     let response = &record["response"];
     if let Some(reason) = record["withdrawal_reason"].as_str() {
@@ -246,7 +262,7 @@ pub(super) fn settlement(record: &Value) -> String {
     for (k, v) in response["fields"].as_object().into_iter().flatten() {
         lines.push(format!(
             "{k} · {}",
-            v.as_str().map_or_else(|| v.to_string(), reply_text)
+            v.as_str().map_or_else(|| v.to_string(), &mut reply_text)
         ));
     }
     lines.join("\n")
@@ -299,12 +315,15 @@ impl Worker {
         for id in ids {
             self.close_card(&id);
         }
-        let message = settlement(&record);
+        let mut files = history_files::Files::default();
+        let message = settlement_with_files(&record, &mut files);
         self.view.decision_notice = Some(message.clone());
         if let Some(row) = self.view.rows.iter_mut().find(|r| {
             r.detail["tool"]["id"].as_str() == Some(tool) || r.id == format!("tool:{tool}")
         }) {
             row.detail["ask"] = record;
+            // Live tool IDs can change when the completed turn is stored.
+            row.files = files.project(&mut row.detail, None);
             row.text = message;
         }
     }

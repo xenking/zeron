@@ -359,8 +359,43 @@ fn isolated_native_ask_files() {
     });
     w.app.frames(24);
     let visible = w.app.texts().join(" ");
-    assert!(visible.contains("Pasted image.png") && visible.contains("notes.txt"));
+    assert!(w.app.tree().contains("Pasted image.png") && visible.contains("notes.txt"));
     assert!(!visible.contains("session-file://") && !visible.contains("client astra-zgx"));
     w.capture("ask-files-done");
+    if client.supports(jcode_session_types::HISTORY_ATTACHMENTS_CAPABILITY) {
+        // Neither the editor nor the staged source survives this restart.
+        // Opening a chip must read the stored answer from its original row.
+        drop(w);
+        let mut w = window(&base);
+        w.settle(|d| d.tab().harness.view.rows.iter().any(|r| r.files.len() == 2));
+        w.app.frames(24);
+        let tree = w.app.tree();
+        assert!(
+            !tree.contains("session-file://") && !tree.contains("[#file "),
+            "{tree}"
+        );
+        let open_note = r#"role:button "Open notes.txt""#;
+        let open_image = r#"role:button "Open Pasted image.png""#;
+        assert_eq!(tree.matches("Open notes.txt").count(), 1, "{tree}");
+        let thumb = w.app.bounds(open_image);
+        assert!(
+            thumb.width >= 60. && thumb.height >= 36.,
+            "Missing inline preview"
+        );
+        w.capture("ask-files-history");
+        w.app.click(open_note);
+        w.wait_text("Release notes");
+        w.capture("ask-files-reopened-note");
+        w.app.click(r#"role:button "Close preview""#);
+        w.app.frames(24);
+        w.app.click(open_image);
+        w.settle(|d| d.image_names.iter().any(|key| key.contains("-attachment:")));
+        w.app.frames(24);
+        assert!(w.app.find("#preview-fit").is_some());
+        w.capture("ask-files-reopened-image");
+        assert_eq!(w.app.text("#draft"), DRAFT);
+        assert_eq!(client.get_history(SESSION).unwrap().len(), 1);
+        assert!(client.get_queued_prompts(SESSION).unwrap().is_empty());
+    }
     fs::write(base.join("ok"), b"").unwrap();
 }

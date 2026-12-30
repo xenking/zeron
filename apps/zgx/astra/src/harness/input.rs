@@ -48,6 +48,7 @@ pub(super) struct Sending {
     pub(super) started: Instant,
     text: String,
     pub(super) images: Option<Box<history_images::Pending>>,
+    files: history_files::Files,
     queued: Option<QueuedPrompt>,
     context_folders: folders::Context,
     ack: Option<Receiver<sdk::Result<()>>>,
@@ -283,8 +284,12 @@ impl Worker {
             self.view.delivery = "Accepted".into();
             self.view.retry_ready = false;
             self.append("user", sent.text);
+            let row = self.view.rows.last_mut().unwrap();
+            // MessageAccepted has no row ID. Show names immediately and
+            // enable reads only once history supplies the real owner.
+            row.files = sent.files.project(&mut row.detail, None);
             if let Some(images) = sent.images {
-                images.attach(self.view.rows.last_mut().unwrap());
+                images.attach(row);
             }
             self.trace_accepted();
             self.session.observed_turn = self
@@ -445,6 +450,7 @@ impl Worker {
             started: Instant::now(),
             text: String::new(),
             images: None,
+            files: Default::default(),
             queued: Some(prompt),
             context_folders,
             ack: Some(rx),
@@ -563,6 +569,7 @@ impl Worker {
             started: Instant::now(),
             text: pastes::expand(&prompt.content, &pastes::extract(&prompt.attachments)),
             images: history_images::Pending::new(&prompt),
+            files: history_files::Files::pending(&prompt.attachments),
             queued: None,
             context_folders: Default::default(),
             ack: None,

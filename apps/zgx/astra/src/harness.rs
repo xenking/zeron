@@ -25,6 +25,7 @@ mod commands;
 mod decisions;
 mod draft_route;
 pub(crate) mod folders;
+mod history_files;
 mod history_images;
 mod input;
 pub(crate) mod pastes;
@@ -319,6 +320,8 @@ pub struct Row {
     pub text: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) images: Vec<history_images::Image>,
+    #[serde(skip)]
+    pub(crate) files: Vec<history_files::File>,
     #[serde(skip)]
     pending_images: Option<Box<history_images::Pending>>,
     #[serde(skip_serializing_if = "Value::is_null")]

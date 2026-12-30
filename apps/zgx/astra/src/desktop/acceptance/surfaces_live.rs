@@ -386,6 +386,26 @@ fn review(voice: bool) {
     let client = w.desk.borrow().tab().harness.client().unwrap();
     w.app.fill("#draft", dialog["review"].as_str().unwrap());
     w.app.frames(10);
+    let reopen = !voice && client.supports(jcode_session_types::HISTORY_ATTACHMENTS_CAPABILITY);
+    if reopen {
+        let file = base.join("workspace/checklist.txt");
+        fs::write(&file, b"One stored prompt.\n").unwrap();
+        let node = w.app.find("#draft").unwrap();
+        let editor = w.app.ui.editor(node).unwrap();
+        let end = editor.editor.borrow().text().len();
+        editor.set_selection(end, end);
+        w.app
+            .desktop
+            .as_ref()
+            .unwrap()
+            .copy_files(vec![file.clone()]);
+        w.app.ui.paste_into(&editor, Some("checklist.txt"));
+        w.settle(|d| d.tab().draft.files.len() == 1);
+        fs::remove_file(file).unwrap();
+        w.app.frames(15);
+        assert_eq!(editor.editor.borrow().atoms().len(), 1);
+        w.capture("surface-live-prompt-file");
+    }
     click(&mut w, "#send");
     settle(&mut w, &base, |view| view.surfaces.len() == 1);
     let first = json!(w.desk.borrow().tab().harness.view.surfaces[0]);
@@ -482,5 +502,32 @@ fn review(voice: bool) {
     assert!(w.app.find(r#"role:button "Expand report""#).is_none());
     assert_eq!(w.desk.borrow().tab().draft.text, draft);
     w.capture("surface-live-withdrawn");
+    if reopen {
+        drop(w);
+        let (mut w, _, _) = window(false);
+        settle(&mut w, &base, |v| {
+            v.rows.iter().any(|r| r.text.contains("Review dismissed."))
+        });
+        assert!(!w.app.tree().contains("session-file://"));
+        assert!(!w.app.tree().contains("[#file "));
+        for (name, text, shot) in [
+            (
+                "checklist.txt",
+                "One stored prompt.",
+                "surface-live-history-prompt",
+            ),
+            (
+                "review.txt",
+                dialog["sample"].as_str().unwrap(),
+                "surface-live-history-reply",
+            ),
+        ] {
+            click(&mut w, &format!("role:button \"Open {name}\""));
+            w.wait_text(text);
+            w.capture(shot);
+            click(&mut w, r#"role:button "Close preview""#);
+            assert_eq!(w.app.text("#draft"), draft);
+        }
+    }
     fs::write(base.join("ok"), b"").unwrap();
 }

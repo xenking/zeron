@@ -1175,7 +1175,10 @@ local function reply(
 			}
 		),
 		if m.blocks ~= nil or m.runs ~= nil then nil else Markdown {
-			text = text,
+			text = function()
+				local media = (now() :: any).history
+				return if media and media.inline then "" else text()
+			end,
 			key = if row:peek().streaming == true then `reply:{m.id}` else nil,
 			veil = row:peek().streaming == true,
 			veil_seed = ui.now() - opened_at < 300,
@@ -1193,8 +1196,14 @@ local function reply(
 				local media = (now() :: any).history
 				return if media then media.key else nil
 			end, function()
+				local history = require("@app/screens/chat/history_media")
+				local media = (row:peek() :: any).history
+				if media.inline then
+					return history.prompt(media, media.inline, view.shown_pictures, view.open, view.link_menu,
+						if view.find then view.find(`{m.id}:r`) else nil, view)
+				end
 				return ui.column { w_full = true, min_w = 0, pt = "$space.3",
-					require("@app/screens/chat/history_media").gallery((row:peek() :: any).history, view.shown_pictures) }
+					history.gallery(media, view.shown_pictures) }
 			end, { w_full = true, min_w = 0 }),
 		} else nil,
 		if m.blocks and m.blocks[1] and m.blocks[1].kind == "jcode_tool" then nil else ui.overlay {

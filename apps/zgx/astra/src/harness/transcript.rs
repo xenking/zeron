@@ -201,9 +201,12 @@ impl Worker {
             })
             .collect::<Vec<_>>();
         let mut text = pastes::expand(&message.content, &pasted);
+        let mut files = history_files::Files::for_role(&role);
         for attachment in &message.attachments {
             match attachment {
-                api::StoredAttachment::File { name, .. } => text.push_str(&format!("\n[{name}]")),
+                api::StoredAttachment::File {
+                    name, mime, path, ..
+                } => files.stored(name, mime, path.is_some()),
                 api::StoredAttachment::PastedText {
                     anchor: Some(_), ..
                 } => (),
@@ -223,20 +226,31 @@ impl Worker {
         if let Some(stats) = message.response_stats {
             detail["stats"] = json!(stats);
         }
-        if let Some(ask) = message.ask {
-            let record = json!(ask);
-            text = decisions::settlement(&record);
-            detail["ask"] = record;
-        }
-        if let Some(ask) = detail["tool"].get("ask").cloned().filter(|v| !v.is_null()) {
-            text = decisions::settlement(&ask);
+        if let Some(ask) = message
+            .ask
+            .map(|ask| json!(ask))
+            .or_else(|| detail["tool"].get("ask").filter(|v| !v.is_null()).cloned())
+        {
+            text = decisions::settlement_with_files(&ask, &mut files);
             detail["ask"] = ask;
+        } else if text.contains("[applet action] instance ") && text.contains("] = session-file://")
+        {
+            text = decisions::reply_display(&text, &mut files);
         }
+        let owner = message.id.as_deref().filter(|_| {
+            !self.private
+                && !self.view.read_only
+                && self
+                    .client
+                    .supports(jcode_session_types::HISTORY_ATTACHMENTS_CAPABILITY)
+        });
+        let files = files.project(&mut detail, owner);
         if let Some(memory) = message.memory {
             detail["memory"] = json!(memory);
         }
         Row {
             id: message.id.unwrap_or_else(|| self.row_id()),
+            files,
             images: Vec::new(),
             pending_images: None,
             role,

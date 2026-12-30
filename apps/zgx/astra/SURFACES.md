@@ -92,7 +92,7 @@ For a file reveal, let the user request it using an ordinary named event, then f
 
 ## Interoperability and limits
 
-Zeron opts in to `supports_applets` for ordinary chat connections. Jcode compiles Express into typed `jcode.applet/1` documents. The implementation reuses the [pinned Jcode types](https://github.com/xenking/jcode/tree/3c9254337e001a13aef5851687a3251ebbabf7c4/crates/jcode-applet-types) and native Zeron UI components. It has no GPUI or browser runtime dependency.
+Zeron opts in to `supports_applets` for ordinary chat connections. Jcode compiles Express into typed `jcode.applet/1` documents. The implementation reuses the [pinned Jcode types](https://github.com/xenking/jcode/tree/8596861f671e17e2256cb42b1296995fe4f1f2af/crates/jcode-applet-types) and native Zeron UI components. It has no GPUI or browser runtime dependency.
 
 [A2UI inference formats](https://a2ui.org/concepts/inference-formats/) distinguish authoring syntax from the wire representation. [Niach's Rust compiler](https://github.com/Niach/a2ui-express-compiler-rust/tree/125bd3945ab93ee85dbae33a46d2a9490ed127ee) emits A2UI 1.0 surface messages. Those would require a separate mapping to Jcode nodes, state and actions. [Niach's gen-eui](https://github.com/Niach/a2ui-gen-eui/tree/356e8d4ca5ceec9e0dd14ef762a5fe49516779e6) generates Express with a local GGUF model. Both repositories use Apache-2.0. Neither dependency is bundled.
 
@@ -120,6 +120,12 @@ submitting. The test reopens the same request in a fresh window, checks
 the selected options or edited fields, then submits once. The final
 restart checks the transcript and usage separately.
 
+## Files in a reply
+
+On a host with `reply_attachments_v1`, the owner can insert pictures and files in an Ask answer, a choice comment or a personal applet text field. The control remains bound to the original field and revision. Sensitive fields and forwarded applets cannot upload files. An applet action names its files in a separate field receipt. Use the exact `session-file://` reference with Jcode's read tool in that same session. A file name or a typed marker alone grants no access.
+
+On a host with `history_attachments_v1`, the desktop can retrieve an attachment from its exact stored row without asking the model to run again. A client without this capability can still show the name. Use `python3 -BI astra/fixtures/ask_files_live.py /path/to/jcode` with the matching bridge next to the daemon to exercise paste, drop, preview, restart, submission and reopening from history.
+
 ## Run a complete review locally
 
 From `apps/zgx` on macOS, use a Jcode executable built at the revision pinned in `astra/Cargo.toml`. The first run uses Jcode's built-in API bridge. The optional second command exercises the standalone bridge.
@@ -135,7 +141,7 @@ The fixture runs a temporary daemon and API bridge. A scripted model on loopback
 
 The first command runs `isolated_applet_feedback_wav`. The test window intercepts microphone start and finish and supplies two 100 ms synthetic 48 kHz sample buffers to the desktop WAV encoder. The embedded bridge uses Jcode's subscription adapter with a private loopback endpoint. The fixture verifies both multipart uploads, including every 16 kHz mono PCM16 sample, and returns fixed transcripts. After the first field closes the late transcript can only be discarded. The second transcript appends to the typed review, which stays local until the explicit button press. This exercises delivery and field ownership without a microphone, a live provider or an accuracy measurement.
 
-The second command runs `isolated_applet_review` with typed input only. Both runs check that the microphone follows `transcribe_v1`. The daemon and bridge use temporary homes, with external network and Keychain access blocked. The `surface-live-*.png` captures cover the inline card, expansion, note, updated report and withdrawal. The built-in bridge run also captures the closed field and the pending transcription.
+The second command runs `isolated_applet_review` with typed input. On the paired server it checks a file in the first prompt, a file in a pinned report and their previews after deleting the originals and reconnecting. Both runs check that the microphone follows `transcribe_v1`. The daemon and bridge use temporary homes with external network and Keychain access blocked. The `surface-live-*.png` captures cover the inline card, expansion, note, updated report and withdrawal. The built-in bridge run also captures the closed field and the pending transcription.
 
 For the other feedback surfaces, run
 `python3 -I astra/fixtures/applet.py /path/to/jcode --feedback-fields`.

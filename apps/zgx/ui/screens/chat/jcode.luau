@@ -236,6 +236,18 @@ function M.scroll_key(id)
 	return s.bookmark_key
 end
 
+-- A copied message and its unfocused split have no interactive media tiles.
+-- Leave literal markers alone unless this row owns the attachment.
+local function fileLabels(text, files, markdown)
+	if not files then return text end
+	return (text:gsub("%[#file (%d+)%]", function(number)
+		local file = files[tonumber(number)]
+		if not file or file.ordinal ~= tonumber(number) then return nil end
+		local name = if markdown then file.name:gsub("([%[%]<>\\_*])", "\\%1") else file.name
+		return "[" .. name .. "]"
+	end))
+end
+
 -- Live neighbours share the focused transcript's projection, without
 -- replacing the active composer, image owner or keyboard target.
 function M.messages(j, owner, scope, passive)
@@ -247,7 +259,9 @@ function M.messages(j, owner, scope, passive)
 		local mine = role == "user" or role == "human"
 		local body = if role == "tool" then Results.summary(row, (j.background or {}).tasks) else row.text
 		local history, attachments, blocks
-		if row.images and #row.images > 0 and not passive then
+		local detail = row.detail or {}
+		if passive then body = fileLabels(body, detail.files, true) end
+		if not passive and ((row.images and #row.images > 0) or (detail.files and #detail.files > 0)) then
 			history, attachments = require("@app/screens/chat/history_media").project(row, owner, j.session_id)
 		end
 		if mine and row.dictated then
@@ -257,18 +271,31 @@ function M.messages(j, owner, scope, passive)
 				return if #hash == 32 then "[Image]" else nil
 			end)
 		end
-		if not mine and role ~= "assistant" and role ~= "tool" and role ~= "compaction" then body = "**" .. row.role .. "**\n\n" .. body end
+		if role == "system" and detail.ask then
+			-- A settled client question already identifies its outcome.
+			body = body:gsub("^Answered\n", "✓  "):gsub("\n", "\n\n", 1)
+		elseif not mine and role ~= "assistant" and role ~= "tool" and role ~= "compaction" then
+			body = "**" .. row.role .. "**\n\n" .. body
+		end
 		local streaming = j.running and row == j.rows[#j.rows] and role == "assistant" and not (history and body == "")
 		if streaming then live = { id = row.id, text = body } end
 		if role == "tool" or role == "compaction" then
 			blocks = { require("@app/screens/chat/tool_result").block(row, owner) }
 		end
-		local detail = row.detail or {}
+		if history and not mine and not blocks and not streaming and not detail.hidden and detail.files then
+			for _, file in ipairs(detail.files) do
+				if string.find(body, "[#file " .. file.ordinal .. "]", 1, true) then
+					history.inline = body
+					history.key ..= ".inline"
+					break
+				end
+			end
+		end
 		local copyable = not passive and (mine or role == "assistant") and not streaming and not detail.hidden
 			and not detail.memory and not detail.command and not detail.tool and not detail.ask
 			and body and string.find(body, "%S")
 		messages[i] = { id = row.id, role = if mine then "user" else "assistant", text = body,
-			copy = if copyable then body else nil,
+			copy = if copyable then fileLabels(body, detail.files, false) else nil,
 			trace = if not passive and not detail.hidden then row.trace else nil, trace_owner = if not passive then owner else nil,
 			turn_label = if role == "assistant" and not row.trace then Results.turn(detail) else nil,
 			dictated = if mine then row.dictated else nil,
@@ -341,9 +368,15 @@ function M.install()
 			store.catalog:set(Routes.catalog(s.j))
 		end)
 	end)
-	ui.effect(function()
+	-- Loading a preview updates atom styles without editing the draft. Only
+	-- the serialized text should trigger a write through the host.
+	local content = ui.computed(function()
 		M.text:get()
 		shared.atoms:get()
+		return words()
+	end)
+	ui.effect(function()
+		content:get()
 		M.cwd:get()
 		M.mode:get()
 		M.skill:get()

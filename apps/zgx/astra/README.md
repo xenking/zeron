@@ -1,4 +1,4 @@
-# Zeron Jcode 0.6.4 for macOS
+# Zeron Jcode 0.7.0 for macOS
 
 This fork runs Zeron's desktop interface against Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -163,21 +163,33 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   keyboard follows the selected pane. A narrow window shows one pane
   until there is room for the group. Relaunch restores the local layout
   offline. Connect to load the sessions and their pending questions.
-* Hover over the edge of a scrollable panel above the editor and drag
-  the grip to change its height. Double-click the grip to reset it.
-* Answer questions above the draft. Short choices share a row when there
-  is room. Longer descriptions and narrow windows use a list. Choose
+* Drag the edge of a scrollable panel above the editor to change its
+  height. Drag the inside edge of the right panel to change its width.
+  The grip appears on hover. Double-click the grip to reset it.
+* Paste or drop a file at the cursor. The plus sits to the left of the
+  microphone in a single line and above it in a taller editor. Click a
+  thumbnail or file name to inspect the stored copy in the right panel.
+  **Fit** follows the panel as it changes size. Use the arrows to switch
+  between attachments in reading order.
+* A pending question temporarily replaces the composer. Switch between
+  pending questions without losing the separate drafts. For long choices,
+  click the title to preview the details and the box to select the answer.
+  Details move under the choice in narrow windows. Choose
   several options when allowed, add a comment to a choice or type your
   own answer. Use **Review** to revisit a question before submitting.
   When a verified host offers the same pending question after a restart,
-  the private Zeron profile restores your selections, notes and images.
-  Images and notes follow their options. Changing your selection leaves
+  the private Zeron profile restores your selections, notes and attachments.
+  Files and notes follow their options. Changing your selection leaves
   the other choices available for editing and out of the submitted answer.
   A new revision or a different session cannot reuse that draft.
   Reopening never submits it. Responding or discarding clears the draft
   once the server retires the request.
-  Jcode [forms and reports](SURFACES.md) stay in the chat. Expanding a
-  report preserves its current tab, selections and feedback.
+  You can expand Jcode [forms and reports](SURFACES.md) or pin one next
+  to the chat. The current tab, selections and feedback follow the report.
+* The server advertises supported attachment types. Older hosts may allow
+  images only in answers, or show saved names without a preview. Plain
+  text previews are limited to 1 MiB. Other binary files show their size.
+  OpenRig messaging accepts files only on a verified local Jcode route.
 * Click a chat title to rename it. The sidebar menu also lets you move
   chats to a collection. **Active** shows work in progress and requests
   that need a reply. Branches connect agents to their visible parent.

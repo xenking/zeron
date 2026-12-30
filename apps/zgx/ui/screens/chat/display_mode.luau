@@ -18,8 +18,9 @@ function M.enabled(j, scope)
 end
 
 local function visible(row)
-	if string.lower(row.role) ~= "tool" or (row.images and #row.images > 0) then return true end
 	local detail = row.detail or {}
+	if string.lower(row.role) ~= "tool" or (row.images and #row.images > 0)
+		or (detail.files and #detail.files > 0) then return true end
 	local tool = detail.tool or {}
 	local receipt = detail.receipts or tool
 	if detail.ask or tool.ask or detail.name == "ask" or tool.name == "ask"

@@ -24,6 +24,7 @@ mod diagnostics;
 mod display;
 mod feedback;
 mod folders;
+mod history_file;
 mod layout;
 mod machine_state;
 mod machines;
@@ -1918,6 +1919,7 @@ mod tool_diff;
 fn install_history_images(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
     media::install(host, app);
     feedback::install(host, app);
+    history_file::install(host, app);
     chat_image::install(host, app);
     tool_diff::install(host, app);
     display::results::install(host, app);

@@ -288,7 +288,18 @@ fn inline_media_follows_the_utf8_selection_and_sends_the_visible_order() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(rendered, 2);
+    // Finishing a thumbnail is a style update. It must not write an old
+    // draft back over the next paste or start another persistence timer.
+    ui.settle(|d| d.tab().edited.is_none());
+    let marks = ui.app.host.shared("chat.composer.atoms", Lua::Nil);
+    let mut restyled: Value = serde_json::from_str(&marks.get().to_json()).unwrap();
+    restyled[0]["style"]["svg"]["width"] = json!(5.11);
+    marks.set(Lua::from_json(&restyled.to_string()).unwrap());
     ui.app.frames(6);
+    assert!(
+        ui.desk.borrow().tab().edited.is_none(),
+        "A restyle emitted a draft write"
+    );
     ui.capture("inline-selection");
     drop(ui);
     let mut ui = window(root);
@@ -539,4 +550,133 @@ fn history_image_receipts_place_inline_and_viewed_items_in_visual_order() {
     assert!(ui.app.find(r#"role:button "Open After.png""#).is_some());
     crate::ui_tests::capture(&mut ui.app, "18-history-mixed", 760, 846);
     assert_eq!(ui.app.error(), None);
+}
+
+#[test]
+fn history_file_names_open_only_the_bound_journal_entry_on_click() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(Store::open(dir.path().join("test")).unwrap()).unwrap();
+    desk.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    let tab = &mut desk.tabs[0];
+    tab.target = Some("journal".into());
+    tab.harness.view.session_id = tab.target.clone();
+    tab.harness.view.online = true;
+    let mut ui = Window::make(desk, true);
+    let mut state = ui.desk.borrow().state();
+    let token = state["token"].clone();
+    let reads = Rc::new(RefCell::new(Vec::new()));
+    let calls = reads.clone();
+    ui.app.host.async_action("astra.history_file", move |arg| {
+        let args: Value = serde_json::from_str(&arg.to_json()).unwrap();
+        let src = args["src"].as_str().unwrap();
+        let thumbnail = args["thumbnail"] == true;
+        assert_eq!(args, json!({"src":src, "session":"journal", "token":token, "thumbnail":thumbnail}));
+        let preview = match (src, thumbnail) {
+            ("journal:a", false) => ("text", "First version"),
+            ("journal:b", false) => ("text", "Second version"),
+            ("journal:c", false) => ("text", "Reviewed version"),
+            ("journal:d", true) => ("svg", r##"<svg xmlns="http://www.w3.org/2000/svg" width="28" height="18"><rect width="28" height="18" fill="#4275cd"/></svg>"##),
+            ("journal:d", false) => ("src", "host:photo"),
+            _ => panic!("unbound file"),
+        };
+        if !thumbnail { calls.borrow_mut().push(src.to_owned()); }
+        async move { Ok(Lua::record([(preview.0, Lua::from(preview.1))])) }
+    });
+    let image = zgx::image::ImageData::new(3, 2, [66, 117, 205, 255].repeat(6)).unwrap();
+    ui.app.host.image("photo", Some(std::sync::Arc::new(image)));
+    ui.app.host.async_action("astra.history_image", |_| async {
+        Ok(Lua::record([("src", Lua::from("host:photo"))]))
+    });
+    let publish = |ui: &mut Window, state: &Value| {
+        ui.app
+            .host
+            .shared("astra", Lua::Nil)
+            .set(Lua::from_json(&state.to_string()).unwrap());
+        ui.app.frames(35);
+        assert_eq!(ui.app.error(), None);
+    };
+    state["j"]["rows"] = json!([
+        {"role":"user","id":"u","text":"Compare [#file 2] with [#image 1] and [#file 1]."},
+        {"role":"assistant","id":"a","text":"I prepared [#file 1] for review."}
+    ]);
+    publish(&mut ui, &state);
+    let first = r#"role:button "Open notes.txt""#;
+    let photo = r#"role:button "Open photo.png""#;
+    let other = r#"role:button "Open original.md""#;
+    let reply = r#"role:button "Open result.md""#;
+    assert!(ui.app.find(first).is_none());
+    state["j"]["rows"][0]["detail"]["files"] = json!([
+        {"name":"original.md","src":"journal:a","ordinal":1,"kind":"file"},
+        {"name":"notes.txt","src":"journal:b","ordinal":2,"kind":"file"},
+        {"name":"unavailable.pdf","ordinal":3,"kind":"file"}
+    ]);
+    state["j"]["rows"][0]["images"] = json!([{"name":"photo.png","src":"jcode:photo","ordinal":1}]);
+    state["j"]["rows"][1]["detail"]["files"] =
+        json!([{"name":"result.md","src":"journal:c","ordinal":1,"kind":"file"}]);
+    state["j"]["rows"].as_array_mut().unwrap().push(json!({
+        "role":"tool","id":"reply","text":"Answered\nKeep [diagram.png]",
+        "detail":{"name":"ask","complete":true,"ask":{"answer":"Keep"},
+            "files":[{"name":"diagram.png","src":"journal:d","ordinal":1,"kind":"image"}]}
+    }));
+    publish(&mut ui, &state);
+    assert!(reads.borrow().is_empty());
+    let tree = ui.app.tree();
+    assert!(!tree.contains("[#file ") && !tree.contains("journal:"));
+    assert!(tree.contains("unavailable.pdf"));
+    assert!(
+        ui.app
+            .find(r#"role:button "Open unavailable.pdf""#)
+            .is_none()
+    );
+    assert_eq!(tree.matches("Open result.md").count(), 1);
+    let a = ui.app.bounds(first);
+    let b = ui.app.bounds(photo);
+    let c = ui.app.bounds(other);
+    assert!(
+        a.x + a.width < b.x && b.x + b.width < c.x,
+        "{a:?} {b:?} {c:?}"
+    );
+    ui.app.click(first);
+    ui.app.frames(24);
+    assert!(ui.app.tree().contains("Second version"));
+    ui.capture("19-journal-file");
+    for _ in 0..2 {
+        ui.app.click(r#"role:button "Next attachment""#);
+        ui.app.frames(24);
+    }
+    assert!(ui.app.tree().contains("First version"));
+    ui.app.click(r#"role:button "Close preview""#);
+    ui.app.frames(24);
+    ui.app.click(reply);
+    ui.app.frames(24);
+    assert!(ui.app.tree().contains("Reviewed version"));
+    ui.app.click(r#"role:button "Close preview""#);
+    ui.app.frames(24);
+    ui.app.click("#tool-result-reply");
+    ui.app.frames(24);
+    assert!(ui.app.tree().contains("Keep [diagram.png]"));
+    ui.app.click(r#"role:button "Open diagram.png""#);
+    ui.app.frames(24);
+    assert!(ui.app.find("#preview-fit").is_some());
+    ui.capture("19-journal-answer");
+    assert_eq!(
+        &*reads.borrow(),
+        &["journal:b", "journal:a", "journal:c", "journal:d"]
+    );
+    state["j"]["session_id"] = json!("different");
+    state["j"]["rows"] = json!([]);
+    publish(&mut ui, &state);
+    assert!(ui.app.find("#preview-viewport").is_none());
+    state["j"]["rows"] = json!([{"role":"system","id":"files","text":"Included [#file 1] and [#file 1].",
+        "detail":{"files":[{"name":"notes.txt","ordinal":1,"kind":"file"},
+             {"name":"Very long unclickable document name meant to wrap tightly inside the panel.txt",
+              "ordinal":2,"kind":"file"}]}}]);
+    let size = ui.app.ui.runtime.signal((740., 846.));
+    ui.app.host.window_size(size);
+    ui.app.ui.scene.borrow_mut().resize(740., 846.);
+    publish(&mut ui, &state);
+    assert!(ui.app.find(first).is_none());
+    assert!(!ui.app.tree().contains("[#file "));
+    assert_eq!(reads.borrow().len(), 4);
+    crate::ui_tests::capture(&mut ui.app, "19-journal-narrow", 740, 846);
 }

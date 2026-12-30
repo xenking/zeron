@@ -168,6 +168,21 @@ impl Window {
         );
         self.app.click(&selector);
     }
+    fn wait_text(&mut self, expected: &str) {
+        let start = Instant::now();
+        while !self.app.texts().join(" ").contains(expected) {
+            self.app.frames(4);
+            assert_eq!(self.app.error(), None);
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{}",
+                self.app.tree()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        self.app.frames(24);
+    }
+
     fn capture(&mut self, name: &str) {
         crate::ui_tests::capture(&mut self.app, name, 1320, 846);
     }
