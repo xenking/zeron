@@ -29,6 +29,10 @@ For a subscription, **API equiv.** uses the session host's recorded price
 for a matching request, provider, model and token counts. It measures the
 equivalent API use without implying a subscription charge. A metered
 receipt takes precedence. Zeron never reads a user's billing database.
+When a provider omits usage, a compatible server still records the model
+and timing of each local call. Tokens and cost remain unknown. Older entries
+without that record cannot be attributed to the currently selected model.
+
 An answer delivered by `user_response` keeps its totals when you reopen
 the chat. Local waits may use a different clock from server operations.
 When all turns share confirmed boundaries on one clock, their overall

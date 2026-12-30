@@ -1,4 +1,4 @@
-# Zeron Jcode 0.7.3 for macOS
+# Zeron Jcode 0.7.4 for macOS
 
 This fork runs Zeron's desktop interface against Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
