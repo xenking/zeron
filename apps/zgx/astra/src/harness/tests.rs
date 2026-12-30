@@ -575,8 +575,20 @@ fn full_batches_yield_to_commands_without_sleep_and_preserve_every_delta() {
     worker.attach(1, "same", Some("burst"), false).unwrap();
     worker.catalog().unwrap();
     for _ in 0..2 {
+        let published = worker.view.clone();
+        let rows = json!(published.rows);
+        assert!(Arc::ptr_eq(&worker.view.rows.0, &published.rows.0));
         assert_eq!(worker.pump_events(), (true, Duration::ZERO));
+        assert_eq!(json!(published.rows), rows);
+        assert!(!Arc::ptr_eq(&worker.view.rows.0, &published.rows.0));
+        assert!(Arc::ptr_eq(&worker.view.catalog.0, &published.catalog.0));
     }
+    let snapshot = worker.view.clone();
+    let catalog = json!(snapshot.catalog);
+    worker.view.catalog[0].title.push_str(" changed");
+    assert_eq!(json!(snapshot.catalog), catalog);
+    assert!(!Arc::ptr_eq(&worker.view.catalog.0, &snapshot.catalog.0));
+    assert!(Arc::ptr_eq(&worker.view.rows.0, &snapshot.rows.0));
     let idle = Duration::from_millis(25);
     assert_eq!(worker.pump_events(), (true, idle));
     assert_eq!(worker.pump_events(), (false, idle));

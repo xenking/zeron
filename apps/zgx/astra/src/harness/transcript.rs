@@ -387,7 +387,7 @@ impl Worker {
         }
         self.session.before = before;
         self.view.earlier = self.session.before.is_some();
-        self.view.rows = rows;
+        self.view.rows = rows.into();
         self.trace_history();
         Ok(())
     }

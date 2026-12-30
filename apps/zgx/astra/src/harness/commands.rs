@@ -126,7 +126,7 @@ impl Worker {
                     row.snippet = Some(hit.snippet);
                     found.push(row);
                 }
-                self.view.catalog = found;
+                self.view.catalog = found.into();
             }
             TaskOutput { task_id } => {
                 self.supports(api::BACKGROUND_TASKS_CAPABILITY)?;

@@ -203,7 +203,7 @@ fn semantic_diff_opens_the_recorded_change_and_clean_keeps_visible_errors() {
         prompt.id = "prompt".into();
         prompt.text = "Show the draft change and the failing check.".into();
         let i = d.active;
-        d.tabs[i].harness.view.rows = vec![prompt, change, failure];
+        d.tabs[i].harness.view.rows = vec![prompt, change, failure].into();
         d.dirty = true;
     }
     refresh(&mut w);

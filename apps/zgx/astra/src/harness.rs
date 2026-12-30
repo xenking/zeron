@@ -403,6 +403,57 @@ pub struct DraftRoute {
     pub persistent_minutes: Option<u16>,
 }
 
+// A worker keeps its View after publishing it. Preserve that snapshot until
+// either side edits the list. Never share it with a different session.
+#[derive(Clone)]
+pub struct SnapshotList<T>(Arc<Vec<T>>);
+
+impl<T> Default for SnapshotList<T> {
+    fn default() -> Self {
+        Self(Arc::default())
+    }
+}
+impl<T> From<Vec<T>> for SnapshotList<T> {
+    fn from(v: Vec<T>) -> Self {
+        Self(Arc::new(v))
+    }
+}
+impl<T> FromIterator<T> for SnapshotList<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(rows: I) -> Self {
+        Self::from(Vec::from_iter(rows))
+    }
+}
+impl<T> std::ops::Deref for SnapshotList<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.0
+    }
+}
+impl<T: Clone> std::ops::DerefMut for SnapshotList<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        Arc::make_mut(&mut self.0)
+    }
+}
+impl<'a, T> IntoIterator for &'a SnapshotList<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+impl<'a, T: Clone> IntoIterator for &'a mut SnapshotList<T> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+impl<T: Serialize> Serialize for SnapshotList<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        self.as_slice().serialize(s)
+    }
+}
+
 #[derive(Clone, Default, Serialize)]
 pub struct View {
     pub online: bool,
@@ -414,11 +465,11 @@ pub struct View {
     pub status: String,
     pub error: Option<String>,
     pub capabilities: Vec<String>,
-    pub catalog: Vec<Session>,
+    pub catalog: SnapshotList<Session>,
     pub session_id: Option<String>,
     pub working_dir: Option<String>,
     pub read_only: bool,
-    pub rows: Vec<Row>,
+    pub rows: SnapshotList<Row>,
     #[serde(skip)]
     pub trace: crate::trace::Journal,
     pub running: bool,

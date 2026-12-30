@@ -37,7 +37,8 @@ fn fixture_window(root: &std::path::Path, workflow: bool) -> Window {
         ),
         result,
         answer,
-    ];
+    ]
+    .into();
     if workflow {
         d.rig.install_workflow_fixture();
         d.rig_origin = Some(d.tab().token());
