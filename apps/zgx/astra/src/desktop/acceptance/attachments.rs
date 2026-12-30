@@ -115,8 +115,15 @@ fn native_paste_drop_preview_undo_and_queued_bytes_survive_reopen() {
     use zgx::input::{InputEvent, PointerButton};
     let room = ui.app.bounds("#shell-page-room");
     let bounds = ui.app.bounds("#draft");
-    let x = bounds.x + 233.;
-    let y = bounds.y + 22.;
+    // The preceding file chip changes width with font metrics. Click the
+    // image that was pasted, even if it wrapped to a different line.
+    let node = ui.app.find("#draft").unwrap();
+    let draft = ui.app.ui.editor(node).unwrap();
+    let atoms = draft.atoms();
+    assert_eq!(atoms.len(), staged.len());
+    let image_rect = draft.range_boxes(atoms[1].range.clone())[0];
+    let (x, y) = zgx_script::driver::middle(image_rect);
+    assert_eq!(draft.atom_at(x, y).unwrap().0.id, atoms[1].id);
     let button = PointerButton::Primary;
     ui.app.ui.dispatch(InputEvent::PointerMove { x, y });
     ui.app.frames(2);
@@ -129,6 +136,7 @@ fn native_paste_drop_preview_undo_and_queued_bytes_survive_reopen() {
         ui.app.error(),
         ui.app.host.shared("astra.panel", Lua::Nil).get().to_json()
     );
+    assert!(ui.app.tree().contains("Pasted image.png"));
     ui.settle(|d| !d.image_names.is_empty());
     assert_eq!(ui.app.bounds("#shell-page-room"), room);
     assert_eq!(ui.app.bounds("#draft"), bounds);
