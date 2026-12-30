@@ -70,6 +70,12 @@ fn markdown_chat_image_uses_the_attached_sdk_host_and_releases_pixels() {
             ui.app.host.hosted_image(key).unwrap().pixels(),
             &[red, 0, 0, 255]
         );
+        ui.app.frames(30);
+        let room = ui.app.bounds("#shell-page-room");
+        ui.app.click(r#"role:button "Open Chart""#);
+        ui.app.frames(24);
+        assert!(ui.app.find("#preview-fit").is_some());
+        assert_eq!(ui.app.bounds("#shell-page-room"), room);
         assert!(ui.desk.borrow().tab().workspace.view.path.is_empty());
         if remote {
             let mut desk = ui.desk.borrow_mut();
@@ -83,6 +89,8 @@ fn markdown_chat_image_uses_the_attached_sdk_host_and_releases_pixels() {
             .act(json!({"token":token,"op":"disconnect"}))
             .unwrap();
         ui.settle(|d| !d.tab().harness.view.online);
+        ui.app.frames(12);
+        assert!(ui.app.find("#media-overlay").is_none());
         assert!(ui.app.host.hosted_image(key).is_none());
     }
 }
@@ -110,4 +118,91 @@ fn markdown_chat_image_limits_pending_reads_before_spawning_another() {
     }
     assert_eq!(request(&mut ui, &token)["state"], "failed");
     assert_eq!(ui.desk.borrow().image_names.len(), 4);
+}
+
+#[test]
+fn native_transcript_links_preview_text_lines_and_image_before_explicit_edit() {
+    let (_tmp, _peer, mut ui, root) = checkout();
+    let path = root.join("main.rs");
+    let text = (1..=250)
+        .map(|n| format!("let value_{n} = {n};\n"))
+        .collect::<String>();
+    fs::write(&path, &text).unwrap();
+    fs::write(root.join("mock.png"), png_data(48)).unwrap();
+    let links = json!([{"role":"assistant","id":"links",
+        "text":"Inspect [the source](main.rs), [the result](./mock.png), `main.rs:3:8` and [the change](main.rs#L170-L171)."}]);
+    ui.app
+        .host
+        .shared("chat.messages", Lua::Nil)
+        .set(Lua::from_json(&links.to_string()).unwrap());
+    ui.app.frames(30);
+    ui.capture("preview-links-before");
+    let room = ui.app.bounds("#shell-page-room");
+    let editor = ui.app.bounds("#draft");
+    let chosen = |ui: &mut Window, target: &str| {
+        let node = ui.app.find(target).unwrap();
+        let edit = ui.app.ui.editor(node).unwrap();
+        edit.editor.borrow().selected_text().into_owned()
+    };
+    for link in [
+        "the source",
+        "the result",
+        "the result",
+        "main.rs:3:8",
+        "the change",
+    ] {
+        ui.app.click(&format!(r#"role:link "{link}""#));
+        let viewer = if link == "the result" {
+            "#preview-fit"
+        } else {
+            "#code-viewer"
+        };
+        assert!(
+            ui.app.wait_until(|a| a.find(viewer).is_some()),
+            "{link} {:?} {}",
+            ui.app.error(),
+            ui.app.tree()
+        );
+        ui.app.frames(18);
+        assert_eq!(ui.app.bounds("#shell-page-room"), room);
+        assert_eq!(ui.app.bounds("#draft"), editor);
+        assert!(ui.app.find("#code-editor").is_none());
+        assert!(ui.desk.borrow().tab().workspace.view.path.is_empty());
+        let panel = ui.app.find("#media-overlay").unwrap();
+        let focused = ui.app.ui.input.focused().expect("preview takes focus");
+        assert!(ui.app.ui.scene.borrow().is_within(focused, panel), "{link}");
+        if link == "the result" {
+            assert_eq!(ui.desk.borrow().image_names.len(), 1);
+        }
+        if link == "the change" {
+            assert_eq!(
+                chosen(&mut ui, viewer),
+                "let value_170 = 170;\nlet value_171 = 171;"
+            );
+            ui.capture("preview-link-range");
+            break;
+        }
+        if link == "main.rs:3:8" {
+            let node = ui.app.find(viewer).unwrap();
+            let first = text.find("let value_3 =").unwrap() + 7;
+            assert_eq!(ui.app.ui.editor(node).unwrap().selection(), (first, first));
+        }
+        if link == "the source" {
+            ui.app.click(r#"role:button "Close preview""#);
+        } else {
+            ui.app.keys("Escape");
+        }
+        ui.app.frames(20);
+        assert!(ui.app.find("#media-overlay").is_none());
+    }
+    ui.app.click(r#"role:button "Open in editor""#);
+    ui.settle(|d| d.tab().workspace.view.path == "main.rs" && !d.tab().workspace.view.busy);
+    ui.app.frames(35);
+    assert!(ui.app.find("#media-overlay").is_none());
+    assert_eq!(
+        chosen(&mut ui, "#code-editor"),
+        "let value_170 = 170;\nlet value_171 = 171;"
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
+    ui.capture("preview-link-editor");
 }

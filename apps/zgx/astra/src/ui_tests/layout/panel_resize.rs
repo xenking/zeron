@@ -173,3 +173,161 @@ fn panel_resize_follows_the_pointer_and_remembers_the_choice_after_window_change
     }
     assert_eq!(app.error(), None);
 }
+
+const OPEN_FILE: &str = r#"role:button "Open changes.md""#;
+const PREVIEW: &str = "#media-overlay";
+const HANDLE: &str = "#preview-resize";
+
+fn with_file(app: &mut TestApp, state: &mut Json) {
+    app.host.async_action("astra.history_file", |_| async {
+        Ok(Value::record([(
+            "text",
+            Value::from("Review the new navigation.\n\nThe sidebar keeps its width between chats."),
+        )]))
+    });
+    state["j"]["rows"] = json!([
+        {"role":"user","id":"one","text":"Compare [#file 1] with the draft.",
+         "detail":{"files":[{"name":"changes.md","kind":"file","ordinal":1,"src":"journal:changes"}]}},
+        {"role":"assistant","id":"two","text":"The first paragraph describes the new navigation. Review the change before publishing."}
+    ]);
+    app.host
+        .shared("astra", Value::Nil)
+        .set(Value::from_json(&state.to_string()).unwrap());
+    app.frames(36);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn media_overlay_keeps_both_chat_lanes_still_during_drag() {
+    let (Shell { mut app, actions }, mut state) = header::populated(1500.);
+    state["draft"]["text"] = json!("Main draft");
+    state["peers"] = json!({"second":{"online":false,"files":[],"text":"Peer draft"}});
+    with_file(&mut app, &mut state);
+    let tab = middle(app.bounds("#jcode-tab-102"));
+    zgx_script::driver::right_click_at(&mut app.ui, tab);
+    app.frames(24);
+    app.click(r#"role:menuitem "Open to the left""#);
+    app.frames(60);
+    let active = format!("#split-lane-{}", state["pane"].as_str().unwrap());
+    let layout = |app: &mut TestApp| {
+        [active.as_str(), "#split-lane-second", "#draft", OPEN_FILE].map(|id| app.bounds(id))
+    };
+    // The first capture installs Metal text metrics, which remeasure the chip.
+    capture(&mut app, "media-overlay-before", 1500, HEIGHT as u32);
+    let before = layout(&mut app);
+    assert!(before[1].width >= 288. && before[1].x < before[0].x);
+    app.click(OPEN_FILE);
+    app.frames(30);
+    assert_eq!(layout(&mut app), before);
+    let initial = app.bounds(PREVIEW);
+    let (x, y) = middle(app.bounds(HANDLE));
+    assert!((x - initial.x).abs() <= 1.);
+    app.ui.input.forget_clicks();
+    app.hover(HANDLE);
+    app.frames(4);
+    let button = PointerButton::Primary;
+    app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    let x = x - 93.;
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.frames(4);
+    assert_eq!(layout(&mut app), before);
+    assert!(app.find("#preview-resize-grip").is_some());
+    app.ui.dispatch(InputEvent::PointerUp { x, y, button });
+    app.frames(36);
+    let wider = app.bounds(PREVIEW);
+    assert!(
+        (wider.width - initial.width - 93.).abs() <= 1.,
+        "{initial:?} -> {wider:?}"
+    );
+    assert_eq!(layout(&mut app), before);
+    capture(&mut app, "media-overlay-split", 1500, HEIGHT as u32);
+    // A click over the concealed Send button must stop inside the opaque panel.
+    let panel = app.find(PREVIEW).unwrap();
+    let (x, y) = middle(app.bounds("#send"));
+    assert!(x > wider.x && y > wider.y);
+    let hit = app
+        .ui
+        .dispatch(InputEvent::PointerDown { x, y, button })
+        .target
+        .unwrap();
+    app.ui.dispatch(InputEvent::PointerUp { x, y, button });
+    app.frames(5);
+    {
+        let scene = app.ui.scene.borrow();
+        assert!(scene.is_within(hit, panel));
+        let zgx::scene::NodeKind::Panel { quad, .. } = scene.kind(panel) else {
+            panic!("Missing preview background")
+        };
+        assert_eq!(quad.fill.3, 255);
+    }
+    assert!(app.host.run_command("shell.close"));
+    app.frames(20);
+    assert!(app.find(PREVIEW).is_none());
+    assert_eq!(layout(&mut app), before);
+    assert_eq!(app.text("#draft"), "Main draft");
+    assert!(app.tree().contains("Peer draft"));
+    assert!(
+        !actions
+            .borrow()
+            .iter()
+            .any(|a| a["op"] == "close" || a["op"] == "send")
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn media_overlay_remembers_width_across_chats_narrow_windows_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let launch = || {
+        let Shell { mut app, .. } = shell_with_storage(1500., Some(dir.path()));
+        let mut state: Json =
+            serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+        with_file(&mut app, &mut state);
+        assert!(app.find(PREVIEW).is_none());
+        (app, state)
+    };
+    let (mut app, mut state) = launch();
+    app.click(OPEN_FILE);
+    app.frames(24);
+    let initial = app.bounds(PREVIEW).width;
+    let edge = app.target(HANDLE).unwrap();
+    assert!(app.ui.input.focus(&app.ui.scene, Some(edge)));
+    for _ in 0..4 {
+        app.keys("shift+ArrowLeft");
+        app.frames(3);
+    }
+    let chosen = app.bounds(PREVIEW).width;
+    assert!((chosen - initial - 192.).abs() <= 1.);
+    app.ui.scene.borrow_mut().resize(780., HEIGHT);
+    app.frames(50);
+    let overlay = app.bounds(PREVIEW);
+    let room = app.bounds("#shell-page-room");
+    assert!(overlay.width < chosen && overlay.x > room.x);
+    assert!((overlay.x + overlay.width - room.x - room.width).abs() <= 1.);
+    app.ui.scene.borrow_mut().resize(1500., HEIGHT);
+    app.frames(50);
+    assert_eq!(app.bounds(PREVIEW).width, chosen);
+    state["token"] = json!("other-tab");
+    state["j"]["session_id"] = json!("pending");
+    app.host
+        .shared("astra", Value::Nil)
+        .set(Value::from_json(&state.to_string()).unwrap());
+    app.frames(40);
+    assert!(app.find(PREVIEW).is_none());
+    app.click(OPEN_FILE);
+    app.frames(24);
+    assert_eq!(app.bounds(PREVIEW).width, chosen);
+    app.host.save();
+    drop(app);
+    let (mut app, _) = launch();
+    app.click(OPEN_FILE);
+    app.frames(24);
+    assert_eq!(app.bounds(PREVIEW).width, chosen);
+    app.double_click(HANDLE);
+    app.frames(24);
+    assert_eq!(app.bounds(PREVIEW).width, initial);
+    app.keys("Escape");
+    app.frames(24);
+    assert!(app.find(PREVIEW).is_none());
+    assert_eq!(app.error(), None);
+}

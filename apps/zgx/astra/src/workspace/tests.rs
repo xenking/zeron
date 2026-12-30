@@ -596,6 +596,58 @@ fn sdk_source_with(label: &'static str, remote: Option<remote::Store>) -> JcodeC
 }
 
 #[test]
+fn chat_text_preview_is_scoped_read_only_and_rejects_retired_bindings() {
+    let root = tempdir().unwrap();
+    let cwd = root.path().to_str().unwrap();
+    let mut panel = owner(root.path());
+    let file = root.path().join("main.rs");
+    fs::write(&file, "local draft").unwrap();
+    fs::write(root.path().join("raw.txt"), b"hidden\0data").unwrap();
+    symlink("main.rs", root.path().join("other.rs")).unwrap();
+    let read = |path: &str| panel.chat_text(path).and_then(|job| job());
+    assert_eq!(read(file.to_str().unwrap()).as_deref(), Some("local draft"));
+    for path in [
+        "main.rs",
+        "/another/main.rs",
+        "https://example.invalid/main.rs",
+    ] {
+        assert!(read(path).is_none());
+    }
+    for path in [
+        "../main.rs",
+        "raw.txt",
+        "other.rs",
+        "./main.rs",
+        ".git/config",
+    ] {
+        assert!(read(&format!("{cwd}/{path}")).is_none());
+    }
+    let pending = panel.chat_text(file.to_str().unwrap()).unwrap();
+    panel.bind(
+        "remote",
+        "s",
+        cwd,
+        false,
+        Some(sdk_source("remote")),
+        &["file_references".into()],
+    );
+    assert!(pending().is_none());
+    let read = |path: &str| {
+        panel
+            .chat_text(&format!("{cwd}/{path}"))
+            .and_then(|job| job())
+    };
+    assert_eq!(read("main.rs").as_deref(), Some("remote"));
+    assert!(read("wrong").is_none());
+    assert!(read("alias.png").is_none());
+    assert_eq!(panel.view.document_revision, 0);
+    assert!(panel.view.path.is_empty());
+    assert!(panel.view.edit_offer.is_none());
+    panel.bind_context("mac", "s", cwd, None);
+    assert!(panel.chat_text(file.to_str().unwrap()).is_none());
+}
+
+#[test]
 fn chat_images_only_read_regular_rasters_in_the_current_binding() {
     let root = tempdir().unwrap();
     let cwd = root.path().to_str().unwrap();
@@ -1040,9 +1092,10 @@ fn native_transcript_links_open_session_text_and_png_without_local_fallback() {
                 app.tree()
             );
             assert!(app.find(r#"role:menuitem "Reveal in Finder""#).is_none());
-            app.keys("Escape");
+            // Open in the context menu requests the full workspace editor.
+            // A plain click is a read-only preview, tested with the desktop host.
+            app.click(r#"role:menuitem "Open""#);
             app.frames(25);
-            app.click(&selector);
             for i in 0..90 {
                 panel.borrow_mut().poll();
                 update(&app, &mut state);
@@ -1128,7 +1181,9 @@ fn native_transcript_links_open_session_text_and_png_without_local_fallback() {
         assert!(result.status.success());
         assert_eq!(result.stdout, b"matched\n");
     }
-    app.click(r#"role:link "the source""#);
+    zgx_script::driver::right_click_at(&mut app.ui, zgx_script::driver::middle(bounds));
+    app.frames(18);
+    app.click(r#"role:menuitem "Open""#);
     for _ in 0..24 {
         panel.borrow_mut().poll();
         update(&app, &mut state);

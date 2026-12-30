@@ -2,19 +2,9 @@
 
 local M = {}
 
-export type Picture = {
-	state: "loading" | "ready" | "failed",
-	src: string?,
-	error: string?,
-	path: string?,
-	here: boolean?,
-	tries: number?,
-	retry: number?,
-}
-export type Pictures = {
-	resolve: (src: string) -> Picture?,
-	fetch: (src: string) -> (),
-}
+local ReplyPicture = require("@ds/reply_picture")
+export type Picture = ReplyPicture.Picture
+export type Pictures = ReplyPicture.Pictures
 type Session = { id: string, device: string?, cwd: string? }
 
 local PICTURES = ui.state("reply_images", {} :: { [string]: Picture })
@@ -170,9 +160,27 @@ local function provider(session: () -> Session?, read: Read, path_of: (src: stri
 end
 
 function M.for_session(session: () -> Session?, read: Read?): Pictures
-	return provider(session, read or M.read, function(src: string, s: Session): string?
+	local pictures = provider(session, read or M.read, function(src: string, s: Session): string?
 		return M.path(src, s.cwd)
 	end, false)
+	if ui.shared("jcode", false):peek() then
+		pictures.preview = function(items, at)
+			local owner = session()
+			if not owner or not owner.device then return end
+			local function valid(s)
+				local now = session()
+				return now and now.id == owner.id and now.device == owner.device and not s.managed
+					and s.j.online and not s.j.read_only and s.j.session_id == owner.id
+			end
+			-- Reuse only the pixels already resolved for this answer or chat.
+			local gallery = {}
+			for i, item in ipairs(items) do
+				gallery[i] = { kind = "image", name = item.name, src = item.src, token = owner.device, valid = valid }
+			end
+			require("@app/screens/chat/media_preview").open(gallery, at)
+		end
+	end
+	return pictures
 end
 
 M.read_attachment = function(target: { chat: string, device: string? }, path: string): any

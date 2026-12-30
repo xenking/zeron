@@ -79,6 +79,7 @@ fn open(client: &JcodeClient) -> String {
 
 fn preview(w: &mut Window) {
     // The first atom is a thumbnail, centred after the UTF-8 prefix.
+    let card = w.app.bounds("#ask-card");
     let b = w.app.bounds(FIELD);
     assert!(b.height >= 40., "Inline image clipped {b:?}");
     let (x, y) = (b.x + 81., b.y + 22.);
@@ -94,16 +95,19 @@ fn preview(w: &mut Window) {
         w.app.error()
     );
     w.settle(|d| !d.image_names.is_empty());
+    assert_eq!(w.app.bounds("#ask-card"), card);
+    assert_eq!(w.app.bounds(FIELD), b);
     w.capture("ask-files-preview");
     let app = &mut w.app;
     app.ui.scene.borrow_mut().resize(820., 750.);
     app.frames(60);
+    let before_drag = app.bounds(FIELD);
     let initial = app.bounds("#preview-fit").width;
-    app.hover("#panel-resize");
+    app.hover("#preview-resize");
     app.frames(5);
-    assert!(app.find("#panel-resize-grip").is_some());
+    assert!(app.find("#preview-resize-grip").is_some());
     crate::ui_tests::capture(app, "ask-files-preview-820", 820, 750);
-    let (x, y) = zgx_script::driver::middle(app.bounds("#panel-resize"));
+    let (x, y) = zgx_script::driver::middle(app.bounds("#preview-resize"));
     app.ui.dispatch(InputEvent::PointerDown { x, y, button });
     app.ui.dispatch(InputEvent::PointerMove { x: x + 104., y });
     app.frames(3);
@@ -115,7 +119,8 @@ fn preview(w: &mut Window) {
     app.frames(40);
     let fit = app.bounds("#preview-fit");
     let field = app.bounds(FIELD);
-    assert!(fit.width < initial - 55. && field.x + field.width < fit.x);
+    assert!(fit.width < initial - 55. && field.x + field.width > fit.x);
+    assert_eq!(field, before_drag);
     crate::ui_tests::capture(app, "ask-files-preview-drag", 820, 750);
     for width in [780, 940, 1100] {
         app.ui.scene.borrow_mut().resize(width as f32, 750.);
@@ -124,7 +129,10 @@ fn preview(w: &mut Window) {
         let card = app.bounds("#ask-card");
         let field = app.bounds(FIELD);
         let question = app.bounds("#ask-question-1");
-        assert!(card.x + card.width < fit.x && fit.x + fit.width < width as f32);
+        let room = app.bounds("#shell-page-room");
+        let overlay = app.bounds("#media-overlay");
+        assert!(card.x + card.width > overlay.x && fit.x + fit.width < width as f32);
+        assert!((overlay.x + overlay.width - room.x - room.width).abs() <= 1.);
         assert!(question.y >= card.y && question.y + question.height < field.y);
         assert!(
             field.width >= 200. && field.height >= 40. && field.y + field.height <= 750.,
@@ -135,8 +143,10 @@ fn preview(w: &mut Window) {
     }
     app.ui.scene.borrow_mut().resize(1320., 846.);
     app.frames(46);
+    assert_eq!(w.app.bounds("#ask-card"), card);
     w.app.click(r#"role:button "Close preview""#);
     w.app.frames(42);
+    assert_eq!(w.app.bounds(FIELD), b);
 }
 
 fn stored(base: &Path, file: &crate::harness::ReplyFile) -> String {

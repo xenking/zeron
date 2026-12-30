@@ -535,6 +535,12 @@ fn option_pictures_load_only_for_the_visible_local_owner() {
             })
         }));
         assert!(app.tree().contains("Remote chart"));
+        app.frames(24);
+        let card = app.bounds("#ask-card");
+        click(app, r#"role:button "Open Local chart""#);
+        assert!(app.find("#preview-fit").is_some());
+        assert_eq!(app.bounds("#ask-card"), card);
+        click(app, r#"role:button "Close preview""#);
         click(app, "#ask-task-worker");
         click(app, "#ask-option-1-2");
         assert!(app.tree().contains("Local chart"));

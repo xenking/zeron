@@ -23,6 +23,7 @@ export type Picture = {
 export type Pictures = {
 	resolve: (src: string) -> Picture?,
 	fetch: (src: string) -> (),
+	preview: ((items: { Lightbox.Item }, at: number) -> ())?,
 }
 export type Entry = { src: string, alt: string }
 export type Props = {
@@ -317,7 +318,7 @@ local function open_among(pictures: Pictures, set: () -> { Entry }, src: string,
 		end
 	end
 	if #items > 0 then
-		Lightbox.open(items, at, group)
+		if pictures.preview then pictures.preview(items, at) else Lightbox.open(items, at, group) end
 	end
 end
 
@@ -468,7 +469,7 @@ local Frame = ui.component(function(props: FrameProps): Node
 				else locale.s("ds.reply_picture.loading_named", { name = name })
 		end,
 		cursor = function(): string
-			return if ready() then "zoom_in" else "default"
+			return if not ready() then "default" elseif pictures.preview then "pointer" else "zoom_in"
 		end,
 		focus = control.ring,
 		on_click = open,

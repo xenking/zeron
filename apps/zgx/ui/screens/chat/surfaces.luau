@@ -33,7 +33,7 @@ function M.install()
 	local route = require("@app/screens/shell/route")
 	ui.effect(function()
 		if selected:get() == "" or not pinned then return end
-		if (inspector:get() ~= "Report" and inspector:get() ~= "Preview") or not pinned.current(desktop:get())
+		if inspector:get() ~= "Report" or not pinned.current(desktop:get())
 			or route.current:get().name == "settings" or not fit.current:get().right then dock(nil) end
 	end)
 end

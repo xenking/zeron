@@ -11,7 +11,10 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use jcode_sdk::{
     ApiEvent, ApiRequest,
-    api::{DirectoryEntry, FileReferencePreview as Preview, FileReferenceResolution as Resolution},
+    api::{
+        DirectoryEntry, FileReferenceKind, FileReferencePreview as Preview,
+        FileReferenceResolution as Resolution,
+    },
 };
 use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
 use serde::Serialize;
@@ -24,12 +27,9 @@ const MAX_TEXT: usize = 1 << 20;
 pub(crate) const MAX_IMAGE: usize = 8 << 20;
 
 impl super::Workspace {
-    // A Markdown picture is not a Files gesture. Never replace the active
-    // document, check writability, or start a new connection on its behalf.
-    pub(crate) fn chat_image(
-        &self,
-        path: &str,
-    ) -> Option<impl FnOnce() -> Option<Vec<u8>> + Send + use<>> {
+    // Preview links and Markdown images only within this attachment. Never
+    // switch the active editor, probe writability or start a new connection.
+    fn chat_binding(&self, path: &str) -> Option<std::sync::Arc<Binding>> {
         let binding = self.binding.as_ref()?.clone();
         let file = Path::new(path);
         if binding.context_only
@@ -44,7 +44,36 @@ impl super::Workspace {
         {
             return None;
         }
-        let mime = match file.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        Some(binding)
+    }
+
+    pub(crate) fn chat_text(
+        &self,
+        path: &str,
+    ) -> Option<impl FnOnce() -> Option<String> + Send + use<>> {
+        let binding = self.chat_binding(path)?;
+        let path = path.to_owned();
+        Some(move || {
+            let bytes = binding.read_chat_file(&path, None).ok()?;
+            binding.current().ok()?;
+            if bytes.len() > MAX_TEXT || bytes.contains(&0) {
+                return None;
+            }
+            String::from_utf8(bytes).ok()
+        })
+    }
+
+    pub(crate) fn chat_image(
+        &self,
+        path: &str,
+    ) -> Option<impl FnOnce() -> Option<Vec<u8>> + Send + use<>> {
+        let binding = self.chat_binding(path)?;
+        let mime = match Path::new(path)
+            .extension()?
+            .to_str()?
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "png" => "image/png",
             "jpg" | "jpeg" => "image/jpeg",
             "gif" => "image/gif",
@@ -53,7 +82,7 @@ impl super::Workspace {
         };
         let path = path.to_owned();
         Some(move || {
-            let bytes = binding.read_chat_image(&path, mime).ok()?;
+            let bytes = binding.read_chat_file(&path, Some(mime)).ok()?;
             binding.current().ok()?;
             (bytes.len() <= MAX_IMAGE && image_type(&bytes) == Some(mime)).then_some(bytes)
         })
@@ -78,39 +107,53 @@ pub(super) struct Document {
 }
 
 impl Binding {
-    fn read_chat_image(&self, path: &str, mime: &str) -> Result<Vec<u8>> {
+    fn read_chat_file(&self, path: &str, mime: Option<&str>) -> Result<Vec<u8>> {
         if self.local_owner {
             ensure!(self.cwd.symlink_metadata()?.is_dir(), "Linked workspace");
             let checkout = self.checkout()?;
             let (parent, leaf) = parent_of(&checkout.directory, relative(&self.cwd, path)?)?;
             let file = open_file(&parent, leaf, false)?;
-            ensure!(file.metadata()?.nlink() == 1, "Linked image");
-            let bytes = read_limited(file, MAX_IMAGE)?;
+            ensure!(file.metadata()?.nlink() == 1, "Linked file");
+            let bytes = read_limited(file, if mime.is_some() { MAX_IMAGE } else { MAX_TEXT })?;
             self.checkout()?;
             return Ok(bytes);
         }
+        if !self.remote_refs && mime.is_none() {
+            return self
+                .read_session_text(relative(&self.cwd, path)?)
+                .map(String::into_bytes);
+        }
         ensure!(self.remote_refs, "No remote image preview");
         let client = self.remote()?;
+        let expected = if mime.is_some() {
+            FileReferenceKind::Image
+        } else {
+            FileReferenceKind::Text
+        };
         // The SDK can also resolve a previously touched file outside the
         // checkout. Require the exact absolute path, including after symlinks.
         let found = client.resolve_file_references(&self.session, vec![path.into()])?;
         ensure!(
             matches!(found.as_slice(), [Resolution::Found {
-            path: resolved, kind: jcode_sdk::api::FileReferenceKind::Image, line: None,
-        }] if resolved == path),
-            "Unresolved image"
+            path: resolved, kind, line: None,
+        }] if resolved == path && *kind == expected),
+            "Unresolved workspace file"
         );
         self.current()?;
-        let Preview::Image { media_type, data } =
-            client.open_file_reference(&self.session, path.into())?
-        else {
-            bail!("Not an image");
-        };
-        ensure!(
-            media_type == mime && data.len() <= MAX_IMAGE.div_ceil(3) * 4,
-            "Invalid image"
-        );
-        Ok(STANDARD.decode(data)?)
+        match (
+            mime,
+            client.open_file_reference(&self.session, path.into())?,
+        ) {
+            (None, Preview::Text { content }) => Ok(content.into_bytes()),
+            (Some(mime), Preview::Image { media_type, data }) => {
+                ensure!(
+                    media_type == mime && data.len() <= MAX_IMAGE.div_ceil(3) * 4,
+                    "Invalid image"
+                );
+                Ok(STANDARD.decode(data)?)
+            }
+            _ => bail!("Unexpected file type"),
+        }
     }
 
     pub(super) fn files(&self, query: &str) -> Result<(Vec<FileRow>, bool)> {
@@ -271,6 +314,35 @@ impl Binding {
         Ok((rows, clipped))
     }
 
+    fn read_session_text(&self, path: &str) -> Result<String> {
+        ensure!(
+            self.remote_files,
+            "File previews unavailable on this server"
+        );
+        let event = self
+            .remote()?
+            .request(ApiRequest::ReadFile {
+                session_id: self.session.clone(),
+                path: path.into(),
+                max_bytes: Some(MAX_TEXT as u64),
+            })?
+            .event;
+        match event {
+            ApiEvent::FileContent {
+                session_id,
+                path: returned,
+                content,
+                truncated,
+                ..
+            } if session_id == self.session && returned == path => {
+                ensure!(!truncated && content.len() <= MAX_TEXT, "File too large");
+                Ok(content)
+            }
+            ApiEvent::Error { message, .. } => bail!("{message}"),
+            _ => bail!("Mismatched file preview response"),
+        }
+    }
+
     pub(super) fn open(&self, value: &str) -> Result<Document> {
         let path = relative(&self.cwd, value)?;
         let mut doc = Document {
@@ -325,31 +397,7 @@ impl Binding {
                 Preview::Directory { .. } => bail!("Open the folder from Files"),
             }
         } else {
-            ensure!(
-                self.remote_files,
-                "File previews unavailable on this server"
-            );
-            let event = client
-                .request(ApiRequest::ReadFile {
-                    session_id: self.session.clone(),
-                    path: path.into(),
-                    max_bytes: Some(MAX_TEXT as u64),
-                })?
-                .event;
-            match event {
-                ApiEvent::FileContent {
-                    session_id,
-                    path: returned,
-                    content,
-                    truncated,
-                    ..
-                } if session_id == self.session && returned == path => {
-                    ensure!(!truncated && content.len() <= MAX_TEXT, "File too large");
-                    doc.text = content;
-                }
-                ApiEvent::Error { message, .. } => bail!("{message}"),
-                _ => bail!("Mismatched file preview response"),
-            }
+            doc.text = self.read_session_text(path)?;
         }
         if self.remote_edit && doc.image.is_empty() && !doc.text.contains('\0') {
             let digest = format!("{:x}", Sha256::digest(doc.text.as_bytes()));

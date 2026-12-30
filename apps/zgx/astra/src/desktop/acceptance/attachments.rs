@@ -113,6 +113,7 @@ fn native_paste_drop_preview_undo_and_queued_bytes_survive_reopen() {
     ui.app.frames(20);
     ui.capture("17-pasted-files");
     use zgx::input::{InputEvent, PointerButton};
+    let room = ui.app.bounds("#shell-page-room");
     let bounds = ui.app.bounds("#draft");
     let x = bounds.x + 233.;
     let y = bounds.y + 22.;
@@ -129,12 +130,16 @@ fn native_paste_drop_preview_undo_and_queued_bytes_survive_reopen() {
         ui.app.host.shared("astra.panel", Lua::Nil).get().to_json()
     );
     ui.settle(|d| !d.image_names.is_empty());
+    assert_eq!(ui.app.bounds("#shell-page-room"), room);
+    assert_eq!(ui.app.bounds("#draft"), bounds);
+    assert!(ui.app.bounds("#media-overlay").x < bounds.x + bounds.width);
     ui.capture("17-inline-preview");
     let wide = ui.app.bounds("#preview-viewport").width;
-    ui.app.hover("#panel-resize");
+    ui.app.hover("#preview-resize");
     ui.app.frames(10);
+    assert!(ui.app.find("#preview-resize-grip").is_some());
     ui.capture("17-inline-edge");
-    let (x, y) = zgx_script::driver::middle(ui.app.bounds("#panel-resize"));
+    let (x, y) = zgx_script::driver::middle(ui.app.bounds("#preview-resize"));
     ui.app.ui.dispatch(InputEvent::PointerDown { x, y, button });
     ui.app
         .ui
@@ -152,6 +157,8 @@ fn native_paste_drop_preview_undo_and_queued_bytes_survive_reopen() {
     assert!(
         img.width > 150. && img.x >= view.x - 1. && img.x + img.width <= view.x + view.width + 1.
     );
+    assert_eq!(ui.app.bounds("#shell-page-room"), room);
+    assert_eq!(ui.app.bounds("#draft"), bounds);
     ui.capture("17-inline-narrow");
     ui.app.click("#preview-fit");
     ui.app.frames(16);
@@ -639,6 +646,13 @@ fn history_file_names_open_only_the_bound_journal_entry_on_click() {
     ui.app.click(first);
     ui.app.frames(24);
     assert!(ui.app.tree().contains("Second version"));
+    let initial = ui.app.bounds("#media-overlay").width;
+    let edge = ui.app.target("#preview-resize").unwrap();
+    assert!(ui.app.ui.input.focus(&ui.app.ui.scene, Some(edge)));
+    ui.app.keys("shift+ArrowRight");
+    ui.app.frames(20);
+    let chosen = ui.app.bounds("#media-overlay").width;
+    assert!((chosen - initial + 48.).abs() <= 1.);
     ui.capture("19-journal-file");
     for _ in 0..2 {
         ui.app.click(r#"role:button "Next attachment""#);
@@ -658,6 +672,7 @@ fn history_file_names_open_only_the_bound_journal_entry_on_click() {
     ui.app.click(r#"role:button "Open diagram.png""#);
     ui.app.frames(24);
     assert!(ui.app.find("#preview-fit").is_some());
+    assert_eq!(ui.app.bounds("#media-overlay").width, chosen);
     ui.capture("19-journal-answer");
     assert_eq!(
         &*reads.borrow(),

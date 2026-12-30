@@ -122,6 +122,7 @@ return function(): Node
 	end
 	runs["shell.close"] = function()
         if ui.shared("jcode",false):peek() then
+            if require("@app/screens/chat/media_preview").close() then return end
             local inspector=ui.shared("astra.panel","")
             if inspector:peek()~="" then inspector:set("") return end
             local active=ui.shared("astra",{}):peek()

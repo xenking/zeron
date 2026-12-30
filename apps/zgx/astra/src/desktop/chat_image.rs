@@ -39,19 +39,57 @@ fn owner<'a>(desk: &'a Desktop, token: &str, session: &str) -> Option<&'a Worksp
     Some(&tab.workspace)
 }
 
+fn request(arg: &Lua) -> Option<(&str, &str, &str)> {
+    let target = arg.field("target")?;
+    let (Lua::Str(session), Lua::Str(token), Lua::Str(path)) = (
+        target.field("chat")?,
+        target.field("device")?,
+        arg.field("path")?,
+    ) else {
+        return None;
+    };
+    Some((session, token, path))
+}
+
 pub(super) fn install(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
+    let desk = Rc::downgrade(app);
+    let reads = std::sync::Arc::new(());
+    host.async_action("files.chat_text", move |arg| {
+        let desk = desk.clone();
+        let reads = reads.clone();
+        async move {
+            const GONE: &str = "File unavailable in this workspace";
+            let (session, token, path) = request(&arg).ok_or(GONE)?;
+            if std::sync::Arc::strong_count(&reads) > MAX_READS + 1 {
+                return Err(GONE.into());
+            }
+            let (tx, mut rx) = zgx::task::latest();
+            {
+                let app = desk.upgrade().ok_or(GONE)?;
+                let app = app.try_borrow().map_err(|_| GONE)?;
+                let read = owner(&app, token, session)
+                    .and_then(|w| w.chat_text(path))
+                    .ok_or(GONE)?;
+                std::thread::Builder::new()
+                    .name("astra-chat-text".into())
+                    .spawn(move || {
+                        let _read = reads;
+                        tx.send(read());
+                    })
+                    .map_err(|_| GONE)?;
+            }
+            let text = rx.recv().await.flatten().ok_or(GONE)?;
+            let app = desk.upgrade().ok_or(GONE)?;
+            let app = app.try_borrow().map_err(|_| GONE)?;
+            owner(&app, token, session).ok_or(GONE)?;
+            Ok(Lua::record([("text", Lua::from(text.as_str()))]))
+        }
+    });
     let desk = Rc::downgrade(app);
     host.async_action("files.chat_image", move |arg| {
         let desk = desk.clone();
         async move {
-            let target = arg.field("target").ok_or(UNAVAILABLE)?;
-            let (Some(Lua::Str(session)), Some(Lua::Str(token)), Some(Lua::Str(path))) = (
-                target.field("chat"),
-                target.field("device"),
-                arg.field("path"),
-            ) else {
-                return Err(UNAVAILABLE.into());
-            };
+            let (session, token, path) = request(&arg).ok_or(UNAVAILABLE)?;
             let prefix = format!("{token}-md:");
             let key = format!("{prefix}{}", uuid::Uuid::new_v4());
             let (tx, mut rx) = zgx::task::latest();

@@ -86,7 +86,7 @@ local function Session(id: Id?): Node
 	local which = resolve(id :: any)
 	local list = if jcode then ui.ref() else nil
 	local first = if jcode then ui.use_state(nil :: string?) else nil
-	local function open_link(target: string)
+	local function open_link(target: string, edit: boolean?)
 		local chat = string.match(target, "^zeron%-chat:([%w%-_]+)$")
 		if chat then
 			route.open_session(chat)
@@ -97,12 +97,21 @@ local function Session(id: Id?): Node
 		local panel: any = boundary.load("@app/screens/panel")
 		local id = which()
 		if r and not r.outside and panel and panel.open_file and id then
+			local function editor()
+				(panel.open_file :: any)(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
+			end
 			if jcode then
 				local active = ui.shared("astra", {}):peek()
 				if not s or s.id ~= id or active.token ~= s.picture_owner or not active.j
 					or active.j.session_id ~= id or not active.j.online or active.managed then return end
+				local preview = require("@app/screens/chat/media_preview")
+				if not edit then
+					preview.project(s, r, editor)
+					return
+				end
+				preview.close()
 			end
-			(panel.open_file :: any)(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
+			editor()
 		end
 	end
 	ui.effect(function()
@@ -292,7 +301,7 @@ local function Session(id: Id?): Node
 						link_chip = LinkChips(function(): any
 							return store.session:peek()
 						end),
-						link_menu = LinkMenu(open_link, function(): any
+						link_menu = LinkMenu(function(target) open_link(target, true) end, function(): any
 							return store.session:peek()
 						end),
 						find = Find.marks(),

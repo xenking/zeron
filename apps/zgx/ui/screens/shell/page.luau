@@ -1613,6 +1613,7 @@ return function(props: Props): Node
 					relative = true,
 				}),
 			},
+			if jcode then require("@app/screens/chat/media_preview").overlay() else nil,
 		},
 	}
 

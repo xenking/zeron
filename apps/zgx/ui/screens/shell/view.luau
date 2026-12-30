@@ -45,10 +45,9 @@ end
 local inspector = if desktop then ui.shared("astra.panel", "") else nil
 -- Ordinary questions live over the draft. A request for access still
 -- belongs to the inspector and must not look like an ordinary answer.
-local preview_answer = ui.shared("chat.preview.answer", false)
 local function inline_request(): boolean
 	if not desktop or not inspector then return false end
-	if inspector:get() ~= "Decision" and not (inspector:get() == "Preview" and preview_answer:get()) then return false end
+	if inspector:get() ~= "Decision" then return false end
 	local s = desktop:get()
 	local j = s.j
 	if s.managed or not j or not j.online or j.read_only or not j.decisions or not j.decisions[1] then return false end
@@ -66,7 +65,7 @@ function M.inline_answer(): boolean
 		and require("@app/screens/chat/voice_capture").in_prompt(s))
 end
 function M.inspecting(): boolean
-	return inspector ~= nil and inspector:get() ~= "" and (inspector:get() == "Preview" or not inline_request())
+	return inspector ~= nil and inspector:get() ~= "" and not inline_request()
 end
 M.files = ui.computed(function(): boolean
 	if M.inspecting() then return true end
