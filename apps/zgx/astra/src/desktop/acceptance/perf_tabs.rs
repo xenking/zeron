@@ -127,7 +127,7 @@ fn seed(d: &mut Desktop, n: usize, turns: usize, root: &std::path::Path) {
 
 // Window::stored normally publishes only in settle(). Match Desktop::install
 // so the editor's first frame already shows the new session and its draft.
-fn bind(w: &Window) {
+pub(super) fn bind(w: &Window) {
     let shared = w.app.host.shared("astra", Lua::Nil);
     let voice = w.app.host.shared("astra.voice", Lua::Nil);
     let service = Rc::downgrade(&w.desk);

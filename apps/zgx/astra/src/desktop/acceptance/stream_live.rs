@@ -31,6 +31,8 @@ fn isolated_stream_timing() {
     let chunks = options["chunks"].as_u64().unwrap() as usize;
     assert!(matches!(count, 1 | 52) && matches!(chunks, 120 | 4096));
     let streams = options["streams"].as_u64().unwrap_or(1) as usize;
+    let cycle = options["cycle"] == true;
+    let mut switches = vec![];
     assert!(streams == 1 || (streams == count && chunks == 120));
     // Disjoint marker ranges keep swaps detectable and the foreground markers unchanged.
     let expected: Vec<_> = (0..streams)
@@ -71,6 +73,11 @@ fn isolated_stream_timing() {
     }
     desk.focus(0);
     let mut window = Window::new(desk);
+    #[cfg(target_os = "macos")]
+    if cycle {
+        assert_eq!((streams, count), (52, 52));
+        super::perf_tabs::bind(&window);
+    }
     window.app.fill("#draft", "stream test");
     window.app.frames(4);
     #[cfg(target_os = "macos")]
@@ -125,9 +132,15 @@ fn isolated_stream_timing() {
         if let Some(trace) = trace {
             window.app.host.shared("astra.trace", Lua::Nil).set(trace);
         }
+        let switch = cycle && switches.len() < count && received.iter().all(|r| !r.is_empty());
+        let start = now_us();
+        if switch {
+            assert!(window.app.host.run_command("shell.next_session"));
+        }
         window.app.frames(1);
         let rendered = now_us();
         assert_eq!(window.app.error(), None);
+        let active = window.desk.borrow().active;
         let highest = window
             .app
             .texts()
@@ -139,8 +152,20 @@ fn isolated_stream_timing() {
                     .parse::<usize>()
                     .ok()
             })
+            .inspect(|n| assert_eq!(*n / chunks, active, "another chat in the foreground frame"))
             .max();
-        if let Some(n) = highest {
+        if switch {
+            assert_eq!(active, (switches.len() + 1) % count);
+            assert!(highest.is_some(), "missing live reply on first frame");
+            assert!(
+                received[active].len() < chunks,
+                "tab completed before switch"
+            );
+            switches.push(rendered - start);
+        }
+        if active == 0
+            && let Some(n) = highest
+        {
             assert!(n < chunks && n + 1 >= visible.len());
             visible.resize(n + 1, rendered);
         }
@@ -166,7 +191,12 @@ fn isolated_stream_timing() {
         }
     }
     let received: Vec<_> = received.into_iter().flatten().collect();
-    let report = json!({"view_us":received,"frame_us":visible,"sent_us":sent});
+    let report = if cycle {
+        assert_eq!(switches.len(), count);
+        json!({"view_us":received,"switch_frame_us":switches,"sent_us":sent})
+    } else {
+        json!({"view_us":received,"frame_us":visible,"sent_us":sent})
+    };
     #[cfg(target_os = "macos")]
     let report = {
         samples.push(super::perf_tabs::memory("complete", Some(&window), None));

@@ -88,6 +88,8 @@ def run_case(args, binaries, base, tabs, chunks, interval, streams=1):
         stack.callback(server.shutdown)
         pair = Pair(base, binaries, provider=server.server_port)
         config = dict(tabs=tabs, chunks=chunks, interval_ms=interval * 1000, streams=streams)
+        if args.cycle:
+            config["cycle"] = True
         (base / "timing.json").write_text(json.dumps(config))
         for index in range(tabs):
             sid = f"session_stream_{index:03}"
@@ -132,7 +134,14 @@ def run_case(args, binaries, base, tabs, chunks, interval, streams=1):
     assert all(len(values) == chunks for values in server.stamps.values())
     source = [t for i in range(streams) for t in server.stamps[i]]
     report = dict(config, source_us=source, **samples)
-    for key, size in (("view", streams * chunks), ("frame", chunks)):
+    metrics = [("view", streams * chunks)]
+    if args.cycle:
+        times = sorted(samples["switch_frame_us"])
+        assert len(times) == tabs and times[0] > 0
+        report["switch_p95_ms"] = times[round((tabs - 1)*.95)] / 1000
+    else:
+        metrics.append(("frame", chunks))
+    for key, size in metrics:
         seen = samples[key + "_us"]
         assert len(seen) == size
         for offset in range(0, size, chunks):
@@ -142,9 +151,12 @@ def run_case(args, binaries, base, tabs, chunks, interval, streams=1):
         assert latency[0] >= 0
         report[key + "_p95_ms"] = latency[round((size - 1) * .95)] / 1000
     name = f"{tabs}-tabs-{chunks}-chunks" + (f"-{streams}-streams" if streams > 1 else "")
+    if args.cycle:
+        name += "-cycle"
     (args.out / (name + ".json")).write_text(json.dumps(report) + "\n")
+    key = "switch_p95_ms" if args.cycle else "frame_p95_ms"
     return dict(case=name, chunks=chunks, streams=streams, exact=True, view_p95_ms=report["view_p95_ms"],
-                frame_p95_ms=report["frame_p95_ms"])
+                **{key: report[key]})
 
 
 def digest(path):
@@ -162,9 +174,12 @@ def main():
     parser.add_argument("jcode", type=Path)
     parser.add_argument("--test-binary", type=Path)
     parser.add_argument("--parallel", action="store_true", help="Also stream 52 replies of 120 markers together")
+    parser.add_argument("--cycle", action="store_true", help="Switch through all 52 live replies using Ctrl+Tab")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--max-frame-p95-ms", type=float)
     args = parser.parse_args()
+    if args.cycle and (args.parallel or args.max_frame_p95_ms is not None):
+        parser.error("--cycle runs separately and measures tab switching")
     os.umask(0o077)
     args.out.mkdir(parents=True)
     if args.test_binary:
@@ -176,7 +191,9 @@ def main():
     if not re.fullmatch(r"/private/tmp(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*", str(root)) or len(str(root)) > 56:
         root = Path("/private/tmp")
     cases = [(1, 120, .02), (52, 120, .02), (52, 4096, 0)]
-    if args.parallel:
+    if args.cycle:
+        cases = [(52, 120, .06, 52)]
+    elif args.parallel:
         cases.append((52, 120, .02, 52))
     for case in cases:
         with TemporaryDirectory(prefix="stream-", dir=root) as tmp:

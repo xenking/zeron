@@ -37,3 +37,19 @@ Both thresholds must be reached. Defaults are 20% (`--percent`) plus 2 ms for ta
 - Memory compares the largest sampled end-of-cycle and final post-GC process footprint and RSS. Reopen closes background tabs before GC. These samples cannot establish an absolute peak or rule out a leak.
 - Streaming checks a real local Jcode daemon and synthetic loopback SSE. View spans all markers. Frame covers the foreground stream only. On macOS the client records footprint and RSS before sending, at 250 ms intervals while receiving and at completion. Missing measurements after a baseline with samples invalidate the comparison. Older baselines still compare timing. The four required cases and rounded p95 index match `stream_live.py --parallel`.
 - Neither fixture measures physical keyboard, compositor, display or hosted provider latency. Timing alone does not verify that the intended binaries were used.
+
+### Switching during simultaneous generation
+
+Run this combined check in a separate directory. It needs the same isolated
+environment as the stream suite above.
+
+```sh
+python3 -BI astra/fixtures/stream_live.py "$JCODE" --cycle --out "$RUN/live-cycle"
+```
+
+All 52 real Jcode sessions receive 120 numbered fragments from a loopback model
+at 60 ms intervals. The native client cycles through each tab while it is still
+receiving text. Every first frame must show fragments belonging to that chat.
+The check also verifies all 6,240 markers in the client and stored histories.
+`switch_p95_ms` ends at the offscreen UI frame, before GPU submission. Keep this
+timing separate from the Metal matrix and the fixed-foreground stream suite.
