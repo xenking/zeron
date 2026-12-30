@@ -10,8 +10,15 @@ local preferred = ui.persist("chat.jcode.preview_width", 0)
 local current
 local M = {}
 
+local function release(next_items)
+    if not current or current.items == next_items then return end
+    local item = current.items[current.index]
+    if item.release then item.release() end
+end
+
 function M.close()
     if not current then return false end
+    release(nil)
     current = nil
     revision:add(1)
     return true
@@ -24,6 +31,7 @@ function M.open(items, index)
     local s = desktop:peek()
     if not s or not s.token or (item.token and s.token ~= item.token) then return end
     if item.valid and not item.valid(s) then return end
+    release(items)
     current = { items = items, index = index, panel = panel:peek(), token = s.token }
     revision:add(1)
 end

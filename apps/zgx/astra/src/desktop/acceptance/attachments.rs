@@ -384,6 +384,15 @@ fn offline_draft_image_keeps_its_pixels_after_restart_until_removed() {
         assert_eq!(ui.app.host.hosted_image(&key).unwrap().pixels(), pixels);
     }
     ui.capture("draft-preview-offline");
+    ui.app.keys("Escape");
+    ui.app.frames(20);
+    assert!(ui.app.find("#preview-fit").is_none());
+    assert!(ui.app.host.hosted_image(&key).is_none());
+    assert!(ui.desk.borrow().image_names.is_empty());
+    assert_eq!(ui.desk.borrow().tab().draft.files.len(), 1);
+    zgx_script::driver::click_at(&mut ui.app.ui, chip);
+    assert!(ui.app.wait_until(|app| app.find("#preview-fit").is_some()));
+    assert_eq!(ui.app.host.hosted_image(&key).unwrap().pixels(), pixels);
     ui.app.click(r#"role:button "Remove Pasted image.png""#);
     ui.settle(|d| !d.tab().draft.text.contains("[#draft-"));
     assert!(ui.app.host.hosted_image(&key).is_none());

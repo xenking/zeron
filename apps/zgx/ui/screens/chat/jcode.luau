@@ -106,6 +106,7 @@ local function draft(s)
 		local owner, key = token, info.key
 		table.insert(items, { key = key, token = owner, name = staged[n].name, kind = info.kind,
 			meta = staged[n].meta,
+			release = function() ui.invoke("astra.close_draft_media", owner) end,
 			read = function(thumb)
 				return ui.call("astra.draft_media", {token = owner, key = key, thumbnail = thumb})
 			end,

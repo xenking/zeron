@@ -267,8 +267,37 @@ pub(super) fn preview(
 }
 
 pub(super) fn install(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
+    // The editor owns compact thumbnails. Full-size bitmaps are only for the
+    // current preview gallery. A late decode cannot reopen a closed gallery.
+    let gallery = Rc::new(std::cell::Cell::new(0u64));
+    let closed = gallery.clone();
+    let weak = Rc::downgrade(app);
+    host.action("astra.close_draft_media", move |owner| {
+        let Some(app) = weak.upgrade() else { return };
+        let Ok(mut desk) = app.try_borrow_mut() else {
+            return;
+        };
+        let token = desk.tab().token();
+        if owner != Lua::from(token.as_str()) {
+            return;
+        }
+        closed.set(closed.get().wrapping_add(1));
+        let Some(host) = desk.image_host.clone() else {
+            return;
+        };
+        let prefix = format!("{token}-{PREFIX}");
+        desk.image_names.retain(|name| {
+            if !name.starts_with(&prefix) {
+                return true;
+            }
+            host.image(name, None);
+            false
+        });
+    });
     let weak = Rc::downgrade(app);
     host.async_action("astra.draft_media", move |payload| {
+        let gallery = gallery.clone();
+        let opened = gallery.get();
         let weak = weak.clone();
         async move {
             let args: Value = serde_json::from_str(&payload.to_json()).map_err(|_| GONE)?;
@@ -291,7 +320,7 @@ pub(super) fn install(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
             let (mut data, image) = rx.recv().await.flatten().ok_or(GONE)?;
             let desk = weak.upgrade().ok_or(GONE)?;
             let mut desk = desk.try_borrow_mut().map_err(|_| GONE)?;
-            if lookup(&desk, &args).as_ref() != Some(&path) {
+            if (!thumb && gallery.get() != opened) || lookup(&desk, &args).as_ref() != Some(&path) {
                 return Err(GONE.into());
             }
             if let Some(image) = image {
