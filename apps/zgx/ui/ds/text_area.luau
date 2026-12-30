@@ -14,7 +14,7 @@ export type Submitter = {
 export type Props = {
 	value: State<string>,
 	label: Label?,
-	placeholder: (string | Message)?,
+	placeholder: (Reactive<string> | Message)?,
 	hint: Label?,
 	error: Props_error,
 	count: field.Count?,
@@ -35,7 +35,7 @@ export type Props = {
 	input_id: string?,
 	input_ref: Ref?,
 	on_focus_change: ((focused: boolean) -> ())?,
-	voice_track: (() -> boolean)?,
+	voice_caret: (() -> ())?,
 	w: number?,
 	w_full: boolean?,
 	grow: number?,
@@ -173,11 +173,7 @@ return ui.component(function(props: Props): Node
 		end)
 	end
 	local input_ref = if spoken then spoken.editor else props.input_ref or ui.ref()
-	local function tracking(): boolean
-		return props.voice_track ~= nil and props.voice_track()
-	end
 	local function room(): number
-		if tracking() then return 0 end
 		if trailing then
 			local width = trailing.width or 0
 			return if width > 0 then math.max(0, width + mic_room(size) - 1 + GAP - control.PAD_PT[size]) else 0
@@ -194,7 +190,7 @@ return ui.component(function(props: Props): Node
 	local height = ui.computed(function(): number
 		local h = measure.height or line
 		local text = math.clamp(h, line * rows, line * max_rows)
-		return (if props.voice_track then math.max(text, line + 28) else text) + PAD_Y * 2 + 2
+		return (if props.voice_caret then math.max(text, line + 28) else text) + PAD_Y * 2 + 2
 	end)
 
 	local count: field.Count? = props.count
@@ -271,7 +267,7 @@ return ui.component(function(props: Props): Node
 			then function()
 				spoken.on_caret()
 			end
-			else nil,
+			else props.voice_caret,
 		on_key_up = if spoken then spoken.on_key_up else nil,
 		on_key = function(e)
 			if spoken then
@@ -297,9 +293,6 @@ return ui.component(function(props: Props): Node
 		input.pe = function()
 			return ui.raw(room(), "clear of the microphone in the corner")
 		end
-	end
-	if props.voice_track then
-		input.pb = function() return if tracking() then 28 else 0 end
 	end
 	local area = ui.textarea(input)
 

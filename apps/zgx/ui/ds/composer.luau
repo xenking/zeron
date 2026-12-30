@@ -1498,7 +1498,7 @@ return ui.component(function(props: Props): Node
 	local function voice_limit(): boolean
 		return spoken ~= nil and spoken.phase ~= nil and spoken.phase:get() == "limit"
 	end
-	if props.dictating then
+	if props.dictating and not (spoken and spoken.wave) then
 		local since = 0
 		local stop: (() -> ())? = nil
 		ui.effect(function()
@@ -1691,6 +1691,7 @@ return ui.component(function(props: Props): Node
 	}
 
 	local function placeholder(): string
+		if spoken and spoken.wave and dictating() then return "" end
 		if question() then
 			return locale.s(if picked() > 0 then "ds.composer.placeholder.answer_picked" else "ds.composer.placeholder.answer")
 		elseif approval() then
@@ -2033,7 +2034,7 @@ return ui.component(function(props: Props): Node
 				return not asking()
 			end, attach),
 		},
-		voice_track(),
+		if spoken and spoken.wave then nil else voice_track(),
 		ui.row {
 			on_resize = measure(trailing_seen, "w"),
 			absolute = true,
@@ -2048,6 +2049,7 @@ return ui.component(function(props: Props): Node
 			end, ui.row {
 				items = "center",
 				gap = "$space.2",
+				if spoken and spoken.wave then ui.show(dictating, spoken.wave) else nil,
 				if spoken and spoken.mic then spoken.mic() else mic,
 				ui.show(stopping, stop_button),
 				ui.show(function()

@@ -220,7 +220,7 @@ fn a_full_local_clip_waits_for_explicit_finish_and_no_longer_counts_time() {
     assert!(app.find("#voice-limit").is_some());
     assert!(app.find("#voice-wave").is_none());
     assert!(!events.borrow().iter().any(|e| e["op"] == "voice"));
-    capture(&mut app, "voice-62-local-limit", 1320, 840);
+    capture(&mut app, "voice-63-local-limit", 1320, 840);
     app.click("#voice-finish");
     assert!(
         events
@@ -266,7 +266,7 @@ fn live_voice_preference_only_changes_the_next_eligible_recording() {
     assert!(app.find(switch).is_none());
     state["voice_live"] = json!(true);
     apply(&mut app, &state);
-    capture(&mut app, "voice-62-settings", 1320, 840);
+    capture(&mut app, "voice-63-settings", 1320, 840);
     app.click(switch);
     app.keys("Escape");
     app.frames(20);

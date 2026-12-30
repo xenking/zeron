@@ -31,6 +31,40 @@ impl Preview {
 pub(crate) fn install(host: &ScriptHost, ui: &Ui) {
     let ui = ui.downgrade();
     let composing = ui.clone();
+    let window = ui.clone();
+    host.function("jcode.voice_caret", move |_| {
+        let Some(editor) = window.upgrade().and_then(|ui| ui.focused_editor()) else {
+            return Value::Nil;
+        };
+        let Some(view) = editor.view_area() else {
+            return Value::Nil;
+        };
+        // Follow ZGX's actual shaped run, including IME, scrolling and wraps.
+        // With a suffix, leave it readable and put the bars after the line.
+        let mut edge = editor.input_method_area();
+        let (start, end) = editor.selection();
+        let model = editor.editor.borrow();
+        if start.max(end) < model.len() || model.preedit().is_none() && start != end {
+            let len = match model.preedit() {
+                Some(mark) => model.len() - start.abs_diff(end) + mark.text.len(),
+                None => model.len(),
+            };
+            let Some(last) = editor.text_area(len..len) else {
+                return Value::Nil;
+            };
+            if (last.y - edge.y).abs() > edge.height * 0.5 {
+                return Value::Nil;
+            }
+            edge = last;
+        }
+        Value::record([
+            ("x", Value::from((edge.x + edge.width - view.x) as f64)),
+            (
+                "y",
+                Value::from((edge.y + edge.height * 0.5 - view.y) as f64),
+            ),
+        ])
+    });
     let preview = RefCell::new(None::<Preview>);
     host.function("jcode.voice_editor", move |arg| {
         let (Some(Value::Str(id)), Some(Value::Str(action))) =
@@ -77,7 +111,7 @@ pub(crate) fn install(host: &ScriptHost, ui: &Ui) {
         }
         if words.is_empty() {
             current.clear();
-        } else if current.words != words.as_ref() {
+        } else if current.words != words.as_ref() || !current.owns_mark() {
             let end = words.len();
             current
                 .editor

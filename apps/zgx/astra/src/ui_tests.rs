@@ -287,6 +287,17 @@ mod layout;
 mod rail;
 mod skills;
 
+// Caret placement depends on shaped text, so install the same metrics as
+// the window before starting a dictation in a recorded scenario.
+pub(crate) fn prepare_text(app: &mut TestApp, width: u32, height: u32) {
+    if std::env::var_os("ASTRA_TEST_RENDER").is_some() {
+        let gpu = zgx_gpu::GpuRenderer::new(width, height).unwrap();
+        gpu.install_text(&mut app.ui.scene.borrow_mut());
+        app.ui.refresh_text_geometry();
+        app.frames(6);
+    }
+}
+
 pub(crate) fn capture(app: &mut TestApp, name: &str, width: u32, height: u32) {
     let Some(dir) = std::env::var_os("ASTRA_TEST_RENDER") else {
         return;

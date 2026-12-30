@@ -1,4 +1,4 @@
-# Zeron Jcode 0.6.2 for macOS
+# Zeron Jcode 0.6.3 for macOS
 
 This fork runs Zeron's desktop interface against an existing Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -198,14 +198,17 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   Use the microphone inside a feedback field to dictate into that field.
   Review the text before submitting. Closing the field invalidates its
   recording target.
-* Click the microphone or press ⌘D in a supported field. The wave shows
-  input level. Stop finishes the recording, and the small spinner indicates
+* Click the microphone or press ⌘D in a supported field. Eight bars follow
+  your words and stay beside Stop when space runs out. Their height adapts
+  to recent speech peaks. Audio samples pass through at the original level.
+  Stop finishes the recording, and the small spinner indicates
   that Jcode is completing the transcript. Escape cancels dictation.
   The composer and decision comments offer Insert. Other feedback fields
   receive a single editable insertion at the caret. Use ⌘Z to undo it.
   Sending a message or answering a question remains a separate action.
 * **Settings → Voice → Live dictation** applies to This Mac when the Jcode
-  executable's built-in API bridge advertises `transcribe_stream_v1`.
+  executable's built-in API bridge advertises `transcribe_stream_v1`
+  and the connection can verify the identity of the local server.
   In Live mode audio goes to Soniox as you speak. Underlined words can
   change. Cancel discards the text and stops further capture. Audio already
   received by the service cannot be recalled. Disable Live to send audio only

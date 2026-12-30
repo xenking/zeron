@@ -253,6 +253,7 @@ fn dictation_goes_only_into_the_mounted_note_and_never_submits_it() {
 #[test]
 fn live_review_previews_revised_words_and_respects_a_new_keyboard_focus() {
     let (Shell { mut app, actions }, _) = header::populated(1100.);
+    crate::ui_tests::prepare_text(&mut app, 1100, HEIGHT as u32);
     let mut state = report(&mut app, REPORT, false);
     state["voice_live"] = json!(true);
     state["draft"]["text"] = json!("Unrelated draft");
@@ -272,20 +273,41 @@ fn live_review_previews_revised_words_and_respects_a_new_keyboard_focus() {
         .unwrap()["arg"]["field"]
         .clone();
     let signal = app.host.shared("astra.voice", Value::Nil);
-    for text in ["Keep", "Keep the cursor in the comment field"] {
+    for text in [
+        "",
+        "Keep",
+        "Keep the cursor in the comment field",
+        "Follow the pronunciation.\nKeep the cursor here.",
+        "Keep the cursor in the comment field",
+    ] {
         let sample = json!({"token":state["token"],"field":key,"voice_partial":text,
             "voice_levels":[0.2,0.7,1.,0.6,0.2,0.,0.1,0.1,0.4,0.7,0.9,0.8,0.5,0.3,0.6,0.7,0.15,0.,0.25,0.6,0.15]});
         signal.set(Value::from_json(&sample.to_string()).unwrap());
         app.frames(15);
-        assert_eq!(editor.editor.borrow().preedit().unwrap().text, text);
+        if !text.is_empty() {
+            assert_eq!(editor.editor.borrow().preedit().unwrap().text, text);
+        }
+        let wave = app.bounds("#voice-wave");
+        let caret = editor.input_method_area();
+        assert!(
+            (4.0..=10.).contains(&(wave.x - caret.x)),
+            "{text} {wave:?} {caret:?}"
+        );
+        assert!(
+            (wave.y + wave.height / 2. - caret.y - caret.height / 2.).abs() < 1.5,
+            "{text} {wave:?} {caret:?}"
+        );
+        if text.contains('\n') {
+            capture(&mut app, "voice-63-wrap", 1100, HEIGHT as u32);
+        }
         assert!(editor.value().get().is_empty());
     }
-    capture(&mut app, "voice-62-report", 1100, HEIGHT as u32);
+    capture(&mut app, "voice-63-report", 1100, HEIGHT as u32);
     app.click(r#"role:button "Finish dictation""#);
     state["recording"] = json!(false);
     state["j"]["transcribing"] = json!(true);
     publish(&mut app, &state);
-    capture(&mut app, "voice-62-report-wait", 1100, HEIGHT as u32);
+    capture(&mut app, "voice-63-report-wait", 1100, HEIGHT as u32);
     app.click("#draft");
     let draft = app.ui.focused_editor().unwrap();
     assert_ne!(draft.node, editor.node);
@@ -586,4 +608,24 @@ fn list_row_sends_its_own_token_without_a_duplicate_button() {
         delivered[0]["arg"]["control"],
         state["j"]["surfaces"][0]["view"]["children"][1]["children"][1]["control"]
     );
+}
+
+#[test]
+fn token_counters_are_editable_without_exposing_credentials() {
+    let (Shell { mut app, .. }, _) = header::populated(1120.);
+    report(
+        &mut app,
+        r#"root = Card("Limits", [
+            Input("max_tokens", "Max tokens", {"field":{"label":"Max tokens","mode":"number"}}),
+            Input("token_count", "Token count"),
+            Input("access_token", "Max tokens"),
+            Input("authToken", "Token count"),
+            Input("other", "Token count and API key")
+        ])"#,
+        false,
+    );
+    assert!(app.find(r#"role:textbox "Max tokens""#).is_some());
+    assert!(app.find(r#"role:textbox "Token count""#).is_some());
+    assert_eq!(app.tree().matches("button \"Dictate feedback\"").count(), 1);
+    assert!(app.texts().join("\n").contains("Sensitive fields"));
 }

@@ -101,10 +101,20 @@ impl Clock {
 struct Meter {
     frame: usize,
     levels: Vec<f32>,
+    peak: f32,
     partial: String,
 }
 
 impl Meter {
+    fn level(&mut self, rms: f32) -> f32 {
+        // Scale the display only. Follow a new peak immediately and let a
+        // loud syllable fade by half in about a second (60 ms per bar).
+        // A quiet room must not become full scale during a pause.
+        const QUIET: f32 = 0.002;
+        self.peak = rms.max(self.peak * 0.96).max(0.016);
+        ((rms - QUIET).max(0.) / (self.peak - QUIET)).sqrt()
+    }
+
     fn update(&mut self, audio: &Audio) -> bool {
         let end = audio.len() / LEVEL;
         if end == self.frame {
@@ -118,10 +128,8 @@ impl Meter {
                 .samples(i * LEVEL..(i + 1) * LEVEL)
                 .map(|v| (v as f32 / 32768.).powi(2))
                 .sum();
-            // Square-root display of RMS keeps quiet speech legible. Silence
-            // remains zero and no automatic boost is applied to the audio.
-            self.levels
-                .push((energy / LEVEL as f32).sqrt().sqrt().min(1.0));
+            let level = self.level((energy / LEVEL as f32).sqrt());
+            self.levels.push(level);
         }
         self.frame = end;
         true
@@ -438,9 +446,27 @@ mod tests {
         assert!(meter.update(&audio));
         assert_eq!(meter.levels.len(), HISTORY);
         assert!(meter.levels.iter().all(|v| (0.0..=1.0).contains(v)));
-        assert!((meter.levels[0] - 0.5).abs() < 0.001);
+        assert!(meter.levels[0] > 0.99);
         assert!(meter.levels[HISTORY - 1] > 0.99);
         assert_eq!(audio.len(), 4 * RATE + 2 * LEVEL);
+    }
+
+    #[test]
+    fn voice_meter_follows_quiet_speech_without_amplifying_pauses() {
+        let mut quiet = Meter::default();
+        let mut loud = Meter::default();
+        for sample in [0.2, 0.08, 0.15, 0., 0.1, 0.19] {
+            let a = loud.level(sample);
+            let b = quiet.level(sample / 10.);
+            assert!((a - b).abs() < 0.1, "loud {a} quiet {b}");
+        }
+        for _ in 0..120 {
+            assert_eq!(loud.level(0.001), 0.);
+            assert_eq!(quiet.level(0.), 0.);
+        }
+        assert!(loud.level(0.012) > 0.8);
+        assert_eq!(quiet.level(1.), 1.);
+        assert_eq!(quiet.level(0.), 0.);
     }
 
     #[test]

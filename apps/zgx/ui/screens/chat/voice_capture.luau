@@ -2,11 +2,12 @@
 -- editor, not a field name that may be reused by another card or tab.
 local ds = require("@ds")
 local Spinner = require("@ds/status").Spinner
-local Wave = require("@ds/voice_wave").VoiceWave
+local Wave = require("@ds/voice_wave")
 local prefs = require("@app/screens/settings/prefs")
 local route = require("@app/screens/shell/route")
 local desktop = ui.shared("astra", {})
 local meter = ui.shared("astra.voice", {})
+local BARS = 8
 local M = {}
 local focused
 local serial = 0
@@ -29,12 +30,46 @@ local function insertion(el, value, words)
 	return lead .. words .. tail
 end
 
+-- The anchor stays inside the controls. When the caret reaches the edge
+-- or the user focuses a different field, the bars stay next to Stop.
+local function indicator(owner, moved)
+	local anchor = ui.ref()
+	local width = BARS * (Wave.BAR + Wave.GAP) - Wave.GAP
+	local position = ui.computed(function()
+		moved:get()
+		owner.preview:get()
+		local input, origin = owner.editor:get(), anchor:get()
+		if focused ~= owner or owner.phase:get() == "limit" or not input or not origin then return nil end
+		local w, h = owner.editor.width or 0, owner.editor.height or 0
+		if (anchor.width or 0) < width or w < width or h == 0 then return nil end
+		local edge = ui.call_sync("jcode.voice_caret")
+		if not edge or not input.x or not input.y or not origin.x or not origin.y then return nil end
+		local x = edge.x + 6
+		if x < 0 or x > math.max(w - width, origin.x - input.x) or edge.y < 0 or edge.y > h then return nil end
+		return { x = input.x + x - origin.x, y = input.y + edge.y - Wave.H / 2 - origin.y }
+	end)
+	return ui.div { relative = true, ref = anchor, w = width, h = Wave.H, shrink = 0,
+		pointer_events = "none", aria_hidden = true,
+		ui.row { absolute = true,
+			left = function() local p = position:get() return if p then p.x else 0 end,
+			top = function() local p = position:get() return if p then p.y else 0 end,
+			Wave.VoiceWave { levels = owner.levels, phase = owner.phase, count = BARS },
+		},
+	}
+end
+
 function M.bind(props, field, recording, waiting, toggle, cancel)
 	serial += 1
 	local key = tostring(serial)
 	local ref = props.input_ref or ui.ref()
 	local value = props.value
 	local owner = { editor = ref, toggle = toggle, cancel = cancel, dictating = ui.computed(recording) }
+	local moved = ui.use_state(0)
+	owner.preview = ui.use_state(0)
+	function owner.on_caret()
+		if owner.dictating:peek() then moved:set(moved:peek() + 1) end
+	end
+	function owner.wave() return indicator(owner, moved) end
 	local active, closed, last = false, false, nil
 	local function sample()
 		local v = meter:get()
@@ -45,7 +80,7 @@ function M.bind(props, field, recording, waiting, toggle, cancel)
 	owner.levels = ui.computed(function()
 		local history = sample().voice_levels or {}
 		local newest = {}
-		for i = #history, 1, -1 do table.insert(newest, history[i]) end
+		for i = #history, math.max(1, #history - BARS + 1), -1 do table.insert(newest, history[i]) end
 		return newest
 	end)
 	local function clear()
@@ -56,10 +91,14 @@ function M.bind(props, field, recording, waiting, toggle, cancel)
 		local el = ref:peek()
 		if el then el:focus({ scroll = false }) end
 	end
-	function owner.on_focus() focused = owner end
+	function owner.on_focus()
+		focused = owner
+		owner.on_caret()
+	end
 	function owner.on_blur()
 		if focused == owner then focused = nil end
 		clear()
+		owner.on_caret()
 	end
 	function owner.on_key(e)
 		if e.key == "Escape" and (recording() or waiting()) then cancel() return true end
@@ -67,6 +106,12 @@ function M.bind(props, field, recording, waiting, toggle, cancel)
 	end
 	local change, onKey = props.on_focus_change, props.on_key
 	props.input_ref = ref
+	props.voice_caret = owner.on_caret
+	if type(props.placeholder) == "string" then
+		local hint = props.placeholder
+		props.name = props.name or hint
+		props.placeholder = function() return if recording() then "" else hint end
+	end
 	props.on_focus_change = function(here)
 		if here then owner.on_focus() else owner.on_blur() end
 		if change then change(here) end
@@ -82,8 +127,10 @@ function M.bind(props, field, recording, waiting, toggle, cancel)
 		end
 		-- Settings hides mounted editors, including the only visible stop button.
 		if route.current:get().name == "settings" then cancel() return end
+		moved:get()
 		local partial = sample().voice_partial
-		if partial == nil or partial == last or focused ~= owner then return end
+		if partial == nil or focused ~= owner then return end
+		if partial == last and (partial == "" or ui.call_sync("jcode.composing")) then return end
 		local el = ref:peek()
 		if not el or (not active and partial == "") then return end
 		if not active then active = ui.call_sync("jcode.voice_editor", { id = key, action = "begin" }) end
@@ -91,6 +138,7 @@ function M.bind(props, field, recording, waiting, toggle, cancel)
 		last = partial
 		ui.call_sync("jcode.voice_editor", { id = key, action = "preview",
 			words = if partial == "" then "" else insertion(el, value:peek(), partial) })
+		owner.preview:set(owner.preview:peek() + 1)
 	end)
 	ui.on_cleanup(function()
 		closed = true
@@ -133,11 +181,8 @@ function M.controls(p)
 		end),
 		ui.show(p.recording, function()
 			local cancel = icon(p.cancel, "close", "Cancel dictation", p.discard)
-			local wave = Wave { levels = p.owner.levels, phase = p.owner.phase, count = if p.long then 48 else 10 }
 			return ui.row { items = "center", gap = "$space.1",
-				w = if p.long then function() return math.max(76, p.owner.editor.width or 0) end else nil,
-				if p.long then cancel else wave,
-				if p.long then wave else cancel,
+				p.owner.wave(), cancel,
 				ds.Button { id = p.finish, label = "Finish dictation", tooltip = "Finish dictation",
 					size = "xs", tone = "primary", icon = true, shape = "pill", focus_on_press = false,
 					on_click = p.stop, ui.div { w = 8, h = 8, rounded = 2, bg = "$zeron.primary.text" } },

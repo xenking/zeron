@@ -18,8 +18,16 @@ end
 function M.sensitive(label)
 	local key = string.lower(tostring(label or ""))
 	for _, part in ipairs({ "password", "passcode", "passphrase", "secret", "private key", "api key",
-		"api_key", "api-key", "apikey", "credential", "access token", "access_token", "authorization", "token" }) do
+		"api_key", "api-key", "apikey", "credential", "access token", "access_token", "authorization" }) do
 		if string.find(key, part, 1, true) then return true end
+	end
+	if string.find(key, "token", 1, true) then
+		-- Allow only counter names. Any other text in the binding, label
+		-- or hint keeps the field private.
+		local rest = string.gsub(key, "[_%s]+", " ")
+		rest = string.gsub(rest, "max tokens", "")
+		rest = string.gsub(rest, "token count", "")
+		return string.find(rest, "%S") ~= nil
 	end
 	if not string.find(key, "[\208\209]") then return false end
 	-- Luau's lower is ASCII-only. Match whole words so token counts and project keys stay editable by voice.
@@ -120,7 +128,6 @@ local function button(p)
 	binding = Capture.bind(p.props, id, recording, waiting, function()
 		if recording() then finish() else start() end
 	end, discard)
-	if p.long then p.props.voice_track = recording end
 	local consumed
 	ui.effect(function()
 		local s = desktop:get()
@@ -135,7 +142,7 @@ local function button(p)
 		end)
 	end)
 	return Capture.controls {
-		owner = binding, long = p.long, recording = recording, waiting = waiting, enabled = enabled,
+		owner = binding, recording = recording, waiting = waiting, enabled = enabled,
 		mic = "dictate-" .. id, finish = "finish-" .. id, cancel = "cancel-" .. id, pending = "discard-" .. id,
 		label = "Dictate feedback", tooltip = function()
 			return if Capture.live(desktop:get()) then "Dictate live with Soniox" else "Dictate into this field"
@@ -148,7 +155,7 @@ function M.field(props, slot, multiline, disabled, context)
 	local field = if multiline then ds.TextArea else ds.TextField
 	if multiline then props.dictation = false end
 	if not (context and context.sensitive) then
-		props.trailing = button { props = props, slot = slot, disabled = disabled or props.disabled, context = context, long = multiline }
+		props.trailing = button { props = props, slot = slot, disabled = disabled or props.disabled, context = context }
 	end
 	return field(props)
 end
@@ -198,9 +205,8 @@ function M.role(prompt, answer, props)
 	local binding = Capture.bind(props, field, recording, waiting, function()
 		if recording() then finish() else choose() end
 	end, discard)
-	props.voice_track = recording
 	props.trailing = Capture.controls {
-		owner = binding, long = true, recording = recording, waiting = waiting, enabled = function() return not pending() end,
+		owner = binding, recording = recording, waiting = waiting, enabled = function() return not pending() end,
 		mic = "role-voice-choose", finish = "role-voice-finish", cancel = "role-voice-cancel", pending = "role-voice-cancel",
 		label = "Choose dictation host", start = choose, stop = finish, discard = discard,
 	}

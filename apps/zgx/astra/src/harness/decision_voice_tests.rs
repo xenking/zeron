@@ -505,6 +505,7 @@ fn provisional(app: &zgx_script::testing::TestApp, token: &Value, field: &str, p
 #[test]
 fn live_feedback_revises_the_selection_without_persisting_words_or_sending() {
     window(|app, state, trace| {
+        crate::ui_tests::prepare_text(app, 1320, 846);
         state["voice_live"] = json!(true);
         state["j"]["capabilities"] = json!(["transcribe_v1", "transcribe_stream_v1"]);
         let mut card = item("voice", "What should change?", "Reviewer");
@@ -550,10 +551,32 @@ fn live_feedback_revises_the_selection_without_persisting_words_or_sending() {
         let wave = app.bounds("#voice-wave");
         let bounds = app.bounds(target);
         assert!(
-            wave.width > bounds.width * 0.65 && wave.y > bounds.y + bounds.height * 0.4,
+            (40.0..=48.).contains(&wave.width)
+                && wave.x > editor.input_method_area().x
+                && wave.x + wave.width <= bounds.x + bounds.width
+                && wave.y >= bounds.y
+                && wave.y <= bounds.y + 4.,
             "wave={wave:?}, field={bounds:?}"
         );
-        crate::ui_tests::capture(app, "voice-62-selection", 1320, 846);
+        crate::ui_tests::capture(app, "voice-63-selection", 1320, 846);
+        // Moving the caret inside the same input clears native preedit.
+        // Restore the same hypothesis even if the speaker pauses.
+        editor.set_selection(text.len(), text.len());
+        app.frames(10);
+        provisional(app, &state["token"], field, "проверь ещё раз");
+        assert_eq!(
+            editor.editor.borrow().preedit().unwrap().text,
+            " проверь ещё раз"
+        );
+        assert_eq!(editor.value().get(), text);
+        let wave = app.bounds("#voice-wave");
+        assert!((4.0..=10.).contains(&(wave.x - editor.input_method_area().x)));
+        editor.set_selection(start + 5, start);
+        app.frames(10);
+        assert_eq!(
+            editor.editor.borrow().preedit().unwrap().text,
+            "проверь ещё раз"
+        );
         assert!(app.host.run_command("shell.dictate"));
         app.frames(3);
         assert!(
@@ -568,7 +591,7 @@ fn live_feedback_revises_the_selection_without_persisting_words_or_sending() {
         assert!(app.find("#discard-decision-voice-note").is_some());
         assert!(app.find("#voice-wave").is_none());
         assert_eq!(app.tree().matches("Transcribing…").count(), 1);
-        crate::ui_tests::capture(app, "voice-62-wait", 1320, 846);
+        crate::ui_tests::capture(app, "voice-63-wait", 1320, 846);
         state["j"]["transcribing"] = json!(false);
         state["j"]["transcript_id"] = json!(1);
         state["j"]["transcript"] = json!("review");
@@ -590,6 +613,7 @@ fn live_feedback_revises_the_selection_without_persisting_words_or_sending() {
 #[test]
 fn live_feedback_shortcut_respects_focus_sensitive_answers_and_undo() {
     window(|app, state, trace| {
+        crate::ui_tests::prepare_text(app, 1320, 846);
         state["voice_live"] = json!(true);
         state["j"]["capabilities"] = json!(["transcribe_v1", "transcribe_stream_v1"]);
         let mut request = item("answer", "Pick a reviewer", "Team");
@@ -612,12 +636,13 @@ fn live_feedback_shortcut_respects_focus_sensitive_answers_and_undo() {
         publish(app, state);
         provisional(app, &state["token"], field, "Sam");
         assert_eq!(editor.editor.borrow().preedit().unwrap().text, "Sam");
-        crate::ui_tests::capture(app, "voice-62-short", 1320, 846);
+        crate::ui_tests::capture(app, "voice-63-short", 1320, 846);
         let wave = app.bounds("#voice-wave");
         let bar = app.bounds("#voice-bar-3");
         let cross = app.bounds("#cancel-answer-answer-1");
         assert!(
             wave.width >= 36.
+                && (4.0..=10.).contains(&(wave.x - editor.input_method_area().x))
                 && bar.height >= 10.
                 && wave.x + wave.width <= cross.x
                 && wave.y < cross.y + cross.height
@@ -654,6 +679,7 @@ fn live_feedback_shortcut_respects_focus_sensitive_answers_and_undo() {
 #[test]
 fn live_composer_uses_the_caret_and_retains_explicit_review() {
     window(|app, state, trace| {
+        crate::ui_tests::prepare_text(app, 1320, 846);
         state["voice_live"] = json!(true);
         state["j"]["capabilities"] = json!(["transcribe_v1", "transcribe_stream_v1"]);
         state["draft"]["text"] = json!("Review for Friday");
@@ -669,7 +695,7 @@ fn live_composer_uses_the_caret_and_retains_explicit_review() {
             editor.editor.borrow().preedit().unwrap().text,
             " the changes"
         );
-        crate::ui_tests::capture(app, "voice-62-composer", 1320, 846);
+        crate::ui_tests::capture(app, "voice-63-composer", 1320, 846);
         app.click("#voice-finish");
         state["recording"] = json!(false);
         state["j"]["transcribing"] = json!(true);
@@ -687,6 +713,50 @@ fn live_composer_uses_the_caret_and_retains_explicit_review() {
         assert_eq!(editor.value().get(), "Review the final changes for Friday");
         assert_eq!(app.ui.focused_editor().unwrap().node, editor.node);
         assert!(!trace.borrow().iter().any(|v| v["op"] == "send"));
+    });
+}
+
+#[test]
+fn sensitive_option_description_excludes_only_its_own_comment_from_voice_and_storage() {
+    window(|app, state, trace| {
+        state["j"]["capabilities"] = json!(["transcribe_v1"]);
+        let mut d = item("desc", "Как продолжить?", "Team");
+        d["questions"][0]["options"] = json!([
+            {"label":"Вручную","description":"Введите пароль в комментарии"},
+            {"label":"Автоматически","description":"Добавьте комментарий"}
+        ]);
+        d["saved_input"] = json!({"n1-1":"stale note"});
+        state["j"]["decisions"] = json!([d]);
+        publish(app, state);
+        app.click("#ask-comment-1-1");
+        app.frames(8);
+        assert_eq!(app.ui.focused_editor().unwrap().value().get(), "");
+        assert!(app.find("#record-desc-1-1").is_none());
+        app.fill("#comment-desc-1-1", "local only");
+        app.frames(5);
+        assert!(app.host.run_command("shell.dictate"));
+        app.frames(5);
+        assert!(!trace.borrow().iter().any(|e| e["op"] == "voice"));
+
+        app.click("#ask-comment-1-2");
+        app.frames(8);
+        assert!(app.find("#record-desc-1-2").is_some());
+        app.fill("#comment-desc-1-2", "ordinary note");
+        app.frames(5);
+        assert!(app.host.run_command("shell.dictate"));
+        app.frames(5);
+        let calls = trace.borrow();
+        assert!(calls.iter().any(|e| e["op"] == "voice"
+            && e["arg"]["action"] == "record"
+            && e["arg"]["field"] == "comment-desc-1-2"));
+        assert!(
+            !calls
+                .iter()
+                .any(|e| e["op"] == "ask_draft" && e["arg"]["key"] == "n1-1")
+        );
+        assert!(calls.iter().any(|e| e["op"] == "ask_draft"
+            && e["arg"]["key"] == "n1-2"
+            && e["arg"]["value"] == "ordinary note"));
     });
 }
 

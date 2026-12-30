@@ -38,13 +38,13 @@ fn layer(input: LayerInput) -> vec4<f32> {
 
 local INK = "$zeron.composer.voice.ink"
 
-local function bar(levels: any, i: number): Node
+local function bar(levels: any, i: number, compact: boolean): Node
 	return ui.div {
 		id = `voice-bar-{i}`,
 		w = M.BAR,
 		shrink = 0,
 		rounded = "$radius.full",
-		bg = INK,
+		bg = if compact then "$accent" else INK,
 		h = function(): number
 			return M.height(levels:get()[i])
 		end,
@@ -79,7 +79,7 @@ M.VoiceWave = ui.component(function(props: { levels: any, phase: any, count: num
 		gap = M.GAP,
 	}
 	for i = count, 1, -1 do
-		table.insert(row, bar(levels, i))
+		table.insert(row, bar(levels, i, count <= 10))
 	end
 	if count <= 10 then
 		row.id = "voice-wave"
