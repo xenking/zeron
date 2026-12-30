@@ -608,7 +608,11 @@ impl Store {
         if &current != next {
             ensure!(&current == old, "Another window changed this layout");
             let mut tmp = tempfile::NamedTempFile::new_in(&self.0)?;
-            serde_json::to_writer(&mut tmp, next)?;
+            {
+                let mut buf = std::io::BufWriter::new(&mut tmp);
+                serde_json::to_writer(&mut buf, next)?;
+                std::io::Write::flush(&mut buf)?;
+            }
             tmp.as_file().sync_all()?;
             tmp.persist(self.0.join("window.json"))?;
         }

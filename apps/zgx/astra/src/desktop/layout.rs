@@ -121,19 +121,22 @@ impl Desktop {
                 .tabs
                 .iter()
                 .filter(|t| !matches!(t.host.profile, Profile::Private { .. }))
-                .map(|t| Slot {
-                    pane: t.pane.clone(),
-                    host: t.host.key(),
-                    identity: t
-                        .host
-                        .self_host_id
-                        .clone()
-                        .or_else(|| t.harness.view.host_id.clone()),
-                    focused_on_host: self.host_focus.get(&t.host.key()) == Some(&t.pane),
-                    target: t.target.clone(),
-                    managed: t.managed,
-                    full_history: t.harness.full_history,
-                    trace: t.trace.bookmark(),
+                .map(|t| {
+                    let host = t.host.key();
+                    Slot {
+                        pane: t.pane.clone(),
+                        focused_on_host: self.host_focus.get(&host) == Some(&t.pane),
+                        host,
+                        identity: t
+                            .host
+                            .self_host_id
+                            .clone()
+                            .or_else(|| t.harness.view.host_id.clone()),
+                        target: t.target.clone(),
+                        managed: t.managed,
+                        full_history: t.harness.full_history,
+                        trace: t.trace.bookmark(),
+                    }
                 })
                 .collect(),
             focus: self.tab().pane.clone(),

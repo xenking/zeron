@@ -339,6 +339,9 @@ impl Tab {
     }
 }
 
+type Parents<'a> = std::collections::HashMap<&'a str, &'a str>;
+type RouteParents<'a> = std::collections::HashMap<(String, Option<String>), Parents<'a>>;
+
 pub(crate) struct Desktop {
     diagnostics: crate::diagnostics::Diagnostics,
     diagnostics_pending: bool,
@@ -741,35 +744,48 @@ impl Desktop {
     }
     // Walk only server-reported ancestry on this route, including missing catalogue parents.
     fn root(&self, tab: &Tab) -> Option<String> {
+        self.root_for(tab, &tab.host.session_scope(), &mut RouteParents::new())
+    }
+
+    fn root_for<'a>(
+        &'a self,
+        tab: &Tab,
+        scope: &str,
+        routes: &mut RouteParents<'a>,
+    ) -> Option<String> {
         let id = tab.target.as_deref()?;
         if tab.managed || !tab.harness.view.online {
             return Some(id.into());
         }
-        let key = tab.host.session_scope();
-        let mut parents = std::collections::HashMap::new();
-        for t in &self.tabs {
-            let v = &t.harness.view;
-            if t.managed
-                || !v.online
-                || v.host_id != tab.harness.view.host_id
-                || t.host.session_scope() != key
-            {
-                continue;
-            }
-            for topic in &v.topics {
-                parents.insert(topic.session_id.as_str(), topic.parent_session_id.as_str());
-            }
-            for s in &v.catalog {
-                if let Some(p) = s.parent_id.as_deref() {
-                    parents.insert(s.id.as_str(), p);
+        let parents = routes
+            .entry((scope.to_owned(), tab.harness.view.host_id.clone()))
+            .or_insert_with(|| {
+                let mut parents = std::collections::HashMap::new();
+                for t in &self.tabs {
+                    let v = &t.harness.view;
+                    if t.managed
+                        || !v.online
+                        || v.host_id != tab.harness.view.host_id
+                        || t.host.session_scope() != scope
+                    {
+                        continue;
+                    }
+                    for topic in &v.topics {
+                        parents.insert(topic.session_id.as_str(), topic.parent_session_id.as_str());
+                    }
+                    for s in &v.catalog {
+                        if let Some(p) = s.parent_id.as_deref() {
+                            parents.insert(s.id.as_str(), p);
+                        }
+                    }
+                    for w in &v.workers {
+                        if let Some(p) = w.parent_session_id.as_deref() {
+                            parents.insert(w.session_id.as_str(), p);
+                        }
+                    }
                 }
-            }
-            for w in &v.workers {
-                if let Some(p) = w.parent_session_id.as_deref() {
-                    parents.insert(w.session_id.as_str(), p);
-                }
-            }
-        }
+                parents
+            });
         let mut seen = std::collections::HashSet::new();
         let mut current = id;
         while let Some(&parent) = parents.get(current) {
@@ -955,10 +971,11 @@ impl Desktop {
 
     pub(crate) fn state(&self) -> Value {
         let tab = self.tab();
+        let active_scope = tab.host.session_scope();
         let mut catalog = &tab.harness.view.catalog;
         if catalog.is_empty() && tab.harness.view.online {
             if let Some(other) = self.tabs.iter().find(|t| {
-                t.host.session_scope() == tab.host.session_scope()
+                t.host.session_scope() == active_scope
                     && t.harness.view.host_id == tab.harness.view.host_id
                     && t.harness.view.online
                     && !t.harness.view.catalog.is_empty()
@@ -966,13 +983,17 @@ impl Desktop {
                 catalog = &other.harness.view.catalog;
             }
         }
+        // Share ancestry only within this immutable snapshot and a verified route.
+        let mut routes = RouteParents::new();
         let mut groups: Vec<Vec<&Tab>> = Vec::new();
         let mut indices = std::collections::HashMap::new();
         for t in &self.tabs {
+            let scope = t.host.session_scope();
+            let root = self.root_for(t, &scope, &mut routes);
             let key = (
-                t.host.session_scope(),
+                scope,
                 &t.harness.view.host_id,
-                self.root(t),
+                root,
                 t.managed,
                 t.target.is_none().then_some(&t.pane),
             );
@@ -997,7 +1018,7 @@ impl Desktop {
             // The tab summarizes its whole group. Sidebar rows belong to a single session.
             let waiting=group.iter().map(|g|g.harness.view.decisions.len()).sum::<usize>();
             let session_status=if !view.decisions.is_empty() {"waiting"} else if view.running {"running"} else {"idle"};
-            let here=t.host.session_scope()==tab.host.session_scope()
+            let here=t.host.session_scope()==active_scope
                 && view.host_id.as_ref().or(t.host.self_host_id.as_ref())
                     ==tab.harness.view.host_id.as_ref().or(tab.host.self_host_id.as_ref());
             let cwd=if here && !t.managed { view.working_dir.as_deref().or_else(||t.target.is_none().then_some(t.draft.cwd.as_str())) }else{None};
@@ -1009,13 +1030,15 @@ impl Desktop {
             .filter(|t| t.harness.view.online && !t.managed && t.workspace.view.can_browse)
             .map(Tab::token)
             .collect::<Vec<_>>();
-        let root = self.root(tab).filter(|id| Some(id) != tab.target.as_ref());
+        let root = self
+            .root_for(tab, &active_scope, &mut routes)
+            .filter(|id| Some(id) != tab.target.as_ref());
         let mut harness = serde_json::to_value(&tab.harness.view).expect("serializable harness");
         if tab.harness.view.session_id.is_some() {
             harness["session_efforts"] = json!(tab.harness.view.session_efforts());
         }
         if let Some(routes) = harness["routes"].as_array_mut() {
-            model_preference_keys(&tab.host.session_scope(), routes);
+            model_preference_keys(&active_scope, routes);
         }
         if tab.target.is_some()
             && tab.target != tab.harness.view.session_id
@@ -2082,6 +2105,74 @@ mod acceptance;
 #[cfg(test)]
 mod guard_tests {
     use super::*;
+
+    #[test]
+    fn tab_families_are_local_to_the_snapshot_route_and_live_host() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let mut host = d.hosts[0].clone();
+        host.profile = Profile::Local {
+            socket: tmp.path().join("fixture"),
+        };
+        d.tabs[0].host = host.clone();
+        d.tabs[0].target = Some("root".into());
+        for name in ["child", "other", "seat", "offline", "elsewhere"] {
+            if name == "elsewhere" {
+                host.profile = Profile::Local {
+                    socket: tmp.path().join("different"),
+                };
+            }
+            d.select(host.clone(), Some(name.into()), false, false)
+                .unwrap();
+        }
+        for t in &mut d.tabs {
+            let id = t.target.as_deref().unwrap();
+            let v = &mut t.harness.view;
+            t.managed = id == "seat";
+            v.online = id != "offline";
+            v.host_id = Some(if id == "other" { "B" } else { "A" }.into());
+            v.session_id = t.target.clone();
+            if id != "child" {
+                v.workers = serde_json::from_value(json!([
+                    {"session_id":"child","parent_session_id":id,"status":"running"}
+                ]))
+                .unwrap();
+            }
+        }
+        d.focus(1);
+        let state = d.state();
+        assert_eq!(state["root"], "root");
+        assert_eq!(state["tabs"].as_array().unwrap().len(), 5);
+        d.tabs[1].harness.view.host_id = Some("B".into());
+        assert_eq!(d.state()["root"], "other");
+        d.tabs[2].harness.view.workers.clear();
+        let detached = d.state();
+        assert!(detached["root"].is_null());
+        assert_eq!(detached["tabs"].as_array().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn unchanged_layout_skips_disk_and_failed_focus_save_can_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("profile");
+        let mut d = Desktop::new(Store::open(dir.clone()).unwrap()).unwrap();
+        let host = d.hosts[0].clone();
+        d.select(host, Some("second".into()), false, false).unwrap();
+        d.save_layout().unwrap();
+        let path = dir.join("window.json");
+        let prior = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"{").unwrap();
+        d.save_layout().unwrap();
+        d.focus(0);
+        assert!(d.save_layout().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{");
+        std::fs::write(&path, prior).unwrap();
+        d.save_layout().unwrap();
+        let stored: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(stored["focus"], d.tab().pane);
+        assert_eq!(stored["tabs"][0]["focused_on_host"], true);
+        assert_eq!(stored["tabs"][1]["focused_on_host"], false);
+    }
 
     #[test]
     fn draft_autosave_checkpoints_continuous_typing_then_saves_the_idle_tail() {
