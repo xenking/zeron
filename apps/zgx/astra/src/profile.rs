@@ -594,7 +594,7 @@ impl Store {
             return Ok(T::default());
         }
         Ok(serde_json::from_reader(
-            open_private(&path)?.take(2 * 1024 * 1024),
+            std::io::BufReader::new(open_private(&path)?.take(2 * 1024 * 1024)),
         )?)
     }
     pub(crate) fn write_layout<T: serde::de::DeserializeOwned + Default + PartialEq + Serialize>(

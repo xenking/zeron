@@ -452,11 +452,12 @@ function M.rail(which, list, foot)
 		end
 		return true
 	end
-	return ui.scroll {
-		id = "conversation-markers", offset = offset, label = "User message rail",
-		absolute = true, right = 7, w = 23, h = height, on_wheel = scroll,
-		top = function() return math.max(0, (space() - height()) / 2) end,
-		ui.each(marks, function(mark)
+	-- Mount only the ticks near the viewport. The parent still owns
+	-- the offset, wheel gestures and the final jump-to-end button.
+	local ticks = ui.list {
+		virtualize = "ancestor", w_full = true, height = 14,
+		data = marks, key = function(mark) return mark.key .. "/" .. mark.index .. "/" .. mark.ordinal end,
+		row = function(mark)
 			local function pinned() return bookmarks(mark.id):get()[mark.key] == true end
 			local hover = ui.use_state(false)
 			local function visit(bookmark)
@@ -497,7 +498,13 @@ function M.rail(which, list, foot)
 					return if current_mark:get() == mark.ordinal then "$text.secondary" else "$border.strong"
 				end },
 			}
-		end, { key = function(mark) return mark.key .. "/" .. mark.index .. "/" .. mark.ordinal end }),
+		end,
+	}
+	return ui.scroll {
+		id = "conversation-markers", offset = offset, label = "User message rail",
+		absolute = true, right = 7, w = 23, h = height, on_wheel = scroll,
+		top = function() return math.max(0, (space() - height()) / 2) end,
+		ticks,
 		ui.show(function() return #marks:get() > 1 end, function()
 			return ui.button {
 				id = "rail-end", w = 23, h = 14, shrink = 0, bg = "#00000000", hover = { bg = "#00000000" },

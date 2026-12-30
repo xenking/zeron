@@ -284,8 +284,16 @@ fn dense_rail_scrolls_to_a_prompt_and_the_context_menu_toggles_its_bookmark() {
     show(&app, &s);
     let rail = app.bounds("#conversation-markers");
     assert!(rail.height > 40. && rail.height < app.bounds("#transcript").height * 0.36);
+    // Only ticks near the viewport should be mounted. Visiting both ends
+    // must preserve the original row numbers and bookmark targets.
+    let last = r#"role:button "Message 121""#;
+    app.scroll("#conversation-markers", 1600.);
+    app.frames(32);
+    assert!(app.find(last).is_some());
+    assert!(app.find(FIRST).is_none());
     app.scroll("#conversation-markers", -1600.);
     app.frames(32);
+    assert!(app.find(last).is_none());
     app.click(FIRST);
     app.frames(40);
     let top = app.bounds("#transcript").y;

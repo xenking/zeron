@@ -253,6 +253,7 @@ end
 -- replacing the active composer, image owner or keyboard target.
 function M.messages(j, owner, scope, passive)
 	local messages, live, reply = {}, { id = "", text = "" }, nil
+	local tool, images
 	j = require("@app/screens/chat/markers").view(j, owner, scope)
 	local rows = require("@app/screens/chat/display_mode").rows(j, scope)
 	for i, row in ipairs(rows) do
@@ -263,7 +264,8 @@ function M.messages(j, owner, scope, passive)
 		local detail = row.detail or {}
 		if passive then body = fileLabels(body, detail.files, true) end
 		if not passive and ((row.images and #row.images > 0) or (detail.files and #detail.files > 0)) then
-			history, attachments = require("@app/screens/chat/history_media").project(row, owner, j.session_id)
+			images = images or require("@app/screens/chat/history_media")
+			history, attachments = images.project(row, owner, j.session_id)
 		end
 		if mine and row.dictated then
 			if history then history.text = body end
@@ -281,7 +283,8 @@ function M.messages(j, owner, scope, passive)
 		local streaming = j.running and row == j.rows[#j.rows] and role == "assistant" and not (history and body == "")
 		if streaming then live = { id = row.id, text = body } end
 		if role == "tool" or role == "compaction" then
-			blocks = { require("@app/screens/chat/tool_result").block(row, owner) }
+			tool = tool or require("@app/screens/chat/tool_result")
+			blocks = { tool.block(row, owner) }
 		end
 		if history and not mine and not blocks and not streaming and not detail.hidden and detail.files then
 			for _, file in ipairs(detail.files) do
