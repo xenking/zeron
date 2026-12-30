@@ -27,13 +27,46 @@ fn wait(w: &mut Window, ready: impl Fn(&crate::harness::View) -> bool) {
     }
 }
 
+// Live providers can repeat the prompt's field names or use Markdown. Accept
+// those variations only when the selected values are exact, ordered and unique.
+fn answer_matches(text: &str, expected: &str) -> bool {
+    if expected != "Mac + Linux / Stable" {
+        return text.contains(expected);
+    }
+    text.split(|c: char| !c.is_alphanumeric())
+        .map(str::to_ascii_lowercase)
+        .filter(|word| !matches!(word.as_str(), "" | "build" | "builds" | "channel"))
+        .eq(["mac", "linux", "stable"])
+}
+
+#[test]
+fn choice_receipt_requires_exact_selections_even_with_model_formatting() {
+    let expected = "Mac + Linux / Stable";
+    for text in [
+        expected,
+        "Build + Mac, Linux / Channel + Stable",
+        "**Builds** Mac + Linux\n**Channel** Stable",
+    ] {
+        assert!(answer_matches(text, expected));
+    }
+    for text in [
+        "Mac + Linux / Stable or Beta",
+        "Mac + Windows + Linux / Stable",
+        "Mac + Linux / Stable Stable",
+        "Mac / Stable",
+        "Linux + Mac / Stable",
+    ] {
+        assert!(!answer_matches(text, expected));
+    }
+}
+
 fn received(v: &crate::harness::View, expected: &str) -> bool {
     !v.running
         && v.rows.iter().any(|r| {
-            (r.role == "assistant" && r.text.contains(expected))
+            (r.role == "assistant" && answer_matches(&r.text, expected))
                 || ((r.detail["name"] == "user_response" && r.detail["complete"] == true
                     || r.detail["tool"]["name"] == "user_response")
-                    && r.detail.to_string().contains(expected))
+                    && answer_matches(&r.detail.to_string(), expected))
         })
 }
 
@@ -66,7 +99,10 @@ fn restored(w: &mut Window, spec: &Value, base: &Path) {
     assert!(w.app.find("#trace-page").is_none());
     assert_eq!(w.app.text("#draft"), "Keep this draft private");
     assert!(
-        w.app.texts().iter().any(|text| text.contains(wanted)),
+        w.app
+            .texts()
+            .iter()
+            .any(|text| answer_matches(text, wanted)),
         "Final answer missing after restart"
     );
     let turns = if spec.get("switch").is_some() { 2 } else { 1 };
@@ -148,7 +184,12 @@ fn switch_model(w: &mut Window, spec: &Value, draft: &str) {
     w.app.fill("#draft", draft);
     w.app.frames(16);
     wait(w, |v| received(v, expected));
-    assert!(w.app.texts().iter().any(|text| text.contains(expected)));
+    assert!(
+        w.app
+            .texts()
+            .iter()
+            .any(|text| answer_matches(text, expected))
+    );
     assert_eq!(w.app.text("#draft"), draft);
     w.capture("interaction-second-reply");
 }
@@ -262,7 +303,12 @@ fn isolated_interactive_turn() {
     }
     wait(&mut w, |v| received(v, expected));
     w.capture("interaction-reply");
-    assert!(w.app.texts().iter().any(|text| text.contains(expected)));
+    assert!(
+        w.app
+            .texts()
+            .iter()
+            .any(|text| answer_matches(text, expected))
+    );
     assert_eq!(w.app.text("#draft"), draft);
     if let Some(next) = spec.get("switch") {
         switch_model(&mut w, next, draft);

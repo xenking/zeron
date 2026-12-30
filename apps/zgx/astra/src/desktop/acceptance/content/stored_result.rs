@@ -73,10 +73,12 @@ fn isolated_stored_result() {
             client.runtime_identity.as_ref().unwrap().pid,
             pid("ASTRA_RESULT_API")
         );
-        assert_eq!(
-            client.local_session_daemon().unwrap().0,
-            pid("ASTRA_RESULT_DAEMON")
-        );
+        if let Some((daemon, _)) = client.local_session_daemon() {
+            assert_eq!(daemon, pid("ASTRA_RESULT_DAEMON"));
+        } else {
+            assert!(legacy, "A current daemon must prove its identity");
+            assert!(h.local_runtime().is_none());
+        }
         assert_eq!(client.supports("stored_result_v1"), !legacy);
         assert_eq!(h.local_runtime(), client.local_session_daemon());
         assert!(h.view.local_owner && !h.view.read_only && !d.tab().managed);
