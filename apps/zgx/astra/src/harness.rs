@@ -28,6 +28,8 @@ pub(crate) mod folders;
 mod history_files;
 mod history_images;
 mod input;
+#[cfg(test)]
+mod park_tests;
 pub(crate) mod pastes;
 #[cfg(test)]
 pub(crate) mod peer_tests;
@@ -404,7 +406,8 @@ pub struct DraftRoute {
 }
 
 // A worker keeps its View after publishing it. Preserve that snapshot until
-// either side edits the list. Never share it with a different session.
+// either side edits the list. Session data stays private to its session.
+// Only the unfiltered session catalog is reusable on the same verified host.
 #[derive(Clone)]
 pub struct SnapshotList<T>(Arc<Vec<T>>);
 
@@ -466,6 +469,8 @@ pub struct View {
     pub error: Option<String>,
     pub capabilities: Vec<String>,
     pub catalog: SnapshotList<Session>,
+    #[serde(skip)]
+    catalog_at: Option<Instant>,
     pub session_id: Option<String>,
     pub working_dir: Option<String>,
     pub read_only: bool,
@@ -487,11 +492,15 @@ pub struct View {
     pub workers: Vec<sdk::SwarmMemberInfo>,
     pub background: Value,
     pub queue: Vec<Queued>,
+    #[serde(skip)]
+    soft_interrupts_pending: bool,
     pub unconfirmed_id: Option<String>,
     pub retry_ready: bool,
     pub delivery: String,
     #[serde(skip)]
     submission: u64,
+    #[serde(skip)]
+    applied_commands: u64,
     pub rollout: Option<String>,
     pub cancellable_rollout: Option<String>,
     pub egress: Option<String>,
@@ -637,6 +646,7 @@ enum Action {
 
 struct Binding {
     actions: SyncSender<(u64, Action)>,
+    issued_commands: u64,
     current: Arc<AtomicU64>,
     latest: Arc<Mutex<Option<View>>>,
     client: Arc<Mutex<Option<JcodeClient>>>,
@@ -652,8 +662,15 @@ pub(crate) fn session_scope(route: &str, identity: Option<&str>) -> String {
     }
 }
 
+pub(crate) struct CatalogSeed {
+    host: Option<String>,
+    at: Instant,
+    rows: SnapshotList<Session>,
+}
+
 #[derive(Default)]
 pub struct Harness {
+    pub(crate) initial_catalog: Option<CatalogSeed>,
     pub view: View,
     pub full_history: bool,
     restoring: DraftRoute,
@@ -675,10 +692,25 @@ impl Harness {
             // New tabs can switch display modes without re-fetching the transcript.
             full_history: true,
             restoring: DraftRoute::default(),
+            initial_catalog: None,
             binding: None,
             submitted: false,
             queue_markers: Some(input::QueueMarkers { root, host }),
         }
+    }
+
+    // A second tab on a live machine can go directly to Attach. Search
+    // results are never catalog seeds. A seed cannot extend its own lifetime.
+    pub(crate) fn recent_catalog(&self) -> Option<CatalogSeed> {
+        let view = &self.view;
+        let at = view.catalog_at?;
+        (view.online && !view.read_only && at.elapsed() < Duration::from_secs(30)).then(|| {
+            CatalogSeed {
+                host: view.host_id.clone(),
+                at,
+                rows: view.catalog.clone(),
+            }
+        })
     }
 
     pub fn draft_route(&self) -> DraftRoute {
@@ -715,6 +747,7 @@ impl Harness {
     ) {
         self.disconnect();
         let route = mem::take(&mut self.restoring);
+        let seed = self.initial_catalog.take();
         let full_history = self.full_history;
         self.view.status = "Connecting".into();
         let (tx, rx) = mpsc::sync_channel(12);
@@ -723,6 +756,7 @@ impl Harness {
         let client = Arc::new(Mutex::new(None));
         self.binding = Some(Binding {
             actions: tx,
+            issued_commands: 0,
             current: current.clone(),
             latest: latest.clone(),
             client: client.clone(),
@@ -776,6 +810,13 @@ impl Harness {
                         });
                         worker.full_history = full_history;
                         if !worker.private {
+                            if let Some(seed) = seed.filter(|c| {
+                                c.host == worker.view.host_id
+                                    && c.at.elapsed() < Duration::from_secs(30)
+                            }) {
+                                worker.view.catalog = seed.rows;
+                                worker.view.catalog_at = Some(seed.at);
+                            }
                             worker.usage_profile = Some(profile);
                             worker.view.restore_route(route, expected_host.as_deref());
                         }
@@ -869,13 +910,14 @@ impl Harness {
     }
 
     fn change(&mut self, action: Action, status: &str) -> Result {
-        let binding = self.binding.as_ref().ok_or("Disconnected")?;
+        let binding = self.binding.as_mut().ok_or("Disconnected")?;
         let generation = self.view.generation + 1;
         binding
             .actions
             .try_send((generation, action))
             .map_err(|_| "Harness is busy or offline")?;
         binding.current.store(generation, Ordering::Release);
+        binding.issued_commands = 0;
         self.view.clear_session(generation);
         self.view.status = status.into();
         self.submitted = false;
@@ -902,18 +944,85 @@ impl Harness {
         if submission && self.submitted {
             return Err("Submission already in progress".into());
         }
-        let binding = self.binding.as_ref().ok_or("Disconnected")?;
+        let binding = self.binding.as_mut().ok_or("Disconnected")?;
         let number = self.view.submission + u64::from(submission);
         binding
             .actions
             .try_send((self.view.generation, Action::Command(command, number)))
             .map_err(|_| "Harness is busy or offline")?;
+        binding.issued_commands += 1;
         if submission {
             self.view.submission = number;
             self.submitted = true;
             self.view.delivery = "Submitting".into();
         }
         Ok(())
+    }
+
+    /// Parking drops the worker. Wait for a snapshot covering every accepted
+    /// command, including non-prompt actions like route changes and approvals.
+    pub(crate) fn can_park(&self) -> bool {
+        let Some(binding) = &self.binding else {
+            return false;
+        };
+        let v = &self.view;
+        if !v.online
+            || v.read_only
+            || v.session_id.as_deref().is_none_or(str::is_empty)
+            || v.running
+            || v.error.is_some()
+            || !["idle", "completed", "done", "stopped"]
+                .iter()
+                .any(|s| v.status.eq_ignore_ascii_case(s))
+            || self.submitted
+            || !v.queue.is_empty()
+            || v.soft_interrupts_pending
+            || v.unconfirmed_id.is_some()
+            || v.retry_ready
+            || matches!(
+                v.delivery.as_str(),
+                "Submitting" | "Awaiting acceptance" | "Unconfirmed" | "Accepted" | "Queued"
+            )
+        {
+            return false;
+        }
+        if !v.decisions.is_empty()
+            || !v.surfaces.is_empty()
+            || v.side.is_some()
+            || !v.details["confirmation"].is_null()
+            || v.rollout.is_some()
+            || v.cancellable_rollout.is_some()
+            || v.egress.is_some()
+            || v.persistent_turn.is_some()
+            || v.route_blocked
+            || v.pending_model.is_some()
+            || v.account_usage_loading
+            || v.skill_context.has_pending()
+            || v.skill_context.loading
+            || v.skill_context.preview.is_some()
+            || v.transcribing
+            || v.transcript.is_some()
+            || v.wav.check().is_err()
+        {
+            return false;
+        }
+        if v.background["tasks"].as_array().is_some_and(|tasks| {
+            tasks.iter().any(|task| {
+                !matches!(
+                    task["status"].as_str(),
+                    Some("completed" | "superseded" | "failed" | "interrupted")
+                )
+            })
+        }) {
+            return false;
+        }
+        binding.current.load(Ordering::Acquire) == v.generation
+            && binding.issued_commands == v.applied_commands
+            && binding
+                .client
+                .try_lock()
+                .is_ok_and(|client| client.as_ref().is_some_and(|c| !c.is_closed()))
+            && binding.latest.try_lock().is_ok_and(|slot| slot.is_none())
     }
 
     pub fn close(&mut self) {
@@ -969,9 +1078,29 @@ fn offline(generation: u64, message: String) -> View {
 }
 
 impl View {
+    fn attached_session(&mut self, session: sdk::SessionInfo) {
+        // Attached can have a newer name than a reused catalog, but does
+        // not include the catalog's ancestry, role or archive metadata.
+        if let Some(index) = self.catalog.iter().position(|s| s.id == session.session_id) {
+            if let Some(title) = session.title
+                && !title.trim().is_empty()
+                && title != self.catalog[index].title
+            {
+                self.catalog[index].title = title;
+            }
+        } else {
+            self.catalog.insert(0, Session::from(session));
+        }
+    }
+
     fn clear_session(&mut self, generation: u64) {
         *self = View {
             generation,
+            applied_commands: if generation == self.generation {
+                self.applied_commands
+            } else {
+                0
+            },
             online: self.online,
             status: "Connected".into(),
             host_id: self.host_id.take(),
@@ -981,6 +1110,7 @@ impl View {
             verified_voice_host: self.verified_voice_host,
             wav: self.wav.clone(),
             catalog: mem::take(&mut self.catalog),
+            catalog_at: self.catalog_at,
             ..View::default()
         }
     }
@@ -1095,6 +1225,7 @@ impl Worker {
     fn run(&mut self, rx: Receiver<(u64, Action)>, publish: &impl Fn(View)) {
         publish(self.view.clone());
         if !self.private
+            && self.view.catalog_at.is_none()
             && let Err(e) = self.catalog()
         {
             self.view.error = Some(e);
@@ -1198,7 +1329,9 @@ impl Worker {
                         self.view.submission = number;
                         self.view.delivery = "Rejected".into();
                     }
-                    self.command(command)
+                    let result = self.command(command);
+                    self.view.applied_commands += 1;
+                    result
                 }
                 Action::Command(..) => continue,
             };
@@ -1257,6 +1390,7 @@ impl Worker {
                 sessions,
                 mut workers,
             } => {
+                self.view.catalog_at = Some(Instant::now());
                 self.view.catalog = sessions
                     .into_iter()
                     // The server may append missing ancestors to the limited page.
@@ -1374,9 +1508,7 @@ impl Worker {
             && self.client.supports("clean_history_v1")
             && self.client.supports("bounded_history_v1");
         self.set_status(session.status.clone());
-        if !self.view.catalog.iter().any(|s| s.id == session.session_id) {
-            self.view.catalog.insert(0, Session::from(session));
-        }
+        self.view.attached_session(session);
         self.events = Some(stream);
     }
 

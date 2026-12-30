@@ -21,6 +21,7 @@ from paired_workspace import connect
 from stream_live import LoopbackServer, Model
 
 SPACE = "zeron-tabs"
+PHASES = ("concurrent", "streaming", "choose", "waking", "opened", "resume", "pause", "bulk", "single")
 
 
 class Bridge(BaseRequestHandler):
@@ -39,7 +40,6 @@ class Bridge(BaseRequestHandler):
                         data = source.recv(65536)
                         if not data:
                             return
-                        (api if source is self.request else self.request).sendall(data)
                     except ConnectionError:
                         return
                     *lines, buffers[source] = (buffers[source] + data).split(b"\n")
@@ -50,11 +50,26 @@ class Bridge(BaseRequestHandler):
                                 self.server.lookups.append(frame["session_ids"])
                             elif frame["req"] == "list_sessions":
                                 self.server.limits.append(frame.get("limit"))
-                            phase = next((stage for stage in ("concurrent", "streaming", "choose", "opened", "resume", "pause", "bulk", "single")
-                                          if (self.server.base / stage).exists()), "connect")
+                            elif frame["req"] == "desktop_state_watch_activity":
+                                self.server.watches.append(frame["session_ids"])
+                            phase = next((stage for stage in PHASES if (self.server.base / stage).exists()), "connect")
                             self.server.calls.append((phase, frame["req"], frame.get("session_id"), frame.get("space")))
+                            if phase == "waking" and frame["req"] == "attach_session":
+                                # Simulate a delayed join. The background client must recover the
+                                # prefix while the owner continues to stream, including UTF-8.
+                                deadline = time.monotonic() + 5
+                                while len(self.server.model.stamps.get(0, [])) < 6:
+                                    if time.monotonic() > deadline:
+                                        raise TimeoutError("Owner did not stream the expected prefix")
+                                    time.sleep(0.005)
                         elif frame.get("ev") in ("desktop_state", "desktop_state_changed"):
                             self.server.states.append(frame)
+                        elif frame.get("ev") == "desktop_state_activity" and frame.get("reply_to") is None:
+                            self.server.pushes.append((frame["active"], frame["revision"], len(self.server.calls)))
+                    try:
+                        (api if source is self.request else self.request).sendall(data)
+                    except ConnectionError:
+                        return
 
 
 def tabs(docs, *, final=False, take_shared=False, project=None):
@@ -89,10 +104,10 @@ def local_stream(stack, base):
     return server
 
 
-def check_stream(stream, peer, sid, query):
+def check_stream(stream, peer, sid, query, wake):
     sends = [(phase, name, session) for phase, name, session, _ in peer.calls
              if name.startswith("send_") or name in ("create_session", "queue_prompt")]
-    assert sends == ([("streaming", "send_message", sid)] if stream else []), sends
+    assert sends == ([("streaming", "send_message", sid)] if stream and not wake else []), sends
     if not stream:
         return
     assert stream.posts == 1 and len(stream.stamps[0]) == stream.chunks
@@ -104,7 +119,17 @@ def check_stream(stream, peer, sid, query):
     assert turns == [("user", "stream test"), ("assistant", expected)], "Unexpected B history"
 
 
-def verify(stack, pair, count, reconnect, restore, newer, layout, media, stream=None, take_shared=False):
+def check_wake(peer, ids):
+    assert any(set(batch) == set(ids) for batch in peer.watches)
+    assert all(set(batch) <= set(ids) for batch in peer.watches)
+    assert [active for active, _, _ in peer.pushes] == [[ids[1]], []], peer.pushes
+    (_, start_rev, start), (_, stop_rev, stop) = peer.pushes
+    assert start_rev < stop_rev
+    attaches = [(phase, sid) for phase, name, sid, _ in peer.calls[start:stop] if name == "attach_session"]
+    assert attaches == [("waking", ids[1])], attaches
+
+
+def verify(stack, pair, count, reconnect, restore, newer, layout, media, stream=None, take_shared=False, wake=False, test_binary=None):
     if take_shared:
         (pair.base / "take-shared").touch()
     if media:
@@ -112,6 +137,9 @@ def verify(stack, pair, count, reconnect, restore, newer, layout, media, stream=
     pair.start(stack, embedded_bridge=True)
     query, caps = connect(stack, pair.api)
     assert "desktop_state_v1" in caps
+    if wake:
+        assert stream and "desktop_activity_v1" in caps
+        (pair.base / "wake").touch()
     assert query("desktop_state_get", space=SPACE)["rev"] == 0
 
     def create(name):
@@ -139,11 +167,12 @@ def verify(stack, pair, count, reconnect, restore, newer, layout, media, stream=
     peer = stack.enter_context(ThreadingUnixStreamServer(str(pair.base / "peer.sock"), Bridge))
     peer.base, peer.api, peer.calls, peer.states = pair.base, pair.api, [], []
     peer.lookups, peer.limits = [], []
+    peer.watches, peer.pushes, peer.model = [], [], stream
     Thread(target=peer.serve_forever, daemon=True).start()
     stack.callback(peer.shutdown)
     beyond_legacy = set()
     with ThreadPoolExecutor(max_workers=1) as pool:
-        run = pool.submit(pair.native_test, "isolated_iroh_tabs", ASTRA_TABS_HOME=str(pair.base),
+        run = pool.submit(pair.native_test, "isolated_iroh_tabs", test_binary=test_binary, ASTRA_TABS_HOME=str(pair.base),
                           ASTRA_TABS_PID=str(pair.bridge_pid), ZGX_OFFSCREEN="1",
                           ZGX_NO_ACTIVATE="1", ZGX_CLIPBOARD="memory")
         if restore:
@@ -170,20 +199,26 @@ def verify(stack, pair, count, reconnect, restore, newer, layout, media, stream=
         assert (pair.base / side / "passed").exists()
 
     totals = Counter((phase, name) for phase, name, _, _ in peer.calls)
-    expected = [("single", ids[0]), ("opened" if layout else "choose", ids[1]), ("concurrent", ids[1])]
+    expected = [("single", ids[0]), ("opened" if layout or wake else "choose", ids[1]), ("concurrent", ids[1])]
+    if wake:
+        if reconnect:
+            expected.insert(-1, ("opened", ids[0]))
+        expected.insert(-1, ("waking", ids[1]))
+        check_wake(peer, ids)
     if reconnect:
         expected.insert(1, ("resume", ids[0]))
     actual = [(phase, sid) for phase, name, sid, _ in peer.calls if name == "attach_session"]
     assert actual == expected, (actual, expected)
     writes = [space for _, name, _, space in peer.calls if name == "desktop_state_put"]
-    assert writes == [SPACE] * (3 - int(take_shared) + int(layout) + (3 if media else 0) + (2 if stream else 0)), (writes, totals)
-    check_stream(stream, peer, ids[1], query)
+    assert writes == [SPACE] * (3 - int(take_shared) + int(layout) + (3 if media else 0) + (2 if stream and not wake else 0)), (writes, totals)
+    check_stream(stream, peer, ids[1], query, wake)
     assert any(name == "desktop_state_subscribe" and space == SPACE for _, name, _, space in peer.calls)
     assert totals["bulk", "hello"] == 0
-    for phase in ("connect", "single", "bulk", "resume", "opened", "choose", "streaming", "concurrent"):
+    stream_phase = "waking" if wake else "streaming"
+    for phase in ("connect", "single", "bulk", "resume", "opened", "waking", "choose", "streaming", "concurrent"):
         histories = totals[phase, "get_history_page"] + totals[phase, "get_history"]
         # TurnDone refreshes the transcript exactly once after the live deltas.
-        assert histories == totals[phase, "attach_session"] + int(stream is not None and phase == "streaming")
+        assert histories == totals[phase, "attach_session"] + int(stream is not None and phase == stream_phase)
     assert not reconnect or totals["resume", "hello"] == 2  # focused chat and the state channel
     if "resolve_sessions_v1" in caps:
         assert peer.lookups and all(set(batch) <= set(ids) for batch in peer.lookups)
@@ -218,6 +253,8 @@ def verify(stack, pair, count, reconnect, restore, newer, layout, media, stream=
     assert query("desktop_state_get", space="desktop")["rev"] == 0
     assert sorted(s["session_id"] for s in query("list_sessions", limit=count + len(hidden))["sessions"]) == sorted(ids + hidden)
     delivery = "one Iroh send, two live views, exact history" if stream else "no prompts"
+    if wake:
+        delivery = "one owner turn, busy push → one background attach → idle push, no viewer send, exact history"
     print(f"PASS Iroh: {count} shared, {len(expected)} attaches, {count - 1} left, bidirectional drafts, conflict after restart, {delivery}")
 
 
@@ -227,6 +264,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jcode", type=Path)
     parser.add_argument("--stream", action="store_true", help="Send from the viewer and stream a local SSE reply on both clients")
+    parser.add_argument("--wake", action="store_true", help="With --stream, send from the owner to a parked viewer tab")
     parser.add_argument("--tabs", type=int, default=2, help="Share 2 to 99 tabs, plus one unshared control")
     parser.add_argument("--reconnect", action="store_true", help="Disconnect and connect before choosing B")
     parser.add_argument("--restore", action="store_true", help="Restart the owner with a larger session catalog")
@@ -234,7 +272,10 @@ if __name__ == "__main__":
     parser.add_argument("--layout", action="store_true", help="Drag the split divider from both clients")
     parser.add_argument("--media", action="store_true", help="Share an unsent inline PNG and file between private profiles")
     parser.add_argument("--take-shared", action="store_true", help="Use the newer server draft after the offline conflict")
+    parser.add_argument("--test-binary", type=Path, help="Existing native test compiled by justrust test --no-run")
     args = parser.parse_args()
+    if args.wake and not args.stream:
+        parser.error("--wake requires --stream")
     if args.layout and args.tabs != 2:
         parser.error("--layout requires two tabs")
     if not 2 <= args.tabs <= 99:
@@ -246,4 +287,5 @@ if __name__ == "__main__":
         base = Path(folder)
         stream = local_stream(stack, base) if args.stream else None
         pair = Pair(base, [args.jcode.resolve(strict=True)], provider=stream.server_port if stream else None)
-        verify(stack, pair, args.tabs, args.reconnect, args.restore, args.newer, args.layout, args.media, stream, args.take_shared)
+        verify(stack, pair, args.tabs, args.reconnect, args.restore, args.newer, args.layout, args.media, stream, args.take_shared, args.wake,
+               args.test_binary.resolve(strict=True) if args.test_binary else None)

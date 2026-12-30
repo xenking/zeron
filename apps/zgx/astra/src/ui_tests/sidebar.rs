@@ -97,7 +97,7 @@ fn roles_belong_to_the_session_and_active_groups_keep_native_navigation() {
     state["j"]["catalog"][1]["status"] = json!("done");
     publish(&mut app, &state);
     assert!(
-        app.find(r#"#shell-sidebar >> ~"No active chats on this machine.""#)
+        app.find(r#"#shell-sidebar >> ~"No active chats in Projects.""#)
             .is_some()
     );
     app.click("#jcode-projects");

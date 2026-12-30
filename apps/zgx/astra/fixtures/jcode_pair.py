@@ -85,7 +85,7 @@ class Pair:
                 self.api, self.base / "bin/jcode-harness-api-bridge", self.api, self.native,
             )
 
-    def native_test(self, test, **config):
+    def native_test(self, test, *, test_binary=None, **config):
         tool_env = {k: os.environ[k] for k in (
             "HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG", "DEVELOPER_DIR",
             "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "CARGO_HOME", "SDKROOT", "ASTRA_TEST_RENDER",
@@ -98,6 +98,10 @@ class Pair:
         tool_env.update(CARGO_NET_OFFLINE="true", ASTRA_PROFILE=str(self.base / "profile"),
                         OPENRIG_HOME=str(self.base / "openrig"), JCODE_HOME=str(self.base / "client"),
                         **config)
+        if test_binary is not None:
+            subprocess.run([test_binary, "--ignored", "--nocapture", "--test-threads=1", test],
+                           cwd=Path(__file__).resolve().parents[2], env=tool_env, check=True, timeout=180)
+            return
         subprocess.run([
             "justrust", "test", "--local=Native macOS acceptance", "--locked", "--rerun",
             "-j", "3", "-p", "astra", "--bin", "astra", "--", test, "--ignored", "--nocapture",

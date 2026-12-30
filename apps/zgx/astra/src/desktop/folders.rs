@@ -23,6 +23,12 @@ pub(super) struct Folders {
     saved: bool,
 }
 
+impl Folders {
+    pub(super) fn in_use(&self) -> bool {
+        self.working.is_some() || self.pending.is_some()
+    }
+}
+
 impl Tab {
     fn folder_path(&self) -> &str {
         if self.target.is_some() {

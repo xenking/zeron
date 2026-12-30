@@ -126,6 +126,7 @@ impl Worker {
                     row.snippet = Some(hit.snippet);
                     found.push(row);
                 }
+                self.view.catalog_at = None;
                 self.view.catalog = found.into();
             }
             TaskOutput { task_id } => {

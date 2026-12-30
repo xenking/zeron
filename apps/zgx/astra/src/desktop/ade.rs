@@ -107,6 +107,10 @@ fn refused(message: &str) -> Reply {
 }
 
 impl Agent {
+    pub(super) fn in_use(&self) -> bool {
+        self.grant.is_some() || self.pending.is_some() || self.presentation.is_some()
+    }
+
     pub(super) fn pause(&mut self) {
         self.presentation = None;
         if self.grant.is_some() {

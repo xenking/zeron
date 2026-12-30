@@ -53,3 +53,33 @@ receiving text. Every first frame must show fragments belonging to that chat.
 The check also verifies all 6,240 markers in the client and stored histories.
 `switch_p95_ms` ends at the offscreen UI frame, before GPU submission. Keep this
 timing separate from the Metal matrix and the fixed-foreground stream suite.
+
+### Idle tabs and remote activity
+
+Build the native test executable with `justrust test --locked -p astra --bin astra --no-run`.
+Set `TEST` to the absolute path of the executable printed by the build.
+Use the matching Jcode revision for `desktop_activity_v1`. The following
+checks create separate test profiles and use a loopback Iroh peer and local
+SSE generator. No account or external provider is required.
+
+```sh
+python3 -BI astra/fixtures/stream_live.py "$JCODE" --test-binary "$TEST" \
+  --iroh --mixed --soak --out "$RUN/mixed"
+python3 -BI astra/fixtures/iroh_tabs.py "$JCODE" --test-binary "$TEST" \
+  --tabs 52 --restore --reconnect --newer 67 --stream --wake
+```
+
+The first test attaches all 53 sessions. Three stream different replies.
+The other 50 each carry a 64 KiB history. Check `parking.live_before` (54)
+and `parking.live_after` (4) on a single QUIC connection. `iroh_streams`
+counts all streams ever opened, including reopens. The test measures the
+native process with the loopback peer, excluding the separate Jcode daemon
+and bridge. Compare physical footprint and RSS separately. The test also
+reopens two sleeping sessions, validates the unsent draft and checks the
+provider saw exactly three requests. Omit `--soak` for a faster check that
+advances the idle clock by 31 seconds and stops before reopening.
+
+The second test runs two native windows with disjoint homes. It holds a
+background attach until the synthetic provider has emitted six fragments.
+The second client must see a correct growing prefix before completion,
+without taking focus, replacing the foreground draft or resending the prompt.

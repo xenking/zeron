@@ -2557,7 +2557,7 @@ return ui.component(function(props: Props): Node
 			end
 			if #needs > 0 then bucket("Needs you", needs) end
 			if #working > 0 then bucket("Working", working) end
-			if #needs + #working == 0 then bucket("No active chats on this machine.", {}) end
+			if #needs + #working == 0 then bucket("No active chats in Projects.", {}) end
 			return finish()
 		end
 

@@ -6,6 +6,9 @@ Pass --test-binary to reuse an astra test executable built with justrust.
 then by marker. Frame times always cover the foreground tab only.
 --iroh routes the same cases through a direct loopback QUIC peer. It requires
 --test-binary for sandboxing. Use separate output directories per transport.
+--iroh --mixed runs one 53-tab case. After three replies start, advance only
+the idle clock, then measure the remaining live streams and client memory.
+Add --soak to use real idle time and reopen sleeping tabs from the tab strip.
 """
 
 import argparse
@@ -28,6 +31,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jcode_pair import Pair
 
 TEST = "desktop::acceptance::stream_live::isolated_stream_timing"
+HISTORY_BYTES = 64 * 1024
+
+
+def warm_history(tab):
+    rows = []
+    for n in range(16):
+        text = (f"History {tab:03}/{n:02} " + "Synthetic conversation. " * 180)[:4095] + "."
+        rows.append(dict(id=f"warm-{tab}-{n}", role="assistant" if n % 2 else "user",
+                         timestamp=f"2026-01-01T00:00:{n:02}Z", content=[dict(type="text", text=text)]))
+    assert sum(len(m["content"][0]["text"].encode()) for m in rows) == HISTORY_BYTES
+    return rows
 
 
 class LoopbackServer(ThreadingHTTPServer):
@@ -95,6 +109,10 @@ def run_case(args, binaries, base, tabs, chunks, interval, streams=1):
             config["iroh"] = True
         if args.cycle:
             config["cycle"] = True
+        if args.mixed:
+            config.update(mixed=True, history_bytes_per_idle_tab=HISTORY_BYTES)
+        if args.soak:
+            config["soak"] = True
         (base / "timing.json").write_text(json.dumps(config))
         for index in range(tabs):
             sid = f"session_stream_{index:03}"
@@ -102,6 +120,9 @@ def run_case(args, binaries, base, tabs, chunks, interval, streams=1):
             data = dict(id=sid, title=f"Test {index}", created_at=date, updated_at=date,
                         working_dir=str(base / "workspace"), status="Closed", saved=True,
                         tool_allowlist=["ask"], messages=[])
+            if args.mixed and index >= streams:
+                data["messages"] = warm_history(index)
+                data["updated_at"] = data["messages"][-1]["timestamp"]
             (base / "jcode/sessions" / (sid + ".json")).write_text(json.dumps(data))
         pair.env["JCODE_SKIP_UPDATE"] = "1"
         with (base / "jcode/config.toml").open("a") as cfg:
@@ -126,7 +147,7 @@ def run_case(args, binaries, base, tabs, chunks, interval, streams=1):
                 policy += f'(deny file-read* file-write* (subpath "{base}/jcode"))'
             subprocess.run(["/usr/bin/sandbox-exec", "-p", policy, args.test_binary, "--ignored",
                             "--exact", TEST, "--test-threads=1"], env=env, cwd=base,
-                           check=True, timeout=100)
+                           check=True, timeout=150 if args.soak else 100)
         else:
             pair.native_test(TEST, **config_env)
         samples = json.loads((base / "client.json").read_text())
@@ -146,6 +167,13 @@ def run_case(args, binaries, base, tabs, chunks, interval, streams=1):
                 if time.monotonic() >= deadline:
                     raise AssertionError(f"Missing, changed or duplicate stored response in tab {i}")
                 time.sleep(0.1)
+        if args.mixed:
+            for index in range(streams, tabs):
+                path = base / f"jcode/sessions/session_stream_{index:03}.json"
+                rows = json.loads(path.read_text())["messages"]
+                assert [(r["role"], r["content"]) for r in rows] == [
+                    (r["role"], r["content"]) for r in warm_history(index)
+                ], f"Changed inactive history in tab {index}"
 
     assert server.posts == len(server.stamps) == streams
     assert all(len(values) == chunks for values in server.stamps.values())
@@ -170,6 +198,30 @@ def run_case(args, binaries, base, tabs, chunks, interval, streams=1):
     name = f"{tabs}-tabs-{chunks}-chunks" + (f"-{streams}-streams" if streams > 1 else "")
     if args.cycle:
         name += "-cycle"
+    if args.mixed:
+        name += "-mixed"
+        parking = report["parking"]
+        assert parking["history_bytes"] == (tabs - streams) * HISTORY_BYTES
+        assert parking["monitored_before"] == parking["monitored_after"] == tabs
+        assert parking["live_before"] == tabs + 1
+        assert parking["live_after"] == parking["live_complete"] == streams + 1
+        assert parking["parked"] == tabs - streams
+        memory = {s["stage"]: s for s in samples["memory"]}
+        for field in ("footprint", "rss"):
+            before, after = (memory[s][field] for s in ("before_park", "parked"))
+            assert min(before, after) > 0
+            parking[field + "_bytes"] = dict(before=before, after=after, change=after-before,
+                                             complete=memory["complete"][field])
+        parking["unchanged_histories"] = tabs - streams
+        parking["exact_replies"] = streams
+        if args.soak:
+            name += "-soak"
+            assert parking["idle_advance_s"] == 0 and parking["idle_ms"] >= 30_000
+            assert all(0 < n < chunks for n in parking["markers_at_park"])
+            assert parking["live_after_close"] == 2 and parking["live_after_click"] == 3
+            assert parking["monitored_after_click"] == tabs - streams
+            assert parking["restored_histories"] == 2 and parking["draft_restored"]
+            parking["model_posts"] = server.posts
     (args.out / (name + ".json")).write_text(json.dumps(report) + "\n")
     key = "switch_p95_ms" if args.cycle else "frame_p95_ms"
     case = dict(case=name, chunks=chunks, streams=streams, exact=True, view_p95_ms=report["view_p95_ms"],
@@ -177,6 +229,8 @@ def run_case(args, binaries, base, tabs, chunks, interval, streams=1):
     if args.iroh:
         case["iroh_connections"] = samples["iroh_connections"]
         case["iroh_streams"] = samples["iroh_streams"]
+    if args.mixed:
+        case["parking"] = report["parking"]
     return case
 
 
@@ -196,12 +250,18 @@ def main():
     parser.add_argument("--test-binary", type=Path)
     parser.add_argument("--iroh", action="store_true", help="Use direct loopback Iroh (requires --test-binary)")
     parser.add_argument("--parallel", action="store_true", help="Also stream 52 replies of 120 markers together")
+    parser.add_argument("--mixed", action="store_true", help="Park 50 warm tabs while 3 replies stream over Iroh")
+    parser.add_argument("--soak", action="store_true", help="Use the real idle timeout, then close and reopen tabs")
     parser.add_argument("--cycle", action="store_true", help="Switch through all 52 live replies using Ctrl+Tab")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--max-frame-p95-ms", type=float)
     args = parser.parse_args()
+    if args.soak and not (args.mixed and args.iroh and args.test_binary):
+        parser.error("--soak requires --iroh --mixed --test-binary")
     if args.iroh and not args.test_binary:
         parser.error("--iroh requires --test-binary for a private, sandboxed client")
+    if args.mixed and (not args.iroh or args.parallel or args.cycle):
+        parser.error("--mixed requires --iroh and runs separately from --parallel and --cycle")
     if args.cycle and (args.parallel or args.max_frame_p95_ms is not None):
         parser.error("--cycle runs separately and measures tab switching")
     os.umask(0o077)
@@ -217,7 +277,9 @@ def main():
     if not re.fullmatch(r"/private/tmp(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*", str(root)) or len(str(root)) > 56:
         root = Path("/private/tmp")
     cases = [(1, 120, .02), (52, 120, .02), (52, 4096, 0)]
-    if args.cycle:
+    if args.mixed:
+        cases = [(53, 120, .115 if args.soak else .05, 3)]
+    elif args.cycle:
         cases = [(52, 120, .06, 52)]
     elif args.parallel:
         cases.append((52, 120, .02, 52))

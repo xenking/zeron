@@ -219,6 +219,21 @@ enum Update {
 }
 
 impl Workspace {
+    pub(crate) fn in_use(&self) -> bool {
+        let v = &self.view;
+        self.terminal.is_some()
+            || self.pending.is_some()
+            || self.revealing
+            || self.search.is_some()
+            || !self.approved.is_empty()
+            || v.busy
+            || v.terminal_open
+            || v.edit_offer.is_some()
+            || !v.path.is_empty()
+            || v.document_revision != 0
+            || v.historical
+    }
+
     /// Call on every attachment or permission change, including reconnection
     /// to the same server. Pass no client for a seat without file access.
     /// No I/O, scans or child processes are started until an explicit gesture.

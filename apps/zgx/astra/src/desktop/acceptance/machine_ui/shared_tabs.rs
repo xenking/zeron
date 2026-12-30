@@ -197,13 +197,63 @@ fn stream_text() -> String {
         .join(" ")
 }
 
-// Once both windows have B's text-only draft, only the remote viewer clicks Send.
-fn stream_reply(ui: &mut Window, base: &Path, id: &str, count: usize, viewer: bool) {
-    if !base.join("stream").exists() {
+fn park_b(ui: &mut Window, first: u64, b: &str, count: usize) {
+    ui.app.click(&format!("#jcode-tab-{first}"));
+    ui.settle(|d| {
+        d.tab().id == first && d.tab().draft.text == LOCAL && d.monitored_tabs() == count
+    });
+    checkpoint(ui, count);
+    {
+        let mut d = ui.desk.borrow_mut();
+        let changed = d.poll_parked(Instant::now() + Duration::from_secs(35));
+        d.dirty |= changed;
+    }
+    ui.settle(|d| {
+        let background = d
+            .tabs
+            .iter()
+            .find(|t| t.target.as_deref() == Some(b))
+            .unwrap();
+        assert_eq!(d.tab().id, first);
+        assert!(d.tab().harness.view.online);
+        !background.harness.view.online && d.monitored_tabs() == count
+    });
+    ui.app.frames(24);
+    assert_eq!(ui.app.text("#draft"), LOCAL);
+}
+
+fn stream_reply(
+    ui: &mut Window,
+    base: &Path,
+    id: &str,
+    count: usize,
+    viewer: bool,
+    before_close: bool,
+) {
+    let wake = base.join("wake").exists();
+    if !base.join("stream").exists() || wake != before_close {
         return;
     }
     let prompt = "stream test";
-    if viewer {
+    let foreground = (wake && viewer).then(|| ui.desk.borrow().tab().id);
+    if wake && viewer {
+        let tab = ui
+            .desk
+            .borrow()
+            .tabs
+            .iter()
+            .find(|t| t.target.as_deref() == Some(id))
+            .unwrap()
+            .id;
+        ui.app.click(&format!("#jcode-tab-{tab}"));
+        ui.settle(|d| d.tab().id == tab && d.tab().harness.view.session_id.as_deref() == Some(id));
+        assert_eq!(ui.desk.borrow().tab().draft.text, DRAFT);
+        fs::write(base.join("warm"), "").unwrap();
+    } else if wake {
+        assert_eq!(ui.desk.borrow().tab().draft.text, DRAFT);
+        wait(&base.join("warm"), || ui.settle(|_| true));
+        ui.app.fill("#draft", prompt);
+    } else if viewer {
         fs::write(base.join("streaming"), "").unwrap();
         ui.app.fill("#draft", prompt);
     }
@@ -211,7 +261,27 @@ fn stream_reply(ui: &mut Window, base: &Path, id: &str, count: usize, viewer: bo
     checkpoint(ui, count);
     assert!(ui.desk.borrow().tab().draft.files.is_empty());
     assert_eq!(ui.app.text("#draft"), prompt);
-    if viewer {
+    if let Some(first) = foreground {
+        park_b(ui, first, id, count);
+        if base.join("reconnect").exists() {
+            // Drop both the hot anchor and the parked worker. Connecting A
+            // again must not attach B until the owner's new turn starts.
+            act(ui, "disconnect", json!({}));
+            ui.settle(|d| d.monitored_tabs() == 0 && d.tabs.iter().all(|t| !t.harness.view.online));
+            act(ui, "connect", json!({}));
+            ui.settle(|d| {
+                d.tab().id == first
+                    && d.tab().harness.view.online
+                    && d.tabs.iter().filter(|t| t.harness.view.online).count() == 1
+                    && d.monitored_tabs() == count
+            });
+            checkpoint(ui, count);
+        }
+        fs::write(base.join("waking"), "").unwrap();
+    } else if wake {
+        wait(&base.join("waking"), || ui.settle(|_| true));
+        ui.app.click("#send");
+    } else if viewer {
         wait(&base.join("stream-ready"), || ui.settle(|_| true));
         ui.app.click("#send");
     } else {
@@ -222,7 +292,22 @@ fn stream_reply(ui: &mut Window, base: &Path, id: &str, count: usize, viewer: bo
     let seen = std::cell::Cell::new(0);
     for partial in [true, false] {
         ui.settle(|d| {
-            let tab = d.tab();
+            let tab = if let Some(first) = foreground {
+                assert_eq!(d.tab().id, first);
+                assert_eq!(d.tab().draft.text, LOCAL);
+                assert!(d.tab().harness.view.online && d.tab().sending.is_none());
+                let b = d
+                    .tabs
+                    .iter()
+                    .find(|t| t.target.as_deref() == Some(id))
+                    .unwrap();
+                if !b.harness.view.online || b.harness.view.session_id.is_none() {
+                    return false;
+                }
+                b
+            } else {
+                d.tab()
+            };
             let view = &tab.harness.view;
             assert_eq!(view.session_id.as_deref(), Some(id));
             assert!(view.online && view.error.is_none());
@@ -248,6 +333,13 @@ fn stream_reply(ui: &mut Window, base: &Path, id: &str, count: usize, viewer: bo
                 !view.running && text == answer && tab.draft.text.is_empty()
             }
         });
+        if foreground.is_some() {
+            assert_eq!(ui.app.text("#draft"), LOCAL);
+            if partial {
+                ui.capture("iroh-viewer-wake");
+            }
+            continue;
+        }
         ui.wait_text(if partial { "S0000ж" } else { "S0039ж" });
         if partial {
             // Capture during the reply after the initial text fade-in.
@@ -262,6 +354,15 @@ fn stream_reply(ui: &mut Window, base: &Path, id: &str, count: usize, viewer: bo
     }
     checkpoint(ui, count);
     ui.app.frames(24);
+    if let Some(first) = foreground {
+        assert_eq!(ui.desk.borrow().tab().id, first);
+        assert_eq!(ui.app.text("#draft"), LOCAL);
+        fs::write(base.join("wake-delivered"), "").unwrap();
+        return;
+    }
+    if wake {
+        wait(&base.join("wake-delivered"), || ui.settle(|_| true));
+    }
     let editor = ui.app.text("#draft");
     assert!(
         editor.is_empty() || editor.starts_with("Ask anything"),
@@ -590,10 +691,13 @@ fn owner(base: &Path, home: &Path, count: usize) {
             .iter()
             .any(|t| t.target.as_ref() == Some(&a) && t.draft.text == LOCAL)
     });
+    stream_reply(&mut ui, base, &b, count, false, true);
     if base.join("layout").exists() {
         split_owner(base, &mut ui, &a, &b);
     }
-    assert_eq!(ui.desk.borrow().tab().draft.text, DRAFT);
+    if !base.join("wake").exists() {
+        assert_eq!(ui.desk.borrow().tab().draft.text, DRAFT);
+    }
     ui.app.fill("#draft", UPDATED);
     ui.settle(|d| d.tab().draft.text == UPDATED);
     checkpoint(&mut ui, count);
@@ -614,7 +718,7 @@ fn owner(base: &Path, home: &Path, count: usize) {
     ui.capture("iroh-owner-received");
     fs::write(base.join("returned"), "").unwrap();
     share_media(&mut ui, base, &b, count - 1, false);
-    stream_reply(&mut ui, base, &b, count - 1, false);
+    stream_reply(&mut ui, base, &b, count - 1, false, false);
     wait(&base.join("offline"), || ui.settle(|_| true));
     ui.app.fill("#draft", CONCURRENT);
     ui.settle(|d| d.tab().draft.text == CONCURRENT);
@@ -804,6 +908,9 @@ fn viewer(base: &Path, home: &Path, count: usize, guest: Option<std::net::Ipv4Ad
     ui.settle(|d| d.tab().draft.text == LOCAL);
     checkpoint(&mut ui, count);
     fs::write(base.join("opened"), "").unwrap();
+    if guest.is_none() {
+        stream_reply(&mut ui, base, &b, count, true, true);
+    }
     if base.join("layout").exists() {
         split_viewer(base, &mut ui, &a, &b);
     }
@@ -826,6 +933,10 @@ fn viewer(base: &Path, home: &Path, count: usize, guest: Option<std::net::Ipv4Ad
     ui.settle(|d| d.tab().draft.text == UPDATED);
     ui.app.frames(20);
     assert_eq!(ui.app.text("#draft"), UPDATED);
+    if guest.is_none() && base.join("wake").exists() {
+        ui.wait_text("S0039ж");
+        ui.capture("iroh-viewer-awake");
+    }
     ui.capture("iroh-viewer-received");
     // The host closed A. The viewer still owns its local tab, focus and draft.
     ui.app.click(&format!("#jcode-tab-{first}"));
@@ -844,7 +955,7 @@ fn viewer(base: &Path, home: &Path, count: usize, guest: Option<std::net::Ipv4Ad
         checkpoint(&mut ui, count - 1);
         wait(&base.join("returned"), || ui.settle(|_| true));
         share_media(&mut ui, base, &b, count - 1, true);
-        stream_reply(&mut ui, base, &b, count - 1, true);
+        stream_reply(&mut ui, base, &b, count - 1, true, false);
         act(&ui, "disconnect", json!({}));
         ui.settle(|d| d.tabs.iter().all(|t| !t.harness.view.online));
         ui.app.fill("#draft", OFFLINE);

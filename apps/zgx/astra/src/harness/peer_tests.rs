@@ -21,12 +21,27 @@ pub(super) fn loopback_roots(home: &Path) -> Option<iroh::tls::CaTlsConfig> {
     let cert = std::fs::read(tmp.join("cert.der")).ok()?;
     Some(iroh::tls::CaTlsConfig::embedded().with_extra_roots([cert.into()]))
 }
+
+#[derive(Default)]
+pub(crate) struct StreamCounts {
+    pub(crate) opened: AtomicUsize,
+    pub(crate) live: AtomicUsize,
+}
+
+struct LiveStream(Arc<StreamCounts>);
+
+impl Drop for LiveStream {
+    fn drop(&mut self) {
+        self.0.live.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Mirror Jcode's one local API socket per bidirectional QUIC stream.
 pub(crate) async fn forward(
     peer: iroh::endpoint::Connection,
     socket: PathBuf,
     mut access: tokio::sync::watch::Receiver<bool>,
-    opened: Arc<AtomicUsize>,
+    counts: Arc<StreamCounts>,
 ) {
     let mut streams = tokio::task::JoinSet::new();
     loop {
@@ -40,9 +55,12 @@ pub(crate) async fn forward(
             }
             stream = peer.accept_bi() => {
                 let Ok((mut tx, mut rx)) = stream else { break };
-                opened.fetch_add(1, Ordering::Relaxed);
+                counts.opened.fetch_add(1, Ordering::Relaxed);
+                counts.live.fetch_add(1, Ordering::Relaxed);
+                let stream = LiveStream(counts.clone());
                 let socket = socket.clone();
                 streams.spawn(async move {
+                    let _stream = stream;
                     let server = tokio::net::UnixStream::connect(socket).await.unwrap();
                     let (mut r, mut w) = server.into_split();
                     tokio::select! {
@@ -140,8 +158,8 @@ fn isolated_iroh_direct_and_prefixed_relay() {
             relay_urls: vec![],
         };
         let (allowed, guard) = tokio::sync::watch::channel(false);
-        let opened = Arc::new(AtomicUsize::new(0));
-        let stats = opened.clone();
+        let counts = Arc::new(StreamCounts::default());
+        let stats = counts.clone();
         let remote = runtime.spawn(async move {
             let mut n = 0;
             let mut first = None;
@@ -191,7 +209,7 @@ fn isolated_iroh_direct_and_prefixed_relay() {
         h.client().unwrap().ping().unwrap();
         let third = profile.dial().unwrap();
         third.ping().unwrap();
-        assert_eq!(opened.load(Ordering::Relaxed), 3);
+        assert_eq!(counts.opened.load(Ordering::Relaxed), 3);
         allowed.send(false).unwrap();
         wait(&mut h, |v| !v.online);
         assert!(h.view.rows.is_empty() && h.view.catalog.is_empty() && h.client().is_none());

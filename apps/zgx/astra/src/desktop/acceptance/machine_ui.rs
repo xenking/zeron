@@ -315,7 +315,7 @@ fn ssh(dir: &Path) {
 // Use the real SDK and a disposable, direct Iroh endpoint. Authorization
 // belongs to the peer, independently of the profile saved in the application.
 pub(super) struct Loopback {
-    opened: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    streams: std::sync::Arc<crate::harness::peer_tests::StreamCounts>,
     runtime: tokio::runtime::Runtime,
     endpoint: iroh::Endpoint,
     pub(super) ticket: String,
@@ -325,7 +325,13 @@ pub(super) struct Loopback {
 
 impl Loopback {
     pub(super) fn stream_count(&self) -> usize {
-        self.opened.load(std::sync::atomic::Ordering::Relaxed)
+        self.streams
+            .opened
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(super) fn live_streams(&self) -> usize {
+        self.streams.live.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(super) fn finish(self) -> (usize, usize) {
@@ -356,8 +362,8 @@ pub(super) fn loopback(socket: PathBuf) -> Loopback {
     let ticket =
         EndpointTicket::new(EndpointAddr::new(endpoint.id()).with_ip_addr(addr)).to_string();
     let (revoke, access) = tokio::sync::watch::channel(true);
-    let opened = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let stats = opened.clone();
+    let streams = std::sync::Arc::new(crate::harness::peer_tests::StreamCounts::default());
+    let stats = streams.clone();
     let listen = endpoint.clone();
     let server = runtime.spawn(async move {
         let mut client = None;
@@ -384,7 +390,7 @@ pub(super) fn loopback(socket: PathBuf) -> Loopback {
         (authorized, denied)
     });
     Loopback {
-        opened,
+        streams,
         runtime,
         endpoint,
         ticket,
@@ -402,7 +408,7 @@ fn iroh(root: &Path) {
         "SSH must not create an Iroh identity"
     );
     let Loopback {
-        opened: _,
+        streams: _,
         runtime,
         endpoint,
         ticket,

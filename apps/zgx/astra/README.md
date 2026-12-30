@@ -84,8 +84,22 @@ identity can only be distinguished by their configured address.
 Connect to the other laptop's Jcode Server using its trusted Iroh profile.
 Under **Tabs on …**, click a chat to open it, or choose **Open all** to bring
 in its open tabs without changing focus. Opening a list does not attach to
-each chat. Background tabs fetch history when displayed. Use Ctrl+Tab and
-Ctrl+Shift+Tab to cycle the tab strip in either direction.
+each chat. Use Ctrl+Tab and Ctrl+Shift+Tab to cycle the tab strip.
+
+On a server with `desktop_activity_v1`, one subscription carries the
+shared layout, drafts and the set of busy sessions. A background tab
+loads its history on selection or when a turn starts. After 30 seconds
+of inactivity it can release its transcript and stream. The client keeps
+visible panes and sessions with work in progress attached. Examples include
+pending approvals, queued prompts, active terminals, open files and control
+grants. One live attachment per connected machine anchors the subscription.
+A busy chat that has only been listed gets a status indicator. The client
+connects to that chat only once you open it.
+
+The session streams and the subscription use one QUIC connection per Iroh
+peer under the same identity and relay policy. Servers without the activity
+capability keep opened sessions attached until closed or disconnected.
+[Reproduce the mixed workload and the delayed wake test](fixtures/compare_tabs.md#idle-tabs-and-remote-activity).
 
 Full-access local and Iroh clients share the machine's `zeron-tabs` space.
 Saving a chat draft also saves its text, pasted blocks and supported inline
@@ -104,6 +118,11 @@ open keeps the other tabs intact. Nested horizontal and vertical splits need
 `desktop_splits_v1`. On older servers the client uses horizontal rows.
 `resolve_sessions_v1` lets the client look up older sessions beyond the
 first 256 entries. Missing, archived or managed chats are omitted.
+
+Jcode stores the shared layout and drafts in the server's
+`desktop-state-v1.sqlite3`. Each write checks the affected keys' revisions.
+Activity changes are transient. Zeron keeps its own window and draft files
+in the local profile. It never copies SQLite database files between devices.
 
 After a disconnected edit, reconnect to the same server. If both versions
 changed, compare the incoming draft in the composer, then choose **Keep mine**

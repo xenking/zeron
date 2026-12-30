@@ -151,6 +151,7 @@ impl Tab {
         self.connect_with_start(false);
     }
     fn connect_with_start(&mut self, start: bool) {
+        self.sharing.idle_since = None;
         self.activity.connecting();
         self.recovery = None;
         self.end_connection();
@@ -237,6 +238,9 @@ impl Tab {
                 }
             }
             return self.attach(self.managed);
+        }
+        if self.target == view.session_id {
+            self.sharing.parked = None;
         }
         if !view.read_only && (self.target.is_none() || view.session_id.is_some()) {
             let route = self.harness.draft_route();
@@ -449,6 +453,7 @@ impl Desktop {
         self.recording = None;
         self.role_voice = None;
         self.active = idx;
+        self.tabs[idx].sharing.idle_since = None;
         let selected = &self.tabs[idx];
         self.host_focus
             .insert(selected.host.key(), selected.pane.clone());
@@ -526,7 +531,7 @@ impl Desktop {
                 }
             }
             if connect && !tab.harness.view.online && tab.harness.view.status != "Connecting" {
-                tab.connect()
+                self.connect_session(index)
             }
             return Ok(());
         }
@@ -593,10 +598,10 @@ impl Desktop {
             .store
             .load(&tab.key())
             .map_err(|_| "Cannot read the private draft. Check its permissions.")?;
-        if connect {
-            tab.connect();
-        }
         self.tabs.push(tab);
+        if connect {
+            self.connect_session(self.tabs.len() - 1);
+        }
         Ok(())
     }
     fn seat(&mut self, identity: String, id: String) -> Result<(), String> {
@@ -755,6 +760,7 @@ impl Desktop {
         dirty |= self.poll_voice();
         dirty |= self.poll_restore();
         dirty |= self.poll_shared(dirty);
+        dirty |= self.poll_parked(Instant::now());
         if dirty && let Err(e) = self.save_layout() {
             self.notice = e;
         }
@@ -1022,7 +1028,7 @@ impl Desktop {
             });
             groups[index].push(t);
         }
-        let shared_title=self.shared_titles();
+        let shared_title = self.shared_titles();
         let tabs=groups.iter().map(|group|{
             let t=group.iter().find(|t|t.id==tab.id).copied().unwrap_or(group[0]);
             let view=&t.harness.view;
@@ -1049,8 +1055,12 @@ impl Desktop {
             let here=scope==active_scope
                 && view.host_id.as_ref().or(t.host.self_host_id.as_ref())
                     ==tab.harness.view.host_id.as_ref().or(tab.host.self_host_id.as_ref());
-            let cwd=if here && !t.managed { view.working_dir.as_deref().or_else(||t.target.is_none().then_some(t.draft.cwd.as_str())) }else{None};
-            json!({"id":t.id,"pane":t.pane,"here":here,"existing":t.target.is_some(),"session":view.session_id,"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"session_status":session_status,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
+            let parked=t.sharing.parked.as_ref().filter(|_|here && !t.managed && !view.read_only && view.session_id.is_none());
+            let session=view.session_id.as_deref().or_else(|| parked.and(t.target.as_deref()));
+            let cwd=if here && !t.managed { view.working_dir.as_deref()
+                .or_else(||parked.and_then(|p|p.cwd.as_deref()))
+                .or_else(||t.target.is_none().then_some(t.draft.cwd.as_str())) }else{None};
+            json!({"id":t.id,"pane":t.pane,"here":here,"existing":t.target.is_some(),"session":session,"parked":parked.is_some(),"agent_label":parked.and_then(|p|p.role.as_deref()),"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"session_status":session_status,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
         }).collect::<Vec<_>>();
         let workspace_tokens = self
             .tabs
@@ -1078,6 +1088,13 @@ impl Desktop {
             if harness["error"].is_null() {
                 harness["error"] = json!("Restoring session snapshot…");
             }
+        }
+        // A restoring pane may reuse the same machine's navigation only.
+        // Keep its editor offline until history and the queue are reconciled.
+        if harness["online"] != true
+            && let Some(catalog) = self.restoring_catalog(tab)
+        {
+            harness["sidebar_catalog"] = json!(catalog);
         }
         harness["machine"] = self.machine_info();
         if !harness["online"].as_bool().unwrap_or(false) && tab.target.is_none() {
@@ -1367,6 +1384,9 @@ impl Desktop {
                     }
                     if op == "disconnect" {
                         t.recovery = None;
+                        t.pending = false;
+                        t.sharing.parked = None;
+                        t.sharing.idle_since = None;
                         t.harness.disconnect();
                         t.end_connection();
                         // The binding is gone, so poll_connection will not see this change.
@@ -1377,11 +1397,25 @@ impl Desktop {
                         // a single state subscription until the user opens them.
                         if matches!(
                             t.host.profile,
-                            Profile::ThisMac { .. } | Profile::Local { .. } | Profile::Iroh { .. } | Profile::Ssh { .. }
+                            Profile::ThisMac { .. }
+                                | Profile::Local { .. }
+                                | Profile::Iroh { .. }
+                                | Profile::Ssh { .. }
                         ) && t.id != current
                             && !view.online
                             && !self.visible.contains(&t.pane)
                         {
+                            // A manual Disconnect dropped the previous worker.
+                            // Return this pane to its cold state only after an
+                            // explicit Connect. A verified anchor is still
+                            // required before any activity push can wake it.
+                            if view.status == "Offline"
+                                && view.error.is_none()
+                                && !t.managed
+                                && t.sharing.mark.is_some()
+                            {
+                                t.harness.view.status.clear();
+                            }
                             continue;
                         }
                         // A successful Hello can still be followed by a failed attach.
@@ -1472,6 +1506,11 @@ impl Desktop {
                 let host = tab.host.key();
                 let ids = arg["ids"].as_array().ok_or("Missing panes")?;
                 let closing = |t: &Tab| t.host.key() == host && ids.iter().any(|id| id == &t.pane);
+                let previous = self
+                    .tabs
+                    .iter()
+                    .filter(|t| closing(t))
+                    .find_map(Self::connected_scope);
                 let replacement = self
                     .tabs
                     .iter()
@@ -1502,8 +1541,7 @@ impl Desktop {
                     // its left may still have moved its index.
                     self.active = index;
                 } else {
-                    self.focus(self.active.min(self.tabs.len() - 1));
-                    self.connect_shared_tab(self.active);
+                    self.focus_after_close(previous);
                 }
             }
             "close" => {
@@ -1511,14 +1549,14 @@ impl Desktop {
                 if let Some((_, file, _)) = tab.removed.take() {
                     self.store.discard(&file);
                 }
+                let previous = Self::connected_scope(tab);
                 self.shared.close(tab);
                 tab.harness.close();
                 self.tabs.remove(self.active);
                 if let Some(host) = default {
                     self.select(host, None, false, false)?;
                 }
-                self.focus(self.active.min(self.tabs.len() - 1));
-                self.connect_shared_tab(self.active);
+                self.focus_after_close(previous);
             }
             "search" => {
                 self.search
@@ -1620,9 +1658,12 @@ impl Desktop {
                 // restored. Persist a position with a text edit only.
                 if tab.draft.text != text("text") {
                     tab.draft.text = text("text").into();
-                    tab.draft.caret = arg["caret"].as_u64()
+                    tab.draft.caret = arg["caret"]
+                        .as_u64()
                         .and_then(|v| usize::try_from(v).ok())
-                        .filter(|&v| v < tab.draft.text.len() && tab.draft.text.is_char_boundary(v));
+                        .filter(|&v| {
+                            v < tab.draft.text.len() && tab.draft.text.is_char_boundary(v)
+                        });
                 }
                 if arg["inline"] == true {
                     tab.draft.inline = true;

@@ -63,6 +63,21 @@ impl Desktop {
                     || !self.rig.was_managed_locally(id))
         })
     }
+    pub(in crate::desktop) fn restoring_catalog(
+        &self,
+        tab: &Tab,
+    ) -> Option<&[crate::harness::Session]> {
+        if tab.target.is_none() || (!tab.pending && tab.harness.view.status != "Connecting") {
+            return None;
+        }
+        let link = self.shared_link(tab)?;
+        let anchor = self.tabs.iter().find(|t| {
+            (t.id, t.harness.view.generation) == link.anchor
+                && t.host.self_host_id == tab.host.self_host_id
+                && can_share(t)
+        })?;
+        Some(&anchor.harness.view.catalog)
+    }
     pub(in crate::desktop) fn shared_info(&self, info: &mut Value) {
         let t = self.tab();
         let Some(link) = self.shared_link(t) else {
@@ -98,7 +113,8 @@ impl Desktop {
             let open=r.session.as_ref().map_or_else(||opened.contains(r.panel.as_str()),|id|sessions.contains(id.as_str()));
             if open&&t.host.profile.is_local(){return None}
             let title = r.current_title(&latest)?;
-            Some(json!({"id":r.id(),"panel":r.panel,"title":title,"open":open,"selected":r.matches(t),"compose":r.session.is_none()}))
+            let active = r.session.as_ref().is_some_and(|id| link.activity.as_ref().is_some_and(|a| a.active.contains(id)));
+            Some(json!({"id":r.id(),"panel":r.panel,"title":title,"open":open,"active":active,"selected":r.matches(t),"compose":r.session.is_none()}))
         }).collect());
     }
 
@@ -255,6 +271,70 @@ impl Desktop {
         Ok(())
     }
 
+    // Start subsequent attachments from this machine's recent unfiltered
+    // index. Only the per-session handshake, queue and history need fetching.
+    pub(in crate::desktop) fn connect_session(&mut self, i: usize) {
+        let tab = &self.tabs[i];
+        if let Some(id) = &tab.target
+            && !tab.managed
+        {
+            let scope = tab.host.session_scope();
+            let seed = self
+                .tabs
+                .iter()
+                .filter(|t| {
+                    t.id != tab.id
+                        && can_share(t)
+                        && t.host.session_scope() == scope
+                        && t.host.self_host_id == tab.host.self_host_id
+                })
+                .find_map(|t| {
+                    let catalog = t.harness.recent_catalog()?;
+                    let eligible = t.harness.view.catalog.iter().any(|s| {
+                        s.id == *id && !s.archived && s.worker.is_none() && s.parent_id.is_none()
+                    }) || self
+                        .shared
+                        .links
+                        .get(&scope)
+                        .and_then(|l| l.doc.as_ref())
+                        .is_some_and(|d| d.session(id).is_some());
+                    eligible.then_some(catalog)
+                });
+            self.tabs[i].harness.initial_catalog = seed;
+        }
+        self.tabs[i].connect();
+    }
+
+    pub(in crate::desktop) fn connected_scope(t: &Tab) -> Option<String> {
+        can_share(t).then(|| t.host.session_scope())
+    }
+
+    pub(in crate::desktop) fn focus_after_close(&mut self, previous: Option<String>) {
+        let i = self.active.min(self.tabs.len() - 1);
+        self.focus(i);
+        let t = &self.tabs[i];
+        // The old anchor is already gone. Its selected successor may be
+        // asleep or a cold row from Open all. Never redial a different host.
+        if previous.is_some_and(|scope| scope == t.host.session_scope())
+            && !t.harness.view.online
+            && t.harness.view.error.is_none()
+            && (t.sharing.parked.is_some() || t.harness.view.status.is_empty())
+            && (t.sharing.parked.is_some()
+                || t.sharing
+                    .mark
+                    .as_ref()
+                    .is_some_and(|m| !m.detached && m.session == t.target))
+            && t.shareable(&self.rig)
+            && t.target
+                .as_ref()
+                .is_none_or(|id| t.check_direct_route(&self.rig, id).is_ok())
+        {
+            self.connect_session(i);
+        } else {
+            self.connect_shared_tab(i);
+        }
+    }
+
     // Clicking a restored tab is an explicit history request, including
     // local copies kept after a peer closed them and pre-sync servers.
     pub(in crate::desktop) fn connect_chosen_tab(&mut self, i: usize) {
@@ -264,7 +344,10 @@ impl Desktop {
             || !t.shareable(&self.rig)
             || !matches!(
                 t.host.profile,
-                Profile::ThisMac { .. } | Profile::Local { .. } | Profile::Iroh { .. }
+                Profile::ThisMac { .. }
+                    | Profile::Local { .. }
+                    | Profile::Iroh { .. }
+                    | Profile::Ssh { .. }
             )
             || t.target
                 .as_ref()
@@ -273,17 +356,19 @@ impl Desktop {
             return;
         }
         let scope = t.host.session_scope();
-        if self.tabs.iter().any(|s| {
-            let v = &s.harness.view;
-            !s.managed
-                && !s.pending
-                && !v.read_only
-                && v.online
-                && v.session_id == s.target
-                && s.host.session_scope() == scope
-                && v.host_id == s.host.self_host_id
-        }) {
-            self.tabs[i].connect();
+        if t.sharing.parked.is_some()
+            || self.tabs.iter().any(|s| {
+                let v = &s.harness.view;
+                !s.managed
+                    && !s.pending
+                    && !v.read_only
+                    && v.online
+                    && v.session_id == s.target
+                    && s.host.session_scope() == scope
+                    && v.host_id == s.host.self_host_id
+            })
+        {
+            self.connect_session(i);
         }
     }
 
@@ -298,7 +383,7 @@ impl Desktop {
                 .as_ref()
                 .is_some_and(|d| d.rows.iter().any(|r| r.matches(t) && self.listed(t, r)))
         }) {
-            self.tabs[i].connect();
+            self.connect_session(i);
         }
     }
 

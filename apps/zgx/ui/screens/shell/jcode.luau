@@ -94,7 +94,7 @@ local function project(s)
         end
         table.insert(chats,c)
     end
-    if v.online then
+    if v.online or v.sidebar_catalog then
         local by_id,ordered={},{}
         local function remember(source)
             local id=source.id
@@ -105,14 +105,14 @@ local function project(s)
             end
             return by_id[id]
         end
-        for _,row in ipairs(v.catalog) do remember(row) end
+        for _,row in ipairs(v.sidebar_catalog or v.catalog) do remember(row) end
         if not s.managed then
-            -- Two live attachments can have catalogs from different moments.
+            -- The active catalog may omit a tab outside its first page.
             -- Only overlay sessions from this connection's own machine.
             for _, t in ipairs(s.tabs or {}) do
-                if t.here and t.online and not t.managed then
+                if t.here and (t.online or t.parked) and not t.managed then
                     add(t.cwd)
-                    local item=remember({id=t.session,title=t.title,working_dir=t.cwd})
+                    local item=remember({id=t.session,title=t.title,working_dir=t.cwd,agent_label=t.agent_label})
                     if item then
                         item.working_dir=t.cwd or item.working_dir
                         item.status=t.session_status or item.status

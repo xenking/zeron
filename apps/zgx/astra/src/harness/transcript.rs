@@ -711,8 +711,16 @@ impl Worker {
                 }
             }
             SessionStatus {
-                session_id, status, ..
-            } if session_id == id => self.set_status(status),
+                session_id,
+                status,
+                pending_soft_interrupts,
+            } if session_id == id => {
+                // Status events without a queue snapshot leave its state unknown.
+                if let Some(count) = pending_soft_interrupts {
+                    self.view.soft_interrupts_pending = count > 0;
+                }
+                self.set_status(status);
+            }
             ConnectionPhase { session_id, phase } if session_id == id => {
                 self.view.egress = api::is_waiting_for_egress_phase(&phase).then(|| phase.clone());
                 self.view.status = phase;
@@ -776,8 +784,13 @@ impl Worker {
             TurnDone {
                 session_id,
                 success,
+                pending_soft_interrupts,
                 ..
             } if session_id == id => {
+                // Only a capable bridge omits the count specifically for zero.
+                if pending_soft_interrupts.is_some() || self.client.supports("soft_interrupt_ids") {
+                    self.view.soft_interrupts_pending = pending_soft_interrupts.unwrap_or(0) > 0;
+                }
                 if let Some((start, prompt)) = self.session.observed_turn.take()
                     && success != Some(false)
                     && self

@@ -7,11 +7,14 @@ use super::{
 use crate::harness::Profile;
 use jcode_sdk::{
     ApiEvent, ApiRequest, JcodeClient,
-    desktop_state::{DesktopStateMirror, DesktopStatePut, DesktopStateUpdate},
+    desktop_state::{
+        DesktopActivity, DesktopMessage, DesktopStateMirror, DesktopStatePut, DesktopStateStream,
+        DesktopStateUpdate,
+    },
 };
-use jcode_session_types::desktop_state::DESKTOP_SPLITS_CAPABILITY;
+use jcode_session_types::desktop_state::{DESKTOP_ACTIVITY_CAPABILITY, DESKTOP_SPLITS_CAPABILITY};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc,
@@ -21,12 +24,44 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) struct Activity {
+    pub watched: Arc<HashSet<String>>,
+    pub active: HashSet<String>,
+}
+
+// One ephemeral set per subscription. A fresh server snapshot wins over
+// earlier pushes that were buffered while the new filter was in flight.
+#[derive(Default)]
+struct Watch {
+    ids: Arc<HashSet<String>>,
+    revision: u64,
+}
+
+impl Watch {
+    fn event(&mut self, snapshot: DesktopActivity) -> Option<Event> {
+        if snapshot.revision <= self.revision {
+            return None;
+        }
+        self.revision = snapshot.revision;
+        Some(Event::Activity(Some(Activity {
+            watched: self.ids.clone(),
+            active: snapshot
+                .active
+                .into_iter()
+                .filter(|id| self.ids.contains(id))
+                .collect(),
+        })))
+    }
+}
+
 enum Event {
+    Activity(Option<Activity>),
     Snapshot(Arc<Document>, Option<Ack>),
     Lost,
 }
 
 pub(super) struct Link {
+    pub activity: Option<Activity>,
     pub anchor: (u64, u64),
     pub doc: Option<Arc<Document>>,
     pub lost: bool,
@@ -53,6 +88,7 @@ impl Link {
             .spawn(move || worker.run());
         Self {
             anchor,
+            activity: None,
             doc: None,
             lost: false,
             busy: false,
@@ -73,6 +109,10 @@ impl Link {
         let mut ack = None;
         loop {
             match self.rx.try_recv() {
+                Ok(Event::Activity(activity)) => {
+                    self.activity = activity;
+                    changed = true;
+                }
                 Ok(Event::Snapshot(doc, reply)) => {
                     if reply.is_some() {
                         self.busy = false;
@@ -88,6 +128,7 @@ impl Link {
                 Ok(Event::Lost) | Err(TryRecvError::Disconnected) => {
                     changed |= !self.lost;
                     self.lost = true;
+                    self.activity = None;
                     self.doc = None;
                     self.busy = false;
                     break;
@@ -151,6 +192,11 @@ impl Worker {
         {
             return Ok(());
         }
+        let mut watch = self
+            .active
+            .supports(DESKTOP_ACTIVITY_CAPABILITY)
+            .then(Watch::default);
+        self.refresh_watch(&mut watch, &stream, &doc)?;
         // A stable subscription restores the reconnect budget. An endpoint
         // that repeatedly accepts and immediately closes still backs off.
         let subscribed = Instant::now();
@@ -229,11 +275,20 @@ impl Worker {
                     reply = Some(ack);
                 }
                 Err(TryRecvError::Empty) => {
-                    let Some(update) = stream
-                        .next_timeout(Duration::from_millis(80))
+                    let Some(message) = stream
+                        .next_message_timeout(Duration::from_millis(80))
                         .map_err(|_| ())?
                     else {
                         continue;
+                    };
+                    let update = match message {
+                        DesktopMessage::Update(update) => update,
+                        DesktopMessage::Activity(snapshot) => {
+                            if let Some(event) = watch.as_mut().and_then(|w| w.event(snapshot)) {
+                                self.results.send(event).map_err(|_| ())?;
+                            }
+                            continue;
+                        }
                     };
                     match &update {
                         DesktopStateUpdate::Changed { rev, .. } if *rev <= m.rev() => continue,
@@ -258,7 +313,8 @@ impl Worker {
                 }
             }
             if m.rev() != doc.rev {
-                doc = Arc::new(cache.read(&m, |ids| self.resolve(ids))?)
+                doc = Arc::new(cache.read(&m, |ids| self.resolve(ids))?);
+                self.refresh_watch(&mut watch, &stream, &doc)?;
             }
             if self
                 .results
@@ -268,6 +324,33 @@ impl Worker {
                 return Ok(());
             }
         }
+    }
+
+    fn refresh_watch(
+        &self,
+        watch: &mut Option<Watch>,
+        stream: &DesktopStateStream,
+        doc: &Document,
+    ) -> Result<(), ()> {
+        let Some(current) = watch else { return Ok(()) };
+        let ids: HashSet<_> = doc.rows.iter().filter_map(|r| r.session.clone()).collect();
+        if ids == *current.ids {
+            return Ok(());
+        }
+        // An older bridge or a rejected filter must never interfere with
+        // shared drafts. Keep ordinary chat streams open on that connection.
+        let event = stream
+            .watch_activity(ids.iter().cloned().collect())
+            .ok()
+            .and_then(|snapshot| {
+                current.ids = Arc::new(ids);
+                current.event(snapshot)
+            })
+            .unwrap_or_else(|| {
+                *watch = None;
+                Event::Activity(None)
+            });
+        self.results.send(event).map_err(|_| ())
     }
 
     fn resolve(&self, ids: Vec<String>) -> Result<HashMap<String, String>, ()> {
@@ -328,6 +411,7 @@ mod tests {
             scope.clone(),
             Link {
                 anchor: (d.tab().id, 0),
+                activity: None,
                 doc: Some(doc),
                 lost: false,
                 busy: false,
@@ -337,6 +421,30 @@ mod tests {
             },
         );
         (scope, events, writes)
+    }
+
+    #[test]
+    fn activity_filters_stale_and_unwatched_sessions() {
+        let mut watch = Watch {
+            ids: Arc::new(["chat".into()].into()),
+            revision: 6,
+        };
+        let snapshot = |revision| DesktopActivity {
+            revision,
+            active: vec!["other".into(), "chat".into()],
+        };
+        assert!(watch.event(snapshot(5)).is_none());
+        assert!(watch.event(snapshot(6)).is_none());
+        let Some(Event::Activity(Some(activity))) = watch.event(snapshot(7)) else {
+            panic!()
+        };
+        assert_eq!(activity.active, ["chat".into()].into());
+        watch.ids = Arc::default();
+        assert!(watch.event(snapshot(7)).is_none());
+        let Some(Event::Activity(Some(activity))) = watch.event(snapshot(8)) else {
+            panic!()
+        };
+        assert!(activity.active.is_empty());
     }
 
     #[test]

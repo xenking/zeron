@@ -407,7 +407,7 @@ fn can_discover(socket: &Path) -> bool {
     default_route(socket) && local_start::missing(socket)
 }
 
-const SDK_REVISION: &str = "753d5edf3a140fc924f72e65f114a695d1b10e56";
+const SDK_REVISION: &str = "fb0a84b76b5b6a8215b35cd8ff682475866b82a1";
 const BUNDLE_075: &str = "cd555c0c089eacd5fac80b7bc21821fe98412150";
 const BUNDLE_074: &str = "3227174fa150bbedc6533988b0b3926a3af5ccee";
 const BUNDLE_073: &str = "0d3dd9499e3a1b3fb4adc9bcc37e1cb31f4169fc";

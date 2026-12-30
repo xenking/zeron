@@ -31,6 +31,10 @@ pub(super) struct Files {
 }
 
 impl Files {
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub(super) fn clear_key(&mut self, scope: &str, key: &str) {
         self.entries.retain(|e| e.scope != scope || e.key != key);
     }

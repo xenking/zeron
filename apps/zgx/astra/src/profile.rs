@@ -596,9 +596,9 @@ impl Store {
         if !path.try_exists()? {
             return Ok(T::default());
         }
-        Ok(serde_json::from_reader(
-            std::io::BufReader::new(open_private(&path)?.take(2 * 1024 * 1024)),
-        )?)
+        Ok(serde_json::from_reader(std::io::BufReader::new(
+            open_private(&path)?.take(2 * 1024 * 1024),
+        ))?)
     }
     pub(crate) fn write_layout<T: serde::de::DeserializeOwned + Default + PartialEq + Serialize>(
         &self,

@@ -11,7 +11,7 @@ pub struct Context {
     notice: Option<String>,
     pub(super) local_mcp: bool,
     mcp: Vec<Server>,
-    loading: bool,
+    pub(super) loading: bool,
     mcp_notice: Option<String>,
     pub preview: Option<Preview>,
 }

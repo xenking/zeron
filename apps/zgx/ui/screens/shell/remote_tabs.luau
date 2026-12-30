@@ -1,5 +1,6 @@
 -- Reuse the sidebar's virtual list. A row is a reference, never a session attach.
 local ds = require("@ds")
+local Spinner = require("@ds/status").Spinner
 local state = ui.shared("astra", {} :: any)
 local panel = ui.shared("astra.panel", "")
 local folded = ui.state("remote_tabs_folded", false)
@@ -82,7 +83,10 @@ function M.row(id: string): Node
 		ds.Icon { name = function() return if current().compose then "pen" else "chat-round-line" end, size = 13 },
 		ui.text { function() return current().title end, literal = true, truncate = true, min_w = 0,
 			grow = 1, text_size = "$font.size.sm" },
-		ui.show(function() return current().open end, function()
+		ui.show(function() return current().active end, function()
+			return Spinner { size = 12, ink = "$text.secondary" }
+		end),
+		ui.show(function() return current().open and not current().active end, function()
 			return ds.Icon { name = "check", size = 12 }
 		end),
 	}

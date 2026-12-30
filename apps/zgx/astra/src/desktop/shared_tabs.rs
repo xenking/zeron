@@ -12,6 +12,7 @@ mod content;
 mod document;
 mod geometry;
 mod link;
+mod parking;
 mod reconcile;
 mod sidebar;
 mod writer;
@@ -37,6 +38,13 @@ pub(super) struct Closed {
     remote: Stamp,
 }
 
+// Enough for the project list while the transcript and workspace are asleep.
+// This stays in memory and is never copied into Desktop state.
+pub(super) struct Parked {
+    pub cwd: Option<String>,
+    pub role: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct Local {
     pub mark: Option<Mark>,
@@ -44,6 +52,8 @@ pub(super) struct Local {
     // Do not sync the placeholder created on first launch or last close.
     pub requested: Option<String>,
     pub last_title: Option<String>,
+    pub idle_since: Option<Instant>,
+    pub parked: Option<Parked>,
     // A private fingerprint never leaves this client. Only recompute following
     // a durable checkpoint, not on each token in any of the other 50 chats.
     signature: Option<(Stamp, bool, Stamp)>,
@@ -61,6 +71,7 @@ pub(super) struct Shared {
     pub incoming: Value,
     pub changed: bool,
     last_scan: Option<Instant>,
+    last_park_scan: Option<Instant>,
 }
 
 fn allowed(rig: &Rig, host: Option<&String>, id: &str) -> bool {
@@ -108,7 +119,6 @@ impl Local {
         self.requested = None;
     }
 
-    #[cfg(test)]
     pub fn settled(&self) -> bool {
         self.issue.is_none()
             && self.mark.as_ref().is_some_and(|m| {
@@ -261,6 +271,9 @@ impl Desktop {
         }
         for (scope, ack) in acks {
             shared.ack(&scope, &mut self.tabs, ack)
+        }
+        if redraw {
+            shared.last_park_scan = None;
         }
         shared.changed |= redraw;
         if !shared.changed
