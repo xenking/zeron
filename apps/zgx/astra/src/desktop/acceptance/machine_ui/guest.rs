@@ -57,6 +57,18 @@ fn guest_connections_and_trace() {
     ui.app.frames(24);
     let row = format!(r##"#shell-sidebar >> role:button "{TITLE}""##);
     assert!(ui.app.find(&row).is_some(), "Guest checkout missing");
+    if mode == "ssh" && root.join("allow-guest-rename").exists() {
+        let work = read("allow-guest-rename");
+        assert!(work.starts_with("/run/ztest-") && work.ends_with("/workspace"));
+        assert_eq!(Path::new(&work).components().count(), 4);
+        assert_eq!(read("allow-guest-replace"), work);
+        let changed = "Check remote channel";
+        super::super::navigation::rename(&mut ui, TITLE, changed);
+        assert!(ui.desk.borrow().tab().target.is_none());
+        ui.capture("lan-ssh-rename");
+        super::super::navigation::rename(&mut ui, changed, TITLE);
+        assert!(ui.desk.borrow().tab().target.is_none());
+    }
     ui.app.click(&row);
     ui.settle(|d| {
         let v = &d.tab().harness.view;

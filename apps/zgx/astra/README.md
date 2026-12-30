@@ -69,7 +69,9 @@ and relay policy.
 For SSH, use an existing alias or `user@host`. The Jcode SDK uses
 non-interactive SSH with strict host-key checking. Configure authentication
 and the remote Jcode stdio bridge first. The client does not install remote
-software or fall back to this Mac. Use **Save profile** to keep a profile and
+software or fall back to this Mac. Secondary channels for an open SSH tab
+reuse its authenticated connection. If it drops, reconnect the tab before
+trying again. Use **Save profile** to keep a profile and
 **Default machine for new chats** to choose the destination of ⌘N.
 A session and its permissions always stay on their original host.
 When available, the server identity also scopes private session drafts,

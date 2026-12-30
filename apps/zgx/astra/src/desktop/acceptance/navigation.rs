@@ -40,13 +40,12 @@ fn rename_collection_search_and_resume_roundtrip() {
     resume(&mut open(), "session_1");
 }
 
-fn organize(ui: &mut Window, old: &str, id: &str) {
+pub(super) fn rename(ui: &mut Window, old: &str, title: &str) {
     context(ui, old);
     ui.app.click(r#"role:menuitem "Rename""#);
     ui.app.frames(30);
     assert!(ui.app.find(r#"role:textbox "Session name""#).is_some());
-    ui.app
-        .fill(r#"role:textbox "Session name""#, "Release notes");
+    ui.app.fill(r#"role:textbox "Session name""#, title);
     ui.app.keys("Enter");
     ui.settle(|d| {
         assert!(
@@ -60,9 +59,13 @@ fn organize(ui: &mut Window, old: &str, id: &str) {
             .view
             .catalog
             .iter()
-            .any(|c| c.title == "Release notes")
+            .any(|c| c.title == title)
     });
     ui.app.frames(18);
+}
+
+fn organize(ui: &mut Window, old: &str, id: &str) {
+    rename(ui, old, "Release notes");
     context(ui, "Release notes");
     ui.app.hover(r#"role:menuitem "Move to collection""#);
     ui.app.frames(40);

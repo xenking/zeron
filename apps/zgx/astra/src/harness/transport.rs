@@ -68,6 +68,7 @@ impl Profile {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn dial(&self) -> Result<JcodeClient> {
         self.dial_with_applets(false)
     }
@@ -77,9 +78,21 @@ impl Profile {
             && (active.local_session_daemon().is_some() || active.openrig_self_host_id().is_some())
     }
 
+    // Always open additional SSH channels through the tab's authenticated
+    // connection. Re-resolving the alias could silently change the target.
+    fn secondary(&self, active: &JcodeClient) -> Result<JcodeClient> {
+        if matches!(self, Self::Ssh { .. }) {
+            return active
+                .shared_ssh_transport()
+                .ok_or("SSH disconnected. Reconnect first.")?
+                .connect()
+                .map_err(reason);
+        }
+        self.open_transport(false)
+    }
+
     // A bridge can stay alive across daemon restarts. Check both identities.
-    // SSH may start a different bridge process for each connection.
-    pub(super) fn matches_host(&self, active: &JcodeClient, peer: &JcodeClient) -> bool {
+    fn matches_host(&self, active: &JcodeClient, peer: &JcodeClient) -> bool {
         !active.is_closed()
             && !peer.is_closed()
             && peer.server == active.server
@@ -90,6 +103,21 @@ impl Profile {
             && (!self.is_local() || peer.runtime_identity == active.runtime_identity)
     }
 
+    pub(super) fn session_channel(&self, active: &JcodeClient) -> Result<JcodeClient> {
+        let peer = Self::ping(self.secondary(active)?)?;
+        // Each new SSH channel runs its own jcode api --stdio process.
+        let mut expected = active.runtime_identity.clone();
+        if matches!(self, Self::Ssh { .. })
+            && let (Some(current), Some(next)) = (&mut expected, &peer.runtime_identity)
+        {
+            current.pid = next.pid;
+        }
+        if !self.matches_host(active, &peer) || peer.runtime_identity != expected {
+            return Err("The selected server changed. Reconnect first.".into());
+        }
+        Ok(peer)
+    }
+
     /// Open a separate request channel, without attaching the active session.
     /// The same socket path can name a different server after a restart.
     pub(crate) fn same_host_connection(&self, active: &JcodeClient) -> Result<JcodeClient> {
@@ -97,7 +125,8 @@ impl Profile {
             return Err("Reconnect to the selected Jcode host.".into());
         }
         let peer = self
-            .dial()
+            .secondary(active)
+            .and_then(Self::ping)
             .map_err(|_| "Could not reach this Jcode host.")?;
         if !self.matches_host(active, &peer) {
             return Err("Jcode connection changed. Reconnect before continuing.".into());
@@ -106,7 +135,10 @@ impl Profile {
     }
 
     pub(super) fn dial_with_applets(&self, enabled: bool) -> Result<JcodeClient> {
-        let client = self.open_transport(enabled && !matches!(self, Self::Private { .. }))?;
+        Self::ping(self.open_transport(enabled && !matches!(self, Self::Private { .. }))?)
+    }
+
+    fn ping(client: JcodeClient) -> Result<JcodeClient> {
         let frame = client.request(ApiRequest::Ping).map_err(reason)?;
         if frame.v != api::API_VERSION_MAJOR || !matches!(frame.event, ApiEvent::Pong) {
             return Err("Expected a Harness v1 pong".into());
@@ -127,7 +159,7 @@ impl Profile {
         {
             return Err("This connection cannot restore Desktop tabs.".into());
         }
-        let peer = self.open_transport(false).map_err(|error| {
+        let peer = self.secondary(active).map_err(|error| {
             if error == PAIR_REVOKED {
                 PAIR_REVOKED
             } else {
@@ -221,7 +253,7 @@ impl Profile {
                 self.validate_remote()?;
                 // The SDK opens the remote Harness stdio bridge over system SSH.
                 // No local runtime, password prompts, installation or host-key enrollment.
-                JcodeClient::connect_ssh(sdk::SshConnectOptions {
+                sdk::SharedSshTransport::new(sdk::SshConnectOptions {
                     client_name: options.client_name,
                     supports_user_response: options.supports_user_response,
                     supports_applets,
@@ -229,6 +261,7 @@ impl Profile {
                     connect_timeout: Duration::from_secs(15),
                     ..sdk::SshConnectOptions::new(alias)
                 })
+                .and_then(|ssh| ssh.connect())
             }
             Self::Iroh { target, relay_urls } => {
                 options.socket_path = Some(PathBuf::new());
@@ -709,18 +742,44 @@ mod policy_tests {
     fn ssh_uses_system_alias_and_verified_noninteractive_sdk_bridge() {
         use std::{env, fs, os::unix::fs::PermissionsExt};
         const STUB: &str = r#"#!/usr/bin/python3
-import json, sys
+import json, os, socket, sys
 assert 'StrictHostKeyChecking=yes' in sys.argv and 'BatchMode=yes' in sys.argv
 assert 'ForwardAgent=no' in sys.argv and 'PermitLocalCommand=no' in sys.argv
+control = sys.argv[sys.argv.index('-S') + 1]
+if 'ControlMaster=yes' in sys.argv:
+    if sys.argv[-1] == 'missing.invalid':
+        sys.exit(1)
+    assert sys.argv[-2:] == ['--','user@build-dev']
+    assert 'SessionType=none' in sys.argv
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(control)
+        listener.listen()
+        while True:
+            listener.accept()[0].close()
+assert 'ControlMaster=no' in sys.argv and 'ProxyCommand=/bin/false' in sys.argv
+assert 'ProxyJump=none' in sys.argv
+with socket.socket(socket.AF_UNIX) as channel:
+    channel.connect(control)
 assert '-F' not in sys.argv and sys.argv[-3] == '--'
 assert sys.argv[-1].endswith(' --no-update api --stdio')
-if sys.argv[-2] == 'missing.invalid':
-    sys.exit(1)
 assert sys.argv[-2] == 'user@build-dev'
+with open(os.path.join(os.environ['HOME'], 'channels'), 'a') as f:
+    print(control, file=f)
 for line in sys.stdin:
     req = json.loads(line)
     if req['req'] == 'hello':
-        reply = dict(ev='hello_ok',version=1,server='synthetic',capabilities=['sessions'])
+        identity = dict(pid=os.getpid(), binary_path='/test/jcode', git_hash='abcdef', generation=1)
+        reply = dict(ev='hello_ok',version=1,server='synthetic',capabilities=['sessions'],
+                     runtime_identity=identity)
+    elif req['req'] == 'list_sessions':
+        reply = dict(ev='sessions',sessions=[dict(session_id='lab', title='Lab', status='idle')],workers={})
+    elif req['req'] == 'attach_session':
+        reply = dict(ev='attached',session=dict(session_id='lab', title='Lab', status='idle'),pending_ask_ids=[])
+    elif req['req'] in ('rename_session','detach_session'):
+        assert req['session_id'] == 'lab'
+        with open(os.path.join(os.environ['HOME'], 'operations'), 'a') as f:
+            print(req['req'], file=f)
+        reply = dict(ev='ok')
     else:
         assert req['req'] == 'ping'
         reply = dict(ev='pong')
@@ -736,7 +795,25 @@ for line in sys.stdin:
             let profile = Profile::Ssh {
                 alias: "user@build-dev".into(),
             };
-            assert_eq!(profile.dial().unwrap().server, "synthetic");
+            let active = profile.dial().unwrap();
+            assert_eq!(active.server, "synthetic");
+            let mut worker = Worker::new(active, 1, Arc::new(AtomicU64::new(1)), false, false);
+            worker.catalog().unwrap();
+            worker
+                .command(Command::Rename {
+                    profile,
+                    id: "lab".into(),
+                    title: "Updated".into(),
+                })
+                .unwrap();
+            assert_eq!(
+                fs::read_to_string(Path::new(&path).join("operations")).unwrap(),
+                "rename_session\ndetach_session\n"
+            );
+            let channels = fs::read_to_string(Path::new(&path).join("channels")).unwrap();
+            let paths = channels.lines().collect::<Vec<_>>();
+            assert_eq!(paths.len(), 2);
+            assert_eq!(paths[0], paths[1]);
             assert!(
                 Profile::Ssh {
                     alias: "missing.invalid".into()

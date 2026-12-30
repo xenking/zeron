@@ -264,12 +264,10 @@ impl Worker {
         let attach = reuse.is_none();
         let client = match reuse {
             Some(client) => client,
-            None => profile.dial()?,
+            None => profile.session_channel(&self.client)?,
         };
         self.active()?;
-        if !profile.matches_host(&self.client, &client)
-            || client.runtime_identity != self.client.runtime_identity
-            || !client.supports(sdk::SIDE_QUESTIONS_CAPABILITY)
+        if !client.supports(sdk::SIDE_QUESTIONS_CAPABILITY)
             || (!attachments.is_empty() && !client.supports(api::FILE_ATTACHMENTS_CAPABILITY))
         {
             return Err("The selected server changed. Reconnect first.".into());

@@ -61,12 +61,7 @@ impl Worker {
                         .rename_session(&id, Some(title))
                         .map_err(reason)?;
                 } else {
-                    let client = profile.dial()?;
-                    if !profile.matches_host(&self.client, &client)
-                        || client.runtime_identity != self.client.runtime_identity
-                    {
-                        return Err("The selected server changed. Reconnect first.".into());
-                    }
+                    let client = profile.session_channel(&self.client)?;
                     self.active()?;
                     let session = client.attach_session(&id).map_err(reason)?;
                     if session.session_id != id {

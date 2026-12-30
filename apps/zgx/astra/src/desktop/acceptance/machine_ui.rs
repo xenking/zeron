@@ -136,6 +136,15 @@ fn connections_save_alias_change_default_reopen_iroh_and_revoke() {
     const KEY: &str = "ASTRA_MACHINE_UI_TEST";
     const STUB: &str = r#"#!/bin/sh
 case "$*" in
+    *ControlMaster=yes*restore.invalid*)
+        while [ "$#" -gt 1 ] && [ "$1" != "-S" ]; do shift; done
+        exec /usr/bin/python3 -I -c '
+import socket, sys
+with socket.socket(socket.AF_UNIX) as listener:
+    listener.bind(sys.argv[1])
+    listener.listen()
+    while True:
+        listener.accept()[0].close()' "$2" ;;
     *restore.invalid*) exec /usr/bin/nc -U "$HOME/peer.sock" ;;
 esac
 echo no >> "$HOME/ssh-called"
