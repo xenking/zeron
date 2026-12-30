@@ -142,7 +142,13 @@ fn side_reply_and_context_show_the_grip_only_for_overflow() {
     state["j"]["details"] = json!({"categories":(0..25).map(|i|json!({"kind":format!("tool_{i}"),"tokens":100})).collect::<Vec<_>>()});
     apply(&mut app, &state);
     app.click("#composer-context");
+    app.frames(24);
+    assert!(app.find("#context-scroll").is_none() && app.find("#context-resize").is_none());
+    app.click("#context-breakdown");
     resize(&mut app, "context", "#context-scroll");
+    app.click("#context-breakdown");
+    app.frames(12);
+    assert!(app.find("#context-scroll").is_none() && app.find("#context-resize").is_none());
     app.keys("Escape");
     assert_eq!(app.text("#draft"), "Unsent review");
     assert!(
