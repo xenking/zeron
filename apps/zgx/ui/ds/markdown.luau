@@ -19,6 +19,7 @@ local look = require("@self/look")
 
 export type LinkEntry = Links.Entry
 export type Props = {
+	static_links: boolean?,
 	veil: boolean?,
 	veil_seed: boolean?,
 	text: string | () -> string,
@@ -297,6 +298,7 @@ local function veil_pieces(fading: { VeilChunk }, from: number, to: number, piec
 end
 
 type Ctx = {
+	static_links: boolean?,
 	veil: Veil?,
 	veil_seed: boolean?,
 	image: ((src: string) -> string?)?,
@@ -735,7 +737,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 			attachment_chip(span, r.x, { kind = "file", icon = "cursor" })
 		elseif chip and chip.skill then
 			invocation_chip(span, "$" .. chip.skill)
-		elseif r.a then
+		elseif r.a and not (ctx and ctx.static_links) then
 			span.color = accented_ink(span.color)
 			span.underline = true
 			span.underline_offset = 4
@@ -1657,8 +1659,8 @@ end
 return function(props: Props): Node
 	local text = props.text
 	local opts: MarkdownOptions = { key = props.key, breaks = props.breaks }
-	local ctx: Ctx? = if props.image or props.open or props.link_menu or props.link_chip or props.attached or props.task or props.pictures or props.small
-		then { image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
+	local ctx: Ctx? = if props.image or props.open or props.link_menu or props.link_chip or props.attached or props.task or props.pictures or props.small or props.static_links
+		then { image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small, static_links = props.static_links }
 		else nil
 	if type(text) == "function" then
 		ctx = ctx or { tasks = {} }

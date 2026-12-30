@@ -39,6 +39,56 @@ fn keys(app: &mut TestApp, sequence: &[&str]) {
     }
 }
 
+fn visible(app: &mut TestApp, id: &str) -> bool {
+    app.find(id)
+        .is_some_and(|node| app.ui.scene.borrow().layout_visible(node))
+}
+
+#[test]
+fn inline_ask_owns_the_keyboard_until_the_message_and_its_selection_return() {
+    window(|app, state, trace| {
+        state["draft"]["text"] = json!("Keep this prompt");
+        publish(app, state);
+        click(app, "#draft");
+        let editor = app.ui.focused_editor().unwrap();
+        editor.set_selection(5, 9);
+        state["j"]["decisions"] = json!([request()]);
+        publish(app, state);
+        assert!(app.find("#ask-tasks").is_none());
+        for id in ["#draft", "#send", "#composer-toolbar"] {
+            assert!(!visible(app, id), "{id} visible below an inline request");
+        }
+        assert!(app.host.run_command("shell.focus_composer"));
+        assert!(app.host.run_command("shell.model_picker"));
+        keys(app, &["i", "cmd+/"]);
+        assert!(
+            app.tree()
+                .lines()
+                .any(|l| l.contains("#ask-card") && l.contains("focused"))
+        );
+        assert!(
+            !app.tree()
+                .lines()
+                .any(|l| l.contains(" dialog ") && !l.contains(" hidden"))
+        );
+        click(app, "#ask-collapse");
+        for id in ["#draft", "#send", "#composer-toolbar"] {
+            assert!(visible(app, id), "{id} not restored after collapse");
+        }
+        assert_eq!(app.ui.focused_editor().unwrap().selection(), (5, 9));
+        assert_eq!(app.text("#draft"), "Keep this prompt");
+        click(app, "#decision-review");
+        keys(app, &["Escape"]);
+        assert_eq!(app.ui.focused_editor().unwrap().selection(), (5, 9));
+        assert!(
+            !trace
+                .borrow()
+                .iter()
+                .any(|e| matches!(e["op"].as_str(), Some("decision" | "send")))
+        );
+    });
+}
+
 fn vote(calls: &[Value]) -> &Value {
     assert!(!calls.iter().any(|e| e["op"] == "send"));
     let mut votes = calls
@@ -148,13 +198,14 @@ fn keyboard_editing_other_and_comments_escapes_back_to_the_composer() {
         keys(app, &["Tab"]);
         assert!(app.find("#ask-option-2-1").is_some());
         keys(app, &["Escape"]);
-        assert!(app.find("#ask-card").is_some());
+        assert!(app.find("#ask-card").is_none());
         assert!(
             app.tree()
                 .lines()
                 .any(|l| l.contains("#draft") && l.contains("focused"))
         );
         assert!(!trace.borrow().iter().any(|e| e["op"] == "decision"));
+        click(app, "#decision-review");
         click(app, "#ask-option-2-2");
         keys(app, &["Enter", "Enter"]);
         assert_eq!(
@@ -303,12 +354,12 @@ fn overlapping_requests_cannot_steal_notes_or_turn_discard_into_an_answer() {
         state["j"]["decisions"] = json!([second, first]);
         publish(app, state);
         assert_eq!(app.text("#ask-other-1"), "Release is private");
-        click(app, "#ask-previous-request");
+        click(app, "#ask-task-worker");
         assert!(!app.tree().contains("Release is private"));
         app.fill("#ask-other-1", "Debug report");
-        click(app, "#ask-next-request");
+        click(app, "#ask-task-q");
         assert_eq!(app.text("#ask-other-1"), "Release is private");
-        click(app, "#ask-previous-request");
+        click(app, "#ask-task-worker");
         assert_eq!(app.text("#ask-other-1"), "Debug report");
         click(app, "#ask-decline");
         let calls = trace.borrow();
@@ -316,6 +367,121 @@ fn overlapping_requests_cannot_steal_notes_or_turn_discard_into_an_answer() {
         assert_eq!(sent["stamp"], "worker");
         assert_eq!(sent["decline"], true);
         assert!(sent.get("answers").is_none());
+    });
+}
+
+#[test]
+fn option_pictures_load_only_for_the_visible_local_owner() {
+    use std::{cell::RefCell, rc::Rc};
+    use zgx_script::Value as Lua;
+    window(|app, state, trace| {
+        let reads = Rc::new(RefCell::new(Vec::new()));
+        let calls = reads.clone();
+        let pixel = zgx::image::ImageData::new(1, 1, vec![40, 105, 219, 255]).unwrap();
+        app.host.image("ask-local", Some(Arc::new(pixel)));
+        app.host.async_action("files.chat_image", move |arg| {
+            calls
+                .borrow_mut()
+                .push(serde_json::from_str::<Value>(&arg.to_json()).unwrap());
+            async { Ok(Lua::record([("src", Lua::from("host:ask-local"))])) }
+        });
+        let mut local = request();
+        local["source"] = state["token"].clone();
+        local["questions"][0]["options"][1]["description"] = json!(
+            "Inspect the preview.\n\n![Local chart](chart.png)\n\n![Remote chart](https://example.invalid/chart.png)"
+        );
+        let mut worker = local.clone();
+        worker["id"] = json!("ask:worker");
+        worker["stamp"] = json!("worker");
+        worker["owner"] = json!("worker");
+        worker["source"] = json!("worker-5");
+        state["j"]["working_dir"] = json!("/workspace");
+        state["j"]["decisions"] = json!([local, worker]);
+        publish(app, state);
+        app.frames(20);
+        assert!(reads.borrow().is_empty());
+        click(app, "#ask-option-1-2");
+        assert!(app.wait_until(|a| {
+            a.host.states().iter().any(|(key, value)| {
+                key.ends_with("::reply_images") && value.to_json().contains("host:ask-local")
+            })
+        }));
+        assert!(app.tree().contains("Remote chart"));
+        click(app, "#ask-task-worker");
+        click(app, "#ask-option-1-2");
+        assert!(app.tree().contains("Local chart"));
+        assert_eq!(
+            reads.borrow().as_slice(),
+            &[json!({
+                "target":{"chat":"root","device":state["token"]}, "path":"/workspace/chart.png"
+            })]
+        );
+        assert!(!trace.borrow().iter().any(|e| e["op"] == "decision"));
+    });
+}
+
+#[test]
+fn rich_options_preview_diagrams_tables_and_code_without_answering_on_focus() {
+    window(|app, state, trace| {
+        crate::mermaid::install(&app.host, None);
+        let mut card = request();
+        card["questions"][0]["options"] = json!([
+            {"label":"Dictation (Recommended)", "description":"Voice input in chat and answers.\n\nKeep the **microphone** inside the field.\n\n```mermaid\nflowchart LR\n A[Speech] --> B[Text]\n B --> C[Draft]\n B --> D[Cancel]\n```"},
+            {"label":"Switching tabs", "description":"Check answer order and draft isolation.\n\n| Action | Draft |\n|---|---|\n| First tab | Keep text |\n| Second tab | Empty |"},
+            {"label":"Reconnect","description":"Restore without resending.\n\n```rust\nassert_eq!(sends, 1);\n```"},
+            {"label":"Keyboard","description":"Navigate fields and buttons."},
+            {"label":"Images","description":"Local previews only.\n\n![Remote preview](https://example.invalid/image.png)\n\n![Worker preview](local.png)"}
+        ]);
+        state["j"]["working_dir"] = json!("/workspace");
+        state["j"]["capabilities"] = json!(["transcribe_v1"]);
+        state["j"]["decisions"] = json!([card]);
+        publish(app, state);
+        assert!(app.wait_until(|ui| ui.tree().contains("View diagram")));
+        app.frames(32);
+        crate::ui_tests::capture(app, "ask-details", 1320, 846);
+        let first = app.bounds("#ask-option-1-1");
+        let body = app.bounds("#ask-detail-1-1");
+        assert!(body.x >= first.x + first.width, "{body:?} {first:?}");
+        click(app, r#"role:button "Show source""#);
+        assert!(app.tree().contains("flowchart LR"));
+        click(app, r#"role:button "Show diagram""#);
+        click(app, "#ask-option-1-2");
+        assert_eq!(first.y, app.bounds("#ask-option-1-1").y);
+        assert!(app.find("#ask-detail-1-2").is_some());
+        assert!(app.tree().contains("Keep text"));
+        crate::ui_tests::capture(app, "ask-details-table", 1320, 846);
+        keys(app, &["ArrowDown"]);
+        assert!(app.find("#ask-detail-1-3").is_some());
+        assert!(app.tree().contains("sends"));
+        click(app, "#ask-check-1-3");
+        click(app, "#ask-comment-1-3");
+        app.fill("#comment-q-1-3", "Use the local socket");
+        app.frames(12);
+        crate::ui_tests::capture(app, "ask-details-code", 1320, 846);
+        app.ui.scene.borrow_mut().resize(820., 740.);
+        app.frames(20);
+        crate::ui_tests::capture(app, "ask-details-narrow", 820, 740);
+        let heading = app.bounds("#ask-option-1-3");
+        let stacked = app.bounds("#ask-detail-1-3");
+        assert!(
+            stacked.y >= heading.y + heading.height,
+            "{stacked:?} {heading:?}"
+        );
+        assert!(app.find("#ask-resize").is_some());
+        assert_eq!(app.text("#comment-q-1-3"), "Use the local socket");
+        click(app, "#ask-option-1-3");
+        keys(app, &["ArrowDown", "ArrowDown"]);
+        assert!(app.find("#ask-detail-1-5").is_some());
+        assert!(app.tree().contains("Remote preview"));
+        assert!(app.tree().contains("Worker preview"));
+        assert!(!trace.borrow().iter().any(|e| e["op"] == "decision"));
+        click(app, "#ask-tab-3");
+        click(app, "#submit-q");
+        let calls = trace.borrow();
+        assert_eq!(
+            vote(&calls)["answers"][0],
+            json!({"selected":["Reconnect"],"comments":{"Reconnect":"Use the local socket"}})
+        );
     });
 }
 
@@ -384,7 +550,7 @@ fn long_content_is_capped_and_resizable_without_colliding_with_the_editor() {
         let last = app.ui.scene.borrow().transformed_bounds(target);
         let reply = app.bounds("#ask-reply-row");
         assert!(
-            last.y + last.height <= reply.y && reply.y + reply.height < app.bounds("#draft").y,
+            last.y + last.height <= reply.y && reply.y + reply.height <= card.y + card.height,
             "option {last:?}, reply {reply:?}"
         );
         keys(app, &["Enter"]);
@@ -398,7 +564,7 @@ fn long_content_is_capped_and_resizable_without_colliding_with_the_editor() {
         app.frames(12);
         assert_eq!(app.error(), None);
         assert!((app.bounds("#ask-scroll").height - h).abs() <= 1.);
-        app.hover("#draft");
+        app.hover("#ask-reply-row");
         assert!(app.find("#ask-resize-grip").is_none());
         assert!(!trace.borrow().iter().any(|e| e["op"] == "decision"));
     });
@@ -435,7 +601,8 @@ fn four_tabs_and_a_second_ask_keep_every_control_reachable_in_a_short_window() {
             "#ask-tab-3",
             "#ask-tab-4",
             "#ask-tab-5",
-            "#ask-next-request",
+            "#ask-task-q",
+            "#ask-task-incoming",
             "#ask-collapse",
             "#ask-other-2",
             "#ask-next",

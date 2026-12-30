@@ -167,6 +167,7 @@ export type Props = {
 	can_always: (boolean | () -> boolean)?,
 
 	draft_preview: Node?,
+	replying: State<boolean>?,
 	notice: State<Notice?>?,
 	on_notice_action: (() -> ())?,
 	on_dismiss_notice: (() -> ())?,
@@ -847,6 +848,7 @@ return ui.component(function(props: Props): Node
 		return CHIP_H + tray_gap() * 2 + TRAY_TUCK
 	end
 	local value = props.value
+	local replying = props.replying
 	local running = props.running
 	local spoken = props.dictation
 	local inline_wave = spoken and spoken.wave
@@ -972,6 +974,7 @@ return ui.component(function(props: Props): Node
 		value:set("")
 	end
 	local function send()
+		if replying and replying:peek() then return end
 		if props.can_send and not props.can_send() then return end
 		if spoken and spoken.before_send and spoken.before_send() then
 			return
@@ -1010,7 +1013,7 @@ return ui.component(function(props: Props): Node
 		key = props.draft_key,
 		sections = props.mention_sections,
 		in_view = function(): boolean
-			return (pill_w:get() or 0) > 0
+			return not (replying and replying:get()) and (pill_w:get() or 0) > 0
 		end,
 	}
 	if props.atoms then
@@ -1027,7 +1030,7 @@ return ui.component(function(props: Props): Node
 	if props.focus then
 		local focus = props.focus
 		ui.effect(function()
-			if focus:get() <= 0 then
+			if focus:get() <= 0 or (replying and replying:peek()) then
 				return
 			end
 			local el = field:peek()
@@ -1783,6 +1786,7 @@ return ui.component(function(props: Props): Node
 
 	local surface = ui.div {
 		ref = pill,
+		hidden = replying,
 		on_resize = measure(pill_w, "w"),
 		relative = true,
 		w_full = true,
@@ -1956,6 +1960,7 @@ return ui.component(function(props: Props): Node
 					return false
 				end,
 				on_key = function(e)
+					if replying and replying:peek() then return false end
 					if spoken and spoken.on_key and spoken.on_key(e) then
 						return true
 					end
@@ -2282,6 +2287,7 @@ return ui.component(function(props: Props): Node
 		end
 		footer = ui.row {
 			id = props.toolbar_id,
+			hidden = replying,
 			on_resize = measure(footer_w, "w"),
 			relative = true,
 			h = 24,
@@ -2417,7 +2423,7 @@ return ui.component(function(props: Props): Node
 			return if disabled() then math.max(0.65, (ui.theme.get("zeron.disabled") :: number?) or 0.4) else 1
 		end,
 		ui.presence(function(): string?
-			return if footer_on_tray and footer_on_tray() then "tray" else nil
+			return if not (replying and replying:get()) and footer_on_tray and footer_on_tray() then "tray" else nil
 		end, function(): Node
 			return ui.div {
 				class = "composer-tray",
@@ -2513,7 +2519,9 @@ return ui.component(function(props: Props): Node
 			if footer_h == nil or deck_h == nil or not actual or actual <= 0 then
 				return
 			end
-			local sizes: Sizes = { rest = rest:get() + footer_h + deck_h, target = target_h:get() + footer_h + deck_h,
+			local sizes: Sizes = if replying and replying:get() then
+				{ rest = actual, target = actual, presented = actual, active = false, ready = true, settling = false, context = context }
+			else { rest = rest:get() + footer_h + deck_h, target = target_h:get() + footer_h + deck_h,
 				presented = actual, active = transition.active:get(), ready = ready:get(),
 				settling = transition.settling:get(), context = context }
 			local was = last

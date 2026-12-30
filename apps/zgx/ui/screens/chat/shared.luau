@@ -562,7 +562,7 @@ function M.composer_gone()
 	M.composer_shown:set(math.max(0, composers() - 1))
 end
 function M.open_model_picker(): boolean
-	if composers() <= 0 then
+	if composers() <= 0 or (jcode and require("@app/screens/shell/view").inline_answer()) then
 		return false
 	end
 	M.open_model:set(M.open_model:peek() + 1)

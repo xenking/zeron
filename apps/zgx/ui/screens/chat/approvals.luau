@@ -287,25 +287,27 @@ local function direct(c,d,submit,first)
         end))
 end
 
+local function originOf(c,d)
+    if d.requester and d.requester~="" then return d.requester end
+    local j=c.j()
+    for _,w in ipairs(j.workers or {}) do
+        if w.session_id==d.owner and w.agent_label then return w.agent_label end
+    end
+    for _,r in ipairs(j.catalog or {}) do
+        if r.id==d.owner and r.title then return r.title end
+    end
+    return if d.owner~=j.session_id then d.owner else c.state:get().name
+end
+
 local Decision=ui.component(function(p)
     local c,d,now=p.c,p.d,p.now
     local invoke,submit=actions(c,d)
     local names={question="Question",mcp_approval="Tool request",worker_mcp_approval="Worker request",
         routing="Choose a route",computer_use="Computer access",hook_approval="Tool request",premium_spawn="Worker request"}
-    local function origin()
-        if d.requester and d.requester~="" then return d.requester end
-        local j=c.j()
-        for _,w in ipairs(j.workers or {}) do
-            if w.session_id==d.owner and w.agent_label then return w.agent_label end
-        end
-        for _,r in ipairs(j.catalog or {}) do
-            if r.id==d.owner and r.title then return r.title end
-        end
-        return if d.owner~=j.session_id then d.owner else c.state:get().name
-    end
+    local function origin() return originOf(c,d) end
     if d.kind=="question" and not d.blocked then
-        return Ask { c=c,d=d,now=now,invoke=invoke,submit=submit,pager=p.pager,
-            first=p.pager~=nil or d.stamp==c.state:peek().j.decisions[1].stamp,
+        return Ask { c=c,d=d,now=now,invoke=invoke,submit=submit,tasks=p.tasks,move=p.move,
+            first=p.tasks~=nil or d.stamp==c.state:peek().j.decisions[1].stamp,
             inputs=questionDraft(c,d),inputState=inputState(c,d),
             pending=function()return pending(c,d)end,origin=origin,comment=commentField }
     end
@@ -402,23 +404,26 @@ end)
 function M.composer(c)
     local view = require("@app/screens/shell/view")
     local selected = ui.use_state("")
+    local function identity(d)
+        return c.state:get().token.."/"..(d.source or "").."/"..d.stamp
+    end
     local function current()
         local j = c.j()
         if not j or not j.decisions then return nil, 0 end
         for i,d in ipairs(j.decisions) do
-            if d.stamp==selected:get() then return d,i end
+            if identity(d)==selected:get() then return d,i end
         end
         return j.decisions[1],1
     end
     ui.effect(function()
         if not view.inline_answer() then return end
         local d=current()
-        if d and d.stamp~=selected:peek() then selected:set(d.stamp) end
+        if d and identity(d)~=selected:peek() then selected:set(identity(d)) end
     end)
     local function key()
         if not view.inline_answer() then return nil end
         local d = current()
-        return c.state:get().token.."/"..(d.source or "").."/"..d.stamp
+        return identity(d)
     end
     return ui.presence(key,function(id)
         local d = current()
@@ -433,22 +438,47 @@ function M.composer(c)
             if key()~=id or locked() then return end
             local _,i=current()
             local nextRequest=c.j().decisions[i+by]
-            if nextRequest then selected:set(nextRequest.stamp) end
+            if nextRequest then selected:set(identity(nextRequest)) end
         end
-        local pager = ui.show(function()return #c.j().decisions>1 end,function()
-            return ui.row {items="center",shrink=0,
-                ds.IconButton {icon="alt-arrow-left",id="ask-previous-request",label="Previous request",
-                    tone="quiet",size="sm",on_click=function()move(-1)end,
-                    disabled=function()local _,i=current() return i<=1 or locked() end},
-                ds.Text {function()local _,i=current() return i.." / "..#c.j().decisions end,
-                    style="caption",tone="secondary"},
-                ds.IconButton {icon="alt-arrow-right",id="ask-next-request",label="Next request",
-                    tone="quiet",size="sm",on_click=function()move(1)end,
-                    disabled=function()local _,i=current() return i>=#c.j().decisions or locked() end},
+        local function tasks()
+            local names=ui.computed(function()
+                local list,counts={},{}
+                for _,r in ipairs(c.j().decisions) do
+                    local q=r.questions[1]
+                    local name=originOf(c,r)
+                    if not name or name=="" or name==r.owner or (not r.requester and r.owner==c.j().session_id) then
+                        name=if r.title and r.title~="" then r.title else (q and q.question) or "Request"
+                    end
+                    name=string.match(name,"[^\n]+") or "Request"
+                    counts[name]=(counts[name] or 0)+1
+                    table.insert(list,{key=identity(r),stamp=r.stamp,name=name})
+                end
+                for i,item in ipairs(list) do
+                    if counts[item.name]>1 then item.name=i.." · "..item.name end
+                end
+                return list
+            end)
+            return ui.scroll_x {id="ask-tasks",grow=1,basis=0,min_w=0,h=28,wheel_across=true,
+                fade_x={6,8},fade_overflow=true,
+                ui.each(names,function(item)
+                    local active=item.key==id
+                    return ui.row {id="ask-task-"..item.stamp,role="tab",label=item.name,tooltip=item.name,
+                        selected=active,disabled=locked,focus_on_press=false,
+                        h=26,max_w=168,px="$space.2",rounded="$radius.md",items="center",cursor="pointer",
+                        bg=if active then "$zeron.selected.flat.bg" else "#00000000",hover={bg="$hover"},
+                        on_mount=if active then function(el) el:scroll_into_view {block="nearest",animate=false} end else nil,
+                        on_click=function()
+                            if key()==id and not locked() then selected:set(item.key) end
+                        end,
+                        ds.Text {item.name,style="label",tone=if active then "primary" else "secondary",
+                            truncate=true,min_w=0},
+                    }
+                end,{key=function(item)return item.key.."/"..item.name end,direction="row",gap="$space.1",
+                    role="tablist",label="Requests",items="center"}),
             }
-        end)
+        end
         local now=ui.computed(function()return current() or d end)
-        return Decision {c=c,d=d,now=now,pager=pager}
+        return Decision {c=c,d=d,now=now,tasks=tasks,move=move}
     end,{w_full=true})
 end
 

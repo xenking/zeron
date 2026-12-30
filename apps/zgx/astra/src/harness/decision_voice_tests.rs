@@ -162,7 +162,7 @@ fn existing_dictation_needs_an_explicit_target_and_survives_panel_navigation() {
         ]);
         state["j"]["capabilities"] = json!(["transcribe_v1"]);
         publish(app, state);
-        app.click("#ask-next-request");
+        app.click("#ask-task-b");
         app.frames(5);
         app.click("#ask-comment-1-2");
         app.frames(5);
@@ -467,7 +467,7 @@ fn discarded_transcription_cannot_reach_the_next_answer_or_the_main_draft() {
         state["j"]["transcribing"] = json!(true);
         publish(app, state);
         app.click("#submit-note");
-        app.click("#ask-next-request");
+        app.click("#ask-task-other");
         app.frames(6);
         app.click("#ask-option-1-1");
         app.frames(5);
@@ -483,7 +483,7 @@ fn discarded_transcription_cannot_reach_the_next_answer_or_the_main_draft() {
         assert_eq!(votes[0]["arg"]["votes"][0]["stamp"], "other");
         app.click("#discard-voice-comment");
         app.frames(4);
-        app.click("#ask-previous-request");
+        app.click("#ask-task-note");
         app.frames(6);
         state["j"]["transcribing"] = json!(false);
         state["j"]["transcript_id"] = json!(1);

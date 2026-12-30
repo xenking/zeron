@@ -2,6 +2,7 @@
 
 local ds = require("@ds")
 local jcode = if ui.shared("jcode", false):peek() then require("@app/screens/chat/jcode") else nil
+local ask = if jcode then require("@app/screens/chat/ask_details") else nil
 local Draft = require("@ds/draft_text")
 local Dictation = require("@app/screens/chat/dictation")
 local motion = require("@ds/motion")
@@ -1563,7 +1564,8 @@ local function Composer(): Node
 				pointer_events = "auto",
 				max_w = ui.spring(
 					ui.computed(function(): number
-						return prefs.conversation_width:get()
+						local width = prefs.conversation_width:get()
+						return if ask and ask.expanded:get() then math.max(width, 904) else width
 					end),
 					DOCK
 				),

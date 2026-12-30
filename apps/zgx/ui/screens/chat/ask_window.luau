@@ -1,7 +1,7 @@
 -- Jcode questions use the composer's deck. Unlike an access approval, picking
 -- a row edits a local answer. Only Submit (or its keyboard equivalent) sends.
 local ds = require("@ds")
-local Markdown = require("@ds/markdown")
+local Details = require("@app/screens/chat/ask_details")
 local Resize = require("@ds/resize_edge")
 local Voice = require("@app/screens/chat/feedback_voice")
 local Form = require("@app/screens/chat/ask_form")
@@ -131,7 +131,10 @@ return ui.component(function(p)
     local count = #questions
     local last = if count > 1 then count + 1 else 1
     local answers = {}
-    for i, q in ipairs(questions) do answers[i] = answerState(p, i, q) end
+    for i, q in ipairs(questions) do
+        answers[i] = answerState(p, i, q)
+        answers[i].rich = Details.rich(q)
+    end
     -- A cancelled picker leaves the answer alone. A restored image is already
     -- bound to its draft and must not undo a later manual selection.
     local seen = {}
@@ -148,6 +151,13 @@ return ui.component(function(p)
         end
     end)
     local tab = p.inputState(p.inputs, "page", 1, "p")
+    if p.tasks then
+        ui.effect(function()
+            local a = answers[tab:get()]
+            Details.expanded:set(a ~= nil and a.rich)
+        end)
+        ui.on_cleanup(function() Details.expanded:set(false) end)
+    end
     local function landing(i)
         local a, q = answers[i], questions[i]
         if not q then return count + 1 end
@@ -182,6 +192,7 @@ return ui.component(function(p)
         return current.stamp == d.stamp and current.source == d.source and not current.blocked
     end
     local function waiting() return sent:get() or p.pending() end
+    local read = Details.reader(c, d, live)
     local submittedOn
     ui.effect(function()
         local s = c.state:get()
@@ -239,7 +250,7 @@ return ui.component(function(p)
         if i < last then go(i + 1) else submit(false) end
     end
     local function release()
-        if c.focus_draft then c.focus_draft() else c.show("") end
+        if p.tasks then c.panel:set("") else c.show("") end
     end
     local function switch(e, by)
         if tab:peek() == last and by == 1 and e.key == "Tab" then release() else go(tab:peek() + by) end
@@ -267,8 +278,15 @@ return ui.component(function(p)
         else focus(a.ownRef) end
     end
     local function key(e)
-        if not focused:peek() or not live() or e.cmd or e.ctrl or e.alt then return false end
+        if not focused:peek() or not live() or e.cmd or e.ctrl then return false end
         local name = e.key
+        if e.alt then
+            if p.move and #c.j().decisions>1 and (name=="ArrowLeft" or name=="ArrowRight") then
+                p.move(if name=="ArrowLeft" then -1 else 1)
+                return true
+            end
+            return false
+        end
         if name == "Escape" then release() return true end
         if count == 0 or waiting() then return false end
         if name == "Tab" then switch(e, if e.shift then -1 else 1) return true end
@@ -287,11 +305,11 @@ return ui.component(function(p)
                 if k <= count then go(k) else advance() end
             elseif k > #q.options then edit(i, k)
             else
-                if not q.multi_select or not a.filled() then a.pick(k, false) end
+                if not a.filled() or (not q.multi_select and not a.rich) then a.pick(k, false) end
                 advance()
             end
         elseif q and name == "n" and q.options[k] then edit(i, k)
-        elseif q and name == " " and q.multi_select and q.options[k] then a.pick(k, true)
+        elseif q and name == " " and (q.multi_select or a.rich) and q.options[k] then a.pick(k, true)
         elseif q and string.match(name, "^[1-9]$") and q.options[tonumber(name)] then
             local n = tonumber(name)
             go(i, n)
@@ -338,8 +356,7 @@ return ui.component(function(p)
                 style = "caption", weight = "$font.weight.semibold", tone = "secondary", truncate = true, min_w = 0 }
         end
         local function compact()
-            local reserve = if #c.j().decisions > 1 then 135 else 20
-            return (frame.width or 0) < last * 86 + reserve
+            return (frame.width or 0) < last * 86 + 34
         end
         local list = {}
         for i=1,last do
@@ -371,7 +388,19 @@ return ui.component(function(p)
         return ui.row { role = "tablist", label = "Questions", min_w = 30 * count + 60, gap = "$space.1", items = "center", table.unpack(list) }
     end
 
-    local function option(i, k, o, paired)
+    local function optionLabel(o)
+        return if recommended(o) then trimmed((string.gsub(o.label, "%(Recommended%)%s*$", ""))) else o.label
+    end
+    local function detail(i, k, wide)
+        local o = questions[i].options[k]
+        local _, text = Details.description(o.description)
+        return ui.column { id = "ask-detail-" .. i .. "-" .. k, w_full = true, min_w = 0,
+            gap = "$space.2", px = "$space.2", py = "$space.2",
+            if wide then ds.Text { optionLabel(o), weight = "$font.weight.semibold", wrap = true, w_full = true } else nil,
+            if text and text ~= "" then read(text, i .. "-" .. k) else nil,
+        }
+    end
+    local function option(i, k, o, paired, stacked)
         local q, a = questions[i], answers[i]
         local entry = a.comments[k]
         local function checked() return a.checked(k) end
@@ -383,27 +412,37 @@ return ui.component(function(p)
         rows[k] = ref
         local id = i .. "-" .. k
         local rec = recommended(o)
-        local label = if rec then trimmed((string.gsub(o.label, "%(Recommended%)%s*$", ""))) else o.label
+        local label = optionLabel(o)
+        local description = if a.rich then Details.description(o.description) else o.description
+        local role = if q.multi_select then "checkbox" else "radio"
+        local function pick()
+            if not waiting() and live() then a.pick(k, true) go(i, k) end
+        end
         return ui.column {
-            ref = ref, w_full = not paired, grow = if paired then 1 else 0, basis = if paired then 0 else nil,
+            w_full = not paired, grow = if paired then 1 else 0, basis = if paired then 0 else nil,
             min_w = 0, rounded = "$zeron.composer.option.radius", border = 1, border_color = border,
             bg = function() return if checked() then "$zeron.tone.accent.wash" else "#00000000" end,
             hover = { bg = "$hover" },
-            ui.row { w_full = true, min_w = 0, items = "center", pr = "$space.1",
-                ui.row { id = "ask-option-" .. id, role = if q.multi_select then "checkbox" else "radio",
-                    checked = checked, label = o.label, cursor = "pointer", gap = "$space.2",
-                    grow = 1, min_w = 0, items = "center", pl = "$space.2", py = "$space.1", min_h = 32,
-                    on_click = function()
-                        if not waiting() and live() then a.pick(k, true) go(i, k) end
-                    end,
+            ui.row { ref = ref, w_full = true, min_w = 0, items = "center", pr = "$space.1",
+                if a.rich then ui.div { id = "ask-check-" .. id, role = role, label = o.label, checked = checked,
+                    w = 32, shrink = 0, items = "center", justify = "center", cursor = "pointer",
+                    self = "stretch", on_click = pick,
                     mark(q.multi_select, checked),
+                } else nil,
+                ui.row { id = "ask-option-" .. id, role = if a.rich then "button" else role,
+                    checked = if a.rich then nil else checked, label = if a.rich then "Preview " .. label else o.label,
+                    cursor = "pointer", gap = "$space.2", grow = 1, min_w = 0, items = "center",
+                    pl = if a.rich then 0 else "$space.2", py = "$space.1", min_h = 32,
+                    on_click = if a.rich then function() go(i, k) end else pick,
+                    if not a.rich then mark(q.multi_select, checked) else nil,
                     if k <= 9 then ds.Text { tostring(k), tone = "tertiary", style = "label", tabular = true } else nil,
                     ui.column { min_w = 0, grow = 1,
                         ui.row { w_full = true, items = "center", flex_wrap = true, gap = "$space.1",
                             ds.Text { label, wrap = true, min_w = 0, style = "body", weight = "$font.weight.medium" },
                             if rec then ds.Text { "Recommended", tone = "accent", style = "label" } else nil },
-                        if o.description and o.description ~= "" then
-                            ds.Text { o.description, style = "caption", tone = "secondary", wrap = true, w_full = true } else nil,
+                        if description and description ~= "" then
+                            ds.Text { description, style = "caption", opacity = 0.9, wrap = true,
+                                w_full = true, min_w = 0 } else nil,
                     },
                 },
                 ds.IconButton { id = "ask-comment-" .. id, icon = "chat-round-line",
@@ -425,24 +464,35 @@ return ui.component(function(p)
                     attach(i,k,o.label),
                 }
             end),
+            if stacked and o.description and o.description ~= "" then
+                ui.show(function() return cursor:get() == k end, function() return detail(i,k,false) end) else nil,
         }
     end
-    local function page(i, paired)
+    local function page(i, mode)
         local q = questions[i]
+        local paired, wide, stacked = mode == "paired", mode == "wide", mode == "stacked"
         local rows = {}
         for k = 1, #q.options, if paired then 2 else 1 do
             if paired and q.options[k+1] then
                 table.insert(rows,ui.row { w_full = true, min_w = 0, gap = "$space.1", items = "stretch",
                     option(i, k, q.options[k], true), option(i, k+1, q.options[k+1], true) })
-            else table.insert(rows,option(i,k,q.options[k],false)) end
+            else table.insert(rows,option(i,k,q.options[k],false,stacked)) end
         end
+        local choices = ui.column { w_full = not wide, min_w = 0, gap = "$zeron.space.hair",
+            grow = if wide then 3 else 0, basis = if wide then 0 else nil,
+            role = if q.multi_select then "group" else "radiogroup", label = q.question, table.unpack(rows) }
         return ui.column { w_full = true, min_w = 0, gap = "$space.1",
             ui.column { id = "ask-question-" .. i, w_full = true, px = "$space.2", pb = "$space.1",
                 on_click = function() focus(frame) end,
-                Markdown { text = wording(q), breaks = true, small = true } },
-            ui.column { w_full = true, min_w = 0, gap = "$zeron.space.hair",
-                role = if q.multi_select then "group" else "radiogroup", label = q.question,
-                table.unpack(rows) },
+                read(wording(q), tostring(i)) },
+            if wide then ui.row { w_full = true, min_w = 0, items = "stretch", gap = "$space.3",
+                choices,
+                ui.div { w = 1, shrink = 0, bg = "$border" },
+                ui.presence(function()
+                    local k = cursor:get()
+                    return if q.options[k] then tostring(k) else nil
+                end, function(k) return detail(i, tonumber(k), true) end, { grow = 4, basis = 0, min_w = 0 }),
+            } else choices,
         }
     end
     local function review()
@@ -496,35 +546,39 @@ return ui.component(function(p)
         local i = tab:get()
         local q = questions[i]
         if not q then return if count > 0 then "review" else nil end
+        if answers[i].rich then return i .. (if (frame.width or 0) >= 660 then "-wide" else "-stacked") end
         local paired = (frame.width or 0) >= 495 and #q.options > 1
         for k,o in ipairs(q.options) do
             if (o.description or "") ~= "" or (utf8.len(o.label) or #o.label) > 34 or answers[i].comments[k].open:get() then paired = false end
         end
         return i .. (if paired then "-paired" else "-list")
     end
-    local function header()
+    local function multiple() return p.tasks~=nil and #c.j().decisions>1 end
+    local function heading()
         local slot = ui.ref()
         local from = d.requester or (if d.owner~=c.j().session_id then p.origin() else nil)
-        return ui.row { w_full = true, min_w = 0, items = "center", gap = "$space.1",
+        return ui.row { grow = 1, basis = 0, min_w = 0, items = "center", gap = "$space.1",
             tabs(),
             ui.row { ref=slot, grow=1, basis=0, min_w=0, justify="end",
                 if from and from ~= "" then ds.Text { from, style="caption",tone="secondary",tooltip=from,
                     truncate=true,min_w=0,max_w=function()return slot.width or 0 end } else nil,
             },
-            p.pager,
-            if p.pager then ds.IconButton { id="ask-collapse",icon="alt-arrow-down",label="Collapse question",
-                size="sm",tone="quiet",on_click=function() c.panel:set("") release() end } else nil,
         }
     end
     return ui.column {
         id = "ask-card", w_full = true, min_w = 0, ref = frame, focusable = true, relative = true,
-        px = "$space.3", pt = 9, pb = "$space.2", gap = "$space.1", focus = { outline = 0 },
-        bg = if p.pager then nil else "$surface.overlay", rounded = "$radius.lg",
+        px = "$space.3", pt = "$space.2", pb = "$space.2", gap = "$space.1", focus = { outline = 0 },
+        bg = if p.tasks then nil else "$surface.overlay", rounded = "$radius.lg",
         on_mount = if count > 0 and p.first then function(el) el:focus() end else nil,
         on_focus = function()focused:set(true)end,
         on_blur = function()focused:set(false)end,
         on_key = key,
-        header(),
+        ui.row { w_full=true,min_w=0,items="center",gap="$space.1",
+            if p.tasks then ui.show(multiple,p.tasks,heading) else heading(),
+            if p.tasks then ds.IconButton { id="ask-collapse",icon="alt-arrow-down",label="Collapse question",
+                size="sm",tone="quiet",on_click=release } else nil,
+        },
+        if p.tasks and count>1 then ui.show(multiple,tabs) else nil,
         ui.show(function() return p.now:get().issue~=nil and d.source~=c.state:get().token end, function()
             return ds.Text {function() return p.now:get().issue or "" end, tone="danger",style="caption",wrap=true}
         end),
@@ -533,6 +587,9 @@ return ui.component(function(p)
             -- The answer can grow on a page change or while typing. Reflow the
             -- outer composer even when the scroll's upper bound did not change.
             h=function()
+                -- A different preview must not move the options under the pointer.
+                local a = answers[tab:get()]
+                if a and a.rich then return cap() end
                 local height = body.height or 0
                 return if height > 0 then math.min(cap(),height) else nil
             end,
@@ -541,7 +598,7 @@ return ui.component(function(p)
                     ds.Text {d.title,style="body",weight="$font.weight.medium",wrap=true,w_full=true} else nil,
                 form,
                 ui.presence(pageKey,function(mode)
-                    return if mode=="review" then review() else page(tab:peek(),string.find(mode,"paired")~=nil)
+                    return if mode=="review" then review() else page(tab:peek(),string.match(mode,"-(%a+)$"))
                 end,{w_full=true}),
                 images(),
             },
@@ -568,7 +625,6 @@ return ui.component(function(p)
                 return ds.Button {"Next",id="ask-next",size="sm",tone="primary",disabled=waiting,on_click=advance}
             end),
         },
-        if p.pager then ui.div { w_full=true, h=1, bg="$border.subtle", mt="$space.1" } else nil,
         edge.handle,
     }
 end)

@@ -396,6 +396,7 @@ end
 
 -- Supply the same design-system controls used by the native page with live data.
 function M.controls(session_id, model_open, slide)
+	local replying = ui.computed(require("@app/screens/shell/view").inline_answer)
 	local model = ui.state("jcode.model", nil)
 	local effort = ui.state("jcode.effort", nil)
 	local fast = ui.state("jcode.fast", false)
@@ -405,7 +406,7 @@ function M.controls(session_id, model_open, slide)
 	end
 	local function can_send()
 		local s = desktop:get()
-		return editable(s) and s.j.online and s.j.session_id == session_id:get() and not submitting
+		return not replying:get() and editable(s) and s.j.online and s.j.session_id == session_id:get() and not submitting
 			and not s.recording and not s.j.transcribing and not s.j.transcript and not s.j.rollout and not s.j.route_blocked and not Routes.blocked(s.j)
 			and #(Skills.context(s.j).pending or {}) == 0
 	end
@@ -545,6 +546,7 @@ function M.controls(session_id, model_open, slide)
 	local voice
 	local function dictate()
 		local s = desktop:peek()
+		if replying:peek() then return end
 		if not allowed() then M.show("Hosts") return end
 		if s.j.transcript or s.j.transcribing or (s.rig_voice and s.rig_voice.clip) or (s.recording and not recording()) then return end
 		if not table.find(s.j.capabilities or {}, "transcribe_v1") then M.show("Voice") return end
@@ -558,6 +560,21 @@ function M.controls(session_id, model_open, slide)
 		fire("voice", { action = "record", live = Capture.live(s) })
 	end
 	voice = Capture.bind({ value = M.text }, "", recording, waiting, dictate, cancel)
+	local answering
+	ui.effect(function()
+		if replying:get() then
+			answering = desktop:peek().token
+			if model_open:peek() then model_open:set(false) end
+		elseif answering then
+			local owner = answering
+			answering = nil
+			ui.after(0, function()
+				local page = route.current:peek().name
+				if owner == token and panel:peek() == "" and (page == "session" or page == "home")
+					and not require("@app/screens/shell/view").palette:peek() then voice.focus() end
+			end)
+		end
+	end)
 	voice.receive(function()
 		return mainClip() and desktop:get().j.session_id == session_id:get() and allowed()
 	end, command)
@@ -566,6 +583,7 @@ function M.controls(session_id, model_open, slide)
 	voice.tooltip = function() return if Capture.live(desktop:get()) then "Dictate live with Soniox" else "Dictate" end
 	return {
 		editor_id = "draft", send_id = "send",
+		replying = replying,
 		placeholder = ui.computed(function()
 			local s = desktop:get()
 			if not writable(s) then return if s.managed then "Managed session · Read only" else "Read only" end
@@ -637,7 +655,6 @@ function M.controls(session_id, model_open, slide)
             require("@app/screens/chat/approvals").composer({
                 state=desktop, panel=panel, fire=fire, cmd=command,
                 j=function() return desktop:get().j end,
-                focus_draft=function() shared.focus:add(1) end,
                 has=function(name) return table.find(desktop:get().j.capabilities or {},name)~=nil end,
                 button=function(label,fn,tone,id,disabled)
                     return Button {label,id=id,size="sm",tone=tone or "ghost",on_click=fn,disabled=disabled}
