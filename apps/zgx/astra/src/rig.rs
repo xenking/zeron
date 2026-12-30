@@ -48,12 +48,20 @@ pub struct Row {
     pub label: String,
     pub status: String,
     pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<InboxSummary>,
     pub actions: Vec<Button>,
     pub focused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work: Option<WorkTag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<&'static str>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct InboxSummary {
+    pub key: String,
+    pub text: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]

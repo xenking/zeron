@@ -41,6 +41,7 @@ local function visibleRows(rows, query, accept)
 		parents[depth] = index
 		if accept(row) and (needle == "" or string.find(string.lower(row.label or ""), needle, 1, true)
 			or string.find(string.lower(row.status or ""), needle, 1, true)
+			or (row.inbox and string.find(string.lower(row.inbox.text), needle, 1, true))
 			or string.find(string.lower(row.detail or ""), needle, 1, true)) then
 			for level = 0, depth do
 				if parents[level] then include[parents[level]] = true end
@@ -51,7 +52,7 @@ local function visibleRows(rows, query, accept)
 	for index, row in ipairs(rows) do
 		if include[index] then
 			local first = (row.actions or {})[1]
-			local key = if first then first.id else `{index}/{row.depth}/{row.label}`
+			local key = if row.inbox then row.inbox.key elseif first then first.id else `{index}/{row.depth}/{row.label}`
 			if row.work and row.actions[2] then key ..= "/" .. row.actions[2].id end
 			if row.decision then
 				for _, a in ipairs(row.actions) do key ..= "/" .. a.id end
@@ -97,6 +98,7 @@ local Panel = ui.component(function(props)
 	end
 	local selected = ui.use_state("Fleet")
 	local filter = ui.use_state("")
+	local expanded = ui.use_state("")
 	local searching = ui.use_state(false)
 	local tab = ui.use_state("Queue")
 	local owner = ui.use_state("")
@@ -151,6 +153,7 @@ local Panel = ui.component(function(props)
 		local section = view().section
 		if section and section ~= "" and section ~= selected:peek() then
 			clearSearch()
+			expanded:set("")
 			selected:set(section)
 			category:set("")
 			allSeats:set(false)
@@ -210,6 +213,16 @@ local Panel = ui.component(function(props)
 		return visibleRows(view().rows or {}, if view().inspecting then "" else filter:get(), accept)
 	end)
 
+	ui.effect(function()
+		local visible = rows:get()
+		local key = expanded:peek()
+		if key == "" then return end
+		for _, item in ipairs(visible) do
+			if item.key == key then return end
+		end
+		expanded:set("")
+	end)
+
 	local function render(item, _, now)
 		if item.row.decision then
 			return ui.column {
@@ -220,8 +233,12 @@ local Panel = ui.component(function(props)
 		local function current()
 			return now:get().row
 		end
+		local function open()
+			return expanded:get() == item.key
+		end
 		local function detail()
 			local row = current()
+			if row.inbox and not open() then return row.inbox.text end
 			if row.work then
 				local name = row.work.owner or "No single owner"
 				local instance = row.work.instance
@@ -322,9 +339,18 @@ local Panel = ui.component(function(props)
 						ds.Text { status, style = "caption", tone = "secondary", min_w = 0, wrap = true },
 					}
 				end),
+				if item.row.inbox then ds.IconButton {
+					id = "rig-details-" .. item.key, size = "sm", tone = "quiet", expanded = open,
+					icon = function() return if open() then "alt-arrow-down" else "alt-arrow-right" end,
+					label = function() return (if open() then "Hide details for " else "Show details for ") .. current().label end,
+					on_click = function() expanded:set(if open() then "" else item.key) end,
+				} else nil,
 			},
 			ui.show(function() return detail() ~= "" end, function()
-				return ds.Text { detail, style = "caption", tone = "secondary", wrap = true, w_full = true }
+				return ds.Text {
+					detail, id = if item.row.inbox then "rig-text-" .. item.key else nil,
+					style = "caption", tone = "secondary", wrap = true, w_full = true,
+				}
 			end),
 			ui.show(function() return #actions:get() > 0 end, function()
 				return ui.row {

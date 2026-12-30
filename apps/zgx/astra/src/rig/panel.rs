@@ -1,5 +1,8 @@
 use super::*;
-use jcode_desktop_openrig::sections::ReadWindow;
+use jcode_desktop_openrig::{attention::Kind, sections::ReadWindow};
+use sha2::{Digest, Sha256};
+#[cfg(test)]
+mod inbox_tests;
 mod work;
 
 const SECTIONS: &[SectionKind] = &[
@@ -87,6 +90,129 @@ impl Row {
             ..Default::default()
         }
     }
+}
+
+// Only collapse the exact OpenRig one-shot template. A custom instruction,
+// a remembered choice or a changed policy must be visible without disclosure.
+fn once_notice(item: &Item, body: &str) -> Option<&'static str> {
+    let source = item.source.as_deref()?;
+    let action = permission_action(item)?;
+    let [question] = item.questions.as_deref()? else {
+        return None;
+    };
+    let [yes, no] = question["options"].as_array()?.as_slice() else {
+        return None;
+    };
+    let allow = yes["label"].as_str()?;
+    let deny = no["label"].as_str()?;
+    if question["id"] != "permission" || !allow.starts_with("Allow") || !deny.starts_with("Deny") {
+        return None;
+    }
+    let yes_id = yes["id"].as_str()?;
+    let no_id = no["id"].as_str()?;
+    let conversation = body.lines().nth(3)?.strip_prefix("- **Conversation:** ")?;
+    let expected = format!("{source}'s agent asks permission for one tool call, and is waiting on it.
+
+- **Tool call:** {action}, as the agent described it.
+- **Conversation:** {conversation}
+- **Why you:** you are the default person, and no one else is chosen for this seat.
+
+**The options the agent offered:**
+- {allow} (allow_once, {yes_id}): allows this one tool call.
+- {deny} (reject_once, {no_id}): refuses this one tool call.
+
+Your answer, a choice or your own words, goes to this host's receiving agent, which decides this one request while the agent waits: it acts on a clear answer at once, and asks you back when your words aren't clear. Where no agent can decide here, your answer is kept and the request waits, and nothing runs: decide directly with rig seat decide-permission, or set up a receiving agent. Closing this without answering counts as no answer, and then OpenRig's default applies: the request is permitted. If the agent's turn ends first, your answer isn't sent.");
+    (body == expected)
+        .then_some("OpenRig allows this call by default if the request ends unanswered.")
+}
+
+// The exact action can contain Markdown of its own. Leave the entire fenced payload untouched.
+fn permission_text(body: &str) -> String {
+    let (head, payload) = body.split_at(body.find("\n```").unwrap_or(body.len()));
+    let mut text = head.to_owned();
+    for label in [
+        "Tool call",
+        "Conversation",
+        "Why you",
+        "The options the agent offered",
+        "Tool",
+        "The exact action",
+    ] {
+        text = text.replace(&format!("**{label}:**"), &format!("{label}:"));
+    }
+    text + payload
+}
+
+fn permission_action(item: &Item) -> Option<&str> {
+    if item.kind() != Kind::Permission {
+        return None;
+    }
+    item.title
+        .as_deref()?
+        .strip_prefix(&format!("Permission: {} asks to ", item.source.as_deref()?))
+}
+
+fn parked_summary(body: &str) -> String {
+    let reason = body.strip_suffix(" — Remedy: attach a live watchdog id, arm an atomic timer, or name a live blocker qitem. The queue is a conveyor: work with a workspace home that is deferred/not-imminent belongs in its workspace mission/slice, not in HELD.").unwrap_or(body);
+    if let Some(open) = reason
+        .strip_prefix("idle-at-prompt with ")
+        .and_then(|s| s.strip_suffix(" open obligation(s) and 0 unhealthy HELD row(s)"))
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return format!(
+            "Waiting for input · {open} open {}",
+            if open == 1 { "task" } else { "tasks" }
+        );
+    }
+    reason.into()
+}
+
+fn inbox_text(item: &Item, compact: bool) -> String {
+    let (from, to) = (item.source.as_deref(), item.destination.as_deref());
+    let route = match (from, to) {
+        (Some(a), Some(b)) => format!("{a} → {b}"),
+        _ => describe(&[("From", from), ("To", to)]),
+    };
+    let mut lines = vec![route];
+    let title = item.title.as_deref().unwrap_or_default();
+    let body = item.body.as_deref().unwrap_or_default();
+    let source = from.unwrap_or_default();
+    let action = permission_action(item);
+    if !body.is_empty() && body != title {
+        lines.push(match item.kind() {
+            _ if private(body) => safe(body),
+            Kind::Permission if compact && body == "permission_prompt" => {
+                "Permission prompt".into()
+            }
+            Kind::Permission if compact => once_notice(item, body)
+                .map(str::to_owned)
+                .unwrap_or_else(|| permission_text(body)),
+            Kind::Permission => permission_text(body),
+            Kind::Parked if compact => parked_summary(body),
+            _ => body.to_owned(),
+        });
+    }
+    if let Some(reason) = item.reason.as_deref()
+        && reason.trim() != body.trim()
+        && reason != title
+    {
+        lines.push(format!("Reason: {reason}"));
+    }
+    for q in item
+        .questions
+        .iter()
+        .flatten()
+        .filter_map(|q| q["question"].as_str())
+    {
+        if q != body
+            && q != title
+            && !action.is_some_and(|a| q == format!("Allow {source} to {a}?"))
+        {
+            lines.push(q.into());
+        }
+    }
+    lines.retain(|line| !line.is_empty());
+    safe(&lines.join("\n"))
 }
 
 impl Page {
@@ -310,33 +436,20 @@ impl Page {
                 } => format!("Held · {rig}/{node}/{message}"),
             };
             let when = item.updated_at.or(item.created_at).map(|v| v.to_rfc3339());
-            let questions = item
-                .questions
-                .iter()
-                .flatten()
-                .filter_map(|q| q["question"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            let detail = describe(&[
-                ("", Some(&kind)),
-                ("", Some(item.kind().label())),
-                ("From", item.source.as_deref()),
-                ("To", item.destination.as_deref()),
-                ("", when.as_deref()),
-                ("", item.body.as_deref()),
-                ("Reason", item.reason.as_deref()),
-                ("", Some(&questions)),
-            ]);
-            let label = format!(
-                "{} · {}",
-                item.id.host_id(),
-                item.title.as_deref().unwrap_or(item.kind().label())
-            );
+            let metadata = describe(&[("", Some(&kind)), ("", when.as_deref())]);
+            let detail = format!("{}\n{metadata}", inbox_text(item, false));
+            let title = item.title.as_deref().unwrap_or(item.kind().label());
+            let label = match permission_action(item) {
+                Some(action) => format!("{} · Permission: {action}", item.id.host_id()),
+                None => format!("{} · {title}", item.id.host_id()),
+            };
             let mut row = Row::new(0, &label, item.state.as_deref(), &detail);
             if let Some(link) = &item.session {
                 self.link(&mut row, &snap.fleet, &link.target, &link.native_id, false);
             }
-            if let Some((host, target)) = can_decide(snap, item) {
+            let decision = can_decide(snap, item);
+            let unavailable = decision.is_none() && !item.actions().is_empty();
+            if let Some((host, target)) = decision {
                 row.decision = decisions::Card::new(item);
                 self.offers(&mut row, host, target, item, None);
                 if let ItemId::Queue { item: packet, .. } = &item.id {
@@ -347,9 +460,26 @@ impl Page {
                     };
                     self.work_trace(&mut row, &source, Some(host));
                 }
-            } else if !item.actions().is_empty() {
-                row.detail
-                    .push_str(" · Cannot verify a unique item and host.");
+            }
+            if row.decision.is_none() {
+                let mut text = inbox_text(item, true);
+                if unavailable {
+                    let notice = " · Cannot verify a unique item and host.";
+                    row.detail.push_str(notice);
+                    text.push_str(notice);
+                }
+                // Do not transfer disclosure state when a local alias moves to another Core.
+                let origin = snap
+                    .fleet
+                    .hosts
+                    .iter()
+                    .find(|h| h.queue_host_id() == item.id.host_id())
+                    .and_then(|h| h.self_host_id.as_deref());
+                let scope = (origin, &item.id, &item.source, &item.destination);
+                row.inbox = Some(InboxSummary {
+                    key: format!("inbox-{:x}", Sha256::digest(format!("{scope:?}"))),
+                    text,
+                });
             }
             self.rows.push(row);
         }
