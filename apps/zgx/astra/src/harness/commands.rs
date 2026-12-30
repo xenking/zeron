@@ -62,7 +62,7 @@ impl Worker {
                         .map_err(reason)?;
                 } else {
                     let client = profile.dial()?;
-                    if client.openrig_self_host_id() != self.client.openrig_self_host_id()
+                    if !profile.matches_host(&self.client, &client)
                         || client.runtime_identity != self.client.runtime_identity
                     {
                         return Err("The selected server changed. Reconnect first.".into());

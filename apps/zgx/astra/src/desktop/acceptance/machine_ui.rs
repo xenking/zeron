@@ -639,3 +639,45 @@ fn dedicated_desktop_read_rejects_a_different_hello_identity() {
     assert_eq!(state.space, "desktop");
     assert_eq!(state.rev, 5);
 }
+
+#[test]
+fn desktop_restore_checks_both_local_generations_before_reading() {
+    use jcode_sdk::{ConnectOptions, JcodeClient, UnixTransport};
+    let dir = tempfile::tempdir_in("/private/tmp").unwrap();
+    let socket = dir.path().join("desktop.sock");
+    let trace = dir.path().join("reads.jsonl");
+    let (_peer, _) = peer(
+        "harness_fixture.py",
+        &[
+            "--socket",
+            socket.to_str().unwrap(),
+            "--side-trace",
+            trace.to_str().unwrap(),
+            "--desktop-tabs",
+            "--desktop-restarts",
+        ],
+    );
+    let active = JcodeClient::connect_with(
+        Box::new(UnixTransport::connect(&socket).unwrap()),
+        ConnectOptions {
+            ensure_runtime: false,
+            ..ConnectOptions::default()
+        },
+    )
+    .unwrap();
+    let profile = Profile::Local { socket };
+    assert_eq!(active.local_session_daemon().unwrap().1, 1);
+    for changed in ["bridge", "daemon"] {
+        let error = profile.desktop_snapshot(&active).unwrap_err();
+        assert!(error.contains("identity changed"), "{changed}: {error}");
+        assert!(
+            !fs::read_to_string(&trace)
+                .unwrap()
+                .contains("desktop_state_get")
+        );
+    }
+    assert_eq!(profile.desktop_snapshot(&active).unwrap().rev, 5);
+    let requests = fs::read_to_string(trace).unwrap();
+    assert_eq!(requests.matches("desktop_state_get").count(), 1);
+    assert!(!requests.contains("attach_session"));
+}

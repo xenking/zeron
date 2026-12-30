@@ -77,6 +77,19 @@ impl Profile {
             && (active.local_session_daemon().is_some() || active.openrig_self_host_id().is_some())
     }
 
+    // A bridge can stay alive across daemon restarts. Check both identities.
+    // SSH may start a different bridge process for each connection.
+    pub(super) fn matches_host(&self, active: &JcodeClient, peer: &JcodeClient) -> bool {
+        !active.is_closed()
+            && !peer.is_closed()
+            && peer.server == active.server
+            && peer.openrig_self_host_id() == active.openrig_self_host_id()
+            && peer.local_session_daemon() == active.local_session_daemon()
+            && peer.runtime_identity.as_ref().map(|i| &i.git_hash)
+                == active.runtime_identity.as_ref().map(|i| &i.git_hash)
+            && (!self.is_local() || peer.runtime_identity == active.runtime_identity)
+    }
+
     /// Open a separate request channel, without attaching the active session.
     /// The same socket path can name a different server after a restart.
     pub(crate) fn same_host_connection(&self, active: &JcodeClient) -> Result<JcodeClient> {
@@ -86,15 +99,7 @@ impl Profile {
         let peer = self
             .dial()
             .map_err(|_| "Could not reach this Jcode host.")?;
-        // SSH channels may use different bridge processes on the same host.
-        if active.is_closed()
-            || peer.server != active.server
-            || peer.openrig_self_host_id() != active.openrig_self_host_id()
-            || peer.local_session_daemon() != active.local_session_daemon()
-            || peer.runtime_identity.as_ref().map(|i| &i.git_hash)
-                != active.runtime_identity.as_ref().map(|i| &i.git_hash)
-            || (self.is_local() && peer.runtime_identity != active.runtime_identity)
-        {
+        if !self.matches_host(active, &peer) {
             return Err("Jcode connection changed. Reconnect before continuing.".into());
         }
         Ok(peer)
@@ -129,12 +134,7 @@ impl Profile {
                 "Could not reach the selected machine."
             }
         })?;
-        if active.is_closed()
-            || peer.openrig_self_host_id() != active.openrig_self_host_id()
-            || peer.server != active.server
-            || peer.runtime_identity.as_ref().map(|v| &v.git_hash)
-                != active.runtime_identity.as_ref().map(|v| &v.git_hash)
-        {
+        if !self.matches_host(active, &peer) {
             return Err("Machine identity changed. Reconnect before restoring tabs.".into());
         }
         DesktopStateClient::new(peer)

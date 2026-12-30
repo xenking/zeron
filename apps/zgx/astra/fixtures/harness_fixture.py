@@ -117,7 +117,8 @@ class Handler(socketserver.StreamRequestHandler):
             tag = packet['id']
             with counters_lock:
                 counts[request] += 1
-                print(request, counts[request], flush=True)
+                sequence = counts[request]
+                print(request, sequence, flush=True)
             if options.side_trace:
                 with options.side_trace.open('a') as out:
                     out.write(json.dumps(dict(req=request, session=packet.get('session_id'))) + '\n')
@@ -130,13 +131,20 @@ class Handler(socketserver.StreamRequestHandler):
             if getattr(options, 'renamed', None):
                 session['title'] = options.renamed
             if request == 'hello':
+                hello, owners = {}, []
+                if options.desktop_restarts:
+                    # Same socket, host, bridge PID and revision on every connection.
+                    # Rotate just the bridge on the second Hello and just the daemon on the third.
+                    hello['runtime_identity'] = dict(pid=os.getpid(), binary_path=__file__,
+                                                     git_hash='a' * 40, generation=2 if sequence == 2 else 1)
+                    owners = [f'local_session_daemon_v1={os.getpid()}:{2 if sequence == 3 else 1}']
                 self.send('hello_ok', tag, version=1, server='fixture/1',
                           capabilities=['sessions', 'streaming', 'queued_prompts', 'text_framing',
                                         'session_search', 'bounded_history_v1', 'clean_history_v1',
                                         'history_row_ids', 'openrig_self_host_id=' + options.host]
                                + (['desktop_state_v1'] if options.desktop_tabs else [])
                                + (['file_attachments_v1'] if options.attachments else [])
-                               + (['side_questions_v1'] if options.side_trace else []))
+                               + (['side_questions_v1'] if options.side_trace else []) + owners, **hello)
             elif request == 'ping':
                 self.send('pong', tag)
             elif request == 'desktop_state_get' and options.desktop_tabs:
@@ -238,6 +246,7 @@ if __name__ == '__main__':
     parser.add_argument('--allow-rename', action='store_true')
     parser.add_argument('--attachments', action='store_true')
     parser.add_argument('--desktop-tabs', action='store_true')
+    parser.add_argument('--desktop-restarts', action='store_true')
     parser.add_argument('--history-image')
     parser.add_argument('--session', default='session_1')
     parser.add_argument('--finish-after', type=float, default=0)

@@ -267,7 +267,7 @@ impl Worker {
             None => profile.dial()?,
         };
         self.active()?;
-        if client.openrig_self_host_id() != self.client.openrig_self_host_id()
+        if !profile.matches_host(&self.client, &client)
             || client.runtime_identity != self.client.runtime_identity
             || !client.supports(sdk::SIDE_QUESTIONS_CAPABILITY)
             || (!attachments.is_empty() && !client.supports(api::FILE_ATTACHMENTS_CAPABILITY))
