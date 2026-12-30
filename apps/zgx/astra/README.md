@@ -1,4 +1,4 @@
-# Zeron Jcode 0.7.1 for macOS
+# Zeron Jcode 0.7.2 for macOS
 
 This fork runs Zeron's desktop interface against Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -187,6 +187,8 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   Drag the left edge to resize the preview. Both chat columns stay put.
   Zeron remembers the width across launches and fits the image as you
   resize. Use the arrows to switch attachments and Escape to close.
+  Staged draft images can be opened before reconnecting. Images from
+  server history require the original live connection.
 * Type **@** to search files on the selected host. In a reply, clicking
   a supported workspace link previews the file and highlights any linked
   range. Choose **Open in editor** to work on it in the Files panel.
