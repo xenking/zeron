@@ -55,6 +55,12 @@ fn fixture_with_files(local: bool, files: bool, test: impl FnOnce(&mut Worker)) 
                 "ask_response" if req["request_id"] == "invalid" => {
                     json!({"ev":"error","code":"ask_field_invalid","message":"Please revise this field"})
                 }
+                "ask_response" if req["request_id"] == "stale-card" => {
+                    json!({"ev":"error","code":"ask_revision_changed","message":"This card changed. Review it before answering."})
+                }
+                "ask_response" if req["request_id"] == "closed-card" => {
+                    json!({"ev":"error","code":"ask_not_pending","message":"This card is no longer pending."})
+                }
                 "ask_response" | "set_spawn_grant" | "routing_gate_answer" => json!({"ev":"ok"}),
                 "get_routing_view" => {
                     json!({"ev":"routing_view","view":{"mode":"auto","paid":"off",
@@ -165,6 +171,48 @@ fn root_routes_one_answer_per_snapshot_and_never_replays_closed_questions() {
     assert_eq!(trace[0]["request_id"], "leaf");
     assert_eq!(trace[0]["response"]["revision"], 2);
     assert_eq!(trace[0]["response"]["answers"][0]["selected"][0], "B");
+}
+
+#[test]
+fn answer_alerts_show_only_the_message_and_clear_on_the_matching_close() {
+    let trace = fixture(true, |w| {
+        let close = |w: &mut Worker, id: &str| {
+            event(
+                w,
+                json!({"ev":"ask_closed","session_id":"root","request_id":id,
+                    "closure":{"outcome":"answered","by":"another window"}}),
+            );
+        };
+        event(w, ask("stale-card", 1));
+        event(w, ask("other", 1));
+        w.view.error = w.decide(vec![vote(w, "ask:stale-card", "A")]).err();
+        let message = Some("This card changed. Review it before answering.");
+        assert_eq!(w.view.error.as_deref(), message);
+        assert_eq!(w.view.decisions.len(), 1);
+        event(w, ask("stale-card", 2));
+        close(w, "other");
+        assert_eq!(w.view.error.as_deref(), message);
+        assert_eq!(w.view.decisions[0].revision, 2);
+        close(w, "stale-card");
+        assert!(w.view.error.is_none());
+
+        event(w, ask("closed-card", 1));
+        w.view.error = w.decide(vec![vote(w, "ask:closed-card", "A")]).err();
+        assert_eq!(
+            w.view.error.as_deref(),
+            Some("This card is no longer pending.")
+        );
+        assert!(w.view.decisions.is_empty());
+
+        event(w, ask("invalid", 1));
+        w.view.error = w.decide(vec![vote(w, "ask:invalid", "A")]).err();
+        assert_eq!(w.view.error.as_deref(), Some("Please revise this field"));
+        assert!(!w.view.decisions[0].blocked);
+        w.view.error = Some("Transcription interrupted".into());
+        close(w, "invalid");
+        assert_eq!(w.view.error.as_deref(), Some("Transcription interrupted"));
+    });
+    assert_eq!(trace.len(), 3);
 }
 
 #[test]

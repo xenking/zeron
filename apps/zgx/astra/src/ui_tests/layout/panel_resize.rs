@@ -276,6 +276,44 @@ fn media_overlay_keeps_both_chat_lanes_still_during_drag() {
 }
 
 #[test]
+fn media_overlay_exposes_the_current_width_limits_to_assistive_controls() {
+    fn check(app: &mut TestApp, expected: f32) {
+        app.frames(36);
+        assert_eq!(app.error(), None);
+        let room = app.bounds("#shell-page-room");
+        let panel = app.bounds(PREVIEW);
+        let max = room.width - 48.;
+        assert!((panel.width - expected.clamp(280., max)).abs() <= 1.);
+        assert!((panel.x + panel.width - room.x - room.width).abs() <= 1.);
+        let edge = app.target(HANDLE).unwrap();
+        let semantics = app.ui.semantics.borrow();
+        let slider = semantics.get(edge).unwrap();
+        assert_eq!(slider.role, zgx::semantics::Role::Slider);
+        assert_eq!(slider.min, Some(280.));
+        assert_eq!(slider.max, Some(f64::from(max)));
+        assert!((slider.numeric_value.unwrap() - f64::from(panel.width)).abs() <= 1.);
+    }
+
+    let (Shell { mut app, .. }, mut state) = header::populated(1500.);
+    app.ui.set_assistive_technology(true);
+    with_file(&mut app, &mut state);
+    app.click(OPEN_FILE);
+    app.frames(24);
+    let edge = app.target(HANDLE).unwrap();
+    for width in [0., 9999., 720.] {
+        assert!(app.ui.set_accessible_numeric_value(edge, width));
+        check(&mut app, width as f32);
+    }
+    // A smaller window limits the displayed width without replacing the choice.
+    app.ui.scene.borrow_mut().resize(780., HEIGHT);
+    check(&mut app, 720.);
+    assert!(app.bounds(PREVIEW).width < 720.);
+    app.ui.scene.borrow_mut().resize(1500., HEIGHT);
+    check(&mut app, 720.);
+    assert_eq!(app.bounds(PREVIEW).width, 720.);
+}
+
+#[test]
 fn media_overlay_remembers_width_across_chats_narrow_windows_and_restart() {
     let dir = tempfile::tempdir().unwrap();
     let launch = || {

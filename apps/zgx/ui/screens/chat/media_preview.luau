@@ -186,20 +186,53 @@ end
 
 function M.overlay()
     local room = ui.ref()
+    local minimum = 280
+    local function maximum() return math.max(0, (room.width or 0) - 48) end
     -- Clamp the displayed size, not the stored preference. A narrow window
     -- or a temporary work panel must not overwrite a deliberate drag.
     local function clamp(w)
-        local limit = math.max(0, (room.width or 0) - 48)
-        return math.clamp(math.round(w), math.min(280, limit), limit)
+        local limit = maximum()
+        return math.clamp(math.round(w), math.min(minimum, limit), limit)
     end
     local function width()
         local w = preferred:get()
         return clamp(if w > 0 then w else math.max(380, (room.width or 0) / 2))
     end
     local function resize(w) preferred:set(clamp(w)) end
+    -- ZGX binds the slider range at mount. Rebuild only the handle when the
+    -- available width changes, never the preview or its zoom state.
+    local function handle(limit)
+        local over, focused, drag = ui.use_state(false), ui.use_state(false), ui.use_state(nil)
+        return ui.div { id = "preview-resize", absolute = true, left = -seam.REACH, top = 0, bottom = 0,
+            w = seam.REACH * 2, items = "center", justify = "center", cursor = "col_resize",
+            role = "slider", label = "Resize preview", min = minimum, max = limit, step = 12,
+            value = width, on_change = resize, focusable = true, focus_on_press = false,
+            focus = { outline = 0 },
+            on_hover = function(inside) over:set(inside) end,
+            on_focus = function() focused:set(true) end,
+            on_blur = function() focused:set(false) end,
+            on_key = function(e)
+                if e.key == "Home" or e.key == "Enter" then preferred:set(0) return true end
+                if e.key ~= "ArrowLeft" and e.key ~= "ArrowRight" then return false end
+                resize(width() + (if e.shift then 48 else 12) * (if e.key == "ArrowLeft" then 1 else -1))
+                return true
+            end,
+            on_press = function(e)
+                if e.clicks == 2 then preferred:set(0) return end
+                drag:set({ x = e.x, w = width() })
+            end,
+            on_pointer_move = function(e)
+                local start = drag:peek()
+                if start then resize(start.w + start.x - e.x) end
+            end,
+            on_release = function() drag:set(nil) end,
+            ui.show(function() return over:get() or focused:get() or drag:get() ~= nil end, function()
+                return ui.div { id = "preview-resize-grip", w = 3, h = 41, rounded = "$radius.full",
+                    bg = "$text.tertiary", pointer_events = "none", aria_hidden = true }
+            end) }
+    end
     return ui.overlay { absolute = true, left = 0, right = 0, top = 0, bottom = 0, ref = room, pointer_events = "none",
         ui.show(function() revision:get() return current ~= nil end, function()
-            local over, focused, drag = ui.use_state(false), ui.use_state(false), ui.use_state(nil)
             return ui.div { id = "media-overlay", absolute = true, right = 0, top = 0, bottom = 0,
                 w = function() return ui.raw(width(), "the preview's width inside the chat") end,
                 rounded = "$zeron.inset.radius", shadow = "$shadow.lg", bg = "$zeron.menu.solid",
@@ -209,33 +242,10 @@ function M.overlay()
                     border = 1, border_color = "$border",
                     ui.presence(function() return tostring(revision:get()) end, page,
                         { w_full = true, grow = 1, basis = 0, min_h = 0 }) },
-                ui.div { id = "preview-resize", absolute = true, left = -seam.REACH, top = 0, bottom = 0,
-                    w = seam.REACH * 2, items = "center", justify = "center", cursor = "col_resize",
-                    role = "slider", label = "Resize preview", min = 280, max = 8192, step = 12,
-                    value = width, on_change = resize, focusable = true, focus_on_press = false,
-                    focus = { outline = 0 },
-                    on_hover = function(inside) over:set(inside) end,
-                    on_focus = function() focused:set(true) end,
-                    on_blur = function() focused:set(false) end,
-                    on_key = function(e)
-                        if e.key == "Home" or e.key == "Enter" then preferred:set(0) return true end
-                        if e.key ~= "ArrowLeft" and e.key ~= "ArrowRight" then return false end
-                        resize(width() + (if e.shift then 48 else 12) * (if e.key == "ArrowLeft" then 1 else -1))
-                        return true
-                    end,
-                    on_press = function(e)
-                        if e.clicks == 2 then preferred:set(0) return end
-                        drag:set({ x = e.x, w = width() })
-                    end,
-                    on_pointer_move = function(e)
-                        local start = drag:peek()
-                        if start then resize(start.w + start.x - e.x) end
-                    end,
-                    on_release = function() drag:set(nil) end,
-                    ui.show(function() return over:get() or focused:get() or drag:get() ~= nil end, function()
-                        return ui.div { id = "preview-resize-grip", w = 3, h = 41, rounded = "$radius.full",
-                            bg = "$text.tertiary", pointer_events = "none", aria_hidden = true }
-                    end) } }
+                ui.presence(function()
+                    local limit = maximum()
+                    return if limit > minimum then limit else nil
+                end, handle) }
         end) }
 end
 

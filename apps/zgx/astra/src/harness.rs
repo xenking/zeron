@@ -978,6 +978,7 @@ struct State {
     surfaces: crate::surfaces::Session,
     settled: HashSet<String>,
     decision_revisions: HashMap<String, u64>,
+    answer_error: Option<(String, String)>,
     swarm_version: u64,
     prompts: Vec<api::QueuedPrompt>,
     retired_prompts: HashSet<String>,
@@ -1126,6 +1127,7 @@ impl Worker {
                 continue;
             }
             self.view.error = None;
+            self.session.answer_error = None;
             let result = match action {
                 Action::Open {
                     id,

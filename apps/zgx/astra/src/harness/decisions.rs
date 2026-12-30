@@ -300,6 +300,12 @@ impl Worker {
     fn close_card(&mut self, id: &str) {
         self.drop_card(id);
         self.session.settled.insert(id.to_owned());
+        // A later background error may already have replaced this answer's alert.
+        if let Some((_, message)) = self.session.answer_error.take_if(|(owner, _)| owner == id)
+            && self.view.error.as_ref() == Some(&message)
+        {
+            self.view.error = None;
+        }
     }
 
     pub(super) fn settle_call(&mut self, tool: &str, record: Value) {
@@ -784,13 +790,17 @@ impl Worker {
                 }
                 Err(error) => {
                     match error.kind {
-                        sdk::ErrorKind::AskNotPending => self.close_card(&id),
+                        sdk::ErrorKind::AskNotPending
+                        | sdk::ErrorKind::Harness(api::ErrorCode::AskNotPending) => {
+                            self.close_card(&id)
+                        }
                         sdk::ErrorKind::Harness(api::ErrorCode::AskRevisionChanged) => {
                             self.drop_card(&id)
                         }
-                        sdk::ErrorKind::Harness(
-                            api::ErrorCode::AskFieldInvalid | api::ErrorCode::InvalidRequest,
-                        ) => {}
+                        sdk::ErrorKind::Harness(api::ErrorCode::AskFieldInvalid) => {}
+                        sdk::ErrorKind::Harness(api::ErrorCode::InvalidRequest) => {
+                            return Err(reason(error));
+                        }
                         _ => {
                             if let Some(d) = self.view.decisions.iter_mut().find(|c| c.id == id) {
                                 d.blocked = true;
@@ -798,9 +808,11 @@ impl Worker {
                                     "\nDelivery unconfirmed or denied. Reconnect before retrying.",
                                 );
                             }
+                            return Err(reason(error));
                         }
                     }
-                    return Err(reason(error));
+                    self.session.answer_error = Some((id, error.message.clone()));
+                    return Err(error.message);
                 }
             }
         }
