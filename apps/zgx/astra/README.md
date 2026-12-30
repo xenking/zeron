@@ -1,4 +1,4 @@
-# Zeron Jcode 0.7.4 for macOS
+# Zeron Jcode 0.7.5 for macOS
 
 This fork runs Zeron's desktop interface against Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -165,7 +165,9 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   effort icon and active bolts open separate menus. Standard hides the bolts.
   If the provider reports a different speed for the last reply, hover
   over the bolt to see it. An unverified tier may cost extra. Availability
-  depends on the selected model and credential.
+  depends on the selected model and credential. The paired Jcode server
+  restores the speed from this chat when you reconnect. Older servers
+  may show Standard after a restart even when acceleration is still active.
   Select **Routing & limits** to inspect the active route and limit windows.
   Refresh balances explicitly. A missing limit is unknown.
   The server creates a session on first send. If it rejects a setting,
