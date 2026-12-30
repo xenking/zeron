@@ -638,6 +638,46 @@ fn ssh_restore(root: &Path) {
         Some("session_1")
     );
     assert_eq!(ui.app.text("#draft"), "Keep the SSH draft");
+
+    // A single click must not turn every restored tab into an SSH process.
+    {
+        let mut d = ui.desk.borrow_mut();
+        let host = d.tab().host.clone();
+        let act = |d: &mut Desktop, op: &str| {
+            d.act(json!({"op":op,"arg":{},"token":d.tab().token()}))
+                .unwrap()
+        };
+        act(&mut d, "disconnect");
+        for i in 0..52 {
+            d.push_tab(
+                host.clone(),
+                Some(format!("cold_{i}")),
+                false,
+                false,
+                uuid::Uuid::new_v4().to_string(),
+            )
+            .unwrap();
+        }
+        act(&mut d, "connect");
+        assert_eq!(d.tab().harness.view.status, "Connecting");
+        assert!(
+            d.tabs
+                .iter()
+                .rev()
+                .take(52)
+                .all(|t| t.harness.view.status != "Connecting")
+        );
+    }
+    ui.settle(|d| d.tab().harness.view.online);
+    assert!(
+        ui.desk
+            .borrow()
+            .tabs
+            .iter()
+            .rev()
+            .take(52)
+            .all(|t| !t.harness.view.online && t.harness.view.error.is_none())
+    );
 }
 
 #[test]

@@ -36,7 +36,13 @@ end
 
 function M.bind(value, atoms)
     local field = { value = value, atoms = atoms, items = {}, byKey = {}, cache = {} }
-    local pending, hydration
+    local pending, hydration, restoredText, restoredAt
+
+    function field.focus_caret()
+        if restoredText == value:peek() then return restoredAt end
+        restoredText, restoredAt = nil, nil
+        return nil
+    end
 
     function field.encode()
         local text = value:peek()
@@ -46,6 +52,16 @@ function M.bind(value, atoms)
         end
         if not next(field.byKey) then return text end
         return encoded(text, atoms:peek(), field.byKey, #text)
+    end
+
+    function field.caret()
+        local el = A.editor(atoms)
+        if not el then return end
+        local _, at = el:selection_bytes()
+        local text = value:peek()
+        if not at or at >= #text then return end
+        if not next(field.byKey) then return at end
+        return #encoded(text, atoms:peek(), field.byKey, at)
     end
 
     function field.selection()
@@ -79,7 +95,7 @@ function M.bind(value, atoms)
         end, function() end)
     end
 
-    function field.restore(owner, saved, items, pattern)
+    function field.restore(owner, saved, items, pattern, savedCaret)
         local same = owner == field.owner
         local old = if same then field.byKey else {}
         if not same then field.cache = {} pending = nil end
@@ -88,6 +104,7 @@ function M.bind(value, atoms)
         if same and field.encode() == saved then return end
         local chunks, marks = {}, {}
         local position, chars, count, caret = 1, 0, 0, nil
+        local restoreAt = savedCaret
         local function push(piece)
             table.insert(chunks, piece)
             chars += A.char_len(piece)
@@ -109,6 +126,9 @@ function M.bind(value, atoms)
                 from = from, to = chars, data = data,
                 style = if type(svg) == "string" then style(svg) else A.style_of(data) })
             if pending == owner and not old[key] then caret = count end
+            if savedCaret and savedCaret >= first then
+                restoreAt = count + math.max(0, savedCaret - (after - 1))
+            end
             position = after
         end
         push(saved:sub(position))
@@ -129,6 +149,17 @@ function M.bind(value, atoms)
         if caret then
             local el = A.editor(atoms)
             if el then el:focus() el:set_selection_bytes(caret,caret) end
+        end
+        restoredText, restoredAt = nil, nil
+        if restoreAt and not caret then
+            restoredText, restoredAt = text, restoreAt
+            -- Restore after binding. Never grab focus from the active control.
+            ui.after(0, function()
+                if field.owner == owner and value:peek() == text and restoreAt < #text then
+                    local el = A.editor(atoms)
+                    if el then el:set_selection_bytes(restoreAt, restoreAt) end
+                end
+            end)
         end
         if #marks == 0 then return end
         for _, item in ipairs(items) do load(item) end

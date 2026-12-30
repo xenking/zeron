@@ -57,7 +57,7 @@ class Bridge(BaseRequestHandler):
                             self.server.states.append(frame)
 
 
-def tabs(docs, *, final=False):
+def tabs(docs, *, final=False, take_shared=False, project=None):
     assert all(key in ("layout", "splits") or key.startswith(("panel/", "draft/")) for key in docs)
     slots = [slot["panel"] for row in docs.get("layout", {}).get("rows", []) for slot in row]
     panels = [docs["panel/" + name] for name in slots]
@@ -65,11 +65,11 @@ def tabs(docs, *, final=False):
     if final:
         assert {k[6:] for k in docs if k.startswith("panel/")} == set(slots)
         assert {k[6:] for k in docs if k.startswith("draft/")} == {slots[0]}
-        assert docs["draft/" + slots[0]]["text"] == "Offline changes on laptop"
+        assert docs["draft/" + slots[0]]["text"] == ("Concurrent owner changes" if take_shared else "Offline changes on laptop")
     for key, panel in docs.items():
         if key.startswith("panel/"):
             if panel["kind"] == "compose":
-                assert panel == dict(v=1, kind="compose") and not final
+                assert project and panel == dict(v=1, kind="compose", working_dir=project) and not final, panel
             else:
                 assert panel == dict(v=1, kind="session", session_id=panel["session_id"])
         if key.startswith("draft/"):
@@ -104,7 +104,9 @@ def check_stream(stream, peer, sid, query):
     assert turns == [("user", "stream test"), ("assistant", expected)], "Unexpected B history"
 
 
-def verify(stack, pair, count, reconnect, restore, newer, layout, media, stream=None):
+def verify(stack, pair, count, reconnect, restore, newer, layout, media, stream=None, take_shared=False):
+    if take_shared:
+        (pair.base / "take-shared").touch()
     if media:
         (pair.base / "media").touch()
     pair.start(stack, embedded_bridge=True)
@@ -174,7 +176,7 @@ def verify(stack, pair, count, reconnect, restore, newer, layout, media, stream=
     actual = [(phase, sid) for phase, name, sid, _ in peer.calls if name == "attach_session"]
     assert actual == expected, (actual, expected)
     writes = [space for _, name, _, space in peer.calls if name == "desktop_state_put"]
-    assert writes == [SPACE] * (3 + int(layout) + (2 if media else 0) + (2 if stream else 0)), (writes, totals)
+    assert writes == [SPACE] * (3 - int(take_shared) + int(layout) + (3 if media else 0) + (2 if stream else 0)), (writes, totals)
     check_stream(stream, peer, ids[1], query)
     assert any(name == "desktop_state_subscribe" and space == SPACE for _, name, _, space in peer.calls)
     assert totals["bulk", "hello"] == 0
@@ -199,18 +201,20 @@ def verify(stack, pair, count, reconnect, restore, newer, layout, media, stream=
                 docs.pop(entry["key"], None)
             else:
                 docs[entry["key"]] = entry["value"]
-        snapshots.append(tabs(docs))
+        snapshots.append(tabs(docs, project=str(pair.base / "workspace") if media else None))
         for key, value in docs.items():
             if key.startswith("draft/") and value.get("attachments"):
                 assert media and "/private/tmp" not in json.dumps(value)
                 assert len(value["attachments"]) == 2
                 assert value["attachments"][1]["label"] == "details.md"
+                if value["text"].endswith(" after"):
+                    assert value["cursor"] == len("Before [#image 1][#file 1]")
                 attachments.append(value["text"])
     if media:
         assert set(attachments) == {"Before [#image 1][#file 1] after" + suffix for suffix in ("", "!")}
     assert ids in snapshots and snapshots[-1] == ids[1:], [len(s) for s in snapshots]
     final = query("desktop_state_get", space=SPACE)
-    assert tabs({e["key"]: e["value"] for e in final["entries"]}, final=True) == ids[1:]
+    assert tabs({e["key"]: e["value"] for e in final["entries"]}, final=True, take_shared=take_shared) == ids[1:]
     assert query("desktop_state_get", space="desktop")["rev"] == 0
     assert sorted(s["session_id"] for s in query("list_sessions", limit=count + len(hidden))["sessions"]) == sorted(ids + hidden)
     delivery = "one Iroh send, two live views, exact history" if stream else "no prompts"
@@ -229,6 +233,7 @@ if __name__ == "__main__":
     parser.add_argument("--newer", type=int, default=16, help="Total unshared chats on restart, e.g. 164 with resolve_sessions_v1")
     parser.add_argument("--layout", action="store_true", help="Drag the split divider from both clients")
     parser.add_argument("--media", action="store_true", help="Share an unsent inline PNG and file between private profiles")
+    parser.add_argument("--take-shared", action="store_true", help="Use the newer server draft after the offline conflict")
     args = parser.parse_args()
     if args.layout and args.tabs != 2:
         parser.error("--layout requires two tabs")
@@ -241,4 +246,4 @@ if __name__ == "__main__":
         base = Path(folder)
         stream = local_stream(stack, base) if args.stream else None
         pair = Pair(base, [args.jcode.resolve(strict=True)], provider=stream.server_port if stream else None)
-        verify(stack, pair, args.tabs, args.reconnect, args.restore, args.newer, args.layout, args.media, stream)
+        verify(stack, pair, args.tabs, args.reconnect, args.restore, args.newer, args.layout, args.media, stream, args.take_shared)

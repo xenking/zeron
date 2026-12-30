@@ -118,7 +118,8 @@ local function draft(s)
 			end })
 	end
 	if refresh or (not submitting and (not previous or previous.shared_edit ~= d.shared_edit or previous.text ~= d.text)) then
-		media.restore(token, d.text or "", items)
+		local incoming = not previous or previous.shared_edit ~= d.shared_edit
+		media.restore(token, d.text or "", items, nil, if incoming then d.caret else nil)
 	end
 	local old = shared.cargo:peek()
 	local same = #old == #staged
@@ -144,7 +145,7 @@ end
 
 function M.sync(mode)
 	if not previous or submitting or not editable(desktop:peek()) then return end
-	fire("draft", { inline = true, text = words(), pastes = Pastes.selected(words()), cwd = M.cwd:peek(), mode = mode or M.mode:peek(),
+	fire("draft", { inline = true, text = words(), caret = media.caret(), pastes = Pastes.selected(words()), cwd = M.cwd:peek(), mode = mode or M.mode:peek(),
 		skill = M.skill:peek(), pinned = M.pinned:peek() })
 end
 
@@ -689,6 +690,7 @@ function M.controls(session_id, model_open, slide)
             return handled
         end,
 		atoms = shared.atoms, context_trigger = modes.attach, on_atom_press = media.open,
+		focus_caret = media.focus_caret,
 		on_files = M.attach_files,
 		on_paste_image = paste_image,
 		dictation = voice,
@@ -719,6 +721,10 @@ function M.controls(session_id, model_open, slide)
                 return ui.row {w_full=true,px="$space.3",pt="$space.2",items="center",
                     ui.text {function()return desktop:get().draft.shared_note or "" end, literal=true, text_size="$font.size.xs",
                         color="$text.secondary", truncate=true, min_w=0, grow=1},
+                    ui.show(function() return desktop:get().draft.can_reshare == true end, function()
+                        return Button { "Share again", id="shared-reopen", size="sm", shape="pill", tone="secondary",
+                            on_click=function() fire("shared_reopen", {}) end }
+                    end),
                 }
             end),
             require("@app/screens/chat/approvals").composer({

@@ -64,19 +64,15 @@ fn share_media(ui: &mut Window, base: &Path, b: &str, count: usize, viewer: bool
     let active = ui.desk.borrow().tab().id;
     assert_eq!(ui.desk.borrow().tab().target.as_deref(), Some(b));
     if viewer {
-        let (new_chat, home) = {
-            let d = ui.desk.borrow();
-            (
-                d.tabs.iter().find(|t| t.target.is_none()).unwrap().id,
-                d.store.directory(),
-            )
-        };
+        let home = ui.desk.borrow().store.directory();
         let img = home.join("preview.png");
         let file = home.join("details.md");
         fs::write(&img, preview()).unwrap();
         fs::write(&file, b"Two lines\nof detail.").unwrap();
-        ui.app.click(&format!("#jcode-tab-{new_chat}"));
-        ui.settle(|d| d.tab().id == new_chat && d.tab().harness.view.online);
+        act(ui, "new", json!({"project":base.join("workspace")}));
+        ui.settle(|d| d.tab().id != active && d.tab().harness.view.online);
+        checkpoint(ui, count + 1);
+        wait(&base.join("empty-seen"), || ui.settle(|_| true));
         ui.app.frames(16);
         let text = "Before  after";
         ui.app.fill("#draft", text);
@@ -87,7 +83,12 @@ fn share_media(ui: &mut Window, base: &Path, b: &str, count: usize, viewer: bool
         );
         ui.settle(|d| d.tab().edited.is_none());
         checkpoint(ui, count + 1);
-        check_files(ui, false);
+        let text = check_files(ui, false);
+        assert_eq!(
+            ui.desk.borrow().tab().draft.caret,
+            Some(text.len() - " after".len()),
+            "sender caret"
+        );
         ui.capture("iroh-viewer-media");
         ui.settle(|d| d.tab().draft.text.ends_with("after!"));
         check_files(ui, true);
@@ -97,8 +98,28 @@ fn share_media(ui: &mut Window, base: &Path, b: &str, count: usize, viewer: bool
         ui.settle(|d| d.tab().id == active);
         act(ui, "close_panes", json!({"ids":[pane]}));
         checkpoint(ui, count);
+        wait(&base.join("media-returned"), || ui.settle(|_| true));
+        ui.settle(|d| {
+            d.machine_info()["shared_tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["compose"] == true)
+        });
+        assert_eq!(ui.desk.borrow().tab().id, active);
+        fs::write(base.join("reshared"), "").unwrap();
         wait(&base.join("media-closed"), || ui.settle(|_| true));
     } else {
+        ui.settle(|d| {
+            d.machine_info()["shared_tabs"]
+                .as_array()
+                .is_some_and(|rows| {
+                    rows.iter()
+                        .any(|row| row["compose"] == true && row["title"] == "New chat")
+                })
+        });
+        assert_eq!(ui.desk.borrow().tab().id, active);
+        fs::write(base.join("empty-seen"), "").unwrap();
         ui.settle(|d| {
             d.machine_info()["shared_tabs"]
                 .as_array()
@@ -121,17 +142,43 @@ fn share_media(ui: &mut Window, base: &Path, b: &str, count: usize, viewer: bool
         ui.settle(|d| d.tab().target.is_none() && d.tab().draft.files.len() == 2);
         ui.app.frames(24);
         let text = check_files(ui, false);
+        assert_eq!(
+            ui.desk.borrow().tab().draft.caret,
+            Some(text.len() - " after".len())
+        );
+        assert_eq!(
+            Path::new(&ui.desk.borrow().tab().draft.cwd),
+            base.join("workspace")
+        );
         ui.settle(|d| d.tab().harness.view.online);
         ui.app.frames(24);
+        let field = ui.app.find("#draft").unwrap();
+        let editor = ui.app.ui.editor(field).unwrap();
+        let bytes = editor.editor.borrow().text().len() - " after".len();
+        assert_eq!(
+            editor.selection(),
+            (bytes, bytes),
+            "caret after both attachments"
+        );
         ui.capture("iroh-owner-media");
-        act(ui, "draft", json!({"text":text+"!"}));
+        ui.app.click("#draft");
+        ui.app.keys("cmd+ArrowRight");
+        ui.app.ui.dispatch(zgx::input::InputEvent::Text("!".into()));
+        ui.settle(|d| d.tab().draft.text == format!("{text}!"));
+        assert_eq!(
+            Path::new(&ui.desk.borrow().tab().draft.cwd),
+            base.join("workspace")
+        );
         checkpoint(ui, count + 1);
-        ui.settle(|d| {
-            d.state()["draft"]["shared_note"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("Closed on"))
-        });
+        ui.settle(|d| d.state()["draft"]["can_reshare"] == true);
         check_files(ui, true);
+        ui.app.frames(20);
+        ui.app.click("#shared-reopen");
+        checkpoint(ui, count + 1);
+        assert!(ui.desk.borrow().state()["draft"]["shared_note"].is_null());
+        check_files(ui, true);
+        fs::write(base.join("media-returned"), "").unwrap();
+        wait(&base.join("reshared"), || ui.settle(|_| true));
         let pane = ui.desk.borrow().tab().pane.clone();
         ui.app.click(&format!("#jcode-tab-{active}"));
         ui.settle(|d| d.tab().id == active);
@@ -319,7 +366,7 @@ fn connect(home: &Path, transport: &str, count: usize) -> Window {
     assert_eq!(ui.desk.borrow().machine_info()["transport"], transport);
     ui.app
         .click(r##"#jcode-inspector >> role:button "Connect""##);
-    ui.settle(|d| d.tab().harness.view.catalog.len() >= count + 1);
+    ui.settle(|d| d.tab().harness.view.catalog.len() > count);
     ui
 }
 
@@ -574,13 +621,18 @@ fn owner(base: &Path, home: &Path, count: usize) {
     checkpoint(&mut ui, count - 1);
     fs::write(base.join("concurrent"), "").unwrap();
     wait(&base.join("updated"), || ui.settle(|_| true));
-    ui.settle(|d| d.tab().draft.text == OFFLINE);
+    let expected = if base.join("take-shared").exists() {
+        CONCURRENT
+    } else {
+        OFFLINE
+    };
+    ui.settle(|d| d.tab().draft.text == expected);
     peer.revoke.send(false).unwrap();
     wait(&base.join("revoked"), || ui.settle(|_| true));
     peer.runtime.block_on(peer.endpoint.close());
     let (authorized, _) = peer.runtime.block_on(peer.server).unwrap();
     assert!(authorized >= 2);
-    assert_eq!(ui.desk.borrow().tab().draft.text, OFFLINE);
+    assert_eq!(ui.desk.borrow().tab().draft.text, expected);
 }
 
 #[test]
@@ -837,9 +889,17 @@ fn viewer(base: &Path, home: &Path, count: usize, guest: Option<std::net::Ipv4Ad
         let stale = json!({"token":ui.desk.borrow().tab().token(),"op":"shared_draft","arg":{"choice":"shared","version":"0"}});
         assert!(ui.desk.borrow_mut().act(stale).is_err());
         assert_eq!(ui.desk.borrow().tab().draft.text, OFFLINE);
-        ui.app.click("#shared-keep");
+        let (button, expected) = if base.join("take-shared").exists() {
+            ("#shared-use", CONCURRENT)
+        } else {
+            ("#shared-keep", OFFLINE)
+        };
+        ui.app.click(button);
         checkpoint(&mut ui, count - 1);
-        assert_eq!(ui.desk.borrow().tab().draft.text, OFFLINE);
+        ui.app.frames(16);
+        assert_eq!(ui.desk.borrow().tab().draft.text, expected);
+        assert_eq!(ui.app.text("#draft"), expected);
+        assert!(ui.app.find("#shared-keep").is_none());
         fs::write(base.join("updated"), "").unwrap();
     }
     ui.settle(|d| {

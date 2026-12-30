@@ -21,6 +21,7 @@ pub(super) struct Edit {
     pub pane: String,
     pub panel: String,
     pub session: Option<String>,
+    pub project: Option<String>,
     pub local: Stamp,
     pub expected: Stamp,
     pub draft: Draft,
@@ -101,7 +102,7 @@ pub(super) fn plan(
     let retiring = !write.closed.is_empty();
     for edit in write.edits.into_iter().filter(|_| !retiring) {
         let panel = edit.panel;
-        let row = doc.rows.iter().find(|r| r.panel == panel);
+        let row = doc.panel(&panel);
         let remote = row.and_then(|r| r.stamp);
         let mut block = |reason| {
             result
@@ -136,7 +137,7 @@ pub(super) fn plan(
             },
             session_id: edit.session.clone(),
             title: None,
-            working_dir: None,
+            working_dir: edit.project,
         });
         if validate_entry(&key, &definition).is_err() {
             block(Reason::Invalid);
@@ -185,9 +186,10 @@ pub(super) fn plan(
     let mut obsolete = Vec::new();
     for close in write.closed.into_iter().take((MAX_CHANGES_PER_PUT - 2) / 2) {
         // Don't drop a newer draft that arrived while this client was offline.
-        if doc.rows.iter().any(|row| {
-            row.panel == close.panel && row.session == close.session && row.stamp == close.remote
-        }) && removed.insert(close.panel.clone())
+        if doc
+            .panel(&close.panel)
+            .is_some_and(|row| row.session == close.session && row.stamp == close.remote)
+            && removed.insert(close.panel.clone())
         {
             for prefix in ["panel", "draft"] {
                 obsolete.push(Change {

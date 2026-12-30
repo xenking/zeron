@@ -40,6 +40,10 @@ pub(super) struct Closed {
 #[derive(Default)]
 pub(super) struct Local {
     pub mark: Option<Mark>,
+    // Explicit New chat (even when empty) or re-sharing a detached compose.
+    // Do not sync the placeholder created on first launch or last close.
+    pub requested: Option<String>,
+    pub last_title: Option<String>,
     // A private fingerprint never leaves this client. Only recompute following
     // a durable checkpoint, not on each token in any of the other 50 chats.
     signature: Option<(Stamp, bool, Stamp)>,
@@ -83,6 +87,27 @@ fn can_share(tab: &Tab) -> bool {
 }
 
 impl Local {
+    fn remember_title(&mut self, title: &str) {
+        let title = title.trim();
+        if !title.is_empty() && self.last_title.as_deref() != Some(title) {
+            self.last_title = Some(
+                title
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(120)
+                    .collect(),
+            );
+        }
+    }
+    fn detach(&mut self) {
+        if let Some(mark) = &mut self.mark {
+            mark.detached = true;
+            mark.pending = false;
+        }
+        self.issue = None;
+        self.requested = None;
+    }
+
     #[cfg(test)]
     pub fn settled(&self) -> bool {
         self.issue.is_none()
@@ -96,6 +121,27 @@ impl Local {
 }
 
 impl Tab {
+    // A peer-supplied path by itself never grants access to a directory.
+    fn known_project(&self, rig: &Rig, dir: &str) -> bool {
+        let path = std::path::Path::new(dir);
+        let v = &self.harness.view;
+        !dir.is_empty()
+            && path.is_absolute()
+            && !dir.chars().any(char::is_control)
+            && !path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            && can_share(self)
+            && v.catalog.iter().any(|s| {
+                s.working_dir.as_deref() == Some(dir)
+                    && !s.archived
+                    && s.worker.is_none()
+                    && s.parent_id.is_none()
+                    && document::native_id(&s.id)
+                    && allowed(rig, v.host_id.as_ref(), &s.id)
+                    && self.check_direct_route(rig, &s.id).is_ok()
+            })
+    }
     fn shareable(&self, rig: &Rig) -> bool {
         let v = &self.harness.view;
         !self.managed
@@ -173,6 +219,7 @@ impl Shared {
             if let Some(t) = tabs.iter_mut().find(|t| t.pane == pane) {
                 if t.host.session_scope() == scope && !t.managed {
                     t.sharing.mark = Some(mark);
+                    t.sharing.requested = None;
                     t.sharing.issue = None;
                 }
             } else {
@@ -239,7 +286,9 @@ impl Desktop {
         // final explicit close on the live state connection. Offline closes
         // remain in window.json and are reconciled on the next user connect.
         shared.links.retain(|scope, link| {
-            if anchors.contains_key(scope) {
+            // A close may race the very first PUT. Its ACK is the first
+            // durable association between the pane and the remote draft.
+            if link.busy || anchors.contains_key(scope) {
                 return true;
             }
             if let Some(doc) = &link.doc
@@ -272,7 +321,7 @@ impl Desktop {
             if shared
                 .links
                 .get(scope)
-                .is_none_or(|link| link.anchor != anchor)
+                .is_none_or(|link| !link.busy && link.anchor != anchor)
                 && let Some(active) = t.harness.search_client()
             {
                 shared.links.insert(

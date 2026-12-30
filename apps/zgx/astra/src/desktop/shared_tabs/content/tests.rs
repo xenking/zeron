@@ -46,6 +46,22 @@ fn mixed_chips_round_trip_in_reading_order_across_private_profiles() {
     };
     let doc = encode(&a.directory(), &d, true).unwrap().unwrap();
     assert_eq!(doc.cursor as usize, doc.text.len());
+    let mut cursor_draft = d.clone();
+    let mut moved = Draft::default();
+    cursor_draft.caret = d.text.find('\n');
+    let wire = encode(&a.directory(), &cursor_draft, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(Some(wire.cursor as usize), wire.text.find('\n'));
+    decode(wire).unwrap().apply(&b, &mut moved, true).unwrap();
+    assert_eq!(moved.caret, moved.text.find('\n'));
+    cursor_draft.caret = Some(7); // middle of a UTF-8 code point
+    assert_eq!(
+        encode(&a.directory(), &cursor_draft, true)
+            .unwrap()
+            .unwrap(),
+        doc
+    );
     assert_eq!(doc.attachments.len(), 4);
     assert_eq!(
         doc.text,

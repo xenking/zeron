@@ -106,18 +106,31 @@ fn tokens(text: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
-fn replace_keys<'a>(text: &str, replacement: impl Fn(&str) -> Option<&'a str>) -> String {
+// Translate the insertion point as a chip changes representation. Snap a
+// cursor inside a label to its end. A chip is one atomic item in the editor.
+fn remap(caret: &mut usize, at: usize, old: usize, new: usize) {
+    if *caret > at {
+        *caret = at + new + caret.saturating_sub(at + old);
+    }
+}
+
+fn replace_keys<'a>(
+    text: &str,
+    mut caret: usize,
+    replacement: impl Fn(&str) -> Option<&'a str>,
+) -> (String, usize) {
     let mut result = String::with_capacity(text.len());
     let mut last = 0;
     for (i, key) in tokens(text) {
         if let Some(value) = replacement(key) {
             result.push_str(&text[last..i]);
+            remap(&mut caret, result.len(), key.len(), value.len());
             result.push_str(value);
             last = i + key.len();
         }
     }
     result.push_str(&text[last..]);
-    result
+    (result, caret)
 }
 
 pub(super) fn encode(root: &Path, draft: &Draft, compose: bool) -> Result<Option<DraftDoc>, ()> {
@@ -140,6 +153,10 @@ pub(super) fn encode(root: &Path, draft: &Draft, compose: bool) -> Result<Option
         doc.reasoning_effort.clone_from(&draft.route.effort);
     }
     let source = media::editor_text(draft);
+    let mut caret = draft
+        .caret
+        .filter(|&i| source.is_char_boundary(i))
+        .unwrap_or(source.len());
     if source.is_empty() && doc.model.is_none() && doc.reasoning_effort.is_none() {
         return Ok(None);
     }
@@ -157,6 +174,7 @@ pub(super) fn encode(root: &Path, draft: &Draft, compose: bool) -> Result<Option
     for (pos, key) in tokens(&source) {
         if let Some(label) = labels.get(key) {
             doc.text.push_str(&source[last..pos]);
+            remap(&mut caret, doc.text.len(), key.len(), label.len());
             doc.text.push_str(label);
             last = pos + key.len();
             continue;
@@ -204,6 +222,7 @@ pub(super) fn encode(root: &Path, draft: &Draft, compose: bool) -> Result<Option
             data,
         });
         doc.text.push_str(&source[last..pos]);
+        remap(&mut caret, doc.text.len(), key.len(), label.len());
         doc.text.push_str(&label);
         if mime != PASTE {
             labels.insert(key, label);
@@ -214,7 +233,7 @@ pub(super) fn encode(root: &Path, draft: &Draft, compose: bool) -> Result<Option
     if (1..=snippets).any(|n| doc.text.contains(&paste_marker(n))) {
         return Err(());
     }
-    doc.cursor = doc.text.len().try_into().map_err(|_| ())?;
+    doc.cursor = caret.try_into().map_err(|_| ())?;
     check(&doc)?;
     Ok(Some(doc))
 }
@@ -226,6 +245,7 @@ pub(super) struct Content(Arc<Decoded>);
 struct Decoded {
     title: String,
     text: String,
+    caret: usize,
     route: DraftRoute,
     pastes: Vec<Paste>,
     files: Vec<(String, Option<String>, Vec<u8>)>,
@@ -243,6 +263,7 @@ pub(super) fn decode(doc: DraftDoc) -> Result<Content, ()> {
     check(&doc)?;
     let mut out = Decoded {
         text: doc.text,
+        caret: doc.cursor as usize,
         route: DraftRoute {
             model: doc.model,
             effort: doc.reasoning_effort,
@@ -269,6 +290,7 @@ pub(super) fn decode(doc: DraftDoc) -> Result<Content, ()> {
                     return Err(());
                 }
                 let pos = out.text.find(&label).filter(|p| *p >= last).ok_or(())?;
+                remap(&mut out.caret, pos, label.len(), marker.len());
                 out.text.replace_range(pos..pos + label.len(), &marker);
                 last = pos + marker.len();
                 out.pastes.push(Paste { anchor, text });
@@ -297,7 +319,7 @@ pub(super) fn decode(doc: DraftDoc) -> Result<Content, ()> {
         .iter()
         .map(|f| f.0.as_str())
         .collect::<std::collections::HashSet<_>>();
-    let first = replace_keys(line, |key| {
+    let (first, _) = replace_keys(line, 0, |key| {
         (keys.contains(key) || key.starts_with("[#paste ")).then_some("")
     });
     out.title = first
@@ -340,7 +362,11 @@ impl Content {
             files.push(path);
         }
         draft.files = files;
-        draft.text = replace_keys(&self.0.text, |key| labels.get(key).map(String::as_str));
+        let (text, caret) = replace_keys(&self.0.text, self.0.caret, |key| {
+            labels.get(key).map(String::as_str)
+        });
+        draft.caret = (caret < text.len()).then_some(caret);
+        draft.text = text;
         draft.inline = !draft.files.is_empty();
         draft.pastes.clone_from(&self.0.pastes);
         if compose && !draft.route.blocked {

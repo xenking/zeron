@@ -18,6 +18,10 @@ struct Slot {
     pane: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shared: Option<shared_tabs::Mark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requested: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_title: Option<String>,
     host: String,
     identity: Option<String>,
     target: Option<String>,
@@ -83,6 +87,8 @@ impl Desktop {
                 slot.pane.clone(),
             )?;
             self.tabs[self.active].sharing.mark = slot.shared.clone();
+            self.tabs[self.active].sharing.requested = slot.requested.clone();
+            self.tabs[self.active].sharing.last_title = slot.last_title.clone();
             self.tabs[self.active].harness.full_history = slot.full_history;
             self.tabs[self.active].trace.restore(&slot.trace);
         }
@@ -135,6 +141,12 @@ impl Desktop {
                     Slot {
                         pane: t.pane.clone(),
                         shared: t.sharing.mark.clone(),
+                        requested: t.sharing.requested.clone(),
+                        last_title: if t.managed || t.harness.view.read_only || t.target.is_none() {
+                            None
+                        } else {
+                            t.sharing.last_title.clone()
+                        },
                         focused_on_host: self.host_focus.get(&host) == Some(&t.pane),
                         host,
                         identity: t

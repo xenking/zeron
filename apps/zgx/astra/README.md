@@ -90,10 +90,14 @@ Ctrl+Shift+Tab to cycle the tab strip in either direction.
 Full-access local and Iroh clients share the machine's `zeron-tabs` space.
 Saving a chat draft also saves its text, pasted blocks and supported inline
 attachments to that server. Anyone with owner access to the same host can
-read them. A new compose tab can carry a model and effort hint. Account
-selection, credentials, local paths, parked drafts, unsent voice previews and
-OpenRig-controlled sessions stay out of the document. Sending always takes a
-separate user action. Disconnect to stop the live subscription.
+read them. An explicit **New chat** appears even before typing. An empty startup
+placeholder stays local. A compose tab can carry a model, effort and insertion
+point. A new tab can also open in a project already listed by that same server.
+Both devices check the project against the host catalog before using it.
+Account selection, credentials, local attachment paths, additional folders,
+parked drafts, unsent voice previews and OpenRig-controlled sessions stay out
+of the document. Sending always takes a separate user action. Disconnect to
+stop the live subscription.
 
 Moving, splitting or closing an open tab updates the shared layout. A partial
 open keeps the other tabs intact. Nested horizontal and vertical splits need
@@ -104,7 +108,9 @@ first 256 entries. Missing, archived or managed chats are omitted.
 After a disconnected edit, reconnect to the same server. If both versions
 changed, compare the incoming draft in the composer, then choose **Keep mine**
 or **Use shared**. A tab closed elsewhere stays local while focused, running
-or holding a draft. Shared state allows up to 256 entries and 16 MiB per host
+or holding a draft. Choose **Share again** to put it back on the server.
+The window remembers the last known tab titles in the private local profile.
+Shared state allows up to 256 entries and 16 MiB per host
 space. The 4 MiB limit per entry includes encoded attachments. A draft that
 cannot be shared remains in the private profile.
 

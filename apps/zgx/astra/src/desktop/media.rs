@@ -102,7 +102,10 @@ pub(super) fn insert(d: &mut Draft, selection: Option<Range<usize>>, start: usiz
     }
     let end = d.text.len();
     let add: String = d.files[start..].iter().map(|p| marker(p)).collect();
-    d.text.replace_range(selection.unwrap_or(end..end), &add);
+    let range = selection.unwrap_or(end..end);
+    let caret = range.start + add.len();
+    d.text.replace_range(range, &add);
+    d.caret = (caret < d.text.len()).then_some(caret);
     d.inline = true;
 }
 

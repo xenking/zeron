@@ -33,7 +33,11 @@ impl Tab {
             return mark.panel.clone();
         }
         let Some(id) = self.target.as_ref() else {
-            return self.pane.clone();
+            return self
+                .sharing
+                .requested
+                .clone()
+                .unwrap_or_else(|| self.pane.clone());
         };
         // Concurrent first opens of the same chat must use the same key.
         let hash = Sha256::digest(format!("zeron-session\0{id}"));
@@ -43,6 +47,7 @@ impl Tab {
     }
 
     pub(super) fn mark(&mut self, row: &Row, local: Stamp) {
+        self.sharing.requested = None;
         self.sharing.mark = Some(Mark {
             panel: row.panel.clone(),
             session: row.session.clone(),
@@ -122,6 +127,7 @@ impl Tab {
             pane: self.pane.clone(),
             panel: row.map_or_else(|| self.panel(), |r| r.panel.clone()),
             session: self.target.clone(),
+            project: None,
             draft: self.draft.clone(),
             local,
             expected: prior.and_then(|p| p.remote),
@@ -207,6 +213,7 @@ impl Desktop {
         let mut separate = vec![];
         let mut rebind = Vec::new();
         let mut claimed = HashSet::new();
+        let mut defer_move = false;
         let retry = !shared.links[scope].refused;
         for (i, t) in self.tabs.iter_mut().enumerate() {
             if t.host.session_scope() != scope || !t.shareable(&self.rig) {
@@ -214,8 +221,10 @@ impl Desktop {
             }
             if t.target.is_none()
                 && t.sharing.mark.is_none()
+                && t.sharing.requested.is_none()
                 && t.draft.text.is_empty()
                 && t.draft.files.is_empty()
+                && t.draft.cwd.is_empty()
             {
                 continue;
             }
@@ -227,22 +236,26 @@ impl Desktop {
             if t.target.is_some()
                 && let Some(m) = &t.sharing.mark
                 && m.session.is_none()
-                && doc
-                    .rows
-                    .iter()
-                    .find(|r| r.panel == m.panel)
-                    .is_some_and(|r| {
-                        r.session != t.target && (r.session.is_some() || r.stamp != m.remote)
-                    })
+                && doc.panel(&m.panel).is_some_and(|r| {
+                    r.session != t.target && (r.session.is_some() || r.stamp != m.remote)
+                })
             {
                 t.sharing = Local::default();
             }
             let panel = t.panel();
-            let row = doc.rows.iter().find(|r| r.panel == panel).or_else(|| {
-                doc.rows
-                    .iter()
-                    .find(|r| t.target.is_some() && r.session == t.target)
-            });
+            let row = doc
+                .panel(&panel)
+                .or_else(|| t.target.as_deref().and_then(|id| doc.session(id)));
+            if let Some(id) = &t.target {
+                if let Some(current) = t.harness.view.catalog.iter().find(|s| s.id == *id) {
+                    t.sharing.remember_title(&current.title);
+                } else if let Some(r) = row
+                    && r.session == t.target
+                    && t.sharing.last_title.is_none()
+                {
+                    t.sharing.remember_title(&r.title);
+                }
+            }
             if doc.skipped.contains(&panel) {
                 continue;
             }
@@ -253,6 +266,16 @@ impl Desktop {
                 || t.harness.view.transcript.is_some()
                 || (i == self.active && self.recording.is_some())
             {
+                // Text may be transient, but this pane still participates
+                // in drag, split and resize operations on either machine.
+                if let Some(r) = row.filter(|r| r.session == t.target) {
+                    if claimed.insert(r.panel.clone()) {
+                        panes.insert(t.pane.clone(), r.panel.clone());
+                        order.push(r.panel.clone());
+                    }
+                } else {
+                    defer_move = true;
+                }
                 continue;
             }
             if t.sharing.mark.is_some() && row.is_none() {
@@ -267,8 +290,7 @@ impl Desktop {
                     || !t.harness.view.queue.is_empty()
                     || self.visible.contains(&t.pane)
                 {
-                    t.sharing.mark.as_mut().unwrap().detached = true;
-                    t.sharing.issue = None;
+                    t.sharing.detach();
                     if self.visible.len() > 1 && self.visible.contains(&t.pane) {
                         separate.push(Split::Leaf { id: t.pane.clone() });
                     }
@@ -283,9 +305,10 @@ impl Desktop {
             {
                 // The other device submitted this compose tab. A different
                 // session can never take over an existing session binding.
-                if t.target.is_none() && r.session.is_some() {
+                if t.target.is_none()
+                    && let Some(id) = &r.session
+                {
                     let local = t.local_stamp();
-                    let id = r.session.as_ref().unwrap();
                     if !allowed(&self.rig, t.host.self_host_id.as_ref(), id)
                         || t.check_direct_route(&self.rig, id).is_err()
                     {
@@ -300,8 +323,8 @@ impl Desktop {
                         && t.draft.parked_pastes.is_empty()
                     {
                         rebind.push((i, r));
-                    } else if let Some(m) = &mut t.sharing.mark {
-                        m.detached = true;
+                    } else {
+                        t.sharing.detach();
                     }
                     redraw = true;
                     continue;
@@ -327,7 +350,7 @@ impl Desktop {
                 .iter()
                 .any(|t| t.target == row.session && t.host.session_scope() == scope)
             {
-                self.tabs[i].sharing.mark.as_mut().unwrap().detached = true;
+                self.tabs[i].sharing.detach();
                 continue;
             }
             let tab = &mut self.tabs[i];
@@ -336,7 +359,7 @@ impl Desktop {
                 continue;
             };
             if !saved.text.is_empty() || !saved.files.is_empty() || saved.uncertain {
-                tab.sharing.mark.as_mut().unwrap().detached = true;
+                tab.sharing.detach();
                 continue;
             }
             let was_online = tab.harness.view.online;
@@ -386,13 +409,29 @@ impl Desktop {
             return redraw;
         }
         write.moved = shared.moves.get(scope).copied();
-        if write.moved.is_some() && shared.trees.is_empty() && !panes.is_empty() {
+        if write.moved.is_some() && (defer_move || (shared.trees.is_empty() && !panes.is_empty())) {
             // The Luau tree is loaded separately from the window metadata.
             // Do not advertise a placeholder flat strip while restoring it.
             return redraw;
         }
         if !write.edits.is_empty() || !write.closed.is_empty() || write.moved.is_some() {
             write.order = local;
+            // Send only a project already listed by this exact server. The
+            // UI's local file paths and additional folders are not portable.
+            if let Some(source) = self
+                .tabs
+                .iter()
+                .find(|t| (t.id, t.harness.view.generation) == link.anchor && can_share(t))
+            {
+                for e in &mut write.edits {
+                    if e.session.is_none()
+                        && doc.panel(&e.panel).is_none()
+                        && source.known_project(&self.rig, &e.draft.cwd)
+                    {
+                        e.project = Some(e.draft.cwd.clone());
+                    }
+                }
+            }
             link.send(write);
         } else if !panes.is_empty() && shared.incoming.is_null() {
             let reverse = panes

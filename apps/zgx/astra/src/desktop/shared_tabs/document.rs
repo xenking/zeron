@@ -33,6 +33,7 @@ pub(super) struct Row {
     pub panel: String,
     pub session: Option<String>,
     pub title: String,
+    pub project: Option<String>,
     pub stamp: Stamp,
     pub content: Content,
 }
@@ -42,6 +43,16 @@ pub(super) struct Document {
     pub rows: Vec<Row>,
     pub trees: Vec<Split>,
     pub skipped: HashSet<String>,
+    by_panel: HashMap<String, usize>,
+    by_session: HashMap<String, usize>,
+}
+impl Document {
+    pub fn panel(&self, panel: &str) -> Option<&Row> {
+        self.by_panel.get(panel).map(|i| &self.rows[*i])
+    }
+    pub fn session(&self, id: &str) -> Option<&Row> {
+        self.by_session.get(id).map(|i| &self.rows[*i])
+    }
 }
 
 // Never re-read 95 other drafts or request 95 other titles for one keystroke.
@@ -158,6 +169,7 @@ impl Cache {
                 panel,
                 session: def.session_id,
                 title: String::new(),
+                project: def.working_dir,
                 stamp,
                 content,
             });
@@ -177,6 +189,14 @@ impl Cache {
             doc.skipped.remove(&r.panel);
             true
         });
+        // Build once per revision on the state worker. Both cold tab titles
+        // and draft reconciliation look up every row during a refresh.
+        for (i, row) in doc.rows.iter().enumerate() {
+            doc.by_panel.insert(row.panel.clone(), i);
+            if let Some(id) = &row.session {
+                doc.by_session.insert(id.clone(), i);
+            }
+        }
         Ok(doc)
     }
 }

@@ -66,6 +66,9 @@ pub struct Draft {
     pub pastes: Vec<crate::harness::pastes::Paste>,
     pub parked_pastes: Vec<crate::harness::pastes::Paste>,
     pub text: String,
+    // UTF-8 byte position in the saved text. None means the end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caret: Option<usize>,
     pub files: Vec<PathBuf>,
     // Only anchored files are sent. Keep a deleted chip available for editor undo.
     pub inline: bool,

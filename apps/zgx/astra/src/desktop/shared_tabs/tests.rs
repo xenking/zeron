@@ -4,7 +4,7 @@ use jcode_sdk::desktop_state::DesktopStateMirror;
 use jcode_session_types::desktop_state::{DesktopStateEntry, validate_entry};
 use std::path::Path;
 
-fn titles(ids: Vec<String>) -> Result<HashMap<String, String>, ()> {
+pub(super) fn titles(ids: Vec<String>) -> Result<HashMap<String, String>, ()> {
     Ok(ids
         .into_iter()
         .filter(|id| id != "hidden")
@@ -17,6 +17,7 @@ fn edit(i: usize, text: &str) -> Edit {
         pane: format!("pane{i}"),
         panel: format!("p{i}"),
         session: Some(format!("s{i}")),
+        project: None,
         local: None,
         expected: None,
         draft: Draft {
@@ -25,7 +26,7 @@ fn edit(i: usize, text: &str) -> Edit {
         },
     }
 }
-fn tabs(count: usize) -> Write {
+pub(super) fn tabs(count: usize) -> Write {
     Write {
         edits: (0..count).map(|i| edit(i, "ok")).collect(),
         order: (0..count)
@@ -44,7 +45,7 @@ fn planned(m: &DesktopStateMirror, w: Write, native: bool) -> writer::Plan {
         .unwrap();
     writer::plan(m, &doc, &cache, w, Path::new("/"), native)
 }
-fn apply(m: &mut DesktopStateMirror, w: Write) -> Ack {
+pub(super) fn apply(m: &mut DesktopStateMirror, w: Write) -> Ack {
     let p = planned(m, w, true);
     for group in p.batches {
         assert!(!group.is_empty() && group.len() <= 64);

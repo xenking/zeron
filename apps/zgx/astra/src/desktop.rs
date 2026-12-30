@@ -315,6 +315,7 @@ impl Tab {
             }
             if self.sending.take().as_deref() == Some(&self.draft.text) {
                 self.draft.text.clear();
+                self.draft.caret = None;
                 self.draft.pastes.clear();
                 let finished = std::mem::take(&mut self.draft.files);
                 if !self.draft.pinned
@@ -1021,10 +1022,19 @@ impl Desktop {
             });
             groups[index].push(t);
         }
+        let shared_title=self.shared_titles();
         let tabs=groups.iter().map(|group|{
             let t=group.iter().find(|t|t.id==tab.id).copied().unwrap_or(group[0]);
             let view=&t.harness.view;
-            let title=if view.online {t.target.as_ref().and_then(|id|view.catalog.iter().find(|r|r.id==*id)).map(|r|r.title.as_str()).or(t.target.as_deref()).unwrap_or_else(||t.draft_title())}else if t.target.is_none(){t.draft_title()}else{self.shared_title(t).unwrap_or("Offline")};
+            let scope=t.host.session_scope();
+            let title=match t.target.as_deref() {
+                None => t.draft_title(),
+                Some(id) => view.catalog.iter().find(|r|view.online && r.id==id)
+                    .map(|r|r.title.as_str())
+                    .or_else(|| shared_title(t,&scope))
+                    .or_else(|| if t.managed || view.read_only {None} else {t.sharing.last_title.as_deref()})
+                    .unwrap_or(if view.online {id} else {"Offline"}),
+            };
             let seat_title = view.session_id.as_deref()
                 .filter(|id| t.managed && view.online && t.target.as_deref() == Some(*id)
                     && (title.trim().is_empty() || title == *id))
@@ -1036,7 +1046,7 @@ impl Desktop {
             // The tab summarizes its whole group. Sidebar rows belong to a single session.
             let waiting=group.iter().map(|g|g.harness.view.decisions.len()).sum::<usize>();
             let session_status=if !view.decisions.is_empty() {"waiting"} else if view.running {"running"} else {"idle"};
-            let here=t.host.session_scope()==active_scope
+            let here=scope==active_scope
                 && view.host_id.as_ref().or(t.host.self_host_id.as_ref())
                     ==tab.harness.view.host_id.as_ref().or(tab.host.self_host_id.as_ref());
             let cwd=if here && !t.managed { view.working_dir.as_deref().or_else(||t.target.is_none().then_some(t.draft.cwd.as_str())) }else{None};
@@ -1367,7 +1377,7 @@ impl Desktop {
                         // a single state subscription until the user opens them.
                         if matches!(
                             t.host.profile,
-                            Profile::ThisMac { .. } | Profile::Local { .. } | Profile::Iroh { .. }
+                            Profile::ThisMac { .. } | Profile::Local { .. } | Profile::Iroh { .. } | Profile::Ssh { .. }
                         ) && t.id != current
                             && !view.online
                             && !self.visible.contains(&t.pane)
@@ -1444,6 +1454,7 @@ impl Desktop {
             "restore_tabs" => self.restore_tabs()?,
             "shared_open" | "shared_open_all" => self.shared_open(arg, op == "shared_open_all")?,
             "shared_draft" => self.resolve_draft(arg)?,
+            "shared_reopen" => self.reshare()?,
             "iroh" | "ssh" | "default_host" | "forget_host" => self.machine(op, arg)?,
             "tab" => {
                 let i = self
@@ -1578,6 +1589,11 @@ impl Desktop {
                     managed,
                     connect,
                 )?;
+                if op == "new" {
+                    let tab = &mut self.tabs[self.active];
+                    tab.sharing.requested = Some(tab.pane.clone());
+                    self.shared.edited(tab);
+                }
                 if let Some(folder) = folder {
                     let draft = &mut self.tabs[self.active];
                     draft.draft.cwd = folder;
@@ -1600,7 +1616,14 @@ impl Desktop {
                         tab.draft.pastes = selected;
                     }
                 }
-                tab.draft.text = text("text").into();
+                // An editor can echo the bound text before the caret is
+                // restored. Persist a position with a text edit only.
+                if tab.draft.text != text("text") {
+                    tab.draft.text = text("text").into();
+                    tab.draft.caret = arg["caret"].as_u64()
+                        .and_then(|v| usize::try_from(v).ok())
+                        .filter(|&v| v < tab.draft.text.len() && tab.draft.text.is_char_boundary(v));
+                }
                 if arg["inline"] == true {
                     tab.draft.inline = true;
                 }
@@ -1707,6 +1730,7 @@ impl Desktop {
                     let key = media::marker(&file);
                     let at = tab.draft.text.find(&key).unwrap_or(tab.draft.text.len());
                     tab.draft.text = tab.draft.text.replace(&key, "");
+                    tab.draft.caret = None;
                     tab.edited = Some(Instant::now());
                     tab.save(&self.store)?;
                     if let Some((_, old, _)) = tab.removed.replace((i, file, at)) {
@@ -1735,6 +1759,7 @@ impl Desktop {
                 std::mem::swap(&mut tab.draft.inline, &mut tab.draft.parked_inline);
                 std::mem::swap(&mut tab.draft.pastes, &mut tab.draft.parked_pastes);
                 std::mem::swap(&mut tab.draft.text, &mut tab.draft.parked);
+                tab.draft.caret = None;
                 tab.edited = Some(Instant::now());
             }
             "send" => {

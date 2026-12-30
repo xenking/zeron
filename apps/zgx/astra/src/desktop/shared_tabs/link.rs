@@ -18,7 +18,7 @@ use std::{
         mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 enum Event {
@@ -109,13 +109,18 @@ struct Worker {
 }
 impl Worker {
     fn run(self) {
-        for delay in [250, 750, 2000, 5000] {
+        let mut failures = 0;
+        loop {
             if self.active.is_closed()
-                || self.watch().is_ok()
+                || self.watch(&mut failures).is_ok()
                 || self.results.send(Event::Lost).is_err()
             {
                 return;
             }
+            let Some(delay) = [250, 750, 2000, 5000].get(failures).copied() else {
+                return;
+            };
+            failures += 1;
             // A broken state stream may outlive the peer. Never redial after
             // the foreground connection (or this tab's authority) is gone.
             if self.active.is_closed()
@@ -128,7 +133,7 @@ impl Worker {
             }
         }
     }
-    fn watch(&self) -> Result<(), ()> {
+    fn watch(&self, failures: &mut usize) -> Result<(), ()> {
         let connection = self
             .profile
             .desktop_connection(&self.active)
@@ -146,9 +151,26 @@ impl Worker {
         {
             return Ok(());
         }
+        // A stable subscription restores the reconnect budget. An endpoint
+        // that repeatedly accepts and immediately closes still backs off.
+        let subscribed = Instant::now();
         loop {
+            if *failures > 0 && subscribed.elapsed() >= Duration::from_secs(5) {
+                *failures = 0;
+            }
             let mut reply = None;
-            match self.commands.try_recv() {
+            // If the last chat closes during a PUT, the UI must consume its
+            // ACK before it knows which draft revision is safe to retire.
+            // Allow just this final close on the existing connection.
+            let command = if self.active.is_closed() {
+                match self.commands.recv_timeout(Duration::from_secs(3)) {
+                    Ok(write) => Ok(write),
+                    Err(_) => return Ok(()),
+                }
+            } else {
+                self.commands.try_recv()
+            };
+            match command {
                 Err(TryRecvError::Disconnected) => return Ok(()),
                 Ok(w) => {
                     let closing = w.edits.is_empty() && !w.closed.is_empty() && w.moved.is_none();
@@ -207,9 +229,6 @@ impl Worker {
                     reply = Some(ack);
                 }
                 Err(TryRecvError::Empty) => {
-                    if self.active.is_closed() {
-                        return Ok(());
-                    }
                     let Some(update) = stream
                         .next_timeout(Duration::from_millis(80))
                         .map_err(|_| ())?
@@ -285,5 +304,171 @@ impl Worker {
                 (s.session_id, title)
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        desktop::{
+            Desktop,
+            shared_tabs::{self, Mark, Reason},
+        },
+        profile::Store,
+    };
+    use jcode_session_types::desktop_state::Split;
+    use std::time::Instant;
+
+    fn attach(d: &mut Desktop, doc: Arc<Document>) -> (String, SyncSender<Event>, Receiver<Write>) {
+        let scope = d.tab().host.session_scope();
+        let (commands, writes) = mpsc::sync_channel(1);
+        let (events, replies) = mpsc::sync_channel(2);
+        d.shared.links.insert(
+            scope.clone(),
+            Link {
+                anchor: (d.tab().id, 0),
+                doc: Some(doc),
+                lost: false,
+                busy: false,
+                refused: false,
+                rx: replies,
+                tx: commands,
+            },
+        );
+        (scope, events, writes)
+    }
+
+    #[test]
+    fn close_last_tab_before_first_ack_retires_the_committed_revision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let (scope, replies, writes) = attach(&mut d, Arc::default());
+        let pane = d.tab().pane.clone();
+        let published = Mark {
+            panel: pane.clone(),
+            session: None,
+            local: Some([1; 32]),
+            remote: Some([2; 32]),
+            detached: false,
+            pending: false,
+        };
+        d.shared.links.get_mut(&scope).unwrap().busy = true;
+        d.act(serde_json::json!({"token":d.tab().token(),"op":"close","arg":{}}))
+            .unwrap();
+        assert_ne!(d.tab().pane, pane);
+        d.poll_shared(true);
+        assert!(d.shared.links.contains_key(&scope));
+        let mut doc = Document::default();
+        doc.rev = 7;
+        let ack = Ack {
+            marked: vec![(pane.clone(), published.clone())],
+            ..Default::default()
+        };
+        assert!(
+            replies
+                .send(Event::Snapshot(Arc::new(doc), Some(ack)))
+                .is_ok()
+        );
+        d.shared.last_scan = None;
+        d.poll_shared(true);
+        let close = writes.try_recv().unwrap();
+        assert_eq!(close.rev, 7);
+        assert!(close.edits.is_empty() && close.closed.len() == 1);
+        assert_eq!(close.closed[0].panel, pane);
+        assert_eq!(close.closed[0].remote, published.remote);
+        assert!(d.shared.links[&scope].busy);
+    }
+
+    fn layout() -> Arc<Document> {
+        let mut mirror = DesktopStateMirror::default();
+        shared_tabs::tests::apply(&mut mirror, shared_tabs::tests::tabs(2));
+        Arc::new(
+            Cache::default()
+                .read(&mirror, shared_tabs::tests::titles)
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn editing_does_not_acknowledge_an_incomplete_tab_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let doc = layout();
+        let (scope, _replies, writes) = attach(&mut d, doc.clone());
+        d.push_tab(d.tab().host.clone(), None, false, false, "second".into())
+            .unwrap();
+        for (t, r) in d.tabs.iter_mut().zip(doc.rows.iter()) {
+            t.target = r.session.clone();
+            t.mark(r, None);
+        }
+        d.tabs[0].edited = Some(Instant::now());
+        d.shared.trees = d
+            .tabs
+            .iter()
+            .rev()
+            .map(|t| Split::Leaf { id: t.pane.clone() })
+            .collect();
+        d.shared.moves.insert(scope.clone(), 5);
+        d.reconcile(&scope, &doc);
+        let w = writes.try_recv().unwrap();
+        assert!(w.edits.is_empty());
+        assert_eq!(w.moved, Some(5));
+        assert_eq!(w.order, doc.trees.iter().rev().cloned().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn peer_submission_frees_the_conflicted_local_compose_for_editing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let doc = layout();
+        let (scope, _replies, _writes) = attach(&mut d, doc.clone());
+        let t = &mut d.tabs[0];
+        t.draft.text = "Keep this copy".into();
+        t.sharing.mark = Some(Mark {
+            panel: doc.rows[0].panel.clone(),
+            session: None,
+            local: None,
+            remote: None,
+            detached: false,
+            pending: false,
+        });
+        t.sharing.issue = Some((Some([1; 32]), Some([2; 32]), Reason::Conflict));
+        assert!(d.reconcile(&scope, &doc));
+        let t = d.tab();
+        assert!(t.target.is_none() && !t.sharing.conflicted());
+        assert!(t.sharing.mark.as_ref().unwrap().detached);
+        assert_eq!(t.draft.text, "Keep this copy");
+    }
+
+    #[test]
+    fn catalog_changes_replace_titles_and_remove_ineligible_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let doc = layout();
+        let mut item=crate::harness::Session::from(serde_json::from_value::<jcode_sdk::SessionInfo>(
+            serde_json::json!({"session_id":"s0","title":"New name","working_dir":"/project/new","status":"idle"})
+        ).unwrap());
+        let t = &mut d.tabs[0];
+        t.harness.view.online = true;
+        t.harness.view.capabilities = vec![shared_tabs::DESKTOP_STATE_CAPABILITY.into()];
+        t.harness.view.catalog = vec![item.clone()].into();
+        let (_scope, _replies, _writes) = attach(&mut d, doc.clone());
+        assert!(d.tab().known_project(&d.rig, "/project/new"));
+        assert!(!d.tab().known_project(&d.rig, "/project/other"));
+        let mut info = serde_json::json!({});
+        d.shared_info(&mut info);
+        assert_eq!(info["shared_tabs"][0]["title"], "New name");
+        assert_eq!(info["shared_tabs"][1]["title"], "Session s1");
+        item.archived = true;
+        d.tabs[0].harness.view.catalog = vec![item].into();
+        assert!(!d.tab().known_project(&d.rig, "/project/new"));
+        d.shared_info(&mut info);
+        assert_eq!(info["shared_tabs"].as_array().unwrap().len(), 1);
+        assert_eq!(info["shared_tabs"][0]["id"], "s1");
+        let arg = serde_json::json!({"version":doc.rev.to_string(),"id":"s0","panel":"p0"});
+        assert!(d.shared_open(&arg, false).is_err());
+        assert_eq!(d.tabs.len(), 1);
+        d.tabs[0].harness.view.online = false;
     }
 }

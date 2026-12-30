@@ -180,6 +180,7 @@ export type Props = {
 	mentions: any?,
 	narrow: (() -> boolean)?,
 	focus: State<number>?,
+	focus_caret: (() -> number?)?,
 	toolbar_id: string?,
 	editor_id: string?,
 	send_id: string?,
@@ -1056,7 +1057,7 @@ return ui.component(function(props: Props): Node
 			local el = field:peek()
 			if el then
 				el:focus()
-				local n = #value:peek()
+				local n = (props.focus_caret and props.focus_caret()) or #value:peek()
 				el:set_selection_bytes(n, n)
 			end
 		end)

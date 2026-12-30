@@ -2,7 +2,30 @@
 //! choosing an individual chat can request its history and change focus.
 use super::*;
 
+type Catalog<'a> = HashMap<&'a str, &'a crate::harness::Session>;
+fn catalog(t: &Tab) -> Catalog<'_> {
+    t.harness
+        .view
+        .catalog
+        .iter()
+        .map(|s| (s.id.as_str(), s))
+        .collect()
+}
+
 impl Row {
+    fn current_title<'a>(&'a self, latest: &Catalog<'a>) -> Option<&'a str> {
+        let Some(row) = self.session.as_deref().and_then(|id| latest.get(id)) else {
+            // A validated session can be outside the initial catalog page.
+            return Some(&self.title);
+        };
+        (!row.archived && row.worker.is_none() && row.parent_id.is_none()).then_some(
+            if row.title.trim().is_empty() {
+                self.title.as_str()
+            } else {
+                row.title.as_str()
+            },
+        )
+    }
     fn id(&self) -> String {
         self.session
             .clone()
@@ -69,32 +92,65 @@ impl Desktop {
                 opened.insert(mark.panel.as_str());
             }
         }
+        let latest = catalog(t);
         info["shared_version"] = json!(doc.rev.to_string());
         info["shared_tabs"]=Value::Array(doc.rows.iter().filter(|r|self.listed(t,r)).filter_map(|r|{
             let open=r.session.as_ref().map_or_else(||opened.contains(r.panel.as_str()),|id|sessions.contains(id.as_str()));
             if open&&t.host.profile.is_local(){return None}
-            Some(json!({"id":r.id(),"panel":r.panel,"title":r.title,"open":open,"selected":r.matches(t),"compose":r.session.is_none()}))
+            let title = r.current_title(&latest)?;
+            Some(json!({"id":r.id(),"panel":r.panel,"title":title,"open":open,"selected":r.matches(t),"compose":r.session.is_none()}))
         }).collect());
     }
 
-    pub(in crate::desktop) fn shared_title<'a>(&'a self, t: &Tab) -> Option<&'a str> {
-        self.shared_link(t)?
-            .doc
-            .as_ref()?
-            .rows
+    pub(in crate::desktop) fn shared_titles<'a>(
+        &'a self,
+    ) -> impl Fn(&Tab, &str) -> Option<&'a str> {
+        let online: HashSet<_> = self
+            .tabs
             .iter()
-            .find(|r| r.matches(t) && self.listed(t, r))
-            .map(|r| r.title.as_str())
+            .filter(|t| can_share(t))
+            .map(|t| (t.id, t.harness.view.generation))
+            .collect();
+        let current = self.tab();
+        let active = current.host.session_scope();
+        let latest = if self.shared.links.contains_key(&active)
+            && self
+                .tabs
+                .iter()
+                .any(|t| t.target.is_some() && !t.harness.view.online)
+        {
+            catalog(current)
+        } else {
+            HashMap::new()
+        };
+        move |t, scope| {
+            let link = self.shared.links.get(scope)?;
+            if !online.contains(&link.anchor) || t.managed || t.harness.view.read_only {
+                return None;
+            }
+            let row = link.doc.as_ref()?.session(t.target.as_deref()?)?;
+            if !self.listed(t, row) {
+                return None;
+            }
+            if scope == active {
+                row.current_title(&latest)
+            } else {
+                Some(row.title.as_str())
+            }
+        }
     }
 
     pub(in crate::desktop) fn shared_open(&mut self, arg: &Value, all: bool) -> Result<(), String> {
         let t = self.tab();
         let host = t.host.clone();
         let scope = host.session_scope();
-        let doc = self
-            .shared_link(t)
-            .and_then(|l| l.doc.clone())
-            .ok_or("Reconnect to this machine.")?;
+        let link = self.shared_link(t).ok_or("Reconnect to this machine.")?;
+        let doc = link.doc.clone().ok_or("Reconnect to this machine.")?;
+        let latest = catalog(t);
+        let source = self
+            .tabs
+            .iter()
+            .find(|s| (s.id, s.harness.view.generation) == link.anchor);
         let version = doc.rev.to_string();
         if arg["version"] != version {
             return Err("The tab list changed. Choose again.".into());
@@ -103,18 +159,37 @@ impl Desktop {
             .rows
             .iter()
             .filter(|r| {
-                self.listed(t, r) && (all || (arg["id"] == r.id() && arg["panel"] == r.panel))
+                self.listed(t, r)
+                    && r.current_title(&latest).is_some()
+                    && (all || (arg["id"] == r.id() && arg["panel"] == r.panel))
+            })
+            .map(|r| {
+                let project = r.project.as_deref().filter(|path| {
+                    r.session.is_none() && source.is_some_and(|s| s.known_project(&self.rig, path))
+                });
+                (r, project)
             })
             .collect();
         if rows.is_empty() {
             return Err("The tab list changed. Choose again.".into());
         }
-        for r in rows {
-            let i = if let Some(i) = self
-                .tabs
-                .iter()
-                .position(|tab| tab.host.session_scope() == scope && r.matches(tab))
-            {
+        // Session IDs exclude dots. Compose IDs have a dedicated prefix.
+        let mut opened = HashMap::new();
+        for (i, tab) in self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.host.session_scope() == scope)
+        {
+            if let Some(id) = &tab.target {
+                opened.entry(id.clone()).or_insert(i);
+            } else if let Some(mark) = &tab.sharing.mark {
+                opened.entry(format!("draft.{}", mark.panel)).or_insert(i);
+            }
+        }
+        for (r, project) in rows {
+            let existing = opened.get(&r.id());
+            let i = if let Some(&i) = existing {
                 i
             } else {
                 self.push_tab(
@@ -139,6 +214,10 @@ impl Desktop {
                 self.shared
                     .closed
                     .retain(|c| c.scope != scope || c.panel != r.panel);
+                if r.session.is_some() {
+                    tab.sharing.remember_title(&r.title);
+                }
+                tab.sharing.requested = None;
                 tab.sharing.mark = Some(Mark {
                     panel: r.panel.clone(),
                     session: r.session.clone(),
@@ -147,7 +226,9 @@ impl Desktop {
                     detached: false,
                     pending: false,
                 });
-                if r.stamp.is_some()
+                let initial_project =
+                    project.filter(|_| existing.is_none() && tab.draft.cwd.is_empty());
+                if (r.stamp.is_some() || initial_project.is_some())
                     && tab.edited.is_none()
                     && tab.draft.text.is_empty()
                     && tab.draft.files.is_empty()
@@ -157,6 +238,9 @@ impl Desktop {
                     && !tab.harness.view.transcribing
                     && tab.harness.view.transcript.is_none()
                 {
+                    if let Some(path) = initial_project {
+                        tab.draft.cwd = path.to_owned();
+                    }
                     tab.receive(r, &self.store)?;
                 }
             }
@@ -227,7 +311,11 @@ impl Desktop {
             return;
         }
         if t.sharing.mark.as_ref().is_some_and(|m| m.detached) {
-            draft["shared_note"] = json!("Closed on the other device. Kept here.");
+            draft["shared_note"] = json!("Kept on this device");
+            if self.shared_link(t).is_some_and(|l| l.doc.is_some()) && t.shareable(&self.rig) {
+                draft["can_reshare"] = json!(true);
+            }
+            return;
         }
         let Some((_, stamp, reason)) = t.sharing.issue else {
             return;
@@ -253,6 +341,22 @@ impl Desktop {
         }
     }
 
+    pub(in crate::desktop) fn reshare(&mut self) -> Result<(), String> {
+        let t = self.tab();
+        if !t.sharing.mark.as_ref().is_some_and(|m| m.detached)
+            || !t.shareable(&self.rig)
+            || !self.shared_link(t).is_some_and(|l| l.doc.is_some())
+        {
+            return Err("Reconnect to this machine.".into());
+        }
+        let t = &mut self.tabs[self.active];
+        // The previous panel ID may now refer to a submitted session.
+        t.sharing.mark = None;
+        t.sharing.requested = t.target.is_none().then(|| uuid::Uuid::new_v4().to_string());
+        self.shared.edited(t);
+        Ok(())
+    }
+
     pub(in crate::desktop) fn resolve_draft(&mut self, arg: &Value) -> Result<(), String> {
         let tab = self.tab();
         let err = "The shared draft changed. Review both copies.";
@@ -263,7 +367,8 @@ impl Desktop {
         let Some((_, remote, Reason::Conflict)) = tab.sharing.issue else {
             return Err(err.into());
         };
-        if arg["version"] != doc.rev.to_string()
+        let version = doc.rev.to_string();
+        if arg["version"] != version
             || !tab.shareable(&self.rig)
             || self.recording.is_some()
             || tab.draft.uncertain
