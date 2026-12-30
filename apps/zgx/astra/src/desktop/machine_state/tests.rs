@@ -1,5 +1,7 @@
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use jcode_session_types::desktop_state::DesktopStateEntry;
+use std::{fs, os::unix::fs::PermissionsExt};
 
 fn snapshot(doc: Value) -> DesktopStateSnapshot {
     DesktopStateSnapshot {
@@ -100,6 +102,136 @@ fn host(d: &mut Desktop, alias: &str) {
     }))
     .unwrap();
     d.tabs[d.active].harness.view.catalog.push(session.into());
+}
+
+fn inline(draft: Value) -> Plan {
+    plan(snapshot(json!({
+        "layout":{"v":1,"rows":[[{"panel":"compose","width":1.0}]]},
+        "focus":{"v":1,"row":0,"panel":"compose"},
+        "panel/compose":{"v":1,"kind":"compose","working_dir":"/srv/project"},
+        "draft/compose":draft,
+    })))
+    .unwrap()
+}
+
+fn shared_draft() -> Value {
+    let image = |format| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 1)
+            .write_to(&mut bytes, format)
+            .unwrap();
+        STANDARD.encode(bytes.into_inner())
+    };
+    json!({
+        "v":1,"text":"Read [Paste #7, 2 chars] [#image 2] [Paste #4, 2 lines] [#image 1]",
+        "cursor":4,"attachments":[
+            {"media_type":"image/jpeg","label":"[#image 1]","data":image(image::ImageFormat::Jpeg)},
+            {"media_type":"application/x-jcode-pasted-text","label":"[Paste #4, 2 lines]","data":STANDARD.encode("A\nB")},
+            {"media_type":"image/png","label":"[#image 2]","data":image(image::ImageFormat::Png)},
+            {"media_type":"application/x-jcode-pasted-text","label":"[Paste #7, 2 chars]","data":STANDARD.encode("🌱")}
+        ]
+    })
+}
+
+fn uploads(d: &Desktop) -> usize {
+    fs::read_dir(d.store.directory())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().as_encoded_bytes().starts_with(b"upload-"))
+        .count()
+}
+
+#[test]
+fn restores_paste_anchors_and_private_images_in_prompt_order_once() {
+    let root = tempfile::tempdir().unwrap();
+    let mut d = Desktop::new(Store::open(root.path().join("profile")).unwrap()).unwrap();
+    host(&mut d, "offline.invalid");
+    let source = shared_draft();
+    assert_eq!(uploads(&d), 0);
+    assert!(
+        d.apply_tabs(inline(source.clone()))
+            .contains("1 restored offline")
+    );
+    let draft = d.store.load(&d.tab().key()).unwrap();
+    assert_eq!(
+        draft.text,
+        "Read [#paste 7] [#image 2] [#paste 4] [#image 1]"
+    );
+    assert_eq!(draft.cwd, "/srv/project");
+    assert_eq!(draft.pastes.len(), 2);
+    assert_eq!(
+        (draft.pastes[0].anchor, draft.pastes[0].text.as_str()),
+        (7, "🌱")
+    );
+    assert_eq!(
+        (draft.pastes[1].anchor, draft.pastes[1].text.as_str()),
+        (4, "A\nB")
+    );
+    assert_eq!(draft.files.len(), 2);
+    for (path, index) in draft.files.iter().zip([2, 0]) {
+        assert!(path.starts_with(d.store.directory()));
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            STANDARD.encode(fs::read(path).unwrap()),
+            source["attachments"][index]["data"]
+        );
+    }
+    d.apply_tabs(inline(source.clone()));
+    assert_eq!(uploads(&d), 2);
+    d.tabs.pop();
+    d.focus(d.tabs.len() - 1);
+    d.apply_tabs(inline(source));
+    assert_eq!(uploads(&d), 2);
+    assert_eq!(d.tab().draft.files, draft.files);
+    assert!(d.tabs.iter().all(|t| !t.harness.view.online && !t.pending));
+}
+
+#[test]
+fn rejects_incomplete_ambiguous_or_external_inline_content() {
+    for (index, field, value) in [
+        (0, "label", "../../file.jpg"),
+        (0, "media_type", "application/x-jcode-file-reference"),
+        (0, "data", "/9j/"),
+        (1, "label", "[Paste #4, 3 lines]"),
+        (1, "data", "/w=="),
+        (2, "media_type", "image/jpeg"),
+        (3, "data", "not base64"),
+    ] {
+        let mut doc = shared_draft();
+        doc["attachments"][index][field] = json!(value);
+        assert!(inline(doc).tabs.is_empty(), "{index} · {field}");
+    }
+    for extra in ["[#image 1]", "[#paste 7]", "[Paste #4, 2 lines]"] {
+        let mut doc = shared_draft();
+        doc["text"] = json!(format!("{extra} {}", doc["text"].as_str().unwrap()));
+        assert!(inline(doc).tabs.is_empty());
+    }
+    let mut doc = shared_draft();
+    let repeated = doc["attachments"][0].clone();
+    doc["attachments"].as_array_mut().unwrap().push(repeated);
+    assert!(inline(doc).tabs.is_empty());
+}
+
+#[test]
+fn failed_restore_discards_all_staged_images_and_keeps_focus() {
+    let root = tempfile::tempdir().unwrap();
+    let mut d = Desktop::new(Store::open(root.path().join("profile")).unwrap()).unwrap();
+    host(&mut d, "offline.invalid");
+    let before = (d.tabs.len(), d.active);
+    let lock = fs::File::open(d.store.directory()).unwrap();
+    lock.try_lock().unwrap();
+    assert!(d.apply_tabs(inline(shared_draft())).contains("1 skipped"));
+    lock.unlock().unwrap();
+    assert_eq!((d.tabs.len(), d.active), before);
+    assert_eq!(uploads(&d), 0);
+    let mut partially_valid = inline(shared_draft());
+    partially_valid.tabs[0].content.images[1].clear();
+    assert!(d.apply_tabs(partially_valid).contains("1 skipped"));
+    assert_eq!((d.tabs.len(), d.active), before);
+    assert_eq!(uploads(&d), 0);
 }
 
 #[test]

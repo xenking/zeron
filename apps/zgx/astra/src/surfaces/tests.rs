@@ -41,7 +41,7 @@ fn agent_guide_examples_compile_with_the_pinned_jcode_server() {
         assert_eq!(cards.len(), 1, "invalid guide example: {source}");
         count += 1;
     }
-    assert_eq!(count, 4);
+    assert_eq!(count, 5);
 }
 
 #[test]
@@ -161,6 +161,27 @@ fn only_current_session_mounts_from_the_agent_and_unique_ids_can_receive_input()
 }
 
 #[test]
+fn access_changes_rebind_controls_but_do_not_reactivate_an_uncertain_reply() {
+    let mut session = Session::default();
+    let first = session.replace("a", snapshot(), None, false).remove(0);
+    let passive = session.replace("a", snapshot(), None, true).remove(0);
+    assert!(passive.disabled);
+    assert_ne!(first.id, passive.id);
+    let active = session.replace("a", snapshot(), None, false).remove(0);
+    assert!(!active.disabled);
+    assert!(session.mounts[0].prepare("a", &approval(&first)).is_err());
+    assert!(session.mounts[0].prepare("a", &approval(&active)).is_ok());
+    session.mounts[0].card.disabled = true;
+    session.mounts[0].card.notice = Some(UNCONFIRMED);
+    for locked in [true, false] {
+        let uncertain = session.replace("a", snapshot(), None, locked).remove(0);
+        assert!(uncertain.disabled);
+        assert_eq!(uncertain.notice, Some(UNCONFIRMED));
+        assert!(session.mounts[0].prepare("a", &approval(&active)).is_err());
+    }
+}
+
+#[test]
 fn state_updates_are_distinct_from_replacing_actions_without_a_patch() {
     let mut session = Session::default();
     let first = session.replace("a", snapshot(), None, false).remove(0);
@@ -214,6 +235,98 @@ fn allowlisted_controls_accept_only_declared_bound_values() {
         }))
         .is_err()
     );
+}
+
+#[test]
+fn submitted_applet_fields_keep_types_bounds_and_explicit_clears() {
+    let mut sample = snapshot();
+    sample.instances[0].document.view = compile_express(r#"root = Card("Run checks", [
+        Select("targets", [{"label":"Linux","value":"linux"},{"label":"macOS","value":"mac"}],
+          {"field":{"label":"Targets","mode":"multiple","default":["mac"],"required":true}}),
+        Input("runs","Count",{"field":{"label":"Runs","mode":"number","min":1,"max":5,"default":2}}),
+        Button("Run","run"),
+        Select("branch", [{"label":"Local","value":"local"}],
+          {"field":{"label":"Branch","mode":"dropdown","default":"local"}})
+    ])"#).unwrap();
+    let mut session = Session::default();
+    let card = session.replace("a", sample.clone(), None, false).remove(0);
+    assert_eq!(card.view["children"][0]["value"], json!(["mac"]));
+    assert_eq!(card.view["children"][1]["min"], 1);
+    let mut answer = approval(&card);
+    for invalid in [
+        json!({}),
+        json!({"targets":[]}),
+        json!({"targets":"linux"}),
+        json!({"targets":["other"]}),
+        json!({"targets":["linux","linux"]}),
+        json!({"targets":["mac"],"runs":6}),
+        json!({"targets":["mac"],"runs":"3"}),
+        json!({"targets":["mac"],"branch":"other"}),
+    ] {
+        answer.values = invalid;
+        assert!(session.mounts[0].prepare("a", &answer).is_err());
+    }
+    answer.values = json!({"targets":["mac","linux"],"runs":3,"branch":"local"});
+    let (_, state) = session.mounts[0].prepare("a", &answer).unwrap();
+    assert_eq!(
+        state,
+        json!({"targets":["mac","linux"],"runs":3,"branch":"local","context":"private"})
+    );
+    sample.instances[0].document.state = state;
+    let card = session.replace("a", sample.clone(), None, false).remove(0);
+    let mut answer = approval(&card);
+    answer.values = json!({"targets":["linux"],"runs":null,"branch":null});
+    let (_, state) = session.mounts[0].prepare("a", &answer).unwrap();
+    assert_eq!(
+        state,
+        json!({"targets":["linux"],"runs":null,"branch":null,"context":"private"})
+    );
+    sample.instances[0].document.state = state;
+    let card = session.replace("a", sample, None, false).remove(0);
+    for i in [1, 3] {
+        assert!(card.view["children"][i].get("value").is_none());
+    }
+}
+
+#[test]
+fn ask_uses_inert_layout_and_reuses_its_own_choices() {
+    let options: Vec<_> = (1..=100)
+        .map(|n| json!({"label":format!("File {n}"),"value":n.to_string()}))
+        .collect();
+    let full = format!(
+        r#"root = Grid([Select("files", {}, {{"field":{{"label":"Files","mode":"multiple"}}}})])"#,
+        json!(options)
+    );
+    let view = compile_express(&full).unwrap();
+    let tree = ask_layout(&view).unwrap();
+    assert_eq!(tree["children"][0], json!({"kind":"select","bind":"files"}));
+    for source in [
+        r#"root = Button("Run", "run")"#,
+        r#"root = Input("note", "Memo")"#,
+        r#"root = Tabs("section", [Tab("one","One",[Text("One")])])"#,
+        r#"root = List([ListItem("Details",{"on_press":{"action":"inspect"}})])"#,
+    ] {
+        assert!(ask_layout(&compile_express(source).unwrap()).is_none());
+    }
+}
+
+#[test]
+fn closing_an_incomplete_form_requires_an_explicit_button_and_never_submits() {
+    let mut sample = snapshot();
+    sample.instances[0].document.view = compile_express(
+        r#"root = Card("Close", [
+        Input("note","Feedback",{"field":{"label":"Changes","required":true}}),
+        ListItem("Open", {"on_press":{"action":"host.close"}}),
+        Button("Dismiss","host.close")
+    ])"#,
+    )
+    .unwrap();
+    let mut session = Session::default();
+    let card = session.replace("a", sample, None, false).remove(0);
+    assert!(card.view["children"][1].get("control").is_none());
+    let (control, state) = session.mounts[0].prepare("a", &approval(&card)).unwrap();
+    assert_eq!(control.action.action, host_action::CLOSE);
+    assert_eq!(state, Value::Null);
 }
 
 #[test]

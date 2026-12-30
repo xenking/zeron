@@ -918,10 +918,43 @@ fn native_transcript_links_open_session_text_and_png_without_local_fallback() {
         state["name"] = json!(host);
         state["token"] = json!(host);
         state["workspace_tokens"] = json!([host]);
-        state["j"]["rows"] = json!([{"id":host,"role":"assistant","text":format!("Check [the source]({root}/source.rs#L1) and [the image](sample.png).")}]);
+        state["j"]["rows"] = json!([{"id":host,"role":"assistant","text":format!(
+            "Check [the source]({root}/source.rs#L1) and [the image](./sample.png).\n\n\
+             Inspect `./source.rs:1`, `src/main.rs#L1` and `Makefile`. Keep `git show src/main.rs`, `console.log`, \
+             `v0.5.0`, `./gradlew`, `pre-commit`, `./build.sh`, `../source.rs`, `/outside/demo.rs`, \
+             `dir/foo.unknownext` and `https://example.invalid/a.rs` as code.\n\n```\nsrc/fenced.rs:12\n```"
+        )}]);
         update(&app, &mut state);
         app.frames(36);
-        for (link, name) in [("the source", "source.rs"), ("the image", "sample.png")] {
+        assert!(
+            app.find(r#"role:link "src/main.rs#L1""#).is_some(),
+            "{}",
+            app.tree()
+        );
+        assert!(app.find(r#"role:link "Makefile""#).is_some());
+        for code in [
+            "git show src/main.rs",
+            "console.log",
+            "v0.5.0",
+            "./gradlew",
+            "pre-commit",
+            "./build.sh",
+            "src/fenced.rs:12",
+            "../source.rs",
+            "/outside/demo.rs",
+            "dir/foo.unknownext",
+            "https://example.invalid/a.rs",
+        ] {
+            assert!(
+                app.find(&format!(r#"role:link "{code}""#)).is_none(),
+                "{code}"
+            );
+        }
+        for (link, name) in [
+            ("the source", "source.rs"),
+            ("the image", "sample.png"),
+            ("./source.rs:1", "source.rs"),
+        ] {
             let selector = format!(r#"role:link "{link}""#);
             assert!(app.find(&selector).is_some(), "{selector}");
             let node = app.find(&selector).unwrap();

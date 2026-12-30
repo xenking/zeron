@@ -1,10 +1,13 @@
 //! The applet tool, SDK, native controls and transcription adapter are real.
-//! The model, audio source and speech recognition endpoint are fixtures.
+//! The default fixtures use a scripted model and synthetic audio.
 use super::*;
 use std::{env, fs, path::Path};
 
 #[path = "feedback_fields.rs"]
 mod feedback_fields;
+
+#[path = "interactive_turn.rs"]
+mod interactive_turn;
 
 const SESSION: &str = "session_surface_guide_0001";
 
@@ -102,13 +105,17 @@ fn synthetic_take(w: &mut Window, sample: i16, expected: &'static str) {
 }
 
 fn window(voice: bool) -> (Window, PathBuf, Value) {
+    isolated_window(voice, "synthetic-only")
+}
+
+fn isolated_window(voice: bool, scope: &str) -> (Window, PathBuf, Value) {
     let base = PathBuf::from(env::var_os("ASTRA_APPLET_HOME").unwrap())
         .canonicalize()
         .unwrap();
     assert!(base.starts_with("/private/tmp") && base.ends_with("lab-applet"));
     assert_eq!(
         fs::read_to_string(base.join(".allow-astra-applet")).unwrap(),
-        "synthetic-only"
+        scope
     );
     assert_eq!(env::var("JCODE_TEST_SESSION").unwrap(), "1");
     assert_eq!(jcode_sdk::user_jcode_home(), base.join("client"));

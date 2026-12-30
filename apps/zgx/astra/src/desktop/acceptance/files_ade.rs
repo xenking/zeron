@@ -1,8 +1,10 @@
 //! Real ZGX controls and a real session-scoped Desktop socket. Only the
 //! harness fixture's runtime identity is provided by the test process.
 use super::*;
+use crate::harness::Row;
 use jcode_sdk::desktop_control::{
-    DesktopAction as Action, DesktopResponse as Reply, DesktopTarget, request_from_session,
+    DesktopAction as Action, DesktopResponse as Reply, DesktopTarget, RevealRow,
+    request_from_session,
 };
 use serde_json::Value;
 
@@ -174,6 +176,231 @@ fn follows_one_session_pauses_for_review_and_revokes_the_socket() {
         assert!(d.poll_control());
     }
     assert!(!socket.exists());
+}
+
+#[test]
+fn semantic_diff_opens_the_recorded_change_and_clean_keeps_visible_errors() {
+    let (tmp, _peer, mut w, root) = checkout();
+    w.desk
+        .borrow_mut()
+        .bind_agent_test(tmp.path().join("grant"));
+    let target = grant(&mut w, "#agent-navigate");
+    let edit = "Saved\n\nFile diff:\n```diff\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# Workspace checks\n+# Draft isolation\n```";
+    {
+        let mut d = w.desk.borrow_mut();
+        let mut change = Row::default();
+        change.id = "change".into();
+        change.role = "tool".into();
+        change.text = edit.into();
+        change.detail =
+            json!({"tool":{"id":"write","name":"edit","input":{"file_path":"README.md"}}});
+        let mut failure = change.clone();
+        failure.id = "failed".into();
+        failure.text = "Expected an independent draft".into();
+        failure.detail = json!({"tool":{"id":"check","name":"exec","is_error":true}});
+        let mut prompt = Row::default();
+        prompt.role = "user".into();
+        prompt.id = "prompt".into();
+        prompt.text = "Show the draft change and the failing check.".into();
+        let i = d.active;
+        d.tabs[i].harness.view.rows = vec![prompt, change, failure];
+        d.dirty = true;
+    }
+    refresh(&mut w);
+    let full = state(&mut w, &target);
+    assert_eq!(
+        full["loaded_transcript_items"][1]["diff"], "diff:change",
+        "{full}"
+    );
+    assert!(!full.to_string().contains("Draft isolation"));
+    denied(&mut w, select(&target, "diff:failed"));
+    denied(&mut w, select(&target, "diff:prompt"));
+    assert_eq!(
+        ok(&mut w, select(&target, "diff:change"))["status"],
+        "scheduled"
+    );
+    refresh(&mut w);
+    assert!(
+        w.app.find(r#"role:button "Back to result""#).is_some(),
+        "{}",
+        w.app.tree()
+    );
+    assert!(w.app.texts().join("\n").contains("Draft isolation"));
+    w.capture("ade-turn-diff");
+    click(&mut w, r#"role:button "Back to result""#);
+    click(&mut w, "#transcript-clean");
+    refresh(&mut w);
+    w.capture("ade-clean");
+    let panel = state(&mut w, &target);
+    assert!(!panel.to_string().contains("diff:change"), "{panel}");
+    assert!(
+        panel["visible_transcript_items"]
+            .to_string()
+            .contains("tool:check"),
+        "{panel}"
+    );
+    assert_eq!(
+        ok(&mut w, select(&target, "tool:check"))["status"],
+        "scheduled"
+    );
+    refresh(&mut w);
+    assert!(
+        w.app
+            .texts()
+            .join("\n")
+            .contains("Expected an independent draft")
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("README.md")).unwrap(),
+        "# Workspace checks\n"
+    );
+}
+
+#[test]
+fn long_desktop_state_stays_inline_and_indexes_use_the_returned_rows() {
+    let (tmp, _peer, mut w, _) = checkout();
+    w.desk
+        .borrow_mut()
+        .bind_agent_test(tmp.path().join("grant"));
+    let target = grant(&mut w, "#agent-full");
+    {
+        let mut d = w.desk.borrow_mut();
+        let active = d.active;
+        d.tabs[active].harness.view.rows = (0..165)
+            .map(|i| {
+                let mut r = Row::default();
+                r.id = format!("row-{i}");
+                r.role = if i % 2 == 0 { "assistant" } else { "user" }.into();
+                r.text = format!("Part {i} · {}", "long \"quoted\" string\n".repeat(14));
+                r
+            })
+            .collect();
+        d.dirty = true;
+    }
+    refresh(&mut w);
+    let response = ok(
+        &mut w,
+        Action::State {
+            target: target.clone(),
+        },
+    );
+    assert!(serde_json::to_vec_pretty(&response).unwrap().len() <= 16 * 1024);
+    let panel = &response["panel"];
+    let rows = panel["loaded_transcript_items"].as_array().unwrap();
+    assert!(rows.len() > 6 && rows.len() < 128, "{panel}");
+    assert_eq!(rows.last().unwrap()["selector"], "row:row-164");
+    assert!(
+        panel["visible_transcript_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| rows.contains(r))
+    );
+    let first = &rows[0]["selector"];
+    let at = |index| Action::Reveal {
+        target: target.clone(),
+        row: RevealRow::Index {
+            index,
+            end_index: None,
+        },
+    };
+    denied(&mut w, at(rows.len()));
+    assert_eq!(ok(&mut w, at(0))["status"], "scheduled");
+    refresh(&mut w);
+    w.app.frames(36);
+    w.capture("ade-reveal");
+    let next = state(&mut w, &target);
+    assert!(
+        next["visible_transcript_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["selector"] == *first),
+        "{first} {:?} {:?}",
+        next["last"],
+        next["visible_transcript_items"]
+    );
+    // The viewport can be outside the recent 128 rows. Keep its selectors
+    // and the latest update accessible without serializing the whole chat.
+    w.app.scroll("#transcript", -90_000.);
+    w.app.frames(42);
+    let old = state(&mut w, &target);
+    assert!(
+        old["visible_transcript_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["selector"] == "row:row-0"),
+        "{}",
+        old["visible_transcript_items"]
+    );
+    let loaded = old["loaded_transcript_items"].as_array().unwrap();
+    assert_eq!(loaded[0]["selector"], "row:row-0");
+    assert_eq!(loaded.last().unwrap()["selector"], "row:row-164");
+}
+
+#[test]
+fn presentation_settings_mirror_the_native_switches_and_require_review() {
+    let (tmp, _peer, mut w, _) = checkout();
+    w.desk
+        .borrow_mut()
+        .bind_agent_test(tmp.path().join("grant"));
+    let target = grant(&mut w, "#agent-full");
+    let before = state(&mut w, &target)["preferences"].clone();
+    assert_eq!(before.as_object().unwrap().len(), 18);
+    for bad in [
+        "setting:text_size=200",
+        "setting:accent=other",
+        "setting:autosave=true",
+        "setting:show_all_files=true",
+    ] {
+        denied(&mut w, select(&target, bad));
+    }
+    assert_eq!(
+        ok(&mut w, select(&target, "setting:accent=orange"))["status"],
+        "pending"
+    );
+    assert_eq!(state(&mut w, &target)["preferences"], before);
+    click(&mut w, "#agent-show");
+    click(&mut w, "#agent-apply");
+    refresh(&mut w);
+    assert_eq!(state(&mut w, &target)["preferences"]["accent"], "orange");
+    click(&mut w, "#agent-undo");
+    refresh(&mut w);
+    assert_eq!(state(&mut w, &target)["preferences"], before);
+    w.app.keys("Escape");
+    refresh(&mut w);
+    assert_eq!(
+        ok(&mut w, select(&target, "settings:jcode"))["status"],
+        "pending"
+    );
+    click(&mut w, "#agent-show");
+    refresh(&mut w);
+    click(&mut w, r#"role:switch "Compact transcript""#);
+    click(&mut w, r#"role:switch "User message rail""#);
+    click(&mut w, r#"role:switch "Close panel with last tab""#);
+    click(&mut w, r#"role:switch "Session sounds""#);
+    click(&mut w, r#"role:switch "Input required""#);
+    w.capture("ade-settings");
+    let current = state(&mut w, &target)["preferences"].clone();
+    for key in [
+        "compact_transcript",
+        "user_rail",
+        "close_panel_with_last_tab",
+        "sounds",
+        "sound_request",
+    ] {
+        assert_ne!(current[key], before[key], "{key}");
+    }
+    assert_eq!(
+        w.desk
+            .borrow()
+            .store
+            .workspace_preferences()
+            .unwrap()
+            .unwrap()["preferences"],
+        current
+    );
 }
 
 #[test]

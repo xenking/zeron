@@ -58,6 +58,8 @@ export type Props = {
 	trail: Node?,
 	roll_in_panel: boolean?,
 	search: (string | Message | boolean | () -> string)?,
+	search_ref: Ref?,
+	tab_target: Ref?,
 	filter: ((item: Item) -> boolean)?,
 	on_open: (() -> ())?,
 	open_with: State<number>?,
@@ -1019,6 +1021,11 @@ return ui.component(function(props: Props): Node
 				elseif e.key == "Escape" and props.on_escape and props.on_escape() then
 					return true
 				elseif e.key == "Tab" then
+					local target = props.tab_target and props.tab_target:peek()
+					if target then
+						target:focus()
+						return true
+					end
 					open:set(false)
 					local el = trigger_ref:peek()
 					if el then
@@ -1065,6 +1072,7 @@ return ui.component(function(props: Props): Node
 						color = "$text.tertiary",
 						Icon { name = "search", size = 14 },
 						ui.input(EditorMenu.on({
+							ref = props.search_ref,
 							value = query,
 							label = if named or type(given) ~= "function" then search else locale.t("common.search"),
 							placeholder = search,

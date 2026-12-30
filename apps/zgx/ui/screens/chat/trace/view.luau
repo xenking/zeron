@@ -183,7 +183,8 @@ local function content(inline, viewport)
 	local function note()
 		local m, a, lines = data(), data().axis or {}, {}
 		if bound().notice then table.insert(lines, bound().notice) end
-		if a.unsynced then table.insert(lines, "Unsynced clocks. Each lane uses its own time origin.")
+		if a.local_observation then table.insert(lines, "Observed on this device and timed separately on the server.")
+		elseif a.unsynced then table.insert(lines, "Unsynced clocks. Each lane uses its own time origin.")
 		elseif a.quality == "observed" then table.insert(lines, "Observed on this device. Includes transport delays.") end
 		-- The full-page title already identifies a partial or paginated source.
 		for _, gap in ipairs(m.gaps or {}) do
@@ -191,7 +192,7 @@ local function content(inline, viewport)
 				or (m.earlier and gap == "Earlier messages are available")) then continue end
 			table.insert(lines, gap)
 		end
-		if (m.replay or {}).stepwise and (m.total or 0)>0 then table.insert(lines, "Incomplete timing") end
+		if not a.unsynced and (m.replay or {}).stepwise and (m.total or 0)>0 then table.insert(lines, "Incomplete timing") end
 		return table.concat(lines, "  ·  ")
 	end
 	local top, bottom = controls(c)

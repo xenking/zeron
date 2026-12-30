@@ -3,9 +3,12 @@
 local FileLinks = require("@app/screens/chat/file_links")
 local Invocations = require("@app/screens/chat/invocations")
 
-return function(session: () -> any?): (target: string) -> { file: boolean?, skill: string? }?
-	return function(target: string): { file: boolean?, skill: string? }?
+return function(session: () -> any?): (target: string, inline: boolean?) -> { file: boolean?, skill: string? }?
+	return function(target: string, inline: boolean?): { file: boolean?, skill: string? }?
 		local s = session()
+		if inline then
+			return if s and s.id and FileLinks.inline(target, s.cwd) then { file = true } else nil
+		end
 		local place: Invocations.Target? = if s and s.id then { chat = s.id, device = s.device } else nil
 		local skill = Invocations.skill_of(target, if s then s.harness else nil, place)
 		if skill then

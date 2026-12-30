@@ -116,6 +116,7 @@ impl Profile {
         let mut options = ConnectOptions {
             client_name: format!("astra-zgx/{}", env!("CARGO_PKG_VERSION")),
             ensure_runtime: false,
+            supports_user_response: supports_applets,
             supports_applets,
             request_timeout: Some(Duration::from_secs(15)),
             ..ConnectOptions::default()
@@ -186,6 +187,7 @@ impl Profile {
                 // No local runtime, password prompts, installation or host-key enrollment.
                 JcodeClient::connect_ssh(sdk::SshConnectOptions {
                     client_name: options.client_name,
+                    supports_user_response: options.supports_user_response,
                     supports_applets,
                     request_timeout: options.request_timeout,
                     connect_timeout: Duration::from_secs(15),
@@ -316,13 +318,16 @@ fn can_discover(socket: &Path) -> bool {
         && socket.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
-const SDK_REVISION: &str = "92b23c83b0ca637c6d556f76c9341bf808218b78";
+const SDK_REVISION: &str = "88771be98d687ac155ff7372de0277014737665f";
+const BUNDLE_050: &str = "92b23c83b0ca637c6d556f76c9341bf808218b78";
 const BUNDLE_042: &str = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5";
 const PREVIOUS_BUNDLE: &str = "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261";
-fn bundle_revisions() -> [&'static str; 6] {
+fn bundle_revisions() -> [&'static str; 8] {
     [
         SDK_REVISION,
         &SDK_REVISION[..9],
+        BUNDLE_050,
+        &BUNDLE_050[..9],
         BUNDLE_042,
         &BUNDLE_042[..9],
         PREVIOUS_BUNDLE,

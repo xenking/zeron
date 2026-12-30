@@ -7,6 +7,12 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 struct Preferences {
     scheme: String,
+    accent: String,
+    accented: bool,
+    frosted: bool,
+    reduce_motion: bool,
+    text_size: u16,
+    user_rail: bool,
     clean_chat: bool,
     compact_transcript: bool,
     word_wrap: bool,
@@ -22,7 +28,7 @@ struct Preferences {
 
 impl Preferences {
     fn parse(mut value: Value) -> Result<Self, String> {
-        for key in ["code_font_size", "conversation_width"] {
+        for key in ["code_font_size", "text_size", "conversation_width"] {
             if let Some(n) = value[key].as_f64().filter(|n| n.fract() == 0. && *n >= 0.0) {
                 value[key] = json!(n as u64);
             }
@@ -30,6 +36,11 @@ impl Preferences {
         let p: Self =
             serde_json::from_value(value).map_err(|_| "Unsupported workspace setting.")?;
         if !matches!(p.scheme.as_str(), "light" | "dark" | "system" | "auto")
+            || !matches!(
+                p.accent.as_str(),
+                "default" | "zeron" | "orange" | "amber" | "green" | "cyan" | "blue" | "pink"
+            )
+            || !(12..=16).contains(&p.text_size)
             || !(11..=16).contains(&p.code_font_size)
             || !(560..=1200).contains(&p.conversation_width)
         {
@@ -37,11 +48,28 @@ impl Preferences {
         }
         Ok(p)
     }
-    fn decode(file: &Value) -> Result<Self, String> {
+    fn decode(file: &Value, current: &Self) -> Result<Self, String> {
         if file["version"] != 1 || file.as_object().is_none_or(|m| m.len() != 2) {
             return Err("Unsupported workspace.json schema.".into());
         }
-        Self::parse(file["preferences"].clone())
+        // Early v1 mirrors lacked these keys. Never reset an existing Zeron
+        // appearance preference merely because an older file omits it.
+        let mut prefs = file["preferences"].clone();
+        let fields = prefs
+            .as_object_mut()
+            .ok_or("Unsupported workspace preferences.")?;
+        let current = json!(current);
+        for key in [
+            "accent",
+            "accented",
+            "frosted",
+            "reduce_motion",
+            "text_size",
+            "user_rail",
+        ] {
+            fields.entry(key).or_insert_with(|| current[key].clone());
+        }
+        Self::parse(prefs)
     }
     fn doc(&self) -> Value {
         json!({"version":1,"preferences":self})
@@ -69,7 +97,14 @@ impl Settings {
             .map_err(|_| "Check the format and owner-only permissions of workspace.json.")?;
         self.external = read
             .as_ref()
-            .map(Preferences::decode)
+            .map(|file| {
+                Preferences::decode(
+                    file,
+                    self.current
+                        .as_ref()
+                        .ok_or("Waiting for Zeron preferences.")?,
+                )
+            })
             .transpose()?
             .filter(|v| Some(v) != self.current.as_ref());
         self.disk = read;
@@ -99,7 +134,7 @@ impl Settings {
         self.error = None;
         let result = if init || self.external.is_some() {
             self.refresh_disk(store).and_then(|_| {
-                if self.disk.is_none() {
+                if self.external.is_none() && self.disk.as_ref() != Some(&new.doc()) {
                     self.save(store, &new)
                 } else {
                     Ok(())
@@ -131,7 +166,7 @@ impl Settings {
         if target.get(key).is_none() {
             return Err("This preference cannot be changed by an agent.".into());
         }
-        let value = if key == "scheme" {
+        let value = if matches!(key, "scheme" | "accent") {
             json!(raw)
         } else {
             serde_json::from_str(raw).map_err(|_| "Invalid preference value.")?
@@ -213,6 +248,7 @@ mod tests {
     fn preferences() -> Value {
         json!({
             "scheme":"dark", "clean_chat":false, "compact_transcript":false,
+            "accent":"cyan","accented":true,"frosted":true,"reduce_motion":true,"text_size":14,"user_rail":false,
             "word_wrap":true,"heavier_text":false,"close_panel_with_last_tab":true,
             "code_font_size":13,"conversation_width":640,
             "sounds":false,"sound_done":true,"sound_request":true,"sound_attention":false
@@ -235,6 +271,11 @@ mod tests {
             "sound_done=5",
             "word_wrap=0",
             "scheme=other",
+            "accent=purple",
+            "text_size=22",
+            "frosted=1",
+            "autosave=true",
+            "show_all_files=true",
         ] {
             assert!(s.proposal(bad).is_err(), "{bad}");
         }
@@ -275,6 +316,45 @@ mod tests {
         assert!(s.decide(&store, "apply", s.revision, None).is_err());
         assert_eq!(s.current(), base);
     }
+    #[test]
+    fn early_mirror_preserves_the_current_appearance_and_proposes_only_real_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path().join("settings")).unwrap();
+        let values = preferences();
+        let mut old = values.clone();
+        for key in [
+            "accent",
+            "accented",
+            "frosted",
+            "reduce_motion",
+            "text_size",
+            "user_rail",
+        ] {
+            old.as_object_mut().unwrap().remove(key);
+        }
+        let original = json!({"version":1,"preferences":old});
+        store.save_preferences(None, &original).unwrap();
+        let mut s = Settings::default();
+        s.observe(&store, &values).unwrap();
+        assert!(!s.needs_review());
+        assert_eq!(
+            store.workspace_preferences().unwrap().unwrap()["preferences"],
+            values
+        );
+        assert_eq!(s.proposal("accent=orange").unwrap()["accent"], "orange");
+        let mut changed = original;
+        changed["preferences"]["word_wrap"] = json!(false);
+        store.save_preferences(s.disk.as_ref(), &changed).unwrap();
+        s.reload(&store);
+        assert_eq!(
+            s.view(None)["changes"],
+            json!([{"key":"word_wrap","before":true,"after":false}])
+        );
+        s.decide(&store, "apply", s.revision, None).unwrap();
+        assert_eq!(s.view(None)["apply"]["accent"], "cyan");
+        assert_eq!(s.view(None)["apply"]["text_size"], 14);
+    }
+
     #[test]
     fn mirror_rejects_non_private_or_linked_files() {
         let tmp = tempfile::tempdir().unwrap();

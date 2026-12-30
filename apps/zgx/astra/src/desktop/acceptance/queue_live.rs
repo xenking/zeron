@@ -138,7 +138,12 @@ fn isolated_queue_survives_detach_and_file_deletion() {
     apply(&mut ui, Command::Remove { id: first });
     wait(&mut ui, |v| v.queue.is_empty());
     ui.app.frames(8);
-    ui.app.click("#choice-1");
+    ui.app.click("#ask-option-1-1");
+    ui.app.frames(6);
+    let stamp = ui.desk.borrow().tab().harness.view.decisions[0]
+        .stamp
+        .clone();
+    ui.app.click(&format!("#submit-{stamp}"));
     wait(&mut ui, |v| v.decisions.is_empty() && !v.running);
     assert!(ui.desk.borrow().tab().harness.view.queue.is_empty());
 }

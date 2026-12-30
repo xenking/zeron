@@ -57,6 +57,276 @@ fn sample(state: &mut Value) {
 }
 
 #[test]
+fn picker_keeps_the_standard_zeron_tab_behavior_outside_jcode() {
+    use zgx_script::{ScriptHost, Value as Lua, testing::TestApp};
+
+    let mut app = TestApp::new(|rt| {
+        ScriptHost::new(
+            rt,
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../ui/picker_sources_fixture.luau"),
+        )
+    });
+    app.ui.scene.borrow_mut().resize(900., 700.);
+    app.frames(8);
+    app.host
+        .set_state("test_picker_open", Lua::Num(1.))
+        .unwrap();
+    app.frames(30);
+    let visible = |tree: &str| {
+        tree.lines()
+            .any(|line| line.contains("option \"GPT-5.5") && !line.contains("hidden"))
+    };
+    assert!(visible(&app.tree()), "{}", app.tree());
+    app.keys("Tab");
+    app.frames(28);
+    assert!(!visible(&app.tree()), "{}", app.tree());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn model_popup_returns_to_the_replaced_draft_before_send() {
+    window(|app, state, trace| {
+        sample(state);
+        state["draft"]["text"] = json!("Pending note");
+        publish(app, state);
+        app.click("#composer-model");
+        app.frames(28);
+        app.fill(r#"role:textbox "Search""#, "Sonnet 4.6");
+        app.frames(10);
+        app.click(r#"role:option "Sonnet 4.6""#);
+        app.frames(14);
+        state["j"]["model"] = json!("claude-sonnet-4-6");
+        publish(app, state);
+        assert_eq!(app.text("#draft"), "Pending note");
+        app.keys("Escape");
+        app.frames(28);
+        assert!(
+            !app.tree()
+                .lines()
+                .any(|line| line.contains("#model-sources") && !line.contains("hidden"))
+        );
+        app.fill("#draft", "Send the replacement");
+        app.frames(16);
+        assert_eq!(app.text("#draft"), "Send the replacement");
+        assert!(!trace.borrow().iter().any(|e| e["op"] == "send"));
+        app.click("#send");
+        app.frames(18);
+        let events = trace.borrow();
+        let sent: Vec<_> = events.iter().filter(|e| e["op"] == "send").collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["arg"]["text"], "Send the replacement");
+    });
+}
+
+#[test]
+fn picker_sources_keyboard_filters_without_committing_a_route() {
+    window(|app, state, trace| {
+        sample(state);
+        publish(app, state);
+        app.click("#composer-model");
+        app.frames(28);
+        app.keys("Tab");
+        app.frames(6);
+        let focused = |tree: &str| {
+            tree.lines()
+                .any(|l| l.contains("#model-sources") && l.contains("focused"))
+        };
+        assert!(focused(&app.tree()), "{}", app.tree());
+        app.fill("#model-sources", "OpenAI");
+        app.frames(6);
+        app.keys("ArrowDown");
+        app.frames(6);
+        assert!(app.find(r#"role:option "Opus 5.6""#).is_some());
+        app.keys("Enter");
+        app.frames(8);
+        assert!(!focused(&app.tree()), "{}", app.tree());
+        assert!(app.find(r#"role:option "Opus 5.6""#).is_none());
+        assert!(app.find(r#"role:option "GPT-5.3 Codex""#).is_some());
+        app.fill(r#"role:textbox "Search""#, "Codex");
+        app.frames(6);
+        app.keys("Tab");
+        app.frames(6);
+        assert_eq!(app.text("#model-sources"), "OpenAI");
+        app.keys("ArrowUp");
+        app.frames(6);
+        capture(app, "picker-keyboard", 1320, 846);
+        app.keys("Tab");
+        app.frames(6);
+        assert!(!focused(&app.tree()));
+        assert_eq!(app.text(r#"role:textbox "Search""#), "Codex");
+        assert!(
+            !trace
+                .borrow()
+                .iter()
+                .any(|e| matches!(e["arg"]["kind"].as_str(), Some("route" | "set_model")))
+        );
+        app.keys("Enter");
+        app.frames(8);
+        let events = trace.borrow();
+        let route = events.iter().find(|r| r["arg"]["kind"] == "route").unwrap();
+        assert_eq!(route["arg"]["account"], "openai:Personal");
+        assert_eq!(route["arg"]["model"], "gpt-5.3-codex");
+    });
+}
+
+#[test]
+fn picker_does_not_share_a_source_star_with_another_account() {
+    window(|app, state, trace| {
+        sample(state);
+        crate::desktop::model_preference_keys("host", state["j"]["routes"].as_array_mut().unwrap());
+        publish(app, state);
+        app.click("#composer-model");
+        app.frames(26);
+        let star = r#"role:option "GPT-5.3 Codex" >> role:button "Star""#;
+        let unstar = r#"role:option "GPT-5.3 Codex" >> role:button "Unstar""#;
+        app.click(r#"role:tab "Team""#);
+        app.frames(8);
+        app.click(star);
+        app.frames(8);
+        assert!(app.find(unstar).is_some());
+        app.click(r#"role:tab "Personal""#);
+        app.frames(8);
+        assert!(app.find(star).is_some());
+        assert!(app.find(unstar).is_none());
+        app.click(r#"role:tab "Favorites""#);
+        app.frames(8);
+        assert!(app.find(unstar).is_some());
+        assert!(
+            !trace
+                .borrow()
+                .iter()
+                .any(|e| matches!(e["arg"]["kind"].as_str(), Some("route" | "set_model")))
+        );
+    });
+}
+
+#[test]
+fn picker_restores_a_stale_account_only_by_explicit_replacement() {
+    window(|app, state, trace| {
+        sample(state);
+        let j = &mut state["j"];
+        j["session_id"] = Value::Null;
+        j["pending_model"] = json!("gpt-5.4");
+        j["pending_account"] = json!("openai:Team");
+        j["pending_provider"] = json!("OpenAI");
+        j["pending_api_method"] = json!("retired");
+        state["draft"]["text"] = json!("Keep draft");
+        publish(app, state);
+        app.frames(36);
+        assert!(app.texts().join(" ").contains("Saved account unavailable"));
+        assert!(app.find("#model-sources").is_some(), "{}", app.tree());
+        app.click(r#"role:option "GPT-5.4""#);
+        app.frames(8);
+        app.keys("Escape");
+        app.frames(24);
+        app.click("#send");
+        app.frames(8);
+        assert_eq!(app.text("#draft"), "Keep draft");
+        app.click("#composer-model");
+        app.frames(26);
+        assert!(
+            !trace
+                .borrow()
+                .iter()
+                .any(|e| matches!(e["arg"]["kind"].as_str(), Some("route" | "set_model")))
+        );
+        app.click(r#"role:tab "Personal""#);
+        app.frames(6);
+        app.click(r#"role:option "GPT-5.4""#);
+        app.frames(8);
+        state["j"]["pending_account"] = json!("openai:Personal");
+        state["j"]["pending_api_method"] = json!("native");
+        publish(app, state);
+        app.keys("Escape");
+        app.frames(24);
+        assert!(!app.texts().join(" ").contains("Saved account unavailable"));
+        assert_eq!(app.text("#draft"), "Keep draft");
+        let events = trace.borrow();
+        let route = events.iter().find(|r| r["arg"]["kind"] == "route").unwrap();
+        assert_eq!(route["arg"]["account"], "openai:Personal");
+        assert_eq!(route["arg"]["api_method"], "native");
+        assert!(!events.iter().any(|r| r["op"] == "send"));
+    });
+}
+
+#[test]
+fn picker_and_inspector_share_stars_and_hidden_routes_per_host() {
+    window(|app, state, trace| {
+        sample(state);
+        let keys = |state: &mut Value, scope| {
+            crate::desktop::model_preference_keys(
+                scope,
+                state["j"]["routes"].as_array_mut().unwrap(),
+            );
+        };
+        keys(state, "first");
+        let routes = &state["j"]["routes"];
+        let key = routes[0]["preference_key"].clone();
+        assert_eq!(key.as_str().unwrap().len(), 64);
+        assert_ne!(routes[3]["preference_key"], routes[5]["preference_key"]);
+        publish(app, state);
+        assert!(app.host.run_command("models"));
+        app.frames(18);
+        app.fill("#route-search", "claude-opus");
+        app.frames(6);
+        app.click(r#"role:button "Star""#);
+        app.frames(6);
+        app.fill("#route-search", "gemini");
+        app.frames(6);
+        app.click(r#"role:button "Hide""#);
+        app.frames(6);
+        app.keys("Escape");
+        app.frames(26);
+        state["j"]["routes"].as_array_mut().unwrap().reverse();
+        keys(state, "first");
+        assert_eq!(state["j"]["routes"][9]["preference_key"], key);
+        publish(app, state);
+        app.click("#composer-model");
+        app.frames(26);
+        assert!(app.find(r#"role:option "Gemini 3.1 Pro""#).is_none());
+        app.click(r#"role:tab "Favorites""#);
+        app.frames(12);
+        assert!(app.find(r#"role:option "Opus 5.6""#).is_some());
+        assert!(app.find(r#"role:option "GPT-5.4""#).is_none());
+        app.keys("Escape");
+        app.frames(26);
+        keys(state, "second");
+        publish(app, state);
+        app.click("#composer-model");
+        app.frames(26);
+        assert!(app.find(r#"role:option "Gemini 3.1 Pro""#).is_some());
+        app.click(r#"role:tab "Favorites""#);
+        app.frames(12);
+        assert!(app.find(r#"role:option "Opus 5.6""#).is_none());
+        app.keys("Escape");
+        app.frames(26);
+        keys(state, "first");
+        publish(app, state);
+        app.click("#composer-model");
+        app.frames(26);
+        app.click(r#"role:tab "Favorites""#);
+        app.frames(12);
+        app.click(r#"role:button "Unstar""#);
+        app.frames(12);
+        assert!(app.find(r#"role:option "Opus 5.6""#).is_none());
+        app.keys("Escape");
+        app.frames(26);
+        assert!(app.host.run_command("models"));
+        app.frames(18);
+        app.fill("#route-search", "claude-opus");
+        app.frames(6);
+        assert!(app.find(r#"role:button "Star""#).is_some());
+        assert!(
+            !trace
+                .borrow()
+                .iter()
+                .any(|e| matches!(e["arg"]["kind"].as_str(), Some("route" | "set_model")))
+        );
+    });
+}
+
+#[test]
 fn sources_filter_first_and_bind_all_four_fields_only_on_selection() {
     window(|app, state, trace| {
         sample(state);

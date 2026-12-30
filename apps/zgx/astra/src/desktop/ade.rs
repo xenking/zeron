@@ -404,13 +404,7 @@ impl Desktop {
             _ => return Err("Unavailable for this action, window or session.".into()),
         }
         if matches!(action, Action::State { .. }) {
-            let mut panel = tab.accessible();
-            if grant.access == Access::Full {
-                panel["preferences"] = self.control.settings.current();
-            }
-            return Ok(
-                json!({"window_id":target.window_id,"session_id":target.session_id,"panel":panel}),
-            );
+            return Ok(tab.accessible(&target, &self.control.settings).0);
         }
         if tab.ade.presentation.is_some() || tab.ade.pending.is_some() {
             return Err("A previous request is still pending.".into());

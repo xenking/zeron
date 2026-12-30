@@ -10,6 +10,9 @@ impl Row {
             .or_else(|| self.detail["name"].as_str());
         if self.role == "tool"
             && (!self.live || self.detail["complete"] == true)
+            && self.detail["hidden"] != true
+            && self.detail["memory"].is_null()
+            && self.detail["error"].is_null()
             && self.detail["failed"] != true
             && tool["is_error"] != true
             && let Some(name @ ("edit" | "write" | "apply_patch")) = name
@@ -20,7 +23,7 @@ impl Row {
         }
     }
 
-    pub(super) fn has_file_receipt(&self) -> bool {
+    pub(crate) fn has_file_receipt(&self) -> bool {
         if self.file_receipt_name().is_none() {
             return false;
         }

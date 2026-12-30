@@ -25,6 +25,15 @@ providers and currencies separate. Parent and child receipts never count
 the same spend twice. A cost estimate from Jcode represents API-equivalent
 usage and may differ from an invoice.
 
+For a subscription, **API equiv.** uses the session host's recorded price
+for a matching request, provider, model and token counts. It measures the
+equivalent API use without implying a subscription charge. A metered
+receipt takes precedence. Zeron never reads a user's billing database.
+An answer delivered by `user_response` keeps its totals when you reopen
+the chat. Local waits may use a different clock from server operations.
+When all turns share confirmed boundaries on one clock, their overall
+duration remains available while replay follows the recorded sequence.
+
 * [Jcode mappings and diagram](TRACE-JCODE.md) describe stable row IDs,
   history capabilities, measured and inferred timings, per-model usage,
   reconnects, redaction and native tests.

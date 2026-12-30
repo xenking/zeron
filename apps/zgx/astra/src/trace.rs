@@ -93,6 +93,7 @@ pub enum Coverage {
 #[serde(rename_all = "snake_case")]
 pub enum CostKind {
     Estimate,
+    ApiEquivalent,
     // Current Jcode adapters only report estimates. Fixtures also verify settled receipts.
     #[cfg(test)]
     Actual,

@@ -1,7 +1,54 @@
 //! Project safe display values once for all views, including previews and clipboard actions.
+use jcode_session_types::assistant_text::{USER_RESPONSE_SHOWN, USER_RESPONSE_TOOL};
 use serde_json::{Value, json};
 
 pub(super) mod results;
+
+// The tool receipt is not the answer. Live input arrives as JSON fragments,
+// while a restored history row normally carries an object.
+fn answer(row: &Value) -> Option<String> {
+    let detail = &row["detail"];
+    if results::successful(detail)? != USER_RESPONSE_TOOL {
+        return None;
+    }
+    let stored = &detail["tool"]["input"];
+    let input = if stored.is_null() {
+        &detail["input"]
+    } else {
+        stored
+    };
+    let decoded;
+    let input = if let Some(s) = input.as_str() {
+        decoded = serde_json::from_str::<Value>(s).ok()?;
+        &decoded
+    } else {
+        input
+    };
+    let output = row["text"].as_str().unwrap_or_default();
+    if output.starts_with("Desktop is disconnected.") {
+        return None;
+    }
+    let text = match input["content"].as_str() {
+        Some(content) => content,
+        None if input.is_null() && output != USER_RESPONSE_SHOWN => output,
+        None => return None,
+    };
+    if text.trim().is_empty() {
+        return None;
+    }
+    let body = super::citations::clean(text);
+    match input["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        Some(title) => Some(format!(
+            "### {}\n\n{body}",
+            title.replace(['\r', '\n'], " ")
+        )),
+        None => Some(body.into_owned()),
+    }
+}
 
 pub(super) fn project(view: &mut Value, reveal: bool) {
     for row in view["rows"].as_array_mut().into_iter().flatten() {
@@ -35,6 +82,12 @@ pub(super) fn project(view: &mut Value, reveal: bool) {
             }
             row["role"] = json!(label);
         } else if row["role"] == "tool"
+            && let Some(content) = answer(row)
+        {
+            row["detail"] = json!({"stats": detail["stats"]});
+            row["text"] = Value::String(content);
+            row["role"] = json!("assistant");
+        } else if row["role"] == "tool"
             && let Some((handle, size)) = row["text"]
                 .as_str()
                 .and_then(|s| results::receipt(s, detail))
@@ -57,9 +110,73 @@ pub(super) fn project(view: &mut Value, reveal: bool) {
     }
 }
 
+// A failed check can open changes made by an earlier edit in the same turn.
+// Mirror workspace::git::receipts boundaries without rebuilding the patch for
+// every button. The workspace verifies the attachment again when opened.
+pub(super) fn mark_turn_diffs(view: &mut Value, tab: &super::Tab) {
+    let workspace = &tab.workspace.view;
+    if tab.managed
+        || view["online"] != true
+        || !workspace.can_browse
+        || view["session_id"] != workspace.session
+    {
+        return;
+    }
+    let Some(rows) = view["rows"].as_array_mut() else {
+        return;
+    };
+    if rows.len() != tab.harness.view.rows.len() {
+        return;
+    }
+    let starts = |r: &crate::harness::Row| {
+        r.role == "user" || r.role.starts_with("Agent ") || r.role.starts_with("Automation ")
+    };
+    let mut first = 0;
+    for turn in tab.harness.view.rows.chunk_by(|_, r| !starts(r)) {
+        let end = first + turn.len();
+        if starts(&turn[0])
+            && turn
+                .iter()
+                .any(|r| r.role == "tool" && r.has_file_receipt())
+        {
+            for row in &mut rows[first..end] {
+                if matches!(row["role"].as_str(), Some("tool" | "assistant")) {
+                    row["turn_diff"] = Value::Bool(true);
+                }
+            }
+        }
+        first = end;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn user_response_preserves_markdown_on_live_and_restored_rows_only_after_success() {
+        let payload = json!({"title":"Check","content":"**Done**"});
+        let mut view = json!({"rows":[
+            {"role":"tool","text":USER_RESPONSE_SHOWN,"detail":{"name":"user_response","input":payload.to_string(),"complete":true}},
+            {"role":"tool","text":USER_RESPONSE_SHOWN,"detail":{"tool":{"id":"c","name":"user_response","input":payload},"stats":{"tokens":3}}},
+            {"role":"tool","text":"Restored answer","detail":{"tool":{"id":"d","name":"user_response"}}},
+            {"role":"tool","text":USER_RESPONSE_SHOWN,"detail":{"tool":{"id":"e","name":"user_response"}}},
+            {"role":"tool","text":"pending","detail":{"name":"user_response","input":payload,"complete":false}},
+            {"role":"tool","text":"bad","detail":{"name":"user_response","input":payload,"complete":true,"failed":true}},
+            {"role":"tool","text":"bad","detail":{"tool":{"name":"user_response","id":"f","input":payload,"is_error":true}}},
+            {"role":"tool","text":"bad","detail":{"name":"another_tool","input":payload,"complete":true}}
+        ]});
+        project(&mut view, false);
+        let rows = view["rows"].as_array().unwrap();
+        for row in &rows[..2] {
+            assert_eq!(row["role"], "assistant");
+            assert_eq!(row["text"], "### Check\n\n**Done**");
+            assert!(row["detail"]["tool"].is_null());
+        }
+        assert_eq!(rows[1]["detail"]["stats"]["tokens"], 3);
+        assert_eq!(rows[2]["text"], "Restored answer");
+        assert_eq!(rows[2]["role"], "assistant");
+        assert!(rows[3..].iter().all(|r| r["role"] == "tool"));
+    }
     #[test]
     fn memory_is_hidden_before_rendering_and_copying_in_every_shape() {
         let mut view = json!({"rows":[

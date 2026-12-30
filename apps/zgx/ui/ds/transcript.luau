@@ -66,6 +66,7 @@ export type Props = {
 	keep: State<Anchor?>?,
 	first_visible: State<string?>?,
 	visible_rows: State<{ string }>?,
+	visible_refresh: State<number>?,
 	compact: (() -> boolean)?,
 	measure: (number | () -> number)?,
 	side: number?,
@@ -1798,7 +1799,7 @@ local function Transcript(props: Props): Node
 		end
 		return ui.theme.get("zeron.prose.measure") :: number
 	end
-	local function remember()
+	local function remember(visible_only: boolean?)
 		if waiting then
 			return
 		end
@@ -1840,6 +1841,7 @@ local function Transcript(props: Props): Node
 			end
 			if changed then props.visible_rows:set(visible) end
 		end
+		if visible_only == true then return end
 		-- A pinned prompt can remain visible at the live edge without changing
 		-- the saved reading position or covering a newer prompt.
 		if props.first_visible then
@@ -1850,6 +1852,21 @@ local function Transcript(props: Props): Node
 		if keep then
 			keep:set(if best then { id = best.id, dy = best.y - el.y } else nil)
 		end
+	end
+	-- A filtered list or programmatic jump can replace the visible rows
+	-- without firing a wheel event. Sample mounted rows only, leaving the
+	-- user's reading anchor alone while the list settles.
+	local refresh = props.visible_refresh
+	if props.visible_rows and refresh then
+		local generation = 0
+		ui.effect(function()
+			refresh:get()
+			count:get()
+			if props.session then props.session:get() end
+			generation += 1
+			local here = generation
+			ui.after(48, function() if here == generation then remember(true) end end)
+		end)
 	end
 	local reading: { row: string, block: Ref, within: number, view: number? }? = nil
 	local last_w: number? = nil

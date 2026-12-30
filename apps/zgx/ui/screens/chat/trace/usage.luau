@@ -1,4 +1,5 @@
 local S = require("@app/screens/chat/trace/style")
+local Routes = require("@app/screens/chat/routes")
 local tip = require("@ds/tooltip").of
 local U = {}
 
@@ -20,6 +21,7 @@ local function compact(n,partial)
 end
 
 local function costLabel(r)
+	if r.cost_kind == "api_equivalent" then return "API equiv." end
 	if r.cost_kind == "estimate" then return "Est. cost" end
 	if r.cost_kind == "mixed" then return "Cost*" end
 	for _, a in ipairs(r.amounts or {}) do
@@ -60,7 +62,8 @@ local function cost(r, exact)
 end
 
 local function name(g)
-	return (g.model or "Unknown model") .. (if g.provider and g.provider ~= g.model then "  /  " .. g.provider else "")
+	local label = if g.model then Routes.model_label(g.model) else "Unknown model"
+	return label .. (if g.provider and g.provider ~= g.model then "  /  " .. g.provider else "")
 end
 
 local function tally(n,partial,short)
@@ -111,7 +114,7 @@ local function line(c,group, narrow)
 		col(function() return if group then (if g().input then tally(g().input,g().tokens_partial) elseif g().prompt_tokens then tally(g().prompt_tokens,g().tokens_partial) .. "*" elseif g().raw_input then tally(g().raw_input,g().tokens_partial) .. " raw" else "—") else "Input" end),
 		col(function() return if group then tally(g().output,g().tokens_partial) else "Output" end),
 		col(function() return if group then tally(g().cached_input,g().cache_partial) else "Cached input" end),
-		col(function() return if group then cost(g(),true) else "Cost" end),
+		col(function() return if group then cost(g(),true) else costLabel(c.data().totals or {}) end),
 	}
 end
 
@@ -122,6 +125,7 @@ local function list(c)
 		local t, items = m(), {}
 		if #(t.amounts or {}) > 1 then table.insert(items,cost(t,true)) end
 		if costLabel(t) == "Cost*" then table.insert(items, "* Includes estimated API costs.") end
+		if t.cost_kind == "api_equivalent" then table.insert(items, "Estimated at API rates.") end
 		if (t.unattributed_calls or 0) > 0 then
 			table.insert(items, S.count(t.unattributed_calls,"call") .. " without a known model.")
 		elseif t.by_model_partial and #groups:get() > 0 then table.insert(items,"Some usage is unattributed.") end

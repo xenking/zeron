@@ -293,9 +293,13 @@ impl Worker {
                     || (matches!(name.as_str(), "mcp_approval" | "worker_mcp_approval") && !typed)
                     || (kind.is_question() && questions.iter().any(|q| q.approval.is_some()));
                 let mut fields = Vec::new();
+                let mut layout = None;
                 if let Some(body) = body.as_ref() {
                     match forms::project(body) {
-                        Ok((text, controls)) => {
+                        Ok((text, controls, tree)) => {
+                            if kind.is_question() {
+                                layout = Some(tree);
+                            }
                             if !text.is_empty() {
                                 if !title.is_empty() {
                                     title.push('\n');
@@ -303,6 +307,13 @@ impl Worker {
                                 title.push_str(&text);
                             }
                             fields = controls;
+                            if title.trim().is_empty() {
+                                title = fields
+                                    .first()
+                                    .and_then(|f| f["label"].as_str())
+                                    .unwrap_or("Question")
+                                    .to_string();
+                            }
                         }
                         Err(e) => {
                             blocked = true;
@@ -331,6 +342,7 @@ impl Worker {
                     owner: session_id,
                     stamp: Uuid::new_v4().to_string(),
                     fields,
+                    layout,
                     images: Vec::new(),
                     groupable,
                 };
@@ -424,6 +436,7 @@ impl Worker {
                     owner: session_id,
                     stamp: Uuid::new_v4().to_string(),
                     fields: Vec::new(),
+                    layout: None,
                     images: Vec::new(),
                     groupable: false,
                 };

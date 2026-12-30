@@ -1,5 +1,8 @@
 //! Drive the pinned SDK over an isolated Unix peer. The peer has no input,
 //! automation, network, credentials, or real computer-control implementation.
+#[path = "decision_layout_tests.rs"]
+mod layout;
+
 use super::*;
 use std::{
     io::{BufRead, BufReader, Write},
@@ -750,3 +753,6 @@ pub(in crate::harness) mod native {
 
 #[path = "decision_voice_tests.rs"]
 mod voice;
+
+#[path = "decision_window_tests.rs"]
+mod answer_window;

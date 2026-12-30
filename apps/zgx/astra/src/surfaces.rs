@@ -19,6 +19,20 @@ const STALE: &str = "This reply changed. Review the current card.";
 const INVALID: &str = "Check the values in this card.";
 const UNCONFIRMED: &str = "Delivery unconfirmed. Check the conversation before responding again.";
 
+/// Share the visual vocabulary with Ask. Form fields are validated by the
+/// decision worker and resolve only to a binding, never an applet callback.
+pub(crate) fn ask_layout(view: &jcode_applet_types::View) -> Option<Value> {
+    let doc = jcode_applet_types::Document {
+        revision: 0,
+        title: String::new(),
+        view: view.clone(),
+        state: serde_json::json!({}),
+        assets: Vec::new(),
+    };
+    project::validated_size(&doc)?;
+    Some(project::project(&doc, true)?.tree)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Intent {
@@ -62,6 +76,7 @@ struct Control {
 struct Mounted {
     instance: Instance,
     requester: Option<String>,
+    read_only: bool,
     card: Card,
     form: Form,
 }
@@ -152,7 +167,9 @@ impl Session {
             }
             budget -= size;
             if let Some(prev) = previous {
-                if instance == prev.instance && (!read_only || prev.card.disabled) {
+                // A failed delivery stays disabled even after an access change.
+                let failed = prev.card.disabled && !prev.read_only;
+                if instance == prev.instance && (failed || prev.read_only == read_only) {
                     self.mounts.push(prev);
                     continue;
                 }
@@ -201,7 +218,9 @@ impl Session {
             )
         };
         if result.is_err() {
-            // Never replay an operation with an ambiguous delivery result.
+            // Remount as a disabled card. A stale button must never replay an
+            // operation with an ambiguous delivery result.
+            mount.card.id = Uuid::new_v4().to_string();
             mount.card.disabled = true;
             mount.card.notice = Some(UNCONFIRMED);
             return Err(UNCONFIRMED.into());
@@ -246,6 +265,7 @@ impl Mounted {
         Some(Self {
             instance,
             requester,
+            read_only,
             card,
             form,
         })
@@ -261,9 +281,11 @@ impl Mounted {
             return Err(STALE);
         }
         let control = self.form.controls.get(&intent.control).ok_or(STALE)?;
-        let state = self
-            .form
-            .merge(&self.instance.document.state, &intent.values)?;
+        let state = if control.action.action == host_action::CLOSE {
+            Value::Null
+        } else {
+            self.form.merge(&self.instance.document, &intent.values)?
+        };
         Ok((control, state))
     }
 }

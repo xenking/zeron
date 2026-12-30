@@ -4,6 +4,20 @@ use std::{env, fs, os::unix::fs::PermissionsExt, path::Path};
 mod guest;
 mod paired;
 
+fn assert_shared_draft(draft: &Draft) {
+    assert_eq!(draft.text, "Private fixture text [#paste 3] [#image 1]");
+    assert_eq!(draft.pastes.len(), 1);
+    assert_eq!(draft.pastes[0].anchor, 3);
+    assert_eq!(draft.pastes[0].text, "inline\ncontent");
+    assert_eq!(draft.files.len(), 1);
+    let path = &draft.files[0];
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(image::image_dimensions(path).unwrap(), (1, 1));
+}
+
 fn launch(root: &Path) -> Window {
     let store = Store::open(root.join("profile")).unwrap();
     let mut ui = Window::new(Desktop::new(store).unwrap());
@@ -97,6 +111,7 @@ exit 1
     ssh_restore(&dir);
     let trace = fs::read_to_string(dir.join("machine.jsonl")).unwrap();
     assert!(!trace.contains("Private fixture text"));
+    assert!(!trace.contains("iVBOR") && !trace.contains("aW5saW5lCmNvbnRlbnQ="));
     assert!(!trace.contains("Keep the SSH draft"));
     assert_eq!(trace.matches("desktop_state_get").count(), 3);
     for forbidden in [
@@ -315,7 +330,7 @@ fn iroh(root: &Path) {
         assert_eq!(d.tab().target.as_deref(), Some("session_1"));
         assert!(d.tab().harness.view.online);
         let extra = d.tabs.last().unwrap();
-        assert_eq!(extra.draft.text, "Private fixture text");
+        assert_shared_draft(&extra.draft);
         assert_eq!(extra.host.key(), d.tab().host.key());
         assert!(extra.target.is_none() && !extra.harness.view.online);
     }
@@ -384,7 +399,7 @@ fn ssh_restore(root: &Path) {
     assert_eq!(d.tab().target.as_deref(), Some("session_1"));
     assert_eq!(d.tab().host.name, "Lab SSH");
     assert!(!d.tab().harness.view.online);
-    assert_eq!(d.tabs.last().unwrap().draft.text, "Private fixture text");
+    assert_shared_draft(&d.tabs.last().unwrap().draft);
     assert!(d.notice.is_empty());
     let imported = d.tabs.last().unwrap().id;
     drop(d);
@@ -392,7 +407,9 @@ fn ssh_restore(root: &Path) {
     ui.settle(|d| d.tab().id == imported);
     ui.app.frames(22);
     assert!(
-        ui.app.tree().contains("Private fixture text"),
+        ui.app
+            .tree()
+            .contains("Private fixture text [#paste 3] [#image 1]"),
         "{}",
         ui.app.tree()
     );
@@ -400,7 +417,7 @@ fn ssh_restore(root: &Path) {
     drop(ui);
     let mut ui = launch(&local);
     let d = ui.desk.borrow();
-    assert_eq!(d.tab().draft.text, "Private fixture text");
+    assert_shared_draft(&d.tab().draft);
     assert!(d.tabs.iter().all(|t| !t.harness.view.online));
     assert_eq!(
         fs::read_to_string(trace)

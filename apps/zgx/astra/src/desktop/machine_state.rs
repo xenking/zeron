@@ -12,6 +12,7 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
 };
+mod content;
 
 pub(super) struct Request {
     token: String,
@@ -28,7 +29,7 @@ struct Panel {
     key: String,
     session: Option<String>,
     directory: Option<String>,
-    text: String,
+    content: content::DraftContent,
     focused: bool,
 }
 
@@ -65,6 +66,7 @@ fn plan(snapshot: DesktopStateSnapshot) -> Result<Plan, String> {
         .flatten()
         .and_then(|v| serde_json::from_value(v).ok());
     let mut plan = Plan::default();
+    let mut media = content::Budget::new();
     // Desktop limits a machine to four rows. Keep strip order while Zeron
     // retains ownership of the split geometry of existing panes.
     for (row, slots) in layout.rows.into_iter().take(4).enumerate() {
@@ -80,21 +82,16 @@ fn plan(snapshot: DesktopStateSnapshot) -> Result<Plan, String> {
             if (panel.kind == PanelKind::Session) != panel.session_id.is_some() {
                 continue;
             }
-            let text = match entries.remove(&format!("draft/{id}")) {
-                None => String::new(),
+            let content = match entries.remove(&format!("draft/{id}")) {
+                None => content::DraftContent::default(),
                 Some(Some(raw)) => {
                     let Ok(draft) = serde_json::from_value::<DraftDoc>(raw) else {
                         continue;
                     };
-                    if !draft.attachments.is_empty()
-                        || draft.model.is_some()
-                        || draft.reasoning_effort.is_some()
-                        || draft.text.contains('\0')
-                        || !draft.text.is_char_boundary(draft.cursor as usize)
-                    {
+                    let Some(content) = media.read(draft) else {
                         continue;
-                    }
-                    draft.text
+                    };
+                    content
                 }
                 Some(None) => continue,
             };
@@ -105,7 +102,7 @@ fn plan(snapshot: DesktopStateSnapshot) -> Result<Plan, String> {
                 key: id,
                 session: panel.session_id,
                 directory: panel.working_dir,
-                text,
+                content,
                 focused,
             });
             plan.skipped -= 1;
@@ -305,10 +302,23 @@ impl Desktop {
             let tab = &mut self.tabs[index];
             // A closed local draft, even one deliberately cleared, wins.
             if tab.draft.base.is_none() {
-                tab.draft.text = panel.text;
+                tab.draft.text = panel.content.text;
+                tab.draft.pastes = panel.content.pastes;
                 tab.draft.cwd = panel.directory.unwrap_or_default();
                 tab.edited = Some(Instant::now());
-                if tab.save(&self.store).is_err() {
+                let staged = panel.content.images.iter().all(|bytes| {
+                    let Ok(path) = self.store.stage_desktop_image(bytes, &tab.draft.files) else {
+                        return false;
+                    };
+                    tab.draft.files.push(path);
+                    true
+                });
+                if !staged || tab.save(&self.store).is_err() {
+                    if tab.draft.base.is_none() {
+                        for path in &tab.draft.files {
+                            self.store.discard(path);
+                        }
+                    }
                     self.tabs.pop();
                     skipped += 1;
                     continue;

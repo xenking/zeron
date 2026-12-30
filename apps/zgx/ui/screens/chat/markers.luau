@@ -13,6 +13,8 @@ local selected = ui.shared("chat.jcode.selected_mark", "")
 local active
 local M = { display_mode = mode.buttons }
 local rail_visible = ui.persist("chat.jcode.user_rail", true)
+M.rail_visible = rail_visible
+M.viewport = ui.state("chat.jcode.viewport", 0)
 
 local function projected(s)
 	local raw = mode.rows(s.j, s.bookmark_key)
@@ -92,6 +94,7 @@ local function go(s, index, expected)
 	if not list or not row or not original or row.id ~= original.id or (expected and row.id ~= expected) then return end
 	selected:set(key(s, row.id))
 	list:scroll_to_row(index, { align = "start" })
+	M.viewport:set(M.viewport:peek() + 1)
 end
 
 local function previous(s, rows, before, include_turns)
@@ -140,6 +143,7 @@ function M.present_card(token, card)
 	local list = active.list:peek()
 	if not i or not list then return false end
 	list:scroll_to_row(i,{align="start"})
+	M.viewport:set(M.viewport:peek() + 1)
 	ui.shared("astra.show.card",""):set(key)
 	return true
 end

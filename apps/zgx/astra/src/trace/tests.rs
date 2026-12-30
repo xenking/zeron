@@ -226,6 +226,56 @@ fn r1_deduplicates_patches_rejects_identity_collisions_and_keeps_unknown_points(
 }
 
 #[test]
+fn observed_answers_do_not_hide_a_server_timed_session_or_merge_unrelated_clocks() {
+    let mut j = Journal::new("host".into(), 1, Coverage::Partial);
+    let state = TraceState::default();
+    for (id, start) in [("a", 2000), ("b", 3200)] {
+        j.upsert(Span {
+            id: id.into(),
+            kind: Kind::Turn,
+            host: Some("host".into()),
+            clock: "recorded".into(),
+            quality: Quality::Server,
+            status: Status::Succeeded,
+            start_ms: Some(start),
+            end_ms: Some(start + 800),
+            ..Default::default()
+        });
+    }
+    j.upsert(Span {
+        id: "wait".into(),
+        kind: Kind::Wait,
+        host: Some("host".into()),
+        clock: "client".into(),
+        quality: Quality::Observed,
+        status: Status::Succeeded,
+        turn: Some("a".into()),
+        parent: Some("a".into()),
+        start_ms: Some(50_100),
+        end_ms: Some(50_400),
+        ..Default::default()
+    });
+    let ui = state.project(&j);
+    assert_eq!(ui["axis"]["unsynced"], true);
+    assert_eq!(ui["axis"]["local_observation"], true);
+    assert_eq!(ui["totals"]["duration_ms"], 2000);
+    assert!(ui["totals"]["active_ms"].is_null());
+    assert_eq!(ui["replay"]["stepwise"], true);
+    j.upsert(Span {
+        id: "other".into(),
+        kind: Kind::Turn,
+        host: Some("host".into()),
+        clock: "client".into(),
+        quality: Quality::Observed,
+        status: Status::Succeeded,
+        start_ms: Some(51_000),
+        end_ms: Some(51_200),
+        ..Default::default()
+    });
+    assert!(state.project(&j)["totals"]["duration_ms"].is_null());
+}
+
+#[test]
 fn r1_cycles_mixed_clocks_and_secret_previews_remain_bounded() {
     let mut j = Journal::new("host".into(), 1, Coverage::Complete);
     let mut state = TraceState::default();
@@ -541,6 +591,34 @@ fn workflow_counts_only_known_participants_and_released_attempts_at_the_cursor()
     assert_eq!(frame["totals"]["attempts"], 2);
     assert_eq!(frame["totals"]["participants"], 1);
     assert_eq!(frame["totals"]["active_ms"], 14);
+}
+
+#[test]
+fn complete_per_request_equivalents_cover_a_subscription_turn_once() {
+    let mut journal = fixture::t1();
+    let mut turn = journal.span("t1").unwrap().clone();
+    let usage = turn.usage.as_mut().unwrap();
+    usage.cost_nanos = None;
+    usage.cost_kind = None;
+    usage.currency = None;
+    journal.upsert(turn);
+    for id in ["plan", "report"] {
+        let mut span = journal.span(id).unwrap().clone();
+        span.usage.as_mut().unwrap().cost_kind = Some(CostKind::ApiEquivalent);
+        journal.upsert(span);
+    }
+    let totals = &TraceState::default().project(&journal)["totals"];
+    assert_eq!(totals["cost_kind"], "api_equivalent");
+    assert_eq!(totals["cost_nanos"], "186000000");
+    assert_eq!(totals["by_model"][0]["cost_nanos"], "21600000");
+    assert_eq!(totals["by_model"][1]["cost_nanos"], "164400000");
+    assert_eq!(totals["amounts"][0]["partial"], false);
+    assert_eq!(totals["usage_partial"], false);
+    let mut span = journal.span("report").unwrap().clone();
+    span.usage.as_mut().unwrap().output_tokens = Some(1100);
+    journal.upsert(span);
+    let totals = &TraceState::default().project(&journal)["totals"];
+    assert_eq!(totals["amounts"][0]["partial"], true);
 }
 
 #[test]

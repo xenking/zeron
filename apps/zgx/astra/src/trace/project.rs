@@ -443,6 +443,7 @@ impl Layout {
             "blocker":self.blocker,
             "axis":{"start_ms":a,"end_ms":b,"total_ms":self.axis.width,
                 "pan":p.pan,"zoom":p.zoom,"unsynced":self.axis.unsynced(),
+                "local_observation":self.axis.local_observation,
                 "quality":self.axis.quality, "playhead_x":playhead},
             "replay":{"active":replay.is_some(),"playing":state.playing(),
                 "speed":state.speed(),"stepwise":stepwise,

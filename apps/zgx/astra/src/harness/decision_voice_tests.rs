@@ -29,19 +29,21 @@ fn recorded_comment_is_explicit_stays_with_one_worker_and_never_becomes_a_prompt
         assert!(!app.tree().contains("Record comment"));
         state["j"]["capabilities"] = json!(["transcribe_v1"]);
         publish(app, state);
-        app.fill("#comment-a-direct", "Please");
-        app.click("#record-a-direct");
+        app.click("#ask-comment-1-1");
+        app.frames(5);
+        app.fill("#comment-a-1-1", "Please");
+        app.click("#record-a-1-1");
         state["recording"] = json!(true);
         publish(app, state);
-        assert!(app.find("#finish-a-direct").is_some());
-        assert!(app.find("#finish-b-direct").is_none());
-        app.click("#cancel-a-direct");
+        assert!(app.find("#finish-a-1-1").is_some());
+        assert!(app.find("#finish-b-1-2").is_none());
+        app.click("#cancel-a-1-1");
         state["recording"] = json!(false);
         publish(app, state);
-        app.click("#record-a-direct");
+        app.click("#record-a-1-1");
         state["recording"] = json!(true);
         publish(app, state);
-        app.click("#finish-a-direct");
+        app.click("#finish-a-1-1");
         state["recording"] = json!(false);
         state["j"]["transcribing"] = json!(true);
         publish(app, state);
@@ -70,7 +72,7 @@ fn recorded_comment_is_explicit_stays_with_one_worker_and_never_becomes_a_prompt
         );
         state["j"]["transcript"] = Value::Null;
         publish(app, state);
-        app.click("#choice-1");
+        app.click("#submit-a");
         app.frames(4);
         let sent = trace.borrow();
         let recording: Vec<_> = sent
@@ -84,7 +86,7 @@ fn recorded_comment_is_explicit_stays_with_one_worker_and_never_becomes_a_prompt
         assert_eq!(votes[0]["arg"]["source"], "worker-5");
         assert_eq!(votes[0]["arg"]["votes"][0]["stamp"], "a");
         assert_eq!(
-            votes[0]["arg"]["votes"][0]["comment"],
+            votes[0]["arg"]["votes"][0]["answers"][0]["comments"]["Preview"],
             "Please check the dates and the new screenshots first."
         );
         assert!(!sent.iter().any(|v| {
@@ -104,7 +106,9 @@ fn replacing_the_question_never_reassigns_its_recording_to_another_answer() {
         state["j"]["decisions"] = json!([request]);
         state["j"]["capabilities"] = json!(["transcribe_v1"]);
         publish(app, state);
-        app.click(r#"role:button "Preview""#);
+        app.click("#ask-option-1-1");
+        app.frames(4);
+        app.click("#ask-comment-1-1");
         app.frames(4);
         app.click("#record-a-1-1");
         state["recording"] = json!(true);
@@ -118,7 +122,7 @@ fn replacing_the_question_never_reassigns_its_recording_to_another_answer() {
         state["j"]["decisions"] = json!([item("b", "Check the translation?", "Team › Translator")]);
         publish(app, state);
         assert!(app.find("#voice-append").is_none());
-        assert!(app.find("#select-b-direct").is_none());
+        assert!(app.find("#select-b-1-2").is_none());
         assert!(app.find("#discard-voice-comment").is_some());
         app.click("#discard-voice-comment");
         app.frames(4);
@@ -150,7 +154,11 @@ fn existing_dictation_needs_an_explicit_target_and_survives_panel_navigation() {
         publish(app, state);
         assert!(!app.tree().contains("Insert into comment"));
         assert_eq!(app.tree().matches("#voice-append").count(), 1);
-        app.click("#select-b-direct");
+        app.click("#ask-next-request");
+        app.frames(5);
+        app.click("#ask-comment-1-2");
+        app.frames(5);
+        app.click("#select-b-1-2");
         app.frames(5);
         assert_eq!(app.tree().matches("#voice-append").count(), 1);
         assert!(app.tree().contains("Insert into comment"));
@@ -164,14 +172,14 @@ fn existing_dictation_needs_an_explicit_target_and_survives_panel_navigation() {
         app.click("#voice-append");
         state["j"]["transcript"] = Value::Null;
         publish(app, state);
-        app.click("#choice-b-2");
+        app.click("#submit-b");
         app.frames(5);
         let sent = trace.borrow();
         let votes: Vec<_> = sent.iter().filter(|v| v["op"] == "decision").collect();
         assert_eq!(votes.len(), 1);
         assert_eq!(votes[0]["arg"]["votes"][0]["stamp"], "b");
         assert_eq!(
-            votes[0]["arg"]["votes"][0]["comment"],
+            votes[0]["arg"]["votes"][0]["answers"][0]["comments"]["Publish later"],
             "Prefer the shorter heading."
         );
         assert!(
@@ -433,7 +441,11 @@ fn discarded_transcription_cannot_reach_the_next_answer_or_the_main_draft() {
         state["j"]["transcribing"] = json!(true);
         publish(app, state);
         app.click("#submit-note");
-        app.click("#choice-other-1");
+        app.click("#ask-next-request");
+        app.frames(6);
+        app.click("#ask-option-1-1");
+        app.frames(5);
+        app.click("#submit-other");
         app.frames(4);
         let votes = trace
             .borrow()
@@ -443,7 +455,10 @@ fn discarded_transcription_cannot_reach_the_next_answer_or_the_main_draft() {
             .collect::<Vec<_>>();
         assert_eq!(votes.len(), 1);
         assert_eq!(votes[0]["arg"]["votes"][0]["stamp"], "other");
-        app.click("#discard-decision-note-body");
+        app.click("#discard-voice-comment");
+        app.frames(4);
+        app.click("#ask-previous-request");
+        app.frames(6);
         state["j"]["transcribing"] = json!(false);
         state["j"]["transcript_id"] = json!(1);
         state["j"]["transcript"] = json!("abandoned words");

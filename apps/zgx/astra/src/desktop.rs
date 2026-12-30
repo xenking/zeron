@@ -34,6 +34,23 @@ mod tracing;
 mod voice;
 use search::Search;
 
+// Stable across drafts, sessions and catalog reordering. Keep account names
+// and API methods out of persisted UI preferences.
+pub(crate) fn model_preference_keys(scope: &str, routes: &mut [Value]) {
+    use sha2::{Digest, Sha256};
+    for r in routes {
+        let key = (
+            scope,
+            &r["provider"],
+            &r["api_method"],
+            &r["account"],
+            &r["model"],
+        );
+        let bytes = serde_json::to_vec(&key).expect("route identity");
+        r["preference_key"] = json!(format!("{:x}", Sha256::digest(bytes)));
+    }
+}
+
 struct Tab {
     activity: diagnostics::Activity,
     feedback: Option<voice::Field>,
@@ -885,6 +902,9 @@ impl Desktop {
             .collect::<Vec<_>>();
         let root = self.root(tab).filter(|id| Some(id) != tab.target.as_ref());
         let mut harness = serde_json::to_value(&tab.harness.view).expect("serializable harness");
+        if let Some(routes) = harness["routes"].as_array_mut() {
+            model_preference_keys(&tab.host.session_scope(), routes);
+        }
         if tab.target.is_some()
             && tab.target != tab.harness.view.session_id
             && tab.harness.view.online
@@ -904,6 +924,7 @@ impl Desktop {
                 && !tab.harness.view.read_only
         );
         display::project(&mut harness, tab.reveal_memory);
+        display::mark_turn_diffs(&mut harness, tab);
         if root.is_some() && harness["online"] == true {
             self.project_ancestors(tab, &mut harness["catalog"]);
         }
@@ -1905,6 +1926,7 @@ mod guard_tests {
                     blocked: false,
                     questions: vec![],
                     fields: vec![],
+                    layout: None,
                     images: vec![],
                     groupable: false,
                 });

@@ -5,6 +5,7 @@ local Accounts=require("@app/screens/chat/accounts")
 local M={}
 local favorites=ui.persist("jcode.models.favorites",{})
 local hidden=ui.persist("jcode.models.hidden",{})
+local legacyFavorites=ui.persist("model_favorites",{})
 
 local function text(label)
     return ds.Text {label,style="caption",tone="secondary",wrap=true,w_full=true,selectable=true}
@@ -121,9 +122,31 @@ function M.available(j, model)
     return not listed and table.find(j.models or {}, model) ~= nil
 end
 
+local function pending(j,r)
+    return r.account==j.pending_account and r.provider==j.pending_provider and r.api_method==j.pending_api_method
+end
+
+-- SetModel preserves a draft's account. Only a deliberate route choice may
+-- replace it, even when another account offers the very same model.
+function M.supports_pending(j,id)
+    if j.session_id or not j.pending_account then return true end
+    if not Accounts.exact(j) then return false end
+    local found=false
+    for _,r in ipairs(j.routes or {}) do
+        if r.available and r.model==id and pending(j,r) then
+            if found then return false end
+            found=true
+        end
+    end
+    return found
+end
+
 function M.blocked(j)
     local id = j.pending_model or j.model
     if not id then return nil end
+    if (#(j.routes or {})>0 or #(j.models or {})>0 or not Accounts.exact(j)) and not M.supports_pending(j,id) then
+        return "Saved account unavailable · "..Accounts.short(j.pending_account)
+    end
     local reason
     for _, r in ipairs(j.routes or {}) do
         if r.model ~= id then continue end
@@ -177,7 +200,7 @@ function M.catalog(j)
         if seen[id] then continue end
         seen[id] = true
         local item = {value=id, label=M.model_label(id), harness="jcode", sources=if group then group.sources else {}, disabled=not M.can_switch(j)}
-        if (group and not group.available) or (id==current and blocked) then
+        if (group and not group.available) or (id==current and blocked and not group) then
             item.disabled, item.reason = true, (group and group.reason) or blocked or "Model unavailable"
         end
         local provider = if group then group.provider else nil
@@ -374,17 +397,70 @@ function M.routing(c)
         end,function(a)return a.scope.."/"..a.name end))
 end
 
+-- Older builds kept two different kinds of stars. Read both as defaults
+-- until the user makes an explicit choice for this exact host and route.
+local function preference(s,r)
+    local bookmark = s.bookmark_key or ""
+    local host = string.match(bookmark, "^draft:([^:]+)") or string.match(bookmark, "^[^:]+") or ""
+    local old = host.."/"..(r.provider or "").."/"..(r.api_method or "").."/"..r.model
+    local key = r.preference_key or old
+    local star,excluded=favorites:get()[key],hidden:get()[key]
+    if star==nil then star=favorites:get()[old] or legacyFavorites:get()[r.model] end
+    if excluded==nil then excluded=hidden:get()[old] end
+    return {key=key,starred=star==true,hidden=excluded==true}
+end
+
+local function selected(j,r)
+    if not r.available then return false end
+    if not j.session_id then
+        return r.model==(j.pending_model or j.model) and (not j.pending_account or pending(j,r))
+    end
+    return j.model==r.model and j.provider==r.provider and
+        (not r.account or serving(j,r.account)) and not j.pending_model
+end
+
+-- A source-specific star applies only to that route. All and Favorites
+-- represent the union, so removing a star there clears the visible variants.
+function M.preferences(s)
+    local j,groups,offered=s.j or {},{},{}
+    local function add(r)
+        local id=r.model
+        local variants=groups[id] or {}
+        groups[id]=variants
+        if r.available and not offered[id] then
+            offered[id]=true
+            table.clear(variants)
+        elseif not r.available and offered[id] then return end
+        local pref=preference(s,r)
+        if pref.hidden and not selected(j,r) then return end
+        local source=Accounts.source(j,r)
+        for _,key in ipairs({"jcode",source}) do
+            local row=variants[key] or {keys={},starred=false}
+            variants[key]=row
+            row.starred=row.starred or pref.starred
+            table.insert(row.keys,pref.key)
+        end
+    end
+    for _,r in ipairs(j.routes or {}) do add(r) end
+    for _,id in ipairs(j.models or {}) do
+        if not groups[id] then add({model=id,available=true}) end
+    end
+    return groups
+end
+
+function M.toggle_star(row)
+    if not row then return end
+    local list=table.clone(favorites:peek())
+    for _,key in ipairs(row.keys) do list[key]=not row.starred end
+    favorites:set(list)
+end
+
 function M.models(c)
     local q,provider,showHidden=ui.use_state(""),ui.use_state(""),ui.use_state(false)
-    local function key(r)
-        local bookmark = c.state:get().bookmark_key or ""
-        local host = string.match(bookmark, "^draft:([^:]+)") or string.match(bookmark, "^[^:]+") or ""
-        return host.."/"..(r.provider or "").."/"..(r.api_method or "").."/"..r.model
-    end
+    local function pref(r) return preference(c.state:get(),r) end
     local function toggle(set,r)
-        local list=table.clone(set:peek())
-        local id=key(r)
-        list[id]=if list[id] then nil else true
+        local list,p=table.clone(set:peek()),pref(r)
+        list[p.key]=if set==favorites then not p.starred else not p.hidden
         set:set(list)
     end
     local function sources()
@@ -404,21 +480,15 @@ function M.models(c)
             for _,m in ipairs(c.j().models) do table.insert(routes,{model=m,available=true}) end
         end
         for _,r in ipairs(routes) do
-            local id=key(r)
+            local p=pref(r)
             if (filter=="" or filter=="All" or r.provider==filter)
-                and (not hidden:get()[id] or showHidden:get())
+                and (not p.hidden or showHidden:get())
                 and string.find(string.lower(r.model.." "..(r.account or "")),needle,1,true) then
-                table.insert(if favorites:get()[id] then starred else others,r)
+                table.insert(if p.starred then starred else others,r)
             end
         end
         for _,r in ipairs(others) do table.insert(starred,r) end
         return starred
-    end
-    local function selected(r)
-        local j=c.j()
-        if not j.session_id then return r.available and r.model==(j.pending_model or j.model) end
-        return r.available and j.model==r.model and j.provider==r.provider and
-            (not r.account or serving(j,r.account)) and not j.pending_model
     end
     return column(title(function()return summary(c.j())end),
         text(function()return activeMeters(c.j())end),
@@ -440,8 +510,9 @@ function M.models(c)
             -- The inspector already scrolls. A second scroll view kept the
             -- collapsed height after choosing a draft model and clipped its controls.
             ui.column {grow=1,basis=0,min_w=0,each(choices,function(r,_,now)
-                return column(ds.Button {r.model,label=r.model,size="sm",tone="secondary",disabled=not r.available,
-                    on_click=function()if r.available then c.cmd("set_model",{model=r.model})end end},
+                local function blocked() return not now:get().available or not M.supports_pending(c.j(),r.model) end
+                return column(ds.Button {r.model,label=r.model,size="sm",tone="secondary",disabled=blocked,
+                    on_click=function()if not blocked() then c.cmd("set_model",{model=r.model})end end},
                     text(function()
                         local data=now:get()
                         local usageInfo=data.usage or {}
@@ -449,11 +520,11 @@ function M.models(c)
                         return Accounts.mask(data.account or data.provider or "").." · "..Accounts.mask(data.detail or "")..
                             (if used then "\nLast used · "..date(used) else "")
                     end),
-                    row(c.button(function()return if favorites:get()[key(r)] then "Unstar" else "Star" end,
+                    row(c.button(function()return if pref(r).starred then "Unstar" else "Star" end,
                             function()toggle(favorites,r)end),
-                        c.button(function()return if hidden:get()[key(r)] then "Unhide" else "Hide" end,
+                        c.button(function()return if pref(r).hidden then "Unhide" else "Hide" end,
                             function()toggle(hidden,r)end),action(c,r)),
-                    ui.show(function()return selected(now:get())end,function()
+                    ui.show(function()return selected(c.j(),now:get())end,function()
                         local function efforts()
                             return (if c.j().session_id then now:get().reasoning_efforts else c.j().draft_efforts) or {}
                         end
@@ -469,7 +540,7 @@ function M.models(c)
                                 if v.reason then text(v.reason) else nil)
                         end,function(v)return v.mode.."/"..v.availability end))
                     end))
-            end,function(r)return key(r).."/"..(r.account or "").."/"..tostring(r.available)end)},
+            end,function(r)return pref(r).key.."/"..(r.account or "").."/"..tostring(r.available)end)},
         })
 end
 

@@ -46,7 +46,10 @@ export type Account = {
 export type AccountGroup = { name: string, add: string?, on_add: (() -> ())? }
 export type Browser = {
 	width: () -> number,
-	frame: (list: Node, source: State<string?>, starred: string, close: () -> ()) -> Node,
+	frame: (list: Node, source: State<string?>, starred: string, close: () -> (), models: Ref, sources: Ref) -> Node,
+	starred: (model: string, source: string) -> boolean,
+	toggle_star: (model: string, source: string) -> (),
+	visible: (model: string, source: string) -> boolean,
 	pick: (model: string, source: string) -> boolean,
 	enabled: (model: string, source: string) -> boolean,
 	selected: (source: string?) -> boolean,
@@ -294,15 +297,6 @@ return ui.component(function(props: Props): Node
 		now[opt.id] = if choice == opt.default then nil else choice
 		props.options:set(now)
 	end
-	local favorites: State<{ [string]: boolean }> = props.favorites or FAVORITES
-	local function starred(value: string): boolean
-		return favorites:get()[value] == true
-	end
-	local function toggle_star(value: string)
-		local now = table.clone(favorites:peek())
-		now[value] = if now[value] then nil else true
-		favorites:set(now)
-	end
 	local expanded = ui.use_state(false)
 	local function viewed(): string
 		local t = tab:get()
@@ -315,6 +309,17 @@ return ui.component(function(props: Props): Node
 		end
 		local first = harness_list()[1]
 		return if first then first.id else STARRED
+	end
+	local favorites: State<{ [string]: boolean }> = props.favorites or FAVORITES
+	local function starred(value: string): boolean
+		if browser then return browser.starred(value, viewed()) end
+		return favorites:get()[value] == true
+	end
+	local function toggle_star(value: string)
+		if browser then return browser.toggle_star(value, viewed()) end
+		local now = table.clone(favorites:peek())
+		now[value] = if now[value] then nil else true
+		favorites:set(now)
 	end
 	local function levels(): { EffortSlider.Level }
 		local m = current()
@@ -799,7 +804,11 @@ return ui.component(function(props: Props): Node
 		)
 	end
 
+	local model_ref = if browser then ui.ref() else nil
+	local source_ref = if browser then ui.ref() else nil
 	return Dropdown {
+		search_ref = model_ref,
+		tab_target = source_ref,
 		fold = props.fold,
 		trigger = props.trigger,
 		loading = if props.loading
@@ -837,6 +846,7 @@ return ui.component(function(props: Props): Node
 			return if agent then locale.s("ds.model_picker.search_agent", { agent = agent.label }) else locale.s("ds.model_picker.search_all")
 		end,
 		filter = function(item: Dropdown.Item): boolean
+			if browser and not browser.visible(item.value, viewed()) then return false end
 			if viewed() == STARRED then
 				return starred(item.value)
 			end
@@ -904,7 +914,7 @@ return ui.component(function(props: Props): Node
 		end,
 		width = if browser then browser.width else 300,
 		frame = if browser then function(list, close)
-			return browser.frame(list, tab, STARRED, close)
+			return browser.frame(list, tab, STARRED, close, model_ref :: Ref, source_ref :: Ref)
 		end else nil,
 		open_with = props.open_with,
 		showing = props.showing,

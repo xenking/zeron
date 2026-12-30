@@ -297,6 +297,94 @@ fn stored_result_uses_only_verified_bytes_in_the_current_session() {
 }
 
 #[test]
+fn stored_result_combines_the_original_lines_and_overlapping_byte_pages() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+
+    let mut lines = vec!["Результаты · UTF-8 🦀\r\n".to_string()];
+    lines.extend((1..=240).map(|n| {
+        format!(
+            "Check {n:03} · native navigation · previous tab restored without resending the turn.\n"
+        )
+    }));
+    // Exactly 8 KiB of encoded items. The JSON envelope is additional.
+    lines.push(format!("{}\n", "x".repeat(8187)));
+    lines.push("\n".into());
+    lines.push("No failures".into());
+    let output = lines.concat();
+    assert!(output.len() > 16 * 1024);
+    let handle = format!("result:{:x}", Sha256::digest(&output));
+    let mut ui = content(
+        &format!("Result stored ({} bytes): {handle}", output.len()),
+        "tool",
+        json!({"tool":{"id":"run","name":"desktop","input":{"action":"state"}}}),
+    );
+    let part = |id: &str, select: Value, body: Value| {
+        Row::replay_for_test(json!({"id":id, "role":"tool", "content":body.to_string(),
+            "tool":{"id":id, "name":"read_result","input":{"handle":handle,"select":select}}}))
+    };
+    let block = |start: usize, end: usize| {
+        let items = &lines[start..end];
+        assert!(json!(items).to_string().len() <= 8193);
+        part(
+            &format!("lines-{start}"),
+            json!({"kind":"lines","offset":start,"limit":items.len()}),
+            json!({"items":items,"next_offset":(end < lines.len()).then_some(end)}),
+        )
+    };
+    let head = |id: &str, bytes: &[u8]| {
+        part(
+            id,
+            json!({"kind":"bytes","limit":bytes.len()}),
+            json!({"encoding":"base64","offset":0,"bytes":bytes.len(),"data":STANDARD.encode(bytes),"next_offset":bytes.len()}),
+        )
+    };
+    let start = &output.as_bytes()[..lines[0].len() + 4];
+    {
+        let mut d = ui.desk.borrow_mut();
+        let t = &mut d.tabs[0];
+        t.host.self_host_id = Some("host-A".into());
+        let j = &mut t.harness.view;
+        j.host_id = t.host.self_host_id.clone();
+        let mut live = block(80, 160);
+        live.detail = json!({"complete":true,"name":"read_result","input":live.detail["tool"]["input"].to_string()});
+        j.rows.extend([
+            block(242, lines.len()),
+            block(241, 242),
+            block(159, 241),
+            live,
+            block(1, 81),
+            head("head", start),
+            head("repeat", &start[..5]),
+        ]);
+    }
+    let state = ui.desk.borrow().state();
+    publish(&mut ui, &state);
+    ui.app.click("#tool-result-row-1");
+    wait(&mut ui, "Open stored result");
+    ui.app.frames(18);
+    ui.app.click(r#"role:button "Open stored result""#);
+    wait(&mut ui, "Show preview");
+    ui.app.frames(18);
+    assert!(!ui.app.tree().contains("Turn diff"));
+    ui.capture("stored-lines");
+    ui.app.click(r#"role:button "Copy result""#);
+    assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), output);
+    ui.app.click(r#"role:button "Show preview""#);
+    ui.app.frames(16);
+    // A contradictory prefix invalidates an otherwise complete result.
+    ui.desk.borrow_mut().tabs[0]
+        .harness
+        .view
+        .rows
+        .push(head("changed", b"wrong"));
+    ui.app.click(r#"role:button "Open stored result""#);
+    wait(&mut ui, "Jcode has no direct download");
+    assert!(!ui.app.tree().contains("Show preview"));
+    assert_eq!(ui.app.error(), None);
+}
+
+#[test]
 fn stored_result_descriptor_is_exact_and_does_not_treat_logs_as_links() {
     let handle = format!("result:{}", "a".repeat(64));
     let descriptor = json!({"bytes":21900,"handle":handle,"preview":"preview"});

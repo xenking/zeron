@@ -59,8 +59,9 @@ fn reconcile(tracker: &Tracker, rows: &[Row], before: bool) -> Option<(String, S
     Some((pending.local.clone(), key("turn", "", &user.id)))
 }
 
-fn gap(j: &mut Journal, previous: &str, turn: &Span) {
+fn gap(j: &mut Journal, previous: &str, current: &str) {
     let Some(prev) = j.span(previous) else { return };
+    let Some(turn) = j.span(current) else { return };
     if prev.clock != turn.clock || prev.quality == Quality::Unknown {
         return;
     }
@@ -129,6 +130,7 @@ impl Worker {
         let mut turn: Option<String> = None;
         let mut turn_start = None;
         let mut seen_turns = HashSet::new();
+        let mut neighbors = Vec::new();
         // A prepend or a refresh of the same page cannot cover a newer
         // unlinked request. Only a new receipt at the live edge can do so.
         let boundary = previous
@@ -245,8 +247,8 @@ impl Worker {
                     span.actor = Some("OpenRig".into());
                 }
                 span.sequence = Some(tracker.next);
-                if let Some(last) = &turn {
-                    gap(&mut next, last, &span);
+                if let Some(last) = turn.take() {
+                    neighbors.push((last, id.clone()));
                 }
                 tracker.record(&mut next, span);
                 seen_turns.insert(id.clone());
@@ -272,7 +274,14 @@ impl Worker {
                     unkeyed_attempts.insert(explicit);
                 }
             }
-            if row.role == "assistant"
+            // A completed user_response may be the only visible answer.
+            // Keep its tool receipt below as well as the recorded turn total.
+            let shown_reply = row.role == "tool"
+                && row.detail["tool"]["name"]
+                    == jcode_session_types::assistant_text::USER_RESPONSE_TOOL
+                && row.detail["tool"]["is_error"] != true
+                && row.detail["stats"].is_object();
+            if (row.role == "assistant" || shown_reply)
                 && let Some(id) = &turn
             {
                 tracker.anchors.insert(id.clone(), row.id.clone());
@@ -280,8 +289,8 @@ impl Worker {
                 if stats.is_object()
                     && let Some(mut span) = next.span(id).cloned()
                 {
-                    // The SDK only attaches response stats to the final
-                    // assistant row. Its stored timestamp is a message boundary,
+                    // Only the final answer has response stats.
+                    // Its stored timestamp is a message boundary,
                     // never the beginning of an inferred provider request.
                     if let Some(meta) = &row.history_trace
                         && span.row_id.as_ref() == Some(&meta.turn_row_id)
@@ -321,7 +330,9 @@ impl Worker {
                     }
                     tracker.record(&mut next, span);
                 }
-                continue;
+                if !shown_reply {
+                    continue;
+                }
             }
             if self.view.clean {
                 continue;
@@ -407,6 +418,11 @@ impl Worker {
                     },
                 );
             }
+        }
+        // A reply can replace both observed endpoints with host timestamps.
+        // Link turns after that replacement, just as on a fresh reopen.
+        for (previous, current) in neighbors {
+            gap(&mut next, &previous, &current);
         }
         // Preserve live-only facts for this exact attachment. Never import
         // another page by matching text, cwd, an alias, or nearby timestamps.
@@ -529,6 +545,57 @@ mod tests {
     fn answer(id: &str) -> Value {
         json!({"id":id,"role":"assistant","content":"Result",
             "response_stats":{"prompt_tokens":10,"output_tokens":3,"metered_cost_nanos":"2000"}})
+    }
+
+    #[test]
+    fn a_confirmed_desktop_reply_keeps_its_receipt_and_host_gap_on_refresh() {
+        exercise(|w| {
+            let turn = key("turn", "", "second");
+            w.view.trace.upsert(Span {
+                id: turn.clone(),
+                kind: Kind::Turn,
+                turn: Some(turn.clone()),
+                status: Status::Succeeded,
+                clock: OBSERVED.into(),
+                quality: Quality::Observed,
+                start_ms: Some(50),
+                end_ms: Some(500),
+                ..Default::default()
+            });
+            for (i, owner) in ["first", "second"].iter().enumerate() {
+                let start = 1000 + i * 800;
+                let meta: sdk::api::history_trace::HistoryTrace = serde_json::from_value(json!({
+                    "version":1,"turn_row_id":owner,"turn_ordinal":i+1
+                }))
+                .unwrap();
+                for value in [
+                    json!({"id":owner,"role":"user","content":"Show it","timestamp_ms":start}),
+                    json!({"id":format!("answer-{i}"),"role":"tool","content":"Shown to the user.",
+                        "timestamp_ms":start+500,
+                        "tool":{"id":format!("reply-{i}"),"name":"user_response","input":{"content":"Answer"}},
+                        "response_stats":{"turn_prompt_tokens":20,"output_tokens":2}}),
+                ] {
+                    let mut row = w.saved(serde_json::from_value(value).unwrap());
+                    row.history_trace = Some(meta.clone().into());
+                    w.view.rows.push(row);
+                }
+            }
+            for _ in 0..2 {
+                w.trace_history();
+                assert_eq!(w.view.trace.span(&turn).unwrap().clock, SERVER);
+                assert_eq!(totals(w)["turns"], 2);
+                assert_eq!(totals(w)["tokens"], 44);
+                assert_eq!(totals(w)["tools"], 2);
+                let gaps: Vec<_> = w
+                    .view
+                    .trace
+                    .spans()
+                    .filter(|s| s.kind == Kind::Gap)
+                    .collect();
+                assert_eq!(gaps.len(), 1);
+                assert_eq!((gaps[0].start_ms, gaps[0].end_ms), (Some(1500), Some(1800)));
+            }
+        });
     }
 
     #[test]

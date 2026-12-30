@@ -199,7 +199,9 @@ function M.detail(c, now, turn, inline)
                 end,
                     function() full:toggle() end)
             end),
-            if turn then c.button("Turn diff",turn) else nil,
+            if turn then ui.show(function() return now:get().turn_diff == true end, function()
+                return c.button("Turn diff",turn)
+            end) else nil,
         },
         ui.show(function() return not tool() or open:get() end, function()
             local arguments = ui.use_state(false)
@@ -236,8 +238,8 @@ function M.detail(c, now, turn, inline)
                     return text(function()
                         if not allowed() then return "Stored output requires access to the original session." end
                         if ((now:get().result_ref or {}).bytes or 0) > 1048576 then return "Preview only · Stored result exceeds 1 MiB." end
-                        if expanded() then return "Preview only · Jcode has no direct download. This chat lacks a verified copy." end
-                        return "Preview · Only result pages already read in this chat can be opened."
+                        if expanded() then return "Jcode has no direct download. Ask for all lines or bytes with read_result." end
+                        return "Preview · Open after read_result has returned all lines or bytes."
                     end)
                 end),
                 text(function() return output(now:get()) end, "primary"),

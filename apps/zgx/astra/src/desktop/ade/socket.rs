@@ -105,6 +105,9 @@ fn serve(mut socket: UnixStream, tx: &mpsc::SyncSender<Envelope>) -> io::Result<
     let Some(pid) = socket_peer_pid(&socket) else {
         return Ok(());
     };
+    // macOS may inherit O_NONBLOCK from the listener. The worker reads one
+    // bounded line, which the SDK can send in several separate writes.
+    socket.set_nonblocking(false)?;
     let expiry = Instant::now() + Duration::from_millis(1250);
     socket.set_read_timeout(Some(Duration::from_millis(350)))?;
     socket.set_write_timeout(Some(Duration::from_millis(350)))?;
@@ -138,6 +141,51 @@ fn serve(mut socket: UnixStream, tx: &mpsc::SyncSender<Envelope>) -> io::Result<
         }
         _ => refused("Unsupported Desktop request."),
     };
-    serde_json::to_writer(&mut socket, &outcome)?;
-    socket.write_all(b"\n")
+    let mut line = serde_json::to_vec(&outcome)?;
+    line.push(b'\n');
+    socket.write_all(&line)
+}
+
+#[test]
+fn fragmented_request_on_a_nonblocking_listener_gets_a_complete_reply() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("desktop.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let mut client = UnixStream::connect(path).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    // An accepted stream can inherit the listener's nonblocking flag.
+    server.set_nonblocking(true).unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    client.write_all(b"{").unwrap();
+    let handle = thread::spawn(move || serve(server, &tx));
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_millis(40)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    let request = Request {
+        source_session_id: "fixture".into(),
+        request: jcode_sdk::desktop_control::DesktopRequest {
+            v: jcode_sdk::desktop_control::DESKTOP_CONTROL_VERSION,
+            action: super::Action::List {},
+        },
+    };
+    let payload = serde_json::to_vec(&request).unwrap();
+    client.write_all(&payload[1..]).unwrap();
+    client.write_all(b"\n").unwrap();
+    let envelope = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(envelope.request.source_session_id, "fixture");
+    let result = serde_json::json!({"text":"x".repeat(12 * 1024)});
+    envelope
+        .reply
+        .send(Reply::Ok {
+            result: result.clone(),
+        })
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(client).read_line(&mut line).unwrap();
+    handle.join().unwrap().unwrap();
+    assert!(line.ends_with('\n'));
+    assert!(
+        matches!(serde_json::from_str::<Reply>(&line).unwrap(), Reply::Ok { result: received } if received == result)
+    );
 }

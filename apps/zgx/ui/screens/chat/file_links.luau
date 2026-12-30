@@ -1,6 +1,7 @@
 -- A project's file or folder as Zeron mentions it in a prompt (crates/proto file_mentions.rs `local_file_link`): `[name](zeron-file:path)`, the name's brackets es
 
 local M = {}
+local jcode = ui.shared("jcode", false):peek()
 
 function M.link(path: string, dir: boolean?): string
 	local bare = string.gsub(path, "/+$", "")
@@ -78,6 +79,17 @@ end
 
 local function file_name(path: string): string
 	return string.match(path, "([^/]*)$") or path
+end
+
+local function named_file(name: string): boolean
+	local lower = string.lower(name)
+	return name == "Makefile" or name == "Dockerfile" or name == "Justfile" or lower == "readme.md"
+		or (string.find(name, ".", 1, true) ~= nil and require("@ds/file_icons_map").names[lower] ~= nil)
+end
+
+local function file_target(path: string): boolean
+	local name = file_name(path)
+	return string.find(name, ".", 1, true) ~= nil or (jcode and named_file(name))
 end
 
 local function positive(v: string): number?
@@ -224,13 +236,17 @@ function M.resolve(target: string, root: string?): Resolved?
 		return nil
 	end
 	local path = if string.find(p2, "%", 1, true) then (decode(p2) or p2) else p2
+	if jcode and not file_url and string.sub(path, 1, 2) == "./" then
+		path = string.sub(path, 3)
+		if string.sub(path, 1, 1) == "/" then return nil end
+	end
 	if path == "" or not clean(path) then
 		return nil
 	end
 	local line, column = line1 or line2, column1 or column2
 	local end_line = if line1 then end1 else end2
 	if string.sub(path, 1, 1) == "/" then
-		if #path == 1 or string.sub(path, 1, 2) == "//" or string.sub(path, -1) == "/" or (not file_url and not string.find(file_name(path), ".", 1, true)) then
+		if #path == 1 or string.sub(path, 1, 2) == "//" or string.sub(path, -1) == "/" or (not file_url and not file_target(path)) then
 			return nil
 		end
 		local rel = inside(path, root)
@@ -242,10 +258,29 @@ function M.resolve(target: string, root: string?): Resolved?
 	if file_url or string.sub(path, 1, 1) == "~" or string.match(path, "^%a[%w%+%-%.]*:") then
 		return nil
 	end
-	if not string.find(file_name(path), ".", 1, true) then
+	if not file_target(path) then
 		return nil
 	end
 	return { path = path, line = line, column = column, end_line = end_line }
+end
+
+-- Inline code is often a command, member access or a version. Require a
+-- project path or line reference with a known file type, or a known filename.
+-- No filesystem or network probe is performed while rendering a reply.
+function M.inline(target: string, root: string?): boolean
+	if not jcode or not root or root == "" or #target > 4096 or string.find(target, "://", 1, true)
+		or string.find(target, "[^%w_./:#%-\128-\255]") then
+		return false
+	end
+	local r = M.resolve(target, root)
+	if not r or r.outside or string.find(r.path, "[:#]") or (not r.line and string.find(target, "[:#]")) then
+		return false
+	end
+	local name = file_name(r.path)
+	if named_file(name) then return true end
+	if not r.line and not string.find(r.path, "/", 1, true) then return false end
+	local ext = string.match(string.lower(name), "%.([%w]+)$")
+	return ext ~= nil and require("@ds/file_icons_map").extensions[ext] ~= nil
 end
 
 return M

@@ -59,7 +59,28 @@ To finalize an accepted review, explicitly update its instance, remove old contr
 }
 ```
 
-For a live task list, mount `root = TaskTable("Tasks")` once. It follows that session's todo events. For a structured question with required or numeric fields, use `ask` with a labeled `body.express`. This remains an `AskResponse` with the server's validation and revision checks. Example arguments for `ask` follow.
+For a live task list, mount `root = TaskTable("Tasks")` once. It follows that session's todo events.
+
+## Let the user choose the next check
+
+Use `Grid` for equal columns and `Stack` with a horizontal direction for a row. Both adapt to the available width. This card sends selected platform IDs as an array and the repetition count as a number when the user clicks **Run checks**.
+
+```text
+root = Card("Repeat checks", [
+  Grid([
+    Stack([Text("Coverage"), Progress(0.88, "88%")]),
+    Stack([Text("Duration"), Text("4.6 s", {"style":"title"})])
+  ], {"min_column_width":160, "gap":"md"}),
+  Select("targets", [{"label":"macOS","value":"mac"},{"label":"Linux","value":"linux"}],
+    {"field":{"label":"Platforms","mode":"multiple","required":true,"default":["mac"]}}),
+  Input("runs","Count",{"field":{"label":"Runs","mode":"number","min":1,"max":5,"required":true,"default":1}}),
+  Button("Run checks","checks.run",{"variant":"primary","key":"run"})
+])
+```
+
+Use `"mode":"dropdown"` on a single-choice field for longer lists. A `ListItem` with an `on_press` action submits directly from the row. Add one only when the action is clear. Expanding the card, switching tabs, editing fields and changing the selection leave the draft local. The window keeps up to 64 card drafts in memory, each scoped to its attachment and current card revision. An explicit `host.close` button dismisses the card without sending field values.
+
+For a question that waits for one answer, use `ask` with a labeled `body.express`. It shares the layout and fields above. Omit action buttons and tabs. The answer remains an `AskResponse` with the server's validation and revision checks. Example arguments for `ask` follow.
 
 ```json
 {"body":{"express":"root = Input(\"note\",\"Comment\",{\"field\":{\"label\":\"Feedback\",\"required\":true}})"}}
@@ -69,17 +90,28 @@ For a file reveal, let the user request it using an ordinary named event, then f
 
 ## Interoperability and limits
 
-Zeron opts in to `supports_applets` for ordinary chat connections. Jcode compiles Express into typed `jcode.applet/1` documents. The implementation reuses the [pinned Jcode types](https://github.com/xenking/jcode/tree/92b23c83b0ca637c6d556f76c9341bf808218b78/crates/jcode-applet-types) and native Zeron UI components. It has no GPUI or browser runtime dependency.
+Zeron opts in to `supports_applets` for ordinary chat connections. Jcode compiles Express into typed `jcode.applet/1` documents. The implementation reuses the [pinned Jcode types](https://github.com/xenking/jcode/tree/88771be98d687ac155ff7372de0277014737665f/crates/jcode-applet-types) and native Zeron UI components. It has no GPUI or browser runtime dependency.
 
 [A2UI inference formats](https://a2ui.org/concepts/inference-formats/) distinguish authoring syntax from the wire representation. [Niach's Rust compiler](https://github.com/Niach/a2ui-express-compiler-rust/tree/125bd3945ab93ee85dbae33a46d2a9490ed127ee) emits A2UI 1.0 surface messages. Those would require a separate mapping to Jcode nodes, state and actions. [Niach's gen-eui](https://github.com/Niach/a2ui-gen-eui/tree/356e8d4ca5ceec9e0dd14ef762a5fe49516779e6) generates Express with a local GGUF model. Both repositories use Apache-2.0. Neither dependency is bundled.
 
 - Inline tool and message anchors stay in the transcript. Panel, composer, sidebar and overlay placements appear inline. Background instances stay hidden. Expansion is a local, dismissible modal.
-- Text and Markdown are literal. Diff blocks use Zeron's read-only diff renderer. Tables, progress, tabs, lists, fields and task summaries are native. Grids and scroll regions flow inside the card. Inline PNG and JPEG data must have matching headers and fit the image limits. Other formats use alt text. HTML and unknown nodes show fallback text.
+- Text and Markdown are literal. Diff blocks use Zeron's read-only diff renderer. Wide tables and tabs scroll horizontally. `Scroll` keeps its own vertical viewport, bounded to 40–480 points. Icons come from Zeron's bundled set. Inline PNG and JPEG data must have matching headers and fit the image limits. Other formats use alt text. HTML and unknown nodes show fallback text in applets.
 - No scripts, WebView, external image fetches, file reads, host prompts, clipboard writes or host URL actions. The only supported host action is an explicit `host.close` button. Field changes and navigation stay local. An explicit click submits the declared control.
 - Only active, writable attachments can submit. The worker resolves opaque handles, owner, source key, revision, allowed input types and options before calling `AppletAction`. The protocol has no expected-revision argument, so the client cannot make a server-side atomic comparison. It drains queued events before dispatch, invalidates old handles after an answer or update, and never retries uncertain delivery.
-- Keep a card within 256 nodes, 12 levels, 64 KiB text, 512 table cells, 64 bindings, 32 choices per field, 16 KiB per text entry, 32 KiB state, 256 KiB image data and 512 KiB per serialized document. Each image is capped at two million pixels. A session accepts up to 64 mounts and 2 MiB of documents. Invalid documents, duplicate bindings, duplicate instance IDs and foreign scopes do not expose controls.
+- Keep an applet within 256 nodes, 12 levels, 64 KiB text, 512 table cells, 64 bindings, 32 choices per field, 16 KiB per text entry, 32 KiB state, 256 KiB image data and 512 KiB per serialized document. Labeled fields also follow Jcode's form limits of 20 fields and 8,192 characters per text entry. An Ask selector accepts up to 100 options. Each image is capped at two million pixels. A session accepts up to 64 mounts and 2 MiB of documents. Invalid documents, duplicate bindings, duplicate instance IDs and foreign scopes do not expose controls.
 
 The `surfaces` test filter covers Jcode Express compilation, a disposable Harness peer, typed Ask responses, native transcript rendering, modal and tab continuity, feedback dictation with a synthetic clip, and stale, disabled or malformed actions.
+
+## Optional test with a live model
+
+Run from `apps/zgx` on macOS with an explicitly chosen test login and the matching Jcode daemon. This uses subscription quota. Run one case per invocation. The script does not discover accounts. The temporary server may read the specified login and use HTTPS. The test client uses a separate profile. Server and bridge process IDs are checked before interacting with the session.
+
+```sh
+python3 -BI astra/fixtures/interactive_turn.py /path/to/jcode session \
+  --auth-file "$TEST_AUTH_FILE" --accept-provider-usage --model claude-haiku-5-5
+```
+
+The `session` case asks Haiku for a multiple choice and a single choice, then switches to Sonnet in the model picker for the second turn. The other cases are `choices`, `form`, `reply`, `report` and `tabs`. For the last two, use `--model claude-sonnet-5-6`. An unexpected model output can fail a case. The test compares recorded request counters and costs with the trace before and after a client restart. It checks that the draft did not enter server history. `--summary` accepts a new filename for the counters. `ASTRA_TEST_RENDER` optionally saves screenshots locally. Keep captures private until reviewed.
 
 ## Run a complete review locally
 

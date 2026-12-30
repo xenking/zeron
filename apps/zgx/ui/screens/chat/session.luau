@@ -241,6 +241,7 @@ local function Session(id: Id?): Node
 						keep = shared.anchor,
 						first_visible = first,
 						visible_rows = if jcode then shared.visible else nil,
+						visible_refresh = if jcode then require("@app/screens/chat/markers").viewport else nil,
 						session = shared.shown,
 						was_at_end = function(id: string): boolean?
 							return if entering and entering.id == id then entering.at_end else nil

@@ -103,29 +103,42 @@ local function diagnostics()
 end
 
 function M.workspace()
-	local function entry(label, target, description)
-		return ds.Settings.Row { label = label, description = description, on_click = function()
+	local function toggle(label, value)
+		return ds.Settings.Row { label = label, control = ds.Switch { value = value, label = label } }
+	end
+	local function entry(label, target)
+		return ds.Settings.Row { label = label, on_click = function()
 			route.leave_settings()
 			require("@app/screens/shell/jcode").show(target)
 		end }
 	end
 	return ds.Settings.Page { title = "Jcode",
 		ds.Settings.Group {
-			ds.Settings.Row {
-				label = "Clean chat by default",
-				description = "Hide successful tool calls unless you choose Full transcript in a chat.",
-				control = ds.Switch { value = prefs.clean_chat, label = "Clean chat by default" },
-			},
-			ds.Settings.Row {
-				label = ui.t("settings.notifications.sounds.label"),
-				control = ds.Switch { value = prefs.sounds, label = ui.t("settings.notifications.sounds.label") },
+			toggle("Clean chat by default", prefs.clean_chat),
+			toggle("Compact transcript", prefs.compact_transcript),
+			toggle("User message rail", require("@app/screens/chat/markers").rail_visible),
+			toggle("Close panel with last tab", prefs.close_panel_with_last_tab),
+		},
+		ds.Settings.Group {
+			ui.column { w_full = true,
+				toggle(ui.t("settings.notifications.sounds.label"), prefs.sounds),
+				ui.show(prefs.sounds, function()
+					return ui.column { w_full = true,
+						ds.Settings.Rule(),
+						toggle(ui.t("settings.notifications.sound_done.label"), prefs.sound("done")),
+						ds.Settings.Rule(),
+						toggle(ui.t("settings.notifications.sound_request.label"), prefs.sound("request")),
+						ds.Settings.Rule(),
+						toggle(ui.t("settings.notifications.sound_attention.label"), prefs.sound("attention")),
+					}
+				end),
 			},
 		},
 		ds.Settings.Section { title = "Connection",
 			ds.Settings.Group {
-				entry("Hosts", "Hosts", "Choose a server or open a session by ID."),
-				entry("Accounts", "Routing", "Review the active account and connection limits."),
-				entry("Models", "Models", "Choose a model and reasoning effort."),
+				entry("Hosts", "Hosts"),
+				entry("Accounts & limits", "Routing"),
+				entry("Models", "Models"),
 			},
 		},
 		ds.Settings.Section { title = "Workspace",

@@ -1,0 +1,434 @@
+//! Exercise the real composer, including guarded replies and keyboard focus.
+//! Native file and audio actions are captured without opening a device.
+use super::{
+    native::{publish, window},
+    *,
+};
+use zgx_script::testing::TestApp;
+
+fn request() -> Value {
+    json!({
+        "owner":"root","source":"root-4","stamp":"q","kind":"question",
+        "id":"ask:release","revision":3,"requester":"Release manager","title":"Release",
+        "blocked":false,"groupable":false,"fields":[],"choices":[],"images":[],
+        "questions":[
+            {"header":"Checks","question":"Checks: Which checks should I run?",
+                "allow_other":true,"multi_select":true,
+                "options":[{"label":"Unit tests (Recommended)","description":"Run the fast checks first."},
+                    {"label":"Integration tests","description":"Exercise the local server and client together."},
+                    {"label":"Accessibility","description":"Check focus order and keyboard navigation."}]},
+            {"header":"Output","question":"Where should I save the report?",
+                "allow_other":true,"multi_select":false,
+                "options":[{"label":"This chat"},{"label":"Project files"},
+                    {"label":"Release notes"},{"label":"Draft only"}]}
+        ]
+    })
+}
+
+fn click(app: &mut TestApp, target: &str) {
+    app.click(target);
+    app.frames(12);
+    assert_eq!(app.error(), None);
+}
+
+fn keys(app: &mut TestApp, sequence: &[&str]) {
+    for key in sequence {
+        app.keys(key);
+        app.frames(6);
+        assert_eq!(app.error(), None);
+    }
+}
+
+fn vote(calls: &[Value]) -> &Value {
+    assert!(!calls.iter().any(|e| e["op"] == "send"));
+    let mut votes = calls
+        .iter()
+        .filter(|e| e["op"] == "decision" && e["arg"]["kind"] == "decide");
+    let ask = votes.next().expect("Expected an explicit reply");
+    assert!(votes.next().is_none());
+    let vote = &ask["arg"]["votes"][0];
+    serde_json::from_value::<Vote>(vote.clone()).unwrap();
+    vote
+}
+
+#[test]
+fn notes_other_review_and_edits_go_to_the_ordered_answers_only_once() {
+    window(|app, state, trace| {
+        state["j"]["decisions"] = json!([request()]);
+        state["j"]["capabilities"] = json!(["transcribe_v1"]);
+        state["draft"]["text"] = json!("Keep my draft");
+        publish(app, state);
+        assert!(app.find("#jcode-inspector").is_none());
+        assert!(app.bounds("#ask-option-1-1").y < app.bounds("#ask-option-1-2").y);
+        click(app, "#ask-option-1-3");
+        click(app, "#ask-option-1-1");
+        crate::ui_tests::capture(app, "ask-multi", 1320, 846);
+        click(app, "#ask-comment-1-1");
+        app.fill("#comment-q-1-1", "Skip slow tests");
+        app.fill(r#"role:textbox "Other answer""#, "Check the CLI too");
+        app.frames(6);
+        crate::ui_tests::capture(app, "ask-notes", 1320, 846);
+        click(app, "#ask-next");
+        assert_eq!(
+            app.bounds("#ask-option-2-1").y,
+            app.bounds("#ask-option-2-2").y
+        );
+        click(app, "#ask-option-2-1");
+        click(app, "#ask-option-2-4");
+        crate::ui_tests::capture(app, "ask-grid", 1320, 846);
+        click(app, "#ask-next");
+        assert!(app.tree().contains("Skip slow tests"));
+        crate::ui_tests::capture(app, "ask-review", 1320, 846);
+        click(app, "#ask-review-row-1");
+        assert_eq!(app.text("#comment-q-1-1"), "Skip slow tests");
+        assert_eq!(app.text("#ask-other-1"), "Check the CLI too");
+        let last = app.bounds("#ask-option-1-3");
+        assert!(last.y + last.height <= app.bounds("#ask-reply-row").y);
+        click(app, "#ask-option-1-3");
+        click(app, "#ask-tab-3");
+        click(app, "#ask-back");
+        app.fill("#ask-other-2", "Save in a scratch file");
+        click(app, "#ask-next");
+        assert_eq!(app.text("#draft"), "Keep my draft");
+        assert!(!trace.borrow().iter().any(|e| e["op"] == "decision"));
+        click(app, "#submit-q");
+        click(app, "#submit-q");
+        let calls = trace.borrow();
+        let sent = vote(&calls);
+        assert_eq!(sent["revision"], 3);
+        assert_eq!(
+            sent["answers"],
+            json!([
+                {"selected":["Unit tests (Recommended)"],"comments":{"Unit tests (Recommended)":"Skip slow tests"},
+                    "other":"Check the CLI too"},
+                {"other":"Save in a scratch file"}
+            ])
+        );
+    });
+}
+
+#[test]
+fn keys_pick_move_review_and_submit_without_leaking_into_the_prompt() {
+    window(|app, state, trace| {
+        state["j"]["decisions"] = json!([request()]);
+        publish(app, state);
+        let empty = app.text("#draft");
+        keys(app, &["2", "3", "2", "1", "Enter"]);
+        assert!(app.find("#ask-option-2-1").is_some());
+        keys(app, &["ArrowDown", "Enter"]);
+        assert!(app.find("#ask-review").is_some());
+        keys(app, &["ArrowUp", "ArrowUp", "Enter"]);
+        assert!(app.find("#ask-option-1-1").is_some());
+        keys(app, &["ArrowRight", "Tab", "Enter"]);
+        assert_eq!(app.text("#draft"), empty);
+        assert_eq!(
+            vote(&trace.borrow())["answers"],
+            json!([
+                {"selected":["Unit tests (Recommended)","Accessibility"]},
+                {"selected":["Project files"]}
+            ])
+        );
+    });
+}
+
+#[test]
+fn keyboard_editing_other_and_comments_escapes_back_to_the_composer() {
+    window(|app, state, trace| {
+        state["j"]["decisions"] = json!([request()]);
+        publish(app, state);
+        keys(app, &["ArrowDown", "n"]);
+        app.fill("#comment-q-1-2", "Keep logs");
+        keys(app, &["Escape", "ArrowDown", "ArrowDown", "Enter"]);
+        assert!(
+            app.tree()
+                .lines()
+                .any(|l| l.contains("#ask-other-1") && l.contains("focused"))
+        );
+        app.fill("#ask-other-1", "Only on the Mac");
+        keys(app, &["Tab"]);
+        assert!(app.find("#ask-option-2-1").is_some());
+        keys(app, &["Escape"]);
+        assert!(app.find("#ask-card").is_some());
+        assert!(
+            app.tree()
+                .lines()
+                .any(|l| l.contains("#draft") && l.contains("focused"))
+        );
+        assert!(!trace.borrow().iter().any(|e| e["op"] == "decision"));
+        click(app, "#ask-option-2-2");
+        keys(app, &["Enter", "Enter"]);
+        assert_eq!(
+            vote(&trace.borrow())["answers"][0],
+            json!({
+                "selected":["Integration tests"],"comments":{"Integration tests":"Keep logs"},
+                "other":"Only on the Mac"
+            })
+        );
+    });
+}
+
+#[test]
+fn compact_card_switches_to_stacked_options_and_retains_per_question_attachments() {
+    window(|app, state, trace| {
+        app.ui.scene.borrow_mut().resize(820., 740.);
+        let mut d = request();
+        d["can_attach"] = json!(true);
+        state["j"]["decisions"] = json!([d]);
+        publish(app, state);
+        click(app, "#ask-option-1-2");
+        click(app, "#ask-comment-1-2");
+        click(app, "#ask-attach-1-2");
+        d["images"] =
+            json!([{"id":"f","name":"focus.png","question":1,"label":"Integration tests"}]);
+        state["j"]["decisions"] = json!([d]);
+        publish(app, state);
+        click(app, "#ask-tab-2");
+        assert!(app.bounds("#ask-option-2-1").y < app.bounds("#ask-option-2-2").y);
+        assert!(app.tree().contains("focus.png"));
+        assert!(app.bounds("#ask-other-2").width > 96.);
+        crate::ui_tests::capture(app, "ask-narrow", 820, 740);
+        click(app, "#ask-attach-2-other");
+        click(app, "#ask-remove-f");
+        let calls = trace.borrow();
+        let images: Vec<_> = calls
+            .iter()
+            .filter(|e| e["op"] == "decision")
+            .map(|e| &e["arg"])
+            .collect();
+        assert_eq!(images.len(), 3);
+        assert_eq!(images[0]["label"], "Integration tests");
+        assert_eq!(images[0]["question"], 1);
+        assert!(images[1]["label"].is_null());
+        assert_eq!(images[1]["question"], 2);
+        assert_eq!(images[2]["image"], "f");
+        assert!(
+            images
+                .iter()
+                .all(|a| a["source"] == "root-4" && a["stamp"] == "q")
+        );
+    });
+}
+
+#[test]
+fn collapse_resume_reorder_and_replacement_never_retarget_the_draft() {
+    window(|app, state, trace| {
+        let mut d = request();
+        state["j"]["decisions"] = json!([d]);
+        state["draft"]["text"] = json!("Private prompt");
+        publish(app, state);
+        click(app, "#ask-comment-1-1");
+        app.fill("#comment-q-1-1", "Unit tests only");
+        click(app, "#ask-tab-2");
+        app.fill("#ask-other-2", "Keep local");
+        click(app, "#ask-collapse");
+        assert!(app.find("#ask-card").is_none());
+        assert!(!app.tree().contains("Keep local"));
+        assert_eq!(app.text("#draft"), "Private prompt");
+        click(app, "#decision-review");
+        assert_eq!(app.text("#ask-other-2"), "Keep local");
+        d["revision"] = json!(4);
+        d["stamp"] = json!("new");
+        d["questions"][0]["options"]
+            .as_array_mut()
+            .unwrap()
+            .swap(0, 2);
+        state["j"]["decisions"] = json!([d]);
+        publish(app, state);
+        click(app, "#ask-tab-1");
+        assert_eq!(app.text("#comment-new-1-3"), "Unit tests only");
+        assert!(app.find("#comment-new-1-1").is_none());
+        d["revision"] = json!(5);
+        d["stamp"] = json!("changed");
+        d["questions"][0]["question"] = json!("Which checks should I skip?");
+        state["j"]["decisions"] = json!([d]);
+        publish(app, state);
+        assert!(!app.tree().contains("Unit tests only"));
+        click(app, "#ask-tab-2");
+        assert!(!app.tree().contains("Keep local"));
+        click(app, "#ask-tab-3");
+        click(app, "#submit-changed");
+        let calls = trace.borrow();
+        let sent = vote(&calls);
+        assert_eq!(sent["stamp"], "changed");
+        let parsed: Vote = serde_json::from_value(sent.clone()).unwrap();
+        assert_eq!(parsed.answers.unwrap(), vec![AskAnswer::default(); 2]);
+    });
+}
+
+#[test]
+fn overlapping_requests_cannot_steal_notes_or_turn_discard_into_an_answer() {
+    window(|app, state, trace| {
+        let first = request();
+        let mut second = first.clone();
+        second["stamp"] = json!("worker");
+        second["id"] = json!("ask:other");
+        second["owner"] = json!("worker");
+        second["source"] = json!("worker-5");
+        second["requester"] = json!("Developer");
+        state["j"]["decisions"] = json!([first]);
+        publish(app, state);
+        app.fill("#ask-other-1", "Release is private");
+        state["j"]["decisions"] = json!([second, first]);
+        publish(app, state);
+        assert_eq!(app.text("#ask-other-1"), "Release is private");
+        click(app, "#ask-previous-request");
+        assert!(!app.tree().contains("Release is private"));
+        app.fill("#ask-other-1", "Debug report");
+        click(app, "#ask-next-request");
+        assert_eq!(app.text("#ask-other-1"), "Release is private");
+        click(app, "#ask-previous-request");
+        assert_eq!(app.text("#ask-other-1"), "Debug report");
+        click(app, "#ask-decline");
+        let calls = trace.borrow();
+        let sent = vote(&calls);
+        assert_eq!(sent["stamp"], "worker");
+        assert_eq!(sent["decline"], true);
+        assert!(sent.get("answers").is_none());
+    });
+}
+
+#[test]
+fn long_content_is_capped_and_resizable_without_colliding_with_the_editor() {
+    use zgx::input::{InputEvent, PointerButton};
+    window(|app, state, trace| {
+        let mut d = request();
+        d["questions"][0]["question"] = json!(
+            "Review the **release** checklist.\n\nRun `jcode --version` first.\nWhich checks should I include?"
+        );
+        d["questions"][0]["options"] = json!([
+            {"label":"Evaluate all local checks before the final upload (Recommended)",
+                "description":"Test the draft on both compact and large windows and include the result in the summary."},
+            {"label":"Integration tests","description":"Check both offline and online with the same queue."},
+            {"label":"Unit tests","description":"Check the native host and transport."},
+            {"label":"Accessibility","description":"Check the keyboard order and labels."},
+            {"label":"Documentation","description":"Compare the examples with real commands."},
+            {"label":"Formatting","description":"Inspect only the changed files."}
+        ]);
+        state["j"]["decisions"] = json!([d]);
+        publish(app, state);
+        crate::ui_tests::capture(app, "ask-long", 1320, 846);
+        let h = app.bounds("#ask-scroll").height;
+        assert!(h > 180. && h < 340.);
+        let grip = app.bounds("#ask-resize");
+        let (x, y) = (grip.x + grip.width * 0.5, grip.y + grip.height * 0.5);
+        app.ui.dispatch(InputEvent::PointerMove { x, y });
+        app.frames(2);
+        app.ui.dispatch(InputEvent::PointerDown {
+            x,
+            y,
+            button: PointerButton::Primary,
+        });
+        app.frames(2);
+        app.ui.dispatch(InputEvent::PointerMove { x, y: y + 100. });
+        app.frames(2);
+        app.ui.dispatch(InputEvent::PointerUp {
+            x,
+            y: y + 100.,
+            button: PointerButton::Primary,
+        });
+        app.frames(12);
+        let shrunken = app.bounds("#ask-scroll").height;
+        assert!(shrunken < h - 40., "height {h} -> {shrunken}");
+        click(app, "#ask-tab-1");
+        keys(app, &["ArrowDown"; 5]);
+        crate::ui_tests::capture(app, "ask-scrolled", 1320, 846);
+        let target = app.find("#ask-option-1-6").unwrap();
+        let last = app.ui.scene.borrow().transformed_bounds(target);
+        let reply = app.bounds("#ask-reply-row");
+        assert!(
+            last.y + last.height <= reply.y && reply.y + reply.height < app.bounds("#draft").y,
+            "option {last:?}, reply {reply:?}"
+        );
+        keys(app, &["Enter"]);
+        let end = app.bounds("#ask-option-2-4");
+        assert!(app.bounds("#ask-reply-row").y - end.y - end.height < 20.);
+        assert!(!trace.borrow().iter().any(|e| e["op"] == "decision"));
+    });
+}
+
+#[test]
+fn four_tabs_and_a_second_ask_keep_every_control_reachable_in_a_short_window() {
+    window(|app, state, trace| {
+        app.ui.scene.borrow_mut().resize(790., 620.);
+        let mut d = request();
+        let mut extra = d["questions"][1].clone();
+        d["requester"] = json!("Project team › Release engineering");
+        d["questions"][0]["header"] = json!("Verification");
+        d["questions"][1]["header"] = json!("Report destination");
+        extra["header"] = json!("Notifications");
+        extra["question"] = json!("Where should I leave the notification?");
+        d["questions"].as_array_mut().unwrap().push(extra.clone());
+        extra["header"] = json!("Archive");
+        extra["question"] = json!("Where should I keep the archive?");
+        d["questions"].as_array_mut().unwrap().push(extra);
+        let mut other = request();
+        other["id"] = json!("ask:incoming");
+        other["stamp"] = json!("incoming");
+        state["j"]["decisions"] = json!([d, other]);
+        state["j"]["capabilities"] = json!(["transcribe_v1"]);
+        publish(app, state);
+        click(app, "#ask-tab-2");
+        click(app, "#ask-option-2-1");
+        crate::ui_tests::capture(app, "ask-four", 790, 620);
+        let frame = app.bounds("#ask-card");
+        for control in [
+            "#ask-tab-1",
+            "#ask-tab-2",
+            "#ask-tab-3",
+            "#ask-tab-4",
+            "#ask-tab-5",
+            "#ask-next-request",
+            "#ask-collapse",
+            "#ask-other-2",
+            "#ask-next",
+            "#ask-back",
+            "#ask-decline",
+        ] {
+            let bounds = app.bounds(control);
+            assert!(
+                bounds.width >= 18.
+                    && bounds.x >= frame.x
+                    && bounds.x + bounds.width <= frame.x + frame.width + 1.,
+                "{control} {bounds:?} outside {frame:?}"
+            );
+        }
+        click(app, "#ask-tab-5");
+        click(app, "#ask-review-row-3");
+        assert!(app.find("#ask-question-3").is_some());
+        keys(app, &["shift+Tab"]);
+        assert!(app.find("#ask-question-2").is_some());
+        assert!(!trace.borrow().iter().any(|e| e["op"] == "decision"));
+    });
+}
+
+#[test]
+fn opening_a_grid_note_keeps_focus_through_the_switch_to_list_layout() {
+    window(|app, state, trace| {
+        let mut d = request();
+        let mut q = d["questions"][1].clone();
+        q["allow_other"] = json!(false);
+        d["questions"] = json!([q]);
+        state["j"]["decisions"] = json!([d]);
+        publish(app, state);
+        assert!(app.find("#ask-other-1").is_none());
+        assert!(app.find("#ask-tab-1").is_none());
+        assert_eq!(
+            app.bounds("#ask-option-1-1").y,
+            app.bounds("#ask-option-1-2").y
+        );
+        keys(app, &["ArrowDown", "n"]);
+        assert!(
+            app.tree()
+                .lines()
+                .any(|l| l.contains("#comment-q-1-2") && l.contains("focused"))
+        );
+        app.fill("#comment-q-1-2", "Use the project root");
+        keys(app, &["Enter"]);
+        assert!(!trace.borrow().iter().any(|e| e["op"] == "decision"));
+        keys(app, &["Escape", "Enter"]);
+        assert_eq!(
+            vote(&trace.borrow())["answers"][0]["comments"]["Project files"],
+            "Use the project root"
+        );
+    });
+}

@@ -6,6 +6,7 @@ local roles = require("@app/screens/shell/roles")
 local routes = require("@app/screens/chat/routes")
 local state = ui.shared("astra", {})
 local panel = ui.shared("astra.panel", "")
+local view = require("@app/screens/shell/view")
 local M = {}
 local chat = require("@app/screens/chat/jcode")
 local panels = require("@app/astra_panels")
@@ -230,6 +231,12 @@ function M.install()
             end
         end
     end)
+    local inspecting=false
+    ui.effect(function()
+        local visible=view.inspecting()
+        if visible and not inspecting then require("@app/screens/shell/fit").panel_opened(false) end
+        inspecting=visible
+    end)
     ui.effect(function()
         local name=panel:get()
         if name=="Files" then
@@ -245,7 +252,6 @@ function M.install()
             end
         end
         if previous=="OpenRig" and name~="OpenRig" and not Trace.work_visible() then fire("rig",{action="show",value=""}) end
-        if name~="" and previous=="" then require("@app/screens/shell/fit").panel_opened(false) end
         previous=name
         if name=="OpenRig" and not sectionRequested and state:peek().rig.section=="" then fire("rig",{action="show",value="Fleet"}) end
         sectionRequested=false
@@ -338,7 +344,7 @@ function M.inspector(width)
         skill=chat.skill,pinned=chat.pinned,text=chat.text,cwd=chat.cwd,mode=chat.mode,open=open,
         has=function(name)return table.find(j().capabilities or {},name)~=nil end}
     local function files()return workspace(state,fire,panel)end
-    return ui.show(function()return panel:get()~="" and route.current:get().name~="settings" end,function()
+    return ui.show(function()return view.inspecting() and route.current:get().name~="settings" end,function()
         return ui.column {
             id="jcode-inspector", absolute=true,top=0,bottom=0,right=0,w=width,
             rounded="$zeron.inset.radius",border=1,border_color="$zeron.inset.edge",bg="$zeron.inset.bg",

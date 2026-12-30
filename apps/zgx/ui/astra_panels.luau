@@ -147,7 +147,7 @@ local function hosts(c)
                 return column(line(function()return c.j().revision or c.j().server or ""end),
                     line(function()
                         return if (c.j().machine or {}).can_restore
-                            then "Restore reads tabs and plain text drafts. Existing drafts stay local. Attached files and model settings are skipped."
+                            then "Restores tabs, pasted text and PNG/JPEG images. Existing drafts stay unchanged."
                             else "Desktop tab restore is unavailable on this connection."
                     end),line(function()return table.concat(c.j().capabilities or {},", ")end))
             end)

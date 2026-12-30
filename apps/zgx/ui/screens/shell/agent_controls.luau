@@ -88,6 +88,8 @@ local function access()
 end
 
 local names = {
+	accent = "Accent color", accented = "Use accent throughout", frosted = "Glass",
+	reduce_motion = "Reduce motion", text_size = "Text size", user_rail = "User message rail",
 	scheme = "Appearance", clean_chat = "Clean chat by default", compact_transcript = "Compact transcript",
 	word_wrap = "Wrap lines", heavier_text = "Heavier text", code_font_size = "Code font size",
 	conversation_width = "Conversation width", close_panel_with_last_tab = "Close panel with last tab",
@@ -154,6 +156,9 @@ end
 local function mirror()
 	local fields = {
 		scheme = require("@app/screens/shell/appearance").scheme,
+		accent = ds.look.accent, accented = ds.look.accented, text_size = ds.look.text_size,
+		frosted = require("@ds/material").frosted, reduce_motion = require("@ds/motion").reduce,
+		user_rail = require("@app/screens/chat/markers").rail_visible,
 		sound_done = prefs.sound("done"), sound_request = prefs.sound("request"), sound_attention = prefs.sound("attention"),
 	}
 	for key in pairs(names) do fields[key] = fields[key] or prefs[key] end
@@ -185,9 +190,9 @@ local function showRequest(show, token, step)
 			return require("@app/screens/chat/shared").open_model_picker()
 		end
 		show(if step.panel == "Close" then "" else step.panel)
-	elseif step.kind == "row" then
+	elseif step.kind == "row" or step.kind == "diff" then
 		return require("@app/screens/chat/markers").reveal(token, {
-			row=step.row, kind=if step.result then "result" else "message" },0) == true
+			row=step.row, kind=if step.kind == "diff" then "turn_diff" elseif step.result then "result" else "message" },0) == true
 	elseif step.kind == "settings" then
 		route.settings(step.page)
 	elseif step.kind == "card" then

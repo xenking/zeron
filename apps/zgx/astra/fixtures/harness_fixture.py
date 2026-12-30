@@ -5,6 +5,7 @@ No account or Jcode installation is used. Existing sockets are never replaced.
 Print only operation names and counts. Send SIGINT to finish.
 """
 import argparse
+import base64
 import collections
 import json
 import os
@@ -148,7 +149,14 @@ class Handler(socketserver.StreamRequestHandler):
                     'focus': dict(panel='live', row=0),
                     'panel/live': dict(kind='session', session_id=options.session),
                     'panel/compose': dict(kind='compose', working_dir=directory),
-                    'draft/compose': dict(text='Private fixture text', cursor=3),
+                    'draft/compose': dict(
+                        text='Private fixture text [Paste #3, 2 lines] [#image 1]', cursor=3,
+                        attachments=[
+                            dict(media_type='image/png', label='[#image 1]',
+                                 data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='),
+                            dict(media_type='application/x-jcode-pasted-text', label='[Paste #3, 2 lines]',
+                                 data=base64.b64encode(b'inline\ncontent').decode('ascii')),
+                        ]),
                     'panel/unknown': dict(kind='session', session_id='unlisted'),
                     'panel/invalid': dict(kind='compose'),
                     'draft/invalid': dict(text='Do not import', unknown_field=True),

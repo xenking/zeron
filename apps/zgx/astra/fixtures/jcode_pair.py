@@ -89,12 +89,13 @@ class Pair:
         tool_env = {k: os.environ[k] for k in (
             "HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG", "DEVELOPER_DIR",
             "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "CARGO_HOME", "SDKROOT", "ASTRA_TEST_RENDER",
+            "CARGO_TARGET_DIR", "CARGO_INCREMENTAL", "CARGO_PROFILE_TEST_DEBUG", "JUSTRUST_TEST_PARALLEL",
         ) if k in os.environ}
         tool_env.update({k: v for k, v in self.env.items() if k.startswith("JCODE_")})
         tool_env.update(CARGO_NET_OFFLINE="true", ASTRA_PROFILE=str(self.base / "profile"),
                         OPENRIG_HOME=str(self.base / "openrig"), JCODE_HOME=str(self.base / "client"),
                         **config)
         subprocess.run([
-            "justrust", "test", "--local=Trace validation on macOS", "--locked", "--rerun",
+            "justrust", "test", "--local=Native macOS acceptance", "--locked", "--rerun",
             "-j", "3", "-p", "astra", "--bin", "astra", "--", test, "--ignored", "--nocapture",
         ], cwd=Path(__file__).resolve().parents[2], env=tool_env, check=True)

@@ -237,13 +237,19 @@ impl Breakdown {
             let span = &j.0.spans[i];
             if span.kind == Kind::Turn && frames[i].final_data {
                 if let Some(u) = &span.usage {
-                    turns.insert(span.id.as_str(), u);
+                    turns.insert(
+                        span.id.as_str(),
+                        (u, Counter::default(), Counter::default()),
+                    );
                     all.add(u, None);
                 } else {
                     empty_turns.insert(span.id.as_str());
                 }
             }
         }
+        // A subscription has no metered turn price. Its API equivalent can
+        // still cover every token when all the per-request receipts match.
+        all.missing_price = false;
         let mut unattributed_calls = 0;
         for &i in order {
             let span = &j.0.spans[i];
@@ -252,7 +258,12 @@ impl Breakdown {
             }
             let owner = span.turn.as_deref().and_then(|turn| {
                 empty_turns.remove(turn);
-                turns.get(turn).copied()
+                let (parent, prompts, outputs) = turns.get_mut(turn)?;
+                if let Some(usage) = &span.usage {
+                    prompts.add(usage.prompt_tokens);
+                    outputs.add(usage.output_tokens);
+                }
+                Some(*parent)
             });
             let Some(u) = &span.usage else {
                 unattributed_calls += 1;
@@ -275,6 +286,13 @@ impl Breakdown {
         if !empty_turns.is_empty() {
             all.missing(None);
         }
+        all.missing_price |= turns.values().any(|(u, prompts, outputs)| {
+            u.money().is_none()
+                && (u.prompt_tokens.is_none()
+                    || u.output_tokens.is_none()
+                    || u.prompt_tokens != prompts.get()
+                    || u.output_tokens != outputs.get())
+        });
         let models_omitted = by_model.len().saturating_sub(MAX_GROUPS);
         let by_model_partial = models_omitted > 0
             || unattributed_calls > 0

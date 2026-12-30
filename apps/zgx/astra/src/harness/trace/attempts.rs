@@ -4,10 +4,11 @@ use super::*;
 use sdk::api::history_trace::HistoryUsage;
 
 fn usage(row: &HistoryUsage) -> Usage {
-    let cost = row
-        .metered_cost_nanos
-        .as_deref()
-        .and_then(|s| s.parse().ok());
+    let (amount, kind) = match row.metered_cost_nanos.as_deref() {
+        Some(nanos) => (Some(nanos), CostKind::Estimate),
+        None => (row.api_equivalent_nanos.as_deref(), CostKind::ApiEquivalent),
+    };
+    let cost = amount.and_then(|s| s.parse().ok());
     Usage {
         model: row.model.clone(),
         provider: row.provider.clone(),
@@ -15,7 +16,7 @@ fn usage(row: &HistoryUsage) -> Usage {
         cached_input: row.cache_read_tokens,
         output_tokens: row.output_tokens,
         cost_nanos: cost,
-        cost_kind: cost.map(|_| CostKind::Estimate),
+        cost_kind: cost.map(|_| kind),
         currency: cost.map(|_| "USD".into()),
         ..Default::default()
     }

@@ -1,7 +1,10 @@
 use super::{Control, INVALID};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use jcode_applet_types::{
-    Document, ImageSource, Limits, Node, NodeKind, agent, validate_document, view::host_action,
+    Document, ImageSource, Limits, Node, NodeKind, agent,
+    form::{self, FieldMode},
+    validate_document,
+    view::host_action,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -41,8 +44,10 @@ pub(super) struct Form {
 
 enum Field {
     Input,
+    Number,
     Toggle,
     Choice(HashSet<String>),
+    Multiple(HashSet<String>),
 }
 
 impl Field {
@@ -51,24 +56,48 @@ impl Field {
             Self::Input => value
                 .as_str()
                 .is_some_and(|v| v.len() <= 16 * 1024 && !v.contains('\0')),
+            Self::Number => value.is_number(),
             Self::Toggle => value.is_boolean(),
             Self::Choice(options) => value.as_str().is_some_and(|v| options.contains(v)),
+            Self::Multiple(options) => value.as_array().is_some_and(|values| {
+                let mut seen = HashSet::new();
+                values.len() <= options.len()
+                    && values.iter().all(|value| {
+                        value
+                            .as_str()
+                            .is_some_and(|v| options.contains(v) && seen.insert(v))
+                    })
+            }),
         }
     }
 }
 
 impl Form {
-    pub(super) fn merge(&self, current: &Value, values: &Value) -> Result<Value, &'static str> {
-        let mut state = current.clone();
-        if values.is_null() || values.as_array().is_some_and(Vec::is_empty) {
-            return Ok(state);
-        }
-        for (key, value) in values.as_object().ok_or(INVALID)? {
-            if !self.fields.get(key).is_some_and(|f| f.accepts(value)) {
-                return Err(INVALID);
+    pub(super) fn merge(&self, doc: &Document, values: &Value) -> Result<Value, &'static str> {
+        let mut state = doc.state.clone();
+        let fields = form::fields(&doc.view).map_err(|_| INVALID)?;
+        if !values.is_null() && !values.as_array().is_some_and(Vec::is_empty) {
+            for (key, value) in values.as_object().ok_or(INVALID)? {
+                let field = self.fields.get(key).ok_or(INVALID)?;
+                let cleared = value.is_null()
+                    && matches!(field, Field::Number | Field::Choice(_))
+                    && fields.iter().any(|f| f.id == key && !f.props.required);
+                if !cleared && !field.accepts(value) {
+                    return Err(INVALID);
+                }
+                state[key] = value.clone();
             }
-            state[key] = value.clone();
         }
+        // Validate labeled fields with the same constraints as Ask. State
+        // unrelated to fields is owned by the agent and must stay untouched.
+        let submitted = fields
+            .iter()
+            .filter_map(|f| {
+                let value = state.get(f.id).filter(|v| !v.is_null())?;
+                Some((f.id.to_owned(), value.clone()))
+            })
+            .collect();
+        form::validate_values(&fields, submitted).map_err(|_| INVALID)?;
         if state.to_string().len() > MAX_STATE {
             return Err(INVALID);
         }
@@ -78,14 +107,21 @@ impl Form {
 
 struct Project<'a> {
     doc: &'a Document,
+    ask: bool,
     form: Form,
     image_bytes: usize,
     cells: usize,
 }
 
 pub(super) fn render(doc: &Document) -> Option<Rendered> {
+    form::fields(&doc.view).ok()?;
+    project(doc, false)
+}
+
+pub(super) fn project(doc: &Document, ask: bool) -> Option<Rendered> {
     let mut project = Project {
         doc,
+        ask,
         form: Form::default(),
         image_bytes: MAX_IMAGE,
         cells: 512,
@@ -132,8 +168,12 @@ impl Project<'_> {
         {
             return None;
         }
-        if let Field::Choice(options) = &kind
-            && (options.is_empty() || options.len() > 32 || options.iter().any(|v| v.len() > 1024))
+        if let Field::Choice(options) | Field::Multiple(options) = &kind
+            && (options.is_empty()
+                || options.len() > 32
+                || options
+                    .iter()
+                    .any(|v| v.trim().is_empty() || v.len() > 1024))
         {
             return None;
         }
@@ -152,15 +192,41 @@ impl Project<'_> {
     // custom fallback, action argument, or HTML source is not an executable UI.
     fn node(&mut self, node: &Node) -> Option<Value> {
         use NodeKind::*;
+        if self.ask
+            && (!node.actions().is_empty()
+                || matches!(
+                    node.kind,
+                    Button { .. }
+                        | Tabs { .. }
+                        | Html { .. }
+                        | SessionTasks { .. }
+                        | Unknown { .. }
+                ))
+        {
+            return None;
+        }
         let mut out = match &node.kind {
             Stack {
                 direction,
                 children,
-                ..
-            } => json!({"kind":"stack", "axis":direction, "children":self.children(children)?}),
-            Grid { children, .. } | List { children } | Scroll { children, .. } => {
-                json!({"kind":"stack","children":self.children(children)?})
+                gap,
+                padding,
+                align,
+            } => json!({"kind":"stack","axis":direction,"children":self.children(children)?,
+                "gap":gap,"padding":padding,"align":align}),
+            Grid {
+                min_column_width,
+                gap,
+                children,
+            } => json!({"kind":"grid","min_column_width":min_column_width,
+                "gap":gap,"children":self.children(children)?}),
+            Scroll {
+                max_height,
+                children,
+            } => {
+                json!({"kind":"scroll","max_height":max_height,"children":self.children(children)?})
             }
+            List { children } => json!({"kind":"list","children":self.children(children)?}),
             Card { title, children } => {
                 json!({"kind":"card","title":title,"children":self.children(children)?})
             }
@@ -185,10 +251,16 @@ impl Project<'_> {
             } => json!({"kind":"text","text":text,"style":style,"tone":tone}),
             Markdown { text } => json!({"kind":"text","text":text}),
             Code { text, language } => json!({"kind":"code","text":text,"language":language}),
-            Image { source, alt, .. } => {
-                json!({"kind":"image","label":alt,"data":self.image(source)})
+            Image {
+                source,
+                alt,
+                height,
+                width,
+                ..
+            } => {
+                json!({"kind":"image","label":alt,"height":height,"width":width,"data":self.image(source)})
             }
-            Icon { name, tone } => json!({"kind":"text","text":name,"tone":tone,"style":"caption"}),
+            Icon { name, tone } => json!({"kind":"icon","name":name,"tone":tone}),
             SessionTasks { title } => json!({"kind":"tasks","title":title}),
             KeyValue { rows } => {
                 self.cells = self.cells.checked_sub(rows.len() * 2)?;
@@ -210,6 +282,10 @@ impl Project<'_> {
             Chip { label, tone, .. } => json!({"kind":"chip","label":label,"tone":tone}),
             Toggle { label, bind, .. } => {
                 let mut v = json!({"kind":"toggle","label":label});
+                if self.ask {
+                    v["bind"] = json!(bind);
+                    return node.field.as_ref().map(|_| v);
+                }
                 self.field(bind, Field::Toggle, &mut v)?;
                 v
             }
@@ -220,16 +296,48 @@ impl Project<'_> {
                 ..
             } => {
                 let mut v = json!({"kind":"input","placeholder":placeholder,"multiline":multiline});
-                self.field(bind, Field::Input, &mut v)?;
+                if self.ask {
+                    v["bind"] = json!(bind);
+                    return node.field.as_ref().map(|_| v);
+                }
+                let number = node
+                    .field
+                    .as_ref()
+                    .is_some_and(|f| f.mode == FieldMode::Number);
+                self.field(
+                    bind,
+                    if number { Field::Number } else { Field::Input },
+                    &mut v,
+                )?;
                 v
             }
             Select { bind, options, .. } => {
+                // Ask already carries the options, default and constraints.
+                // Keep one copy even for a selector with 100 options.
+                if self.ask {
+                    return node
+                        .field
+                        .as_ref()
+                        .map(|_| json!({"kind":"select","bind":bind}));
+                }
                 let choices: HashSet<_> = options.iter().map(|o| o.value.clone()).collect();
                 if choices.len() != options.len() {
                     return None;
                 }
                 let mut v = json!({"kind":"select","options":options});
-                self.field(bind, Field::Choice(choices), &mut v)?;
+                let multiple = node
+                    .field
+                    .as_ref()
+                    .is_some_and(|f| f.mode == FieldMode::Multiple);
+                self.field(
+                    bind,
+                    if multiple {
+                        Field::Multiple(choices)
+                    } else {
+                        Field::Choice(choices)
+                    },
+                    &mut v,
+                )?;
                 v
             }
             ListItem {
@@ -242,7 +350,15 @@ impl Project<'_> {
                 ..
             } => {
                 let leading = match leading {
-                    Some(child) => Some(self.node(child)?),
+                    Some(child)
+                        if matches!(
+                            child.kind,
+                            Icon { .. } | Image { on_press: None, .. } | Text { .. }
+                        ) =>
+                    {
+                        Some(self.node(child)?)
+                    }
+                    Some(_) => return None,
                     None => None,
                 };
                 json!({"kind":"item","title":title,"subtitle":subtitle,"meta":meta,
@@ -253,10 +369,26 @@ impl Project<'_> {
         };
         if let Some(field) = &node.field {
             out["caption"] = json!(field.label);
+            out["mode"] = json!(field.mode);
+            out["required"] = json!(field.required);
+            out["min"] = json!(field.min);
+            out["max"] = json!(field.max);
+            out["min_length"] = json!(field.min_length);
+            out["max_length"] = json!(field.max_length);
+            if let Some(default) = &field.default
+                && let Some(bind) = out["bind"].as_str()
+                && self.doc.state.get(bind).is_none()
+            {
+                if !self.form.fields.get(bind)?.accepts(default) {
+                    return None;
+                }
+                out["value"] = default.clone();
+            }
         }
         if let Some(action) = node.actions().first() {
             if matches!(node.kind, Button { disabled: true, .. })
-                || (action.is_host() && action.action != host_action::CLOSE)
+                || (action.is_host()
+                    && (action.action != host_action::CLOSE || !matches!(node.kind, Button { .. })))
                 || action.action.len() > 128
                 || action.action.chars().any(char::is_control)
                 || action.args.to_string().len() > 8 * 1024

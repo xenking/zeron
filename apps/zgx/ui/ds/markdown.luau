@@ -29,7 +29,7 @@ export type Props = {
 	image_size: ((src: string) -> (number?, number?))?,
 	open: ((target: string) -> ())?,
 	link_menu: ((target: string) -> { Links.Entry }?)?,
-	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
+	link_chip: ((target: string, inline: boolean?) -> { file: boolean?, skill: string? }?)?,
 	attached: { [string]: { kind: string, icon: string? } }?,
 	task: ((k: number, done: boolean) -> ())?,
 	window: { key: string, view: Ref, offset: State<number>, live: (() -> boolean)?, at_end: State<boolean>?, row: Ref? }?,
@@ -303,7 +303,7 @@ type Ctx = {
 	image_size: ((src: string) -> (number?, number?))?,
 	open: ((target: string) -> ())?,
 	link_menu: ((target: string) -> { Links.Entry }?)?,
-	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
+	link_chip: ((target: string, inline: boolean?) -> { file: boolean?, skill: string? }?)?,
 	attached: { [string]: { kind: string, icon: string? } }?,
 	task: ((k: number, done: boolean) -> ())?,
 	tasks: { [any]: number },
@@ -692,10 +692,14 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 	end
 	for _, run in list do
 		local r = run
+		local code_link = if run.c and not run.a and ctx and ctx.open and ctx.link_chip then ctx.link_chip(run.x, true) else nil
 		if run.img then
 			r = table.clone(run)
 			r.x = if run.x ~= "" then run.x else (string.match(run.img, "([^/]+)$") or run.img)
 			r.a = run.a or run.img
+		elseif code_link and code_link.file then
+			r = table.clone(run)
+			r.a = run.x
 		end
 		local span: { [any]: any } = { r.x, literal = true }
 		if r.b then
@@ -716,7 +720,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 			span.text_size = inline
 		end
 		local pending = r.a == PENDING_LINK
-		local chip = if r.a and not pending and ctx and ctx.link_chip and not opens(r.a) then ctx.link_chip(r.a) else nil
+		local chip = code_link or (if r.a and not pending and ctx and ctx.link_chip and not opens(r.a) then ctx.link_chip(r.a) else nil)
 		local named = (r :: any).attached
 		if named and ctx and ctx.attached and ctx.attached[named] then
 			attachment_chip(span, named, ctx.attached[named])

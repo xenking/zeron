@@ -1,4 +1,4 @@
-# Zeron Jcode 0.5.0 for macOS
+# Zeron Jcode 0.6.0 for macOS
 
 This fork runs Zeron's desktop interface against an existing Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -55,9 +55,11 @@ reading positions and removed queue entries. Older peers without an
 identity can only be distinguished by their configured address.
 
 On a compatible connection **Restore Desktop tabs** reads the host's Desktop
-state once. It can bring over sessions, folders and supported plain-text
-drafts. It skips conflicting edits, attachments and model preferences.
-It does not write back to Desktop or start continuous synchronization.
+state once. It can bring over sessions, folders, draft text, pasted text
+blocks and inline PNG or JPEG images. It preserves local drafts and skips
+panels with invalid chips, file references, unsupported media or model overrides.
+Zeron stages the images in the private draft store. Restore never sends
+the prompt, writes back to Desktop or starts continuous synchronization.
 
 Choose a session in the sidebar or a project for a new draft. Only send
 to a server and model you intend to use. The server owns execution, queues,
@@ -131,6 +133,12 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   keyboard follows the selected pane. A narrow window shows one pane
   until there is room for the group. Relaunch restores the local layout
   offline. Connect to load the sessions and their pending questions.
+* Answer questions above the draft. Short choices share a row when there
+  is room. Longer descriptions and narrow windows use a list. Choose
+  several options when allowed, add a comment to a choice or type your
+  own answer. Use **Review** to revisit a question before submitting.
+  Jcode [forms and reports](SURFACES.md) stay in the chat. Expanding a
+  report preserves its current tab, selections and feedback.
 * Click a chat title to rename it. The sidebar menu also lets you move
   chats to a collection. **Active** shows work in progress and requests
   that need a reply. Branches connect agents to their visible parent.

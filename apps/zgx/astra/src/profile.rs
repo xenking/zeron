@@ -237,6 +237,25 @@ impl Store {
             Ok(())
         })
     }
+    // A Desktop snapshot supplies bytes only. Neither the attachment label nor
+    // a path from the peer may select a local file.
+    pub(crate) fn stage_desktop_image(
+        &self,
+        bytes: &[u8],
+        existing: &[PathBuf],
+    ) -> Result<PathBuf> {
+        let ext = match crate::workspace::image_type(bytes) {
+            Some("image/png") => "png",
+            Some("image/jpeg") => "jpg",
+            _ => anyhow::bail!("Unsupported Desktop image"),
+        };
+        let name = format!("Desktop image {}.{ext}", existing.len() + 1);
+        self.upload(name.as_ref(), existing, |file, limit| {
+            ensure!(bytes.len() as u64 <= limit, "Attachment is too large");
+            file.write_all(bytes)?;
+            Ok(())
+        })
+    }
     fn upload(
         &self,
         name: &std::ffi::OsStr,

@@ -6,17 +6,14 @@ use jcode_applet_types::{
 };
 use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt};
 
-// Project native fields only. The client never installs callbacks, executes
-// provider code or fetches form assets.
-pub(super) fn project(view: &jcode_applet_types::View) -> Result<(String, Vec<Value>)> {
-    fn descriptions(
-        node: &jcode_applet_types::View,
-        lines: &mut Vec<String>,
-        left: &mut usize,
-    ) -> Result {
-        *left = left.checked_sub(1).ok_or("Ask form is too large")?;
+pub(super) fn project(view: &jcode_applet_types::View) -> Result<(String, Vec<Value>, Value)> {
+    // Keep readable context for alerts, passive panes and protected approvals.
+    fn descriptions(node: &jcode_applet_types::View, lines: &mut Vec<String>) {
         match &node.kind {
             NodeKind::Text { text, .. }
+            | NodeKind::Card {
+                title: Some(text), ..
+            }
             | NodeKind::Markdown { text }
             | NodeKind::Code { text, .. } => {
                 lines.push(text.clone());
@@ -24,13 +21,13 @@ pub(super) fn project(view: &jcode_applet_types::View) -> Result<(String, Vec<Va
             _ => {}
         }
         for child in node.children() {
-            descriptions(child, lines, left)?;
+            descriptions(child, lines);
         }
-        Ok(())
     }
+    let layout =
+        crate::surfaces::ask_layout(view).ok_or("Unsupported or invalid question layout")?;
     let mut text = Vec::new();
-    let mut left = 512;
-    descriptions(view, &mut text, &mut left)?;
+    descriptions(view, &mut text);
     let fields = form::fields(view).map_err(|e| e.to_string())?;
     let fields = fields
         .into_iter()
@@ -52,7 +49,7 @@ pub(super) fn project(view: &jcode_applet_types::View) -> Result<(String, Vec<Va
             value
         })
         .collect();
-    Ok((text.join("\n"), fields))
+    Ok((text.join("\n"), fields, layout))
 }
 
 pub(super) struct Image {

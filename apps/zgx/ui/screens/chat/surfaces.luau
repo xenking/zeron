@@ -1,10 +1,18 @@
 -- Jcode applets share Zeron's native transcript and theme. The Rust projection
 -- supplies inert content and opaque button handles. Only a click sends a reply.
 local ds = require("@ds")
+local Layout = require("@app/screens/chat/express_layout")
+local Choice = require("@app/screens/chat/express_choice")
+local parse = require("@app/screens/chat/express_value")
+local bundled = require("@ds/icon_svgs")
 local DataTable = require("@ds/data_table")
 local Voice = require("@app/screens/chat/feedback_voice")
 local desktop = ui.shared("astra", {})
 local M = {}
+-- The transcript unmounts cards when switching tabs or virtualizing rows.
+-- Keep only bounded, window-local drafts. A replacement or an acknowledged
+-- reply gets a fresh opaque ID from Rust and can never inherit older input.
+local drafts = {}
 
 function M.attach(messages, rows, j, owner, passive)
 	-- Clean chat may have filtered the tool row. Keep the card in its turn
@@ -83,9 +91,10 @@ local picture = ui.component(function(props)
 	local failed = ui.use_state(false)
 	ui.decode_image(props.data):after(function(image) bitmap:set(image) end, function() failed:set(true) end)
 	return ui.column {
-		w_full = true,
+		w_full = true, min_w = 0, max_w = if props.width then math.clamp(props.width, 24, 760) else nil,
 		ui.show(failed, function() return words(props.label, "caption", "dim") end),
-		ui.image { src = bitmap, fit = "contain", label = props.label, h = 180, w_full = true },
+		ui.image { src = bitmap, fit = "contain", label = props.label,
+			h = math.clamp(props.height or 180, 24, 360), w_full = true },
 	}
 end)
 
@@ -95,11 +104,13 @@ local function bind(node, ctx)
 		if node.kind == "input" then
 			local label = table.concat({ node.bind, node.caption or "", node.placeholder or "" }, " ")
 			if Voice.sensitive(label) then return end
-			ctx.voice[node.bind] = ctx.id .. "/" .. node.bind
-			initial = initial or ""
+			if node.mode ~= "number" then ctx.voice[node.bind] = ctx.id .. "/" .. node.bind end
+			initial = if initial ~= nil then tostring(initial) else ""
 		end
 		if node.kind == "toggle" then initial = initial == true end
 		if node.kind == "tabs" then initial = initial or node.options[1].value end
+		if node.mode == "multiple" then initial = initial or {} end
+		ctx.fields[node.bind] = node
 		ctx.values[node.bind] = ui.use_state(initial)
 	end
 	for _, child in ipairs(node.children or {}) do bind(child, ctx) end
@@ -109,52 +120,67 @@ local function bind(node, ctx)
 	if node.leading then bind(node.leading, ctx) end
 end
 
-local function item(node, ctx)
-	local leading = node.leading
-	local icon = leading and leading.kind == "text" and leading.text
-	local known = icon == "check-circle" or icon == "clock-circle" or icon == "file-code"
-	return ui.row {
-		w_full = true, items = "center", gap = "$space.3", py = "$space.1",
-		if known then ds.Icon { name = icon, color = colors[leading.tone] or "$text.secondary", size = 16 }
-			elseif leading then ctx.render(leading) else nil,
-		ui.column {
-			grow = 1, min_w = 0, gap = "$space.1", words(node.title, "heading"),
-			if node.subtitle then words(node.subtitle, "caption", "dim") else nil,
-		},
-		if node.badges and #node.badges > 0 then words(table.concat(node.badges, " · "), "caption", "dim") else nil,
-		if node.meta then words(node.meta, "caption", "dim") else nil,
-	}
+local function icon(name, tone)
+	-- Icon paths never come from an applet. Only Zeron's bundled glyphs may
+	-- be used by name. Common semantic aliases match Jcode's icon vocabulary.
+	local aliases = { check = "check-circle", success = "check-circle", clock = "clock-circle",
+		file = "file-code", warning = "danger-triangle", error = "close-circle", info = "info-circle" }
+	local id = aliases[name] or name
+	if id and bundled[id] then
+		return ds.Icon { name = id, color = colors[tone] or "$text.secondary", size = 16 }
+	end
+	return words(name or "", "caption", tone or "dim")
 end
 
-local function content(node, ctx)
-	local kind = node.kind
-	local value = node.bind and ctx.values[node.bind]
-	local function group(children, horizontal)
-		local nodes = {}
-		for i, child in ipairs(children) do nodes[i] = ctx.render(child) end
-		if horizontal then
-			return ui.row { w_full = true, gap = "$space.2", items = "center", flex_wrap = true, nodes }
-		end
-		return ui.column { w_full = true, gap = "$space.2", nodes }
+local function item(node, render, click)
+	local badges = {}
+	for i, label in ipairs(node.badges or {}) do
+		badges[i] = ds.Badge { label, size = "sm", max_w = 118 }
 	end
-	if kind == "stack" then
-		return group(node.children, node.axis == "horizontal")
+	local leading = node.leading
+	local row = {
+		min_w = 0, w_full = true, items = "center", gap = "$space.3", py = "$zeron.space.tight",
+		bg = if node.emphasized then "$zeron.tone.accent.wash" else "#00000000",
+		rounded = "$radius.md", px = "$space.1",
+		if leading and leading.kind == "image" then ui.column { w = 32, h = 32, shrink = 0,
+			if leading.data then picture { data = leading.data, label = leading.label, height = 32 } else icon("gallery") }
+			elseif leading then render(leading) else nil,
+		ui.column {
+			grow = 1, basis = 0, min_w = 0, gap = "$space.1",
+			words(node.title, "heading"),
+			if node.subtitle then words(node.subtitle, "caption", "dim") else nil,
+			if #badges > 0 then ui.row { min_w = 0, gap = "$space.1", flex_wrap = true, badges } else nil,
+		},
+		if node.meta then ui.text { node.meta, literal = true, min_w = 0, max_w = "36%", wrap = true,
+			text_size = "$font.size.xs", font = "$font.mono", color = "$text.secondary", tabular = true } else nil,
+		if click then ds.Icon { name = "alt-arrow-right", size = 13, color = "$text.secondary" } else nil,
+	}
+	if not click then return ui.row(row) end
+	row.id = "surface-control-" .. node.control
+	row.label = node.title
+	row.on_click = click
+	row.hover = { bg = "$hover" }
+	row.cursor = "pointer"
+	return ui.button(row)
+end
+
+local function children(list, render)
+	local nodes = {}
+	for i, child in ipairs(list) do nodes[i] = render(child) end
+	return nodes
+end
+
+-- Ask reuses the inert parts only. It resolves its fields through the
+-- pending decision, with no access to an applet, session or action token.
+function M.presentation(node, render)
+	local kind = node.kind
+	if kind == "stack" or kind == "grid" or kind == "scroll" or kind == "list" then
+		return Layout[kind](node, children(node.children, render))
 	elseif kind == "card" then
 		return ui.column {
-			w_full = true, gap = "$space.2",
+			min_w = 0, w_full = true, gap = "$space.2", p = "$space.3", bg = "$zeron.secondary.bg", rounded = "$radius.lg",
 			if node.title then words(node.title, "heading") else nil,
-			group(node.children),
-		}
-	elseif kind == "tabs" then
-		return ui.column {
-			w_full = true, gap = "$space.2",
-			ds.Tabs { value = value, options = node.options, size = "sm", rule = true, label = node.caption or "Sections" },
-			ui.presence(function() return value:get() end, function(key)
-				for _, tab in ipairs(node.options) do
-					if tab.value == key then return group(tab.children) end
-				end
-				return ui.div {}
-			end, { w_full = true }),
+			children(node.children, render),
 		}
 	elseif kind == "spacer" then return ui.div { h = 4, grow = 1 }
 	elseif kind == "divider" then return line()
@@ -168,7 +194,50 @@ local function content(node, ctx)
 			words(node.text, "mono") }
 	elseif kind == "image" then
 		return if node.data then picture(node) else words(node.label, "caption", "dim")
-	elseif kind == "item" then return item(node, ctx)
+	elseif kind == "icon" then return icon(node.name, node.tone)
+	elseif kind == "item" then return item(node, render)
+	elseif kind == "pairs" then
+		local list = {}
+		for i, pair in ipairs(node.rows) do
+			list[i] = ui.row { w_full = true, gap = "$space.3", items = "start",
+				ui.column { grow = 1, min_w = 0, words(pair.key, nil, "dim") },
+				ui.column { max_w = "64%", min_w = 0, words(pair.value) } }
+		end
+		return ui.column { w_full = true, gap = "$space.1", list }
+	elseif kind == "table" then
+		local columns = {}
+		for i, label in ipairs(node.columns) do columns[i] = { label = label } end
+		return ui.scroll_x { w_full = true, wheel_across = true, fade_x = { 8, 10 }, fade_overflow = true,
+			ui.column { min_w = "100%", w = #columns * 112, px = "$space.3",
+				DataTable { columns = columns, rows = #node.rows,
+					cell = function(r, c) return words(node.rows[r][c]) end } } }
+	elseif kind == "progress" then
+		return ui.column { w_full = true, gap = "$space.1",
+			if node.label then words(node.label, "caption", "dim") else nil,
+			ds.ProgressBar { value = if node.value ~= nil then function() return node.value end else nil,
+				w_full = true, label = node.label } }
+	elseif kind == "chip" then
+		return ds.Badge { node.label, size = "md", color = colors[node.tone], max_w = 218 }
+	end
+	return words(node.text or "", node.style, if kind == "error" then "danger" else node.tone)
+end
+
+local function content(node, ctx)
+	local kind = node.kind
+	local value = node.bind and ctx.values[node.bind]
+	if kind == "tabs" then
+		return ui.column {
+			w_full = true, min_w = 0, gap = "$space.2",
+			ui.scroll_x { w_full = true, wheel_across = true, fade_x = { 8, 12 }, fade_overflow = true,
+				ui.column { min_w = "100%",
+					ds.Tabs { value = value, options = node.options, size = "sm", rule = true, label = node.caption or "Sections" } } },
+			ui.presence(function() return value:get() end, function(key)
+				for _, tab in ipairs(node.options) do
+					if tab.value == key then return ui.column { w_full = true, gap = "$space.2", children(tab.children, ctx.render) } end
+				end
+				return ui.div {}
+			end, { w_full = true }),
+		}
 	elseif kind == "tasks" then
 		local tasks = ui.computed(function()
 			local list = {}
@@ -182,52 +251,39 @@ local function content(node, ctx)
 			ui.show(function() return #tasks:get() == 0 end, function() return words("No tasks", "caption", "dim") end),
 			ui.each(tasks, function(_, _, current)
 				return item({ title = function() return current:get().content end,
-					meta = function() return current:get().status end }, ctx)
+					meta = function() return current:get().status end }, ctx.render)
 			end, { w_full = true }) }
-	elseif kind == "pairs" then
-		local list = {}
-		for i, pair in ipairs(node.rows) do
-			list[i] = ui.row { w_full = true, gap = "$space.3", words(pair.key, nil, "dim"),
-				ui.div { grow = 1 }, words(pair.value) }
-		end
-		return ui.column { w_full = true, gap = "$space.1", list }
-	elseif kind == "table" then
-		local columns = {}
-		for i, label in ipairs(node.columns) do columns[i] = { label = label } end
-		return DataTable { columns = columns, rows = #node.rows,
-			cell = function(r, c) return words(node.rows[r][c]) end }
-	elseif kind == "progress" then
-		return ui.column { w_full = true, gap = "$space.1",
-			if node.label then words(node.label, "caption", "dim") else nil,
-			ds.ProgressBar { value = function() return node.value end, w_full = true, label = node.label } }
 	elseif kind == "input" then
 		if not value then return words("Sensitive fields are unavailable in replies.", "caption", "dim") end
-		local editor = { value = value, label = node.caption, placeholder = node.placeholder,
+		local editor = { value = value, label = if node.required then node.caption .. " *" else node.caption, placeholder = node.placeholder,
 			rows = 2, max_rows = 5, size = "sm", w_full = true, disabled = ctx.locked }
+		if node.mode == "number" then return ds.TextField(editor) end
 		return Voice.field(editor, ctx.voice[node.bind], node.multiline, function()
 			local s = desktop:get()
 			return ctx.locked or s.token ~= ctx.token or not s.j or s.j.session_id ~= ctx.session
 		end)
 	elseif kind == "toggle" then
+		local name = node.caption or node.label
 		return ui.row { items = "center", gap = "$space.2",
-			if not ctx.locked then ds.Switch { value = value, label = node.label }
-				else words(if value:get() then "On" else "Off", "caption", "dim"),
-			words(node.label) }
+			if not ctx.locked then ds.Switch { value = value, label = name }
+				else words(if value:peek() then "On" else "Off", "caption", "dim"),
+			words(name) }
 	elseif kind == "select" then
-		return ds.Select { value = value, options = node.options, label = node.caption,
-			size = "sm", w_full = true, disabled = ctx.locked }
-	elseif kind == "button" or kind == "chip" then
-		if kind == "chip" and not node.control then return words(node.label, "caption", node.tone) end
+		return ui.column { w_full = true, min_w = 0, gap = "$space.2",
+			if node.caption then words(node.caption .. (if node.required then " *" else ""), nil, "dim") else nil,
+			Choice { value = value, options = node.options, label = node.caption, locked = ctx.locked,
+				multiple = node.mode == "multiple", dropdown = node.mode == "dropdown", required = node.required or not node.caption } }
+	elseif kind == "button" or (kind == "chip" and node.control) then
 		return ctx.action(node)
 	end
-	return words(node.text, node.style, if kind == "error" then "danger" else node.tone)
+	return M.presentation(node, ctx.render)
 end
 
 function M.render(block)
 	local first = block:peek()
 	local card = first.card
 	local root = card.view
-	local title = if card.title ~= "" then card.title else root.title or "Interactive reply"
+	local title = if card.title == "" or card.title == "Applet" then root.title or "Interactive reply" else card.title
 	local expanded = ui.use_state(false)
 	local wanted = ui.shared("astra.show.card","")
 	ui.effect(function()
@@ -237,25 +293,68 @@ function M.render(block)
 		wanted:set("")
 	end)
 	local comment = ui.use_state(false)
+	local attempted = ui.use_state(false)
 	local sent = ui.use_state(card.notice == "Sent to Jcode")
-	local ctx = { locked = first.passive or card.disabled, values = {}, tasks = function() return block:get().tasks end, voice = {},
+	local ctx = { locked = first.passive or card.disabled, values = {}, fields = {}, tasks = function() return block:get().tasks end, voice = {},
 		token = first.token, session = first.session, id = "surface/" .. card.id .. "/" .. card.revision }
 	bind(root, ctx)
+	local function current(s)
+		if s.token ~= first.token or s.managed or not s.j or not s.j.online
+			or s.j.read_only or s.j.session_id ~= first.session then return false end
+		for _, c in ipairs(s.j.surfaces or {}) do
+			if c.id == card.id and c.revision == card.revision and not c.disabled then return true end
+		end
+		return false
+	end
+	if not ctx.locked and first.token and next(ctx.values) then
+		for i = #drafts, 1, -1 do
+			local d = drafts[i]
+			if d.id == first.id and d.session == first.session and d.revision == card.revision then
+				table.remove(drafts, i)
+				comment:set(d.comment)
+				for key, value in pairs(ctx.values) do value:set(d.values[key]) end
+				break
+			end
+		end
+		ui.on_cleanup(function()
+			local s = desktop:peek()
+			if s.token == first.token and not current(s) then return end
+			local values = {}
+			for key, value in pairs(ctx.values) do values[key] = value:peek() end
+			if #ui.json.encode(values) > 32 * 1024 then return end
+			table.insert(drafts, { id = first.id, session = first.session, revision = card.revision,
+				values = values, comment = comment:peek() })
+			if #drafts > 64 then table.remove(drafts, 1) end
+		end)
+	end
 	local function pending()
 		for _, id in pairs(ctx.voice) do if Voice.pending(id) then return true end end
 		return false
 	end
-	local function send(node)
-		local s = desktop:peek()
-		if ctx.locked or pending() or not node.control or s.token ~= first.token or s.managed or not s.j or not s.j.online
-			or s.j.read_only or s.j.session_id ~= first.session or block:peek().id ~= first.id then return end
-		local live = false
-		for _, c in ipairs(s.j.surfaces or {}) do
-			if c.id == card.id and c.revision == card.revision and not c.disabled then live = true break end
+	local function problem()
+		if not attempted:get() then return nil end
+		for key, field in pairs(ctx.fields) do
+			if field.caption then
+				local _, issue = parse(field, ctx.values[key]:get())
+				if issue then return field.caption .. " · " .. issue end
+			end
 		end
-		if not live then return end
+		return nil
+	end
+	local function send(node)
+		if ctx.locked or pending() or not node.control or block:peek().id ~= first.id or not current(desktop:peek()) then return end
 		local values = {}
-		for key, value in pairs(ctx.values) do values[key] = value:peek() end
+		if not node.close then
+			attempted:set(true)
+			if problem() then return end
+			for key, value in pairs(ctx.values) do
+				local v, field = value:peek(), ctx.fields[key]
+				if field.mode == "number" then v = parse(field, v) end
+				-- An explicit clear must also remove an earlier server value.
+				if v == nil and field.value ~= nil then v = ui.null end
+				values[key] = v
+			end
+		end
 		ui.invoke("astra", { token = first.token, op = "command", arg = {
 			kind = "surface", session = first.session, card = card.id, revision = card.revision,
 			control = node.control, values = if next(values) then values else nil,
@@ -268,18 +367,32 @@ function M.render(block)
 		return button(text, tone or variant, action, "surface-control-" .. (node.control or "blocked"), pending)
 	end
 	ctx.render = function(node)
+		if node.kind == "item" and node.control and not ctx.locked then
+			return item(node, ctx.render, function() send(node) end)
+		end
 		local body = content(node, ctx)
-		if not node.control or node.kind == "button" or node.kind == "chip" then return body end
-		local label = if node.kind == "error" then "Retry" elseif node.kind == "item" then node.title else "Send"
+		if not node.control or node.kind == "button" or node.kind == "chip" or node.kind == "item" then return body end
+		local label = if node.kind == "error" then "Retry" elseif node.kind == "input" then "Send" else "Apply"
 		return ui.column { w_full = true, gap = "$space.1", body,
 			ui.row { ctx.action(node, label, "secondary") } }
 	end
 	local contentRows = if root.kind == "card" then table.clone(root.children) else { root }
 	local subtitle
-	if contentRows[1] and contentRows[1].style == "caption" then subtitle = table.remove(contentRows, 1).text end
+	if contentRows[1] and contentRows[1].kind == "text" and contentRows[1].style == "caption"
+		and #contentRows[1].text <= 156 then subtitle = table.remove(contentRows, 1).text end
 	local actions = {}
-	while #contentRows > 0 and contentRows[#contentRows].kind == "button" do
-		table.insert(actions, 1, table.remove(contentRows))
+	local tail = contentRows[#contentRows]
+	if tail and tail.kind == "stack" and tail.axis == "horizontal" and not tail.control
+		and #tail.children == 2 then
+		local a, b = tail.children[1], tail.children[2]
+		if a.kind == "button" and b.kind == "button" and a.review and b.review and a.review ~= b.review then
+			actions = table.remove(contentRows).children
+		end
+	end
+	if #actions == 0 then
+		while #contentRows > 0 and contentRows[#contentRows].kind == "button" do
+			table.insert(actions, 1, table.remove(contentRows))
+		end
 	end
 	local note, approve, changes
 	for _, action in ipairs(actions) do
@@ -288,7 +401,8 @@ function M.render(block)
 	if #actions == 2 and approve and changes then
 		actions = { changes, approve }
 		local last = contentRows[#contentRows]
-		if last and last.kind == "input" and last.bind == "note" and ctx.values.note and not last.control and not last.value then
+		if last and last.kind == "input" and last.bind == "note" and ctx.values.note and not last.control
+			and not last.required and (not last.value or last.value == "") and last.mode ~= "number" then
 			note = table.remove(contentRows)
 		end
 	end
@@ -296,21 +410,21 @@ function M.render(block)
 		local buttons = {}
 		for _, action in ipairs(actions) do
 			local revise = note and action == changes
-			table.insert(buttons, ctx.action(action, nil, if revise then "ghost" else nil,
+			table.insert(buttons, ctx.action(action, nil, if revise then "ghost" elseif action == approve and action.variant ~= "danger" then "primary" else nil,
 				if revise then function() comment:set(true) end else nil))
 		end
 		local source = if first.passive then "Read only" elseif card.disabled then card.notice
-			elseif card.forwarded then "Reply to agent" else "Reply to Jcode"
+			elseif card.forwarded then "Reply to agent" elseif approve and changes then "Review" else "Reply to Jcode"
 		return ui.column { gap = "$space.2", w_full = true, line(),
 			ui.show(function() return not comment:get() and not sent:get() end, function()
 				return ui.row {
-					w_full = true, items = "center", gap = "$space.2", flex_wrap = true,
+					w_full = true, items = "center", justify = "end", gap = "$space.2", flex_wrap = true,
 					words(source, "caption", "dim"), ui.div { grow = 1 }, buttons,
 				}
 			end),
 			ui.show(comment, function()
 				return ui.column { w_full = true, gap = "$space.2", ctx.render(note),
-					ui.row { w_full = true, items = "center", gap = "$space.2",
+					ui.row { w_full = true, items = "center", justify = "end", flex_wrap = true, gap = "$space.2",
 						ui.div { grow = 1 }, button("Cancel", "ghost", function()
 							ctx.values.note:set("")
 							comment:set(false)
@@ -326,15 +440,16 @@ function M.render(block)
 		local body = {}
 		for i, node in ipairs(contentRows) do body[i] = ctx.render(node) end
 		return ui.column {
+			id = if big then "expanded-surface" else nil,
 			w_full = true, max_w = if big then nil else 620, p = "$space.4", gap = "$space.3",
 			bg = if big then "$zeron.dialog.solid" else "$zeron.secondary.bg",
 			rounded = "$radius.xl", border = 1, border_color = "$border",
 			ui.row {
 				w_full = true, gap = "$space.3", items = "center",
-				ui.div { w = 32, h = 32, items = "center", justify = "center", rounded = "$radius.md", bg = "$zeron.secondary.bg",
+				ui.div { w = 32, h = 32, shrink = 0, items = "center", justify = "center", rounded = "$radius.md", bg = "$zeron.tone.accent.wash",
 					ds.Icon { name = "document", size = 17, color = "$accent" } },
 				ui.column { grow = 1, min_w = 0, gap = "$space.1", words(title, "heading"),
-					words(subtitle or (if card.forwarded then "Agent reply" else "Jcode · Interactive reply"), "caption", "dim") },
+					if subtitle then words(subtitle, "caption", "dim") elseif card.forwarded then words("Agent reply", "caption", "dim") else nil },
 				ds.IconButton { icon = if big then "close" else "expand-arrows",
 					label = if big then "Close report" else "Expand report", tone = "quiet", size = "sm",
 					disabled = if big then nil else pending,
@@ -342,6 +457,7 @@ function M.render(block)
 			},
 			if #body > 0 then ui.scroll { w_full = true, max_h = if big then 470 else 310,
 				ui.column { w_full = true, gap = "$space.2", body } } else nil,
+			ui.show(problem, function() return words(function() return problem() or "" end, "caption", "danger") end),
 			if #actions > 0 then footer() elseif card.notice then words(card.notice, "caption", "dim") else nil,
 		}
 	end

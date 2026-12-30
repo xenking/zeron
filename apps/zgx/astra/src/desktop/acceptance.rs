@@ -270,7 +270,12 @@ fn isolated_jcode_composer_and_reopen() {
     let sid = ui.desk.borrow().tab().target.clone().unwrap();
     assert!(ui.desk.borrow().tab().draft.text.is_empty());
     assert!(ui.app.tree().contains("Alpha"));
-    ui.app.click("#choice-1");
+    ui.app.click("#ask-option-1-1");
+    ui.app.frames(6);
+    let stamp = ui.desk.borrow().tab().harness.view.decisions[0]
+        .stamp
+        .clone();
+    ui.app.click(&format!("#submit-{stamp}"));
     ui.settle(|d| {
         let v = &d.tab().harness.view;
         v.decisions.is_empty() && !v.running
@@ -385,6 +390,10 @@ fn native_diagnostics_settings_toggles_clears_and_does_not_connect() {
     ui.app.click(r#"role:tab "Jcode""#);
     ui.app.frames(36);
     assert_eq!(ui.app.error(), None);
+    ui.app.scroll(r#"role:switch "Compact transcript""#, 620.);
+    ui.app.frames(28);
+    let toggle = ui.app.bounds(r#"role:switch "Local diagnostics""#);
+    assert!(toggle.y >= 0. && toggle.y + toggle.height < 846.);
     ui.capture("diagnostics");
     ui.app.click(r#"role:switch "Local diagnostics""#);
     ui.settle(|d| !d.diagnostics.busy() && !d.diagnostics.enabled());

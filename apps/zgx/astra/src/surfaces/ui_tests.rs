@@ -125,6 +125,47 @@ fn inline_report_and_expanded_view_share_state_without_sending_on_render() {
 }
 
 #[test]
+fn review_in_an_action_row_collects_the_note_before_dispatch() {
+    let (Shell { mut app, actions }, _) = header::populated(1050.);
+    let mut state = report(
+        &mut app,
+        r#"root = Card("Review", [
+        Tabs("section", [Tab("checks","Checks",[Text("Two checks passed")]), Tab("changes","Changes",[Text("draft.rs")])]),
+        Input("note","Optional note",{"multiline":true}),
+        Stack([Button("Request changes","review.request_changes"),Button("Approve","review.approve")],{"direction":"horizontal"})
+    ])"#,
+        false,
+    );
+    let card = &mut state["j"]["surfaces"][0];
+    card["id"] = json!("review-with-empty-state");
+    card["view"]["children"][1]["value"] = json!("");
+    publish(&mut app, &state);
+    let change = r#"role:button "Request changes""#;
+    let field = r#"role:textbox "Optional note""#;
+    assert!(app.find(field).is_none());
+    app.click(r#"role:tab "Changes""#);
+    app.frames(12);
+    app.click(change);
+    app.frames(12);
+    assert!(
+        !actions
+            .borrow()
+            .iter()
+            .any(|e| e["arg"]["kind"] == "surface")
+    );
+    app.type_text(field, "Add coverage");
+    app.click(change);
+    app.frames(12);
+    let calls = actions.borrow();
+    let mut submitted = calls.iter().filter(|e| e["arg"]["kind"] == "surface");
+    assert_eq!(
+        submitted.next().unwrap()["arg"]["values"],
+        json!({"section":"changes","note":"Add coverage"})
+    );
+    assert!(submitted.next().is_none());
+}
+
+#[test]
 fn dictation_goes_only_into_the_mounted_note_and_never_submits_it() {
     let (Shell { mut app, actions }, _) = header::populated(1100.);
     let mut state = report(&mut app, REPORT, false);
@@ -191,6 +232,43 @@ fn readonly_and_sensitive_fields_offer_no_microphone() {
 }
 
 #[test]
+fn feedback_draft_is_scoped_to_the_card_and_its_current_tab() {
+    let (Shell { mut app, actions }, _) = header::populated(1024.);
+    let state = report(&mut app, REPORT, false);
+    let note = r#"role:textbox "What should change?""#;
+    let open = r#"role:button "Request changes""#;
+    app.click(open);
+    app.frames(12);
+    app.fill(note, "Keep this comment");
+    let mut other = state.clone();
+    other["token"] = json!("other");
+    other["j"]["session_id"] = json!("restore");
+    other["j"]["surfaces"][0]["id"] = json!("second-card");
+    publish(&mut app, &other);
+    assert!(app.find(note).is_none());
+    app.click(open);
+    app.frames(12);
+    assert_eq!(app.text(note), "What should change?");
+    app.fill(note, "Other tab");
+    publish(&mut app, &state);
+    assert_eq!(app.text(note), "Keep this comment");
+    assert!(
+        !actions
+            .borrow()
+            .iter()
+            .any(|a| a["arg"]["kind"] == "surface")
+    );
+    let mut revised = state.clone();
+    revised["j"]["surfaces"][0]["id"] = json!("revised");
+    revised["j"]["surfaces"][0]["revision"] = json!("8");
+    publish(&mut app, &revised);
+    assert!(app.find(note).is_none());
+    app.click(open);
+    app.frames(12);
+    assert_eq!(app.text(note), "What should change?");
+}
+
+#[test]
 fn task_table_tracks_only_this_sessions_live_tasks() {
     let (Shell { mut app, .. }, _) = header::populated(1024.);
     let mut state = report(&mut app, r#"root = TaskTable("Deployment")"#, false);
@@ -201,4 +279,219 @@ fn task_table_tracks_only_this_sessions_live_tasks() {
     publish(&mut app, &state);
     assert!(app.texts().join("\n").contains("Next task"));
     assert!(!app.texts().join("\n").contains("First task"));
+}
+
+const MATRIX: &str = r#"root = Card("Draft isolation", [
+    Text("Choose where to repeat the checks.", {"style":"caption"}),
+    Grid([
+        Stack([Text("Checks",{"tone":"dim","style":"caption"}),Text("12 passed",{"tone":"success","style":"title"}),Progress(1,null)],{"gap":"xs"}),
+        Stack([Text("Duration",{"tone":"dim","style":"caption"}),Text("4.6 s",{"style":"title"}),Progress(0.46,null)],{"gap":"xs"}),
+        Stack([Text("Coverage",{"tone":"dim","style":"caption"}),Text("88%",{"style":"title"}),Progress(0.88,null)],{"gap":"xs"})
+    ],{"min_column_width":165, "gap":"lg"}),
+    Divider(),
+    Select("targets", [{"label":"macOS","value":"mac"},{"label":"Linux","value":"linux"},{"label":"Windows","value":"win"}],
+        {"field":{"label":"Platforms","mode":"multiple","default":["mac"],"required":true}}),
+    Stack([Toggle("Include logs","logs"),Chip("Local only",{"tone":"dim"})],{"direction":"horizontal","align":"between"}),
+    Button("Run checks","checks.run",{"variant":"primary","key":"run"})
+])"#;
+
+#[test]
+fn grid_wraps_in_chat_and_multi_selection_survives_expansion() {
+    for width in [1350., 800.] {
+        let (Shell { mut app, actions }, _) = header::populated(width);
+        let state = report(&mut app, MATRIX, false);
+        let sent = || {
+            actions
+                .borrow()
+                .iter()
+                .filter(|a| a["arg"]["kind"] == "surface")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let first = app.bounds(r#""12 passed""#);
+        let last = app.bounds(r#""88%""#);
+        if width > 1000. {
+            assert!(
+                (first.y - last.y).abs() < 1. && first.x < last.x,
+                "{first:?} {last:?}"
+            );
+        } else {
+            assert!(last.y > first.y, "{first:?} {last:?}");
+        }
+        app.click(r#"role:checkbox "macOS""#);
+        app.click(r#"role:button "Run checks""#);
+        app.frames(10);
+        assert!(sent().is_empty());
+        assert!(app.texts().join("\n").contains("Platforms · Required"));
+        app.click(r#"role:checkbox "macOS""#);
+        app.click(r#"role:checkbox "Windows""#);
+        app.click(r#"role:checkbox "Windows""#);
+        app.frames(18);
+        assert!(!app.texts().join("\n").contains("Platforms · Required"));
+        app.click(r#"role:button "Expand report""#);
+        app.frames(18);
+        assert_eq!(app.error(), None);
+        app.click(r#"#expanded-surface >> role:checkbox "Linux""#);
+        app.click(r#"#expanded-surface >> role:switch "Include logs""#);
+        app.frames(15);
+        let close = app.bounds(r#"role:button "Close report""#);
+        assert!(close.x + close.width < width, "{width} {close:?}");
+        if width < 1000. {
+            capture(&mut app, "surface-grid-modal", width as u32, HEIGHT as u32);
+        }
+        app.click(r#"role:button "Close report""#);
+        app.frames(18);
+        capture(
+            &mut app,
+            &format!("surface-grid-{}", width as u32),
+            width as u32,
+            HEIGHT as u32,
+        );
+        assert!(sent().is_empty());
+        app.click(r#"role:button "Run checks""#);
+        let sent = sent();
+        assert_eq!(sent.len(), 1, "{width}");
+        assert_eq!(
+            sent[0]["arg"]["values"],
+            json!({"targets":["mac","linux"],"logs":true}),
+            "{width}"
+        );
+        assert_eq!(sent[0]["arg"]["card"], state["j"]["surfaces"][0]["id"]);
+    }
+}
+
+#[test]
+fn numeric_validation_is_local_and_optional_dropdown_can_be_cleared() {
+    let (Shell { mut app, actions }, _) = header::populated(900.);
+    report(
+        &mut app,
+        r#"root = Card("Draft isolation", [
+        Stack([
+            Input("runs", "Count", {"field":{"label":"Repeat checks","mode":"number","min":1,"max":5,"required":true}}),
+            Select("branch",[{"label":"Current branch","value":"local"},{"label":"Upstream","value":"origin"}],
+                {"field":{"label":"Compare with","mode":"dropdown","default":"local"}})
+        ],{"direction":"horizontal","gap":"md"}),
+        Input("reason","Reason",{"multiline":true,"field":{"label":"Review note","min_length":3}}),
+        Button("Run tests","run",{"variant":"primary"})
+    ])"#,
+        false,
+    );
+    let field = r#"role:textbox "Repeat checks *""#;
+    assert!(app.find(field).is_some(), "{}", app.tree());
+    app.fill(field, "9");
+    app.click(r#"role:button "Run tests""#);
+    app.frames(10);
+    assert_eq!(app.error(), None);
+    assert!(app.texts().join("\n").contains("Repeat checks · Maximum 5"));
+    assert_eq!(app.tree().matches("button \"Dictate feedback\"").count(), 1);
+    assert!(
+        !actions
+            .borrow()
+            .iter()
+            .any(|a| a["arg"]["kind"] == "surface")
+    );
+    app.fill(field, "3");
+    app.frames(12);
+    assert!(!app.texts().join("\n").contains("Repeat checks · Maximum 5"));
+    app.click(r#"role:button "Compare with""#);
+    app.frames(10);
+    app.click(r#"#select-option-2"#);
+    app.frames(10);
+    assert!(app.texts().join("\n").contains("Upstream"));
+    capture(&mut app, "surface-fields", 900, HEIGHT as u32);
+    app.click(r#"role:button "Clear selection""#);
+    app.click(r#"role:button "Run tests""#);
+    app.frames(12);
+    assert_eq!(app.error(), None);
+    let got = actions.borrow();
+    let answer = got.iter().find(|a| a["arg"]["kind"] == "surface").unwrap();
+    assert_eq!(
+        answer["arg"]["values"],
+        json!({"runs":3,"reason":"","branch":null})
+    );
+}
+
+#[test]
+fn narrow_table_and_scroll_region_do_not_push_footer_out_of_view() {
+    let (Shell { mut app, actions }, _) = header::populated(760.);
+    report(
+        &mut app,
+        r#"root = Card("Draft isolation", [
+        Table(["Check","Attempts","Result","Platform","Duration"],[
+          ["Replies","2","Passed","macOS","4.6s"],["Drafts","1","Passed","Linux","3.2s"]
+        ]),
+        Scroll([
+            ListItem("First attempt",{"subtitle":"Several tabs received results in the opposite order to their requests.","meta":"4.6s"}),
+            ListItem("Retry",{"subtitle":"Focus stayed on the active tab through a full reconnect.","meta":"1.2s"}),
+            ListItem("Final state",{"subtitle":"No prompt was replayed and no local draft was lost.","meta":"0.3s"})
+        ],{"max_height":94}),
+        Button("Keep changes","keep",{"variant":"primary"})
+    ])"#,
+        false,
+    );
+    let first = app.bounds(r#""First attempt""#);
+    let last = app.bounds(r#""Final state""#);
+    let button = app.bounds(r#"role:button "Keep changes""#);
+    assert!(last.y > first.y + 90., "{first:?} {last:?}");
+    assert!(button.y < 680. && button.x + button.width < 760.);
+    app.scroll(r#""First attempt""#, 180.);
+    app.frames(14);
+    assert_eq!(app.error(), None);
+    assert!(app.bounds(r#""Final state""#).y < last.y - 40.);
+    assert_eq!(app.bounds(r#"role:button "Keep changes""#).y, button.y);
+    let end = app.bounds(r#""Duration""#);
+    let start = app.find(r#""Attempts""#).unwrap();
+    zgx_script::driver::wheel(&mut app.ui, start, 240., 0., None);
+    app.frames(12);
+    let scrolled = app.bounds(r#""Duration""#);
+    assert!(
+        scrolled.x < end.x && scrolled.x + scrolled.width <= 720.,
+        "{end:?} {scrolled:?}"
+    );
+    assert_eq!(app.bounds(r#"role:button "Keep changes""#).y, button.y);
+    capture(&mut app, "surface-narrow", 760, HEIGHT as u32);
+    assert!(
+        !actions
+            .borrow()
+            .iter()
+            .any(|a| a["arg"]["kind"] == "surface")
+    );
+}
+
+#[test]
+fn list_row_sends_its_own_token_without_a_duplicate_button() {
+    let (Shell { mut app, actions }, _) = header::populated(1050.);
+    let state = report(
+        &mut app,
+        r#"root = Card("Draft isolation", [
+        Text("3 checks passed · 1 file changed",{"style":"caption"}),
+        List([
+            ListItem("Separate drafts",{"key":"a","leading":Icon("check-circle",{"tone":"success"}),"subtitle":"Local drafts stay in their original tabs.","meta":"3.2s", "on_press":{"action":"inspect","args":{"test":"drafts"}}}),
+            ListItem("Reverse replies",{"key":"b","leading":Icon("check-circle",{"tone":"success"}),"subtitle":"An older reply cannot move focus to the wrong tab.","meta":"4.6s","badges":["Retried"],"on_press":{"action":"inspect","args":{"test":"reverse"}}}),
+            ListItem("Reconnect",{"meta":"1.2s","leading":Icon("check-circle",{"tone":"success"}),"subtitle":"Both panels restore without resending."})
+        ])
+    ])"#,
+        false,
+    );
+    capture(&mut app, "surface-rows", 1050, HEIGHT as u32);
+    let tree = app.tree();
+    assert_eq!(
+        tree.matches("button \"Reverse replies\"").count(),
+        1,
+        "{tree}"
+    );
+    assert!(app.find(r#"role:button "Reconnect""#).is_none());
+    app.click(r#"role:button "Reverse replies""#);
+    app.frames(12);
+    assert_eq!(app.error(), None);
+    let got = actions.borrow();
+    let delivered: Vec<_> = got
+        .iter()
+        .filter(|a| a["arg"]["kind"] == "surface")
+        .collect();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(
+        delivered[0]["arg"]["control"],
+        state["j"]["surfaces"][0]["view"]["children"][1]["children"][1]["control"]
+    );
 }

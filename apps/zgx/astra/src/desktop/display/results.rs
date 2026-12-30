@@ -1,11 +1,10 @@
 //! Jcode exposes read_result to tools, not to SDK clients. Only combine
-//! successful byte pages already present in this exact attachment.
+//! successful byte or line pages already present in this exact attachment.
 use super::super::{Desktop, Lua, Rc, RefCell, ScriptHost, Value};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 
-fn successful(detail: &Value) -> Option<&str> {
+pub(super) fn successful(detail: &Value) -> Option<&str> {
     let tool = &detail["tool"];
     if !detail["memory"].is_null()
         || detail["hidden"] == true
@@ -27,7 +26,7 @@ fn successful(detail: &Value) -> Option<&str> {
 // Both receipt forms are emitted by Jcode's result_artifact. An arbitrary
 // result: fragment, path, URL or embedded log line is never a reference.
 pub(super) fn receipt(text: &str, detail: &Value) -> Option<(String, usize)> {
-    if !matches!(successful(detail)?, "codemode" | "exec") {
+    if !matches!(successful(detail)?, "codemode" | "exec" | "desktop") {
         return None;
     }
     let text = text
@@ -61,6 +60,19 @@ pub(super) fn receipt(text: &str, detail: &Value) -> Option<(String, usize)> {
     (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some((handle, size))
 }
 
+// Repeated requests and overlaps are common. Never let a later page replace
+// a byte from a different response, even if the final hash would match.
+fn fill(data: &mut [Option<u8>], start: usize, bytes: &[u8]) -> Option<usize> {
+    let end = start.checked_add(bytes.len())?;
+    for (slot, &byte) in data.get_mut(start..end)?.iter_mut().zip(bytes) {
+        if slot.is_some_and(|old| old != byte) {
+            return None;
+        }
+        *slot = Some(byte);
+    }
+    Some(end)
+}
+
 fn resolve(tab: &super::super::Tab, request: &Value) -> Option<String> {
     let chat = &tab.harness.view;
     let host = chat.host_id.as_deref().filter(|id| !id.is_empty())?;
@@ -85,57 +97,97 @@ fn resolve(tab: &super::super::Tab, request: &Value) -> Option<String> {
         return None;
     }
 
-    let mut pages = BTreeMap::new();
+    let mut data = vec![None; size];
+    let mut lines = Vec::new();
     for row in &chat.rows {
         let d = &row.detail;
         if row.role != "tool" || successful(d) != Some("read_result") {
             continue;
         }
+        let input = if d["tool"]["input"].is_null() {
+            &d["input"]
+        } else {
+            &d["tool"]["input"]
+        };
         let parsed;
-        let input = if let Some(raw) = d["input"].as_str() {
+        let input = if let Some(raw) = input.as_str() {
             let Ok(value) = serde_json::from_str::<Value>(raw) else {
                 continue;
             };
             parsed = value;
             &parsed
         } else {
-            &d["tool"]["input"]
+            input
         };
         let select = &input["select"];
-        if input["handle"] != handle || select["kind"] != "bytes" {
+        if input["handle"] != handle || !matches!(select["kind"].as_str(), Some("bytes" | "lines"))
+        {
             continue;
         }
-        if row.text.len() > 8 * 1024 {
+        // read_result caps the encoded items at 8 KiB, plus a JSON envelope.
+        if row.text.len() > 8 * 1024 + 64 {
             return None;
         }
+        let offset = if select["offset"].is_null() {
+            0
+        } else {
+            usize::try_from(select["offset"].as_u64()?).ok()?
+        };
+        if select["kind"] == "lines" {
+            lines.push((offset, row.text.as_str()));
+            continue;
+        }
         let page: Value = serde_json::from_str(&row.text).ok()?;
-        let offset = page["offset"].as_u64()?;
         let bytes = STANDARD.decode(page["data"].as_str()?).ok()?;
         if page["encoding"] != "base64"
-            || select["offset"].as_u64().unwrap_or(0) != offset
+            || page["offset"].as_u64()? != offset.min(size) as u64
             || page["bytes"].as_u64()? != bytes.len() as u64
-            || bytes.is_empty()
+            || (bytes.is_empty() && offset < size)
             || bytes.len() > 4096
-            || offset.saturating_add(bytes.len() as u64) > size as u64
         {
             return None;
         }
-        if let Some(prior) = pages.get(&offset) {
-            if prior != &bytes {
-                return None;
-            }
-        } else {
-            pages.insert(offset, bytes);
-        }
+        fill(&mut data, offset.min(size), &bytes)?;
     }
-    let mut data = Vec::new();
-    for (offset, bytes) in pages {
-        if offset != data.len() as u64 {
+
+    // Line offsets count physical lines, including original CRLFs. Locate
+    // them in one forward scan of the bytes assembled so far.
+    lines.sort_unstable_by_key(|(offset, _)| *offset);
+    let (mut line, mut cursor) = (0, 0);
+    for (offset, raw) in lines {
+        let page: Value = serde_json::from_str(raw).ok()?;
+        let items = page["items"].as_array()?;
+        if items.is_empty() {
+            continue; // EOF or oversized line, which can still arrive as bytes.
+        }
+        if items.len() > 256 || offset > size {
             return None;
         }
-        data.extend(bytes);
+        while line < offset {
+            if data.get(cursor).copied().flatten()? == b'\n' {
+                line += 1;
+            }
+            cursor += 1;
+        }
+        let mut end = cursor;
+        for item in items {
+            let text = item.as_str()?;
+            end = fill(&mut data, end, text.as_bytes())?;
+            if text.is_empty()
+                || text.strip_suffix('\n').unwrap_or(text).contains('\n')
+                || (!text.ends_with('\n') && end != size)
+            {
+                return None;
+            }
+        }
+        if !page["next_offset"].is_null()
+            && page["next_offset"].as_u64()? != (offset + items.len()) as u64
+        {
+            return None;
+        }
     }
-    if data.len() != size || format!("result:{:x}", Sha256::digest(&data)) != handle {
+    let data: Vec<u8> = data.into_iter().collect::<Option<_>>()?;
+    if format!("result:{:x}", Sha256::digest(&data)) != handle {
         return None;
     }
     String::from_utf8(data).ok()

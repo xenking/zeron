@@ -534,7 +534,7 @@ function M.controls(session_id, model_open, slide)
 		model = model, effort = effort, fast = fast,
 		on_model = function(id)
 			local j = desktop:peek().j
-			if not allowed() or not Routes.can_switch(j) or not Routes.available(j, id)
+			if not allowed() or not Routes.can_switch(j) or not Routes.available(j, id) or not Routes.supports_pending(j, id)
 				or not table.find(j.models, id) then return end
 			-- Choosing the reported default explicitly also pins it to a new draft.
 			if not j.session_id or j.route_blocked or id ~= (j.pending_model or j.model) then
@@ -589,6 +589,15 @@ function M.controls(session_id, model_open, slide)
 		end),
         draft_preview = ui.column {w_full=true,
             modes.picker,
+            require("@app/screens/chat/approvals").composer({
+                state=desktop, panel=panel, fire=fire, cmd=command,
+                j=function() return desktop:get().j end,
+                focus_draft=function() shared.focus:add(1) end,
+                has=function(name) return table.find(desktop:get().j.capabilities or {},name)~=nil end,
+                button=function(label,fn,tone,id,disabled)
+                    return Button {label,id=id,size="sm",tone=tone or "ghost",on_click=fn,disabled=disabled}
+                end,
+            }),
             ui.show(modes.has_skill,function()
                 return ui.row {w_full=true,px="$space.3",pt="$space.2",gap="$space.1",items="center",flex_wrap=true,
                     modes.skill}
@@ -604,7 +613,7 @@ function M.controls(session_id, model_open, slide)
                         if not d then return "" end
                         return (d.questions and d.questions[1] and d.questions[1].question) or d.title
                     end,style="body",grow=1,min_w=0,truncate=true},
-                    Button {"Review",size="sm",on_click=function()M.show("Decision")end},
+                    Button {"Review",id="decision-review",size="sm",on_click=function()M.show("Decision")end},
                 }
             end),
             require("@app/screens/chat/side_question") {

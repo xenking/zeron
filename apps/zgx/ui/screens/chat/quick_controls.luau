@@ -123,7 +123,7 @@ return function(adapter, modes, allowed, show)
 			local function has(cap) return table.find(j().capabilities or {}, cap) ~= nil end
 			local function active() return owner == scope() and allowed() end
 			local function cmd(op, args) if active() then adapter.cmd(op, args) end end
-			local c = { j = j, width = width, cmd = cmd, active = active, has = has,
+			local c = { j = j, state = adapter.state, width = width, cmd = cmd, active = active, has = has,
 				place = { side = side, align = "end", offset = 6 } }
 			return ui.row { id = "composer-controls", items = "center", justify = "end", gap = "$space.1",
 				w = function() return math.max(0, width() - 28) end,

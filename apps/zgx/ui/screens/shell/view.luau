@@ -43,8 +43,23 @@ end
 -- Integration tools share the same resizable slot as Files. An explicit
 -- file action returns to the file tabs. Closing a tool restores their state.
 local inspector = if desktop then ui.shared("astra.panel", "") else nil
+-- Ordinary questions live over the draft. A request for access still
+-- belongs to the inspector and must not look like an ordinary answer.
+function M.inline_answer(): boolean
+	if not desktop or not inspector or inspector:get() ~= "Decision" then return false end
+	local s = desktop:get()
+	local j = s.j
+	if s.managed or not j or not j.online or j.read_only or not j.decisions or not j.decisions[1] then return false end
+	for _, request in ipairs(j.decisions) do
+		if request.kind ~= "question" or request.blocked then return false end
+	end
+	return true
+end
+function M.inspecting(): boolean
+	return inspector ~= nil and inspector:get() ~= "" and not M.inline_answer()
+end
 M.files = ui.computed(function(): boolean
-	if inspector and inspector:get() ~= "" then return true end
+	if M.inspecting() then return true end
 	local id = session()
 	if id == nil then
 		return false
@@ -58,7 +73,7 @@ M.files = ui.computed(function(): boolean
 	return false
 end)
 function M.set_files(on: boolean)
-	if inspector and inspector:peek() ~= "" then
+	if inspector and M.inspecting() then
 		inspector:set("")
 		if not on then return end
 	end

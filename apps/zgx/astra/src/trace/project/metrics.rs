@@ -9,6 +9,7 @@ pub(super) struct Axis {
     pub stepwise: bool,
     pub quality: Quality,
     pub running: bool,
+    pub local_observation: bool,
 }
 
 impl Axis {
@@ -18,6 +19,9 @@ impl Axis {
 
     pub fn collect(j: &Journal, order: &[usize], now: i64) -> Self {
         let mut axis = Self::default();
+        let mut first_host = None;
+        let mut same_host = true;
+        let mut server_time = false;
         for &i in order {
             let s = &j.0.spans[i];
             let running = live(s);
@@ -28,6 +32,9 @@ impl Axis {
                 continue;
             };
             let last = end.unwrap_or(start).max(start);
+            let host = s.host.as_deref();
+            same_host &= *first_host.get_or_insert(host) == host;
+            server_time |= s.quality == Quality::Server;
             let range = axis.domains.entry(s.clock.clone()).or_insert((start, last));
             range.0 = range.0.min(start);
             range.1 = range.1.max(last);
@@ -43,6 +50,7 @@ impl Axis {
         }
         axis.stepwise |= axis.unsynced() || axis.width == 0;
         if axis.unsynced() {
+            axis.local_observation = same_host && server_time && axis.quality == Quality::Observed;
             axis.quality = Quality::Unknown;
         }
         axis
@@ -59,6 +67,31 @@ impl Axis {
         let offset = ((self.width - width) as f64 * p.pan).round() as u64;
         (offset, offset.saturating_add(width))
     }
+}
+
+// A wait measured on the client need not hide the server's session duration.
+// Only use complete, same-clock turn boundaries. A detached job could extend
+// past the last answer and is not covered by this interval.
+fn foreground_duration(j: &Journal, order: &[usize]) -> Option<u64> {
+    let mut bounds: Option<(&str, i64, i64)> = None;
+    for &i in order {
+        let s = &j.0.spans[i];
+        match s.kind {
+            Kind::Gap => continue,
+            Kind::Wait | Kind::Tool | Kind::Model if s.turn.is_some() => continue,
+            Kind::Turn => {}
+            _ => return None,
+        }
+        let (start, end) = (s.start_ms?, s.end_ms?);
+        let (clock, first, last) = bounds.get_or_insert((&s.clock, start, end));
+        if *clock != s.clock || end < start {
+            return None;
+        }
+        *first = (*first).min(start);
+        *last = (*last).max(end);
+    }
+    let (_, first, last) = bounds?;
+    Some(last.abs_diff(first))
 }
 
 fn live(s: &Span) -> bool {
@@ -278,12 +311,15 @@ impl Totals {
             }
         }
         totals.participants = participants.len();
-        if axis.unsynced() && turn.is_some() {
-            // A single confirmed turn duration can stand on its own even
-            // if a child belongs to a different clock.
-            totals.duration_ms = turn_time;
-        }
-        if !axis.unsynced() {
+        if axis.unsynced() {
+            totals.duration_ms = if turn.is_some() {
+                turn_time
+            } else if axis.local_observation {
+                foreground_duration(j, order)
+            } else {
+                None
+            };
+        } else {
             totals.duration_ms = if turn.is_some() && turn_time.is_some() {
                 turn_time
             } else if axis.width > 0 {

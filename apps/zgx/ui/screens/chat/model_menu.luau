@@ -75,12 +75,14 @@ local function levels(c)
 	end)
 end
 
-local function sources(c, current, starred)
-	local search = ui.use_state("")
-	local function matching()
+local function sources(current, starred, models, input)
+	local search, focused, cursor = ui.use_state(""), ui.use_state(false), ui.use_state(nil)
+	local refs = {}
+	local catalog = require("@app/screens/chat/store").catalog
+	local matching = ui.computed(function()
 		local items = {}
 		local needle = string.lower(search:get())
-		for _, v in ipairs(Routes.catalog(c.j()).harnesses) do
+		for _, v in ipairs(catalog:get().harnesses) do
 			local item = if v.id == "jcode" then {id = v.id, label = "All", glyph = "list"} else v
 			if string.find(string.lower(item.label .. " " .. (item.provider or "")), needle, 1, true) then
 				table.insert(items, item)
@@ -90,24 +92,74 @@ local function sources(c, current, starred)
 			end
 		end
 		return items
+	end)
+	local function highlight(id)
+		cursor:set(id)
+		local ref = id and refs[id]
+		if ref and ref:peek() then ref:peek():scroll_into_view { block = "nearest" } end
+	end
+	local function position(list, id)
+		for i, item in ipairs(list) do
+			if item.id == id then return i end
+		end
+		return 1
+	end
+	ui.effect(function()
+		search:get()
+		local first = matching:peek()[1]
+		highlight(first and first.id)
+	end)
+	local function choose(id)
+		if id then current:set(id) end
+		if models:peek() then models:peek():focus() end
+	end
+	local function keys(e)
+		if e.key == "Tab" then choose(nil) return true end
+		local items = matching:peek()
+		local i = position(items, cursor:peek())
+		if e.key == "Enter" then
+			choose(items[i] and items[i].id)
+			return true
+		elseif e.key == "ArrowDown" or e.key == "ArrowUp" then
+			if #items > 0 then
+				i = (i - 1 + (if e.key == "ArrowDown" then 1 else -1)) % #items + 1
+				highlight(items[i].id)
+			end
+			return true
+		end
+		return false
 	end
 	return ui.column { w = 184, p = "$space.1", gap = "$space.1", shrink = 0,
 		ds.TextField { value = search, placeholder = "Sources", input_id = "model-sources", icon = "search",
+			input_ref = input, on_key = keys, on_focus_change = function(inside)
+				focused:set(inside)
+				if inside then
+					local items = matching:peek()
+					local item = items[position(items, current:peek() or "jcode")]
+					highlight(item and item.id)
+				end
+			end,
 			clearable = true, escape_clears = true, w_full = true, size = "sm" },
 		ui.scroll { w_full = true, max_h = 246, fade = {8, 8}, fade_overflow = true,
-			ui.each(ui.computed(matching), function(initial, _, item)
+			ui.each(matching, function(initial, _, item)
+				local ref = ui.ref()
+				refs[initial.id] = ref
+				ui.on_cleanup(function() if refs[initial.id] == ref then refs[initial.id] = nil end end)
 				local function here() return (current:get() or "jcode") == initial.id end
 				local function name() return item:get().label end
 				local function left() return item:get().left end
 				return ds.Button {
-					role = "tab", selected = here, label = name, size = "sm", w_full = true, tone = "ghost",
+					ref = ref, role = "tab", selected = here, label = name, size = "sm", w_full = true, tone = "ghost",
 					justify = "start", gap = "$space.2", px = "$space.2",
 					tooltip = function()
 						local v = item:get()
 						return if v.account then v.provider .. " · " .. name() .. " · " .. Accounts.method(v.method) else name()
 					end,
-					bg = function() return if here() then "$zeron.menu.selected" else "#00000000" end,
-					on_click = function() current:set(initial.id) end,
+					bg = function()
+						local lit = if focused:get() then cursor:get() == initial.id else here()
+						return if lit then "$zeron.menu.selected" else "#00000000"
+					end,
+					on_click = function() choose(initial.id) end,
 					if initial.mark then ds.Mark { name = initial.mark, bare = true, size = 15 }
 						else ds.Icon { name = initial.glyph or "routing", size = 15 },
 					ui.text { name, literal = true, truncate = true, grow = 1, min_w = 0, color = "$text.primary" },
@@ -120,16 +172,28 @@ local function sources(c, current, starred)
 end
 
 local function account_route(j, id, source)
+	local route
 	for _, r in ipairs(j.routes or {}) do
-		if r.model == id and r.available and r.account and Accounts.source(j, r) == source then return r end
+		if r.model == id and r.available and r.account and Accounts.source(j, r) == source then
+			if route then return nil end
+			route = r
+		end
 	end
-	return nil
+	return route
 end
 
 function M.browser(c)
+	local preferences = ui.computed(function() return Routes.preferences(c.state:get()) end)
+	local function preference(id, source)
+		local group = preferences:get()[id]
+		if not group then return nil end
+		return group[if string.sub(source, 1, 1) == "*" then "jcode" else source]
+	end
 	local function selected(source)
-		if not source or string.sub(source, 1, 8) ~= "account/" then return true end
 		local j = c.j()
+		if not source or string.sub(source, 1, 8) ~= "account/" then
+			return Routes.supports_pending(j, j.pending_model or j.model)
+		end
 		local r = account_route(j, j.pending_model or j.model, source)
 		if not r then return false end
 		if j.pending_account then
@@ -144,7 +208,7 @@ function M.browser(c)
 		if string.sub(source, 1, 8) == "account/" then
 			return Accounts.can_pick(j) and account_route(j, id, source) ~= nil
 		end
-		return not j.route_pin or j.model == id
+		return (not j.route_pin or j.model == id) and Routes.supports_pending(j,id)
 	end
 	return {
 		width = function()
@@ -153,6 +217,16 @@ function M.browser(c)
 		end,
 		enabled = enabled,
 		selected = selected,
+		visible = function(id, source)
+			return not preferences:get()[id] or preference(id, source) ~= nil
+		end,
+		starred = function(id, source)
+			local p = preference(id, source)
+			return p ~= nil and p.starred
+		end,
+		toggle_star = function(id, source)
+			if c.active() then Routes.toggle_star(preference(id, source)) end
+		end,
 		pick = function(id, source)
 			if not enabled(id, source) then return true end
 			if string.sub(source, 1, 8) ~= "account/" then return false end
@@ -161,10 +235,10 @@ function M.browser(c)
 			if r then c.cmd("route", Accounts.request(j, r)) end
 			return true
 		end,
-		frame = function(list, source, starred, close)
+		frame = function(list, source, starred, close, models, input)
 			return ui.column { w_full = true,
 				ui.row { w_full = true, items = "stretch",
-					sources(c, source, starred),
+					sources(source, starred, models, input),
 					ui.div { w = 1, bg = "$border.subtle", shrink = 0 },
 					ui.column { grow = 1, min_w = 0, basis = 0, list,
 						ui.show(function() return selected(source:get()) end, function() return levels(c) end) },

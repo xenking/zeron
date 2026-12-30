@@ -877,10 +877,7 @@ return function(props: Props): Node
 		end
 		return math.min(INSET, if panel_seen:get() then open_w:get() else 0)
 	end)
-	local inspector = if jcode then ui.shared("astra.panel", "") else nil
-	local function inspecting(): boolean
-		return inspector ~= nil and inspector:get() ~= ""
-	end
+	local inspecting = shell_view.inspecting
 	local beside = ui.column {
 		id = "shell-files",
 		hook = "shell.files",

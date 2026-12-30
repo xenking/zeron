@@ -323,6 +323,8 @@ pub struct Decision {
     pub owner: String,
     pub stamp: String,
     pub fields: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Value>,
     pub images: Vec<Value>,
     pub groupable: bool,
 }
