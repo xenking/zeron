@@ -27,7 +27,7 @@ const endpoint = Bun.serve({
     if (
       new URL(request.url).pathname === "/transcribe-websocket" &&
       request.headers.get("authorization") === "Bearer " + key &&
-      connections < 2 &&
+      connections < 4 &&
       server.upgrade(request, {
         data: {
           id: ++connections, configured: false, blocks: 0, samples: 0, short: false,
@@ -65,17 +65,17 @@ const endpoint = Bun.serve({
       }
       if (message === "") {
         // Empty text, never empty binary, signals end of audio.
-        if (s.id !== 2 || s.revisions !== 2) return reject();
+        if (s.id === 1 || s.revisions !== 2) return reject();
         s.eos = true;
         setTimeout(() => {
           if (ws.readyState !== 1) return;
           ws.send(JSON.stringify({ tokens: [
-            { text: "Check the draft.", is_final: true },
+            { text: s.id === 2 ? "Discarded." : "Check the draft.", is_final: true },
             { text: "<fin>", is_final: true },
           ] }));
           ws.send(JSON.stringify({ tokens: [], finished: true }));
           s.final = true;
-        }, 200);
+        }, s.id === 2 ? 2600 : 250);
         return;
       }
       try {

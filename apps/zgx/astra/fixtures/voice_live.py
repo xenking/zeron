@@ -55,20 +55,22 @@ def provider(stack, pair):
 def check_streams(base):
     # The transport can close a moment after the client has received its final reply.
     report = base / "streams.jsonl"
-    for _ in range(100):
+    for _ in range(200):
         assert not (base / "failure").exists(), "Unexpected provider request or stream"
-        if report.exists() and report.read_text().count("\n") >= 2:
+        if report.exists() and report.read_text().count("\n") >= 4:
             break
         time.sleep(0.02)
     else:
-        raise AssertionError("Expected one cancelled stream and one finished stream")
-    first, second = sorted(map(json.loads, report.read_text().splitlines()), key=lambda s: s["id"])
-    assert [first["id"], second["id"]] == [1, 2]
-    for stream in (first, second):
+        raise AssertionError("Missing recording")
+    streams = sorted(map(json.loads, report.read_text().splitlines()), key=lambda s: s["id"])
+    assert [s["id"] for s in streams] == [1, 2, 3, 4]
+    for stream in streams:
         assert stream["configured"] and stream["revisions"] == 2
         assert stream["samples"] >= 4 * 1920
-    assert not first["eos"] and not first["final"]
-    assert second["eos"] and second["final"]
+    assert not streams[0]["eos"] and not streams[0]["final"]
+    assert streams[1]["eos"]
+    assert all(s["eos"] and s["final"] for s in streams[2:])
+    assert streams[3]["samples"] == 60 * 16000
 
 
 def verify(stack, base, binary):
@@ -79,6 +81,14 @@ def verify(stack, base, binary):
                    working_dir=str(base / "workspace"), status="Closed", short_name=SESSION,
                    saved=True, tool_allowlist=[], messages=[])
     (base / "jcode/sessions" / f"{SESSION}.json").write_text(json.dumps(session))
+    applets = base / "jcode/agent_applets"
+    applets.mkdir(exist_ok=True)
+    card = dict(id="review", applet="jcode.agent", scope=dict(kind="session", session_id=SESSION),
+                placement=dict(kind="inline", session_id=SESSION, anchor=dict(kind="end")),
+                document=dict(revision=1, title="Draft review", state=dict(feedback=""),
+                              view=dict(type="card", children=[dict(type="input", bind="feedback",
+                                        multiline=True, placeholder="What should change?")])))
+    (applets / f"{SESSION}.json").write_text(json.dumps(dict(instances=[card])))
     (base / ".allow-astra-applet").write_text("synthetic-live-only")
     (base / "dialog.json").write_text(json.dumps(dict(draft=UNSENT)))
     pair.start(stack, embedded_bridge=True)
@@ -93,7 +103,7 @@ def verify(stack, base, binary):
     assert not list((base / "controls").iterdir())
     assert ws.poll() is None
     check_streams(base)
-    print("PASS two live Soniox streams on loopback, revised previews, one cancel, one final")
+    print("PASS four loopback streams, revised previews, cancel, discard, restart and 60-second limit")
 
 
 if __name__ == "__main__":

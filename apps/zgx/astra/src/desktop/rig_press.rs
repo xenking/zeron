@@ -87,6 +87,7 @@ impl Desktop {
                 }
                 if self.rig_place != name {
                     self.clear_role_voice();
+                    self.recording = None;
                     self.rig_place = name.into();
                 }
                 Ok(())

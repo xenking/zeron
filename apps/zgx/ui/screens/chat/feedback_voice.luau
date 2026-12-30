@@ -5,6 +5,7 @@ local ds = require("@ds")
 local desktop = ui.shared("astra", {})
 local destinations = ui.shared("astra.voice.comments", {})
 local Capture = require("@app/screens/chat/voice_capture")
+local sensitiveTerms = require("@app/screens/chat/sensitive_terms")
 local M = {}
 local serial = 0
 
@@ -19,6 +20,19 @@ function M.sensitive(label)
 	for _, part in ipairs({ "password", "passcode", "passphrase", "secret", "private key", "api key",
 		"api_key", "api-key", "apikey", "credential", "access token", "access_token", "authorization", "token" }) do
 		if string.find(key, part, 1, true) then return true end
+	end
+	if not string.find(key, "[\208\209]") then return false end
+	-- Luau's lower is ASCII-only. Match whole words so token counts and project keys stay editable by voice.
+	key = string.gsub(key, utf8.charpattern, function(ch)
+		local cp = utf8.codepoint(ch)
+		if cp >= 0x0410 and cp <= 0x042F then return utf8.char(cp + 32) end
+		if cp == 0x0401 or cp == 0x0451 then return utf8.char(0x0435) end
+		if (cp >= 0x0430 and cp <= 0x044F) or string.match(ch, "%w") then return ch end
+		return " "
+	end)
+	key = " " .. string.gsub(key, " +", " ") .. " "
+	for _, part in ipairs(sensitiveTerms) do
+		if string.find(key, " " .. part .. " ", 1, true) then return true end
 	end
 	return false
 end

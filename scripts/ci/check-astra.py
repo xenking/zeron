@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parents[2]
 zgx = root / "apps/zgx"
 app = zgx / "astra"
 scripts = root / "scripts"
-pin = "2512e6a2c3b9f7db3c28a76875dc4119ba7f7b4c"
+pin = "915f8564c7976ce3836e0db8e1e22650a9abafd2"
 failures = []
 
 
@@ -70,6 +70,11 @@ for path in paths:
         continue
     if path in (zgx / "ui/ds/locale_en.luau", zgx / "ui/ds/emoji_data.luau"):
         continue  # Native language names and emoji aliases.
+    if path == zgx / "ui/screens/chat/sensitive_terms.luau":
+        # Credential labels are input data. Only allow a list of literals here.
+        check(re.fullmatch(r'-- [^\n]*\nreturn table\.freeze\(\{(?:\s*"[\w ]+",)+\s*\}\)\s*',
+                           source) is not None, path, "Expected a static list of input terms")
+        continue
     if path in ui or (app / "src" in path.parents and path.suffix == ".rs"):
         # Test data and protocol payloads may contain any Unicode.
         production = source.split("#[cfg(test)]\nmod tests {")[0]

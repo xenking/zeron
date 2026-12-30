@@ -70,6 +70,31 @@ impl Profile {
         self.dial_with_applets(false)
     }
 
+    /// Open a separate request channel, without attaching the active session.
+    /// The same socket path can name a different server after a restart.
+    pub(crate) fn same_host_connection(&self, active: &JcodeClient) -> Result<JcodeClient> {
+        if active.is_closed()
+            || (active.local_session_daemon().is_none() && active.openrig_self_host_id().is_none())
+        {
+            return Err("Reconnect to the selected Jcode host.".into());
+        }
+        let peer = self
+            .dial()
+            .map_err(|_| "Could not reach this Jcode host.")?;
+        // SSH channels may use different bridge processes on the same host.
+        if active.is_closed()
+            || peer.server != active.server
+            || peer.openrig_self_host_id() != active.openrig_self_host_id()
+            || peer.local_session_daemon() != active.local_session_daemon()
+            || peer.runtime_identity.as_ref().map(|i| &i.git_hash)
+                != active.runtime_identity.as_ref().map(|i| &i.git_hash)
+            || (self.is_local() && peer.runtime_identity != active.runtime_identity)
+        {
+            return Err("Jcode connection changed. Reconnect before continuing.".into());
+        }
+        Ok(peer)
+    }
+
     pub(super) fn dial_with_applets(&self, enabled: bool) -> Result<JcodeClient> {
         let client = self.open_transport(enabled && !matches!(self, Self::Private { .. }))?;
         let frame = client.request(ApiRequest::Ping).map_err(reason)?;
@@ -318,7 +343,7 @@ fn can_discover(socket: &Path) -> bool {
         && socket.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
-const SDK_REVISION: &str = "2512e6a2c3b9f7db3c28a76875dc4119ba7f7b4c";
+const SDK_REVISION: &str = "915f8564c7976ce3836e0db8e1e22650a9abafd2";
 const BUNDLE_061: &str = "5dbd6da36bf4ca3e3449ced9a0a3e810a24b7f65";
 const BUNDLE_050: &str = "92b23c83b0ca637c6d556f76c9341bf808218b78";
 const BUNDLE_042: &str = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5";

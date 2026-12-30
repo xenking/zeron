@@ -1495,11 +1495,14 @@ return ui.component(function(props: Props): Node
 	end
 
 	local voice_seconds = ui.use_state(0)
+	local function voice_limit(): boolean
+		return spoken ~= nil and spoken.phase ~= nil and spoken.phase:get() == "limit"
+	end
 	if props.dictating then
 		local since = 0
 		local stop: (() -> ())? = nil
 		ui.effect(function()
-			if props.dictating:get() then
+			if props.dictating:get() and not voice_limit() then
 				since = os.time()
 				voice_seconds:set(0)
 				if stop then
@@ -1515,6 +1518,7 @@ return ui.component(function(props: Props): Node
 		end)
 	end
 	local function clock(): string
+		if voice_limit() then return "" end
 		local s = voice_seconds:get()
 		return `{s // 60}:{string.format("%02d", s % 60)}`
 	end
@@ -1548,6 +1552,7 @@ return ui.component(function(props: Props): Node
 					rounded = "$radius.full",
 					bg = "$zeron.composer.voice.bg",
 					ui.div {
+						hidden = voice_limit,
 						w = 8,
 						h = 8,
 						shrink = 0,

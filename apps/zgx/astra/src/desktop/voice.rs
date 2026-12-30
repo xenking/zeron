@@ -73,12 +73,14 @@ impl Desktop {
             if !self.voice_live(source) {
                 return Err("Live dictation is unavailable on the selected host.".into());
             }
-            Some(
-                source
-                    .harness
-                    .search_client()
-                    .ok_or("The selected voice host disconnected.")?,
-            )
+            let active = source
+                .harness
+                .search_client()
+                .ok_or("The selected voice host disconnected.")?;
+            let profile = source.host.profile.clone();
+            // Slow model and routing requests, or a discarded Finish, must
+            // never stall the audio stream of the next recording.
+            Some(move || profile.same_host_connection(&active).ok())
         } else {
             None
         };
@@ -104,10 +106,11 @@ impl Desktop {
             .map(|c| c.field.as_str())
             .or_else(|| tab.feedback.as_ref().map(|f| f.key.as_str()))
             .unwrap_or("");
+        let full = recording.at_limit();
         let (levels, partial) = recording.preview()?;
         Lua::from_json(
             &json!({"token":token,"field":field,
-            "voice_levels":levels,"voice_partial":partial})
+            "voice_levels":levels,"voice_partial":partial,"limit":full})
             .to_string(),
         )
     }
@@ -429,11 +432,29 @@ impl Desktop {
             } else {
                 Err("Dictation stopped. The original field is unavailable.".into())
             };
-            if let Err(message) = check {
+            let result = match check {
+                Ok(false) => Ok(()),
+                Ok(true) => {
+                    let token = self.tab().token();
+                    let finish = if let Some(c) = &self.role_voice {
+                        json!({"token":token,"op":"rig_voice","arg":{"action":"finish",
+                            "field":c.field,"prompt":c.prompt,"clip":c.id}})
+                    } else {
+                        let field = self.tab().feedback.as_ref().map(|f| f.key.as_str());
+                        json!({"token":token,"op":"voice","arg":{"action":"finish","field":field}})
+                    };
+                    self.logged_action(finish, None)
+                }
+                Err(message) => Err(message),
+            };
+            if let Err(message) = result {
                 self.recording = None;
                 self.role_voice = None;
                 self.tabs[self.active].feedback = None;
                 self.notice = message;
+                return true;
+            }
+            if self.recording.is_none() {
                 return true;
             }
         }
@@ -516,6 +537,60 @@ mod tests {
         };
         assert!(!d.voice_live(d.tab()));
         assert!(!d.voice_eligible(d.tab()));
+    }
+
+    #[test]
+    fn full_wav_stays_local_at_the_limit() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(profile.path().join("profile")).unwrap()).unwrap();
+        d.tabs[0].harness.view.online = true;
+        d.tabs[0].harness.view.capabilities = vec!["transcribe_v1".into()];
+        let mut clip = Recording::fixture(d.tab().token(), "");
+        for _ in 0..60 {
+            clip.feed_pcm(&[0.1; 48_000]);
+        }
+        assert!(clip.at_limit());
+        d.recording = Some(clip);
+        assert!(!d.poll_voice());
+        assert!(d.recording.is_some());
+        assert!(!d.tab().harness.view.transcribing);
+        assert!(
+            d.voice_update(true)
+                .unwrap()
+                .to_json()
+                .contains("\"limit\":true")
+        );
+        d.dictation(&json!({"action":"cancel"})).unwrap();
+        assert!(d.recording.is_none());
+    }
+
+    #[test]
+    fn dictation_survives_closing_a_background_pane_but_not_switching_away() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(profile.path().join("profile")).unwrap()).unwrap();
+        let host = d.tab().host.clone();
+        let background = d.tab().pane.clone();
+        d.insert(host.clone(), None, false, false, "recording".into())
+            .unwrap();
+        let id = d.tab().id;
+        let token = d.tab().token();
+        d.recording = Some(Recording::fixture(token.clone(), "still recording"));
+        d.act(json!({"token":token,"op":"close_panes","arg":{"ids":[background]}}))
+            .unwrap();
+        assert_eq!(d.tab().id, id);
+        assert_eq!(d.active, 0);
+        assert!(d.recording.is_some());
+        d.act(json!({"token":token,"op":"tab","arg":{"id":id}}))
+            .unwrap();
+        assert!(d.recording.is_some());
+        d.act(json!({"token":token,"op":"rig_place","arg":{"value":"Inbox"}}))
+            .unwrap();
+        assert!(d.recording.is_none());
+        d.act(json!({"token":token,"op":"rig_place","arg":{"value":""}}))
+            .unwrap();
+        d.recording = Some(Recording::fixture(token, "leave this tab"));
+        d.insert(host, None, false, false, "new".into()).unwrap();
+        assert!(d.recording.is_none());
     }
 
     #[test]

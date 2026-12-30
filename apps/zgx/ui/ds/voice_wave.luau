@@ -60,6 +60,16 @@ M.VoiceWave = ui.component(function(props: { levels: any, phase: any, count: num
 	local function waiting(): boolean
 		return phase:get() == "starting"
 	end
+	local function full(): boolean
+		return phase:get() == "limit"
+	end
+	local function track(wave: Node): Node
+		return ui.show(full, function()
+			return ui.text { if count <= 10 then "1m limit" else "1 min limit reached",
+				id = "voice-limit", grow = if count <= 10 then 0 else 1, color = "$warning",
+				text_size = "$font.size.xs", truncate = true }
+		end, wave)
+	end
 	local row: { [any]: any } = {
 		absolute = true,
 		right = 0,
@@ -75,7 +85,7 @@ M.VoiceWave = ui.component(function(props: { levels: any, phase: any, count: num
 		row.id = "voice-wave"
 		row.absolute, row.right, row.top, row.bottom = nil, nil, nil, nil
 		row.h, row.shrink = M.H, 0
-		return ui.row(row)
+		return track(ui.row(row))
 	end
 	local ink = ui.theme.get("zeron.composer.voice.ink")
 	local function baseline(first: number, breathe: boolean): Node
@@ -90,7 +100,7 @@ M.VoiceWave = ui.component(function(props: { levels: any, phase: any, count: num
 			shader_params = { ink, { first, if breathe then 1 else 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
 		}
 	end
-	return ui.div {
+	return track(ui.div {
 		id = "voice-wave",
 		grow = 1,
 		h = M.H,
@@ -111,7 +121,7 @@ M.VoiceWave = ui.component(function(props: { levels: any, phase: any, count: num
 			baseline(count, false),
 			ui.row(row),
 		}),
-	}
+	})
 end)
 
 return M

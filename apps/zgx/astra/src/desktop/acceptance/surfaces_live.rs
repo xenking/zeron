@@ -117,7 +117,7 @@ fn isolated_live_dictation() {
     assert!(w.desk.borrow().state()["voice_live"] == true);
     w.app.fill("#draft", "Please");
     let editor = w.app.ui.focused_editor().unwrap();
-    for cancel in [true, false] {
+    for scenario in ["cancel", "discard", "finish"] {
         click(&mut w, "#voice-start");
         w.settle(|d| {
             assert!(d.notice.is_empty(), "{}", d.notice);
@@ -154,17 +154,25 @@ fn isolated_live_dictation() {
             first && revised,
             "Both revisions must appear while recording"
         );
-        if cancel {
+        if scenario == "cancel" {
             click(&mut w, r#"role:button "Cancel dictation""#);
             w.settle(|d| d.recording.is_none());
             assert!(editor.editor.borrow().preedit().is_none());
             assert_eq!(editor.value().get(), "Please");
             continue;
         }
-        w.capture("voice-live-words");
+        if scenario == "finish" {
+            w.capture("voice-live-words");
+        }
         click(&mut w, "#voice-finish");
         w.settle(|d| d.recording.is_none() && d.tab().harness.view.transcribing);
         assert!(w.app.find("#voice-discard-pending").is_some());
+        if scenario == "discard" {
+            click(&mut w, "#voice-discard-pending");
+            settle(&mut w, &base, |v| !v.transcribing && v.transcript.is_none());
+            assert_eq!(editor.value().get(), "Please");
+            continue;
+        }
         w.capture("voice-live-wait");
         settle(&mut w, &base, |v| {
             v.transcript.as_deref() == Some("Check the draft.")
@@ -178,6 +186,46 @@ fn isolated_live_dictation() {
         assert!(editor.undo());
         assert_eq!(editor.value().get(), "Please");
     }
+    // A one-minute live recording must finish in its original field before
+    // the provider times out. No actual device or wall-clock minute needed.
+    let field = r#"role:textbox "What should change?""#;
+    click(&mut w, r#"role:button "Dictate feedback""#);
+    w.settle(|d| d.recording.is_some());
+    let feedback = w.app.ui.focused_editor().unwrap();
+    assert_eq!(w.app.find(field), Some(feedback.node));
+    w.app.hover(field);
+    let envelope = [
+        0.01, 0.08, 0.34, 0.18, 0.02, 0.005, 0.10, 0.53, 0.21, 0.13, 0.08, 0.56, 0.25, 0.05, 0.02,
+        0.01, 0.17, 0.32,
+    ];
+    for i in 0..500 {
+        let mut d = w.desk.borrow_mut();
+        let clip = d.recording.as_mut().unwrap();
+        for n in 0..2 {
+            clip.feed_pcm(&[envelope[(2 * i + n) % envelope.len()]; 2880]);
+        }
+        drop(d);
+        if i < 9 {
+            thread::sleep(Duration::from_millis(125));
+            w.settle(|d| d.recording.is_some());
+        }
+        if i == 8 {
+            assert_eq!(
+                feedback.editor.borrow().preedit().unwrap().text,
+                "check the draft"
+            );
+            assert!(feedback.value().get().is_empty());
+            w.capture("voice-live-feedback");
+        }
+    }
+    w.settle(|d| d.recording.is_none() && d.tab().harness.view.transcribing);
+    w.capture("voice-live-limit");
+    settle(&mut w, &base, |v| {
+        v.transcript_id == 2 && v.transcript.is_none() && !v.transcribing
+    });
+    assert_eq!(feedback.value().get(), "Check the draft.");
+    assert_eq!(editor.value().get(), "Please");
+    w.capture("voice-live-delivered");
     assert!(!w.desk.borrow().tab().harness.view.running);
     fs::write(base.join("ok"), b"").unwrap();
 }

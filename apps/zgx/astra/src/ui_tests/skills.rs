@@ -208,6 +208,52 @@ fn changing_voice_provider_requires_confirmation_and_discard_preserves_draft() {
 }
 
 #[test]
+fn a_full_local_clip_waits_for_explicit_finish_and_no_longer_counts_time() {
+    let (mut app, mut state, events) = fixture(1320.);
+    state["recording"] = json!(true);
+    apply(&mut app, &state);
+    let meter = json!({"token":state["token"],"field":"","limit":true});
+    app.host
+        .shared("astra.voice", Value::Nil)
+        .set(Value::from_json(&meter.to_string()).unwrap());
+    app.frames(12);
+    assert!(app.find("#voice-limit").is_some());
+    assert!(app.find("#voice-wave").is_none());
+    assert!(!events.borrow().iter().any(|e| e["op"] == "voice"));
+    capture(&mut app, "voice-62-local-limit", 1320, 840);
+    app.click("#voice-finish");
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|e| e["op"] == "voice" && e["arg"]["action"] == "finish")
+    );
+}
+
+#[test]
+fn entering_settings_cancels_an_active_microphone_without_submitting() {
+    let (mut app, mut state, events) = fixture(1320.);
+    state["recording"] = json!(true);
+    apply(&mut app, &state);
+    assert!(app.find("#voice-finish").is_some());
+    assert!(app.host.run_command("voice"));
+    app.frames(20);
+    let events = events.borrow();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["op"] == "voice" && e["arg"]["action"] == "cancel")
+            .count(),
+        1
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["op"] == "send" || e["arg"]["action"] == "finish")
+    );
+}
+
+#[test]
 fn live_voice_preference_only_changes_the_next_eligible_recording() {
     let (mut app, mut state, events) = fixture(1320.);
     state["j"]["local_voice_settings"] = json!(true);

@@ -1,6 +1,6 @@
 //! The recording owns this worker. Dropping the Finish sender means cancel,
 //! including when a pane closes, disconnects, or changes ownership.
-use super::{Arc, Audio, LEVEL, Ordering, Result, STREAM, Transcript, ensure};
+use super::{Arc, Audio, LEVEL, Ordering, Result, Transcript};
 use std::{
     sync::{
         Mutex,
@@ -20,11 +20,10 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub fn start(client: jcode_sdk::JcodeClient, audio: Arc<Audio>) -> Result<Self> {
-        ensure!(
-            client.supports(STREAM),
-            "Live dictation is unavailable on this host."
-        );
+    pub fn start(
+        connect: impl FnOnce() -> Option<jcode_sdk::JcodeClient> + Send + 'static,
+        audio: Arc<Audio>,
+    ) -> Result<Self> {
         let (finish, stop) = mpsc::sync_channel(1);
         let (tx, result) = mpsc::sync_channel(1);
         let partial = Arc::new(Mutex::new(None));
@@ -32,9 +31,8 @@ impl Session {
         std::thread::Builder::new()
             .name("zeron-live-dictation".into())
             .spawn(move || {
-                let outcome = client
-                    .transcribe_stream_start()
-                    .ok()
+                let outcome = connect()
+                    .and_then(|client| client.transcribe_stream_start().ok())
                     .and_then(|mut stream| {
                         if pump(&audio, &stop, &latest, &mut stream) {
                             stream.finish().ok().filter(|text| text.len() <= MAX_TEXT)
@@ -124,7 +122,7 @@ fn pump(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voice::Clock;
+    use crate::voice::{Clock, STREAM};
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use jcode_sdk::{ConnectOptions, JcodeClient};
     use serde_json::{Value, json};
@@ -195,7 +193,7 @@ mod tests {
             let audio = Arc::new(Audio::new());
             let mut clock = Clock::new(16_000).unwrap();
             audio.capture(&mut clock, &[0.25; BLOCK], 1);
-            let session = Session::start(client, audio.clone()).unwrap();
+            let session = Session::start(move || Some(client), audio.clone()).unwrap();
             let wait_preview = |session: &Session| {
                 let until = Instant::now() + Duration::from_secs(4);
                 loop {

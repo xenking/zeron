@@ -689,3 +689,51 @@ fn live_composer_uses_the_caret_and_retains_explicit_review() {
         assert!(!trace.borrow().iter().any(|v| v["op"] == "send"));
     });
 }
+
+#[test]
+fn russian_credentials_skip_dictation_and_saved_answers_but_keep_ordinary_feedback() {
+    window(|app, state, trace| {
+        state["voice_live"] = json!(true);
+        state["j"]["capabilities"] = json!(["transcribe_v1", "transcribe_stream_v1"]);
+        let mut question = item("ru", "Введите «ПАРОЛЬ»", "Team");
+        question["questions"][0]["allow_other"] = json!(true);
+        question["saved_input"] = json!({});
+        state["j"]["decisions"] = json!([question]);
+        publish(app, state);
+        app.fill("#ask-other-1", "local only");
+        assert!(app.host.run_command("shell.dictate"));
+        app.click("#ask-comment-1-1");
+        app.frames(5);
+        assert!(app.find("#dictate-answer-ru-1").is_none());
+        assert!(app.find("#record-ru-1-1").is_none());
+
+        let mut form = item("fields", "Параметры", "Team");
+        form["questions"] = json!([]);
+        form["choices"] = json!([]);
+        form["saved_input"] = json!({});
+        form["fields"] = json!([
+            {"id":"a","label":"API‑ключ","kind":"text"},
+            {"id":"b","label":"Токен доступа","kind":"text"},
+            {"id":"c","label":"Ключ задачи","kind":"text"},
+            {"id":"d","label":"Количество токенов","kind":"text"}
+        ]);
+        state["j"]["decisions"] = json!([form]);
+        publish(app, state);
+        assert!(app.find("#dictate-decision-fields-a").is_none());
+        assert!(app.find("#dictate-decision-fields-b").is_none());
+        assert!(app.find("#dictate-decision-fields-c").is_some());
+        assert!(app.find("#dictate-decision-fields-d").is_some());
+        app.fill("#decision-fields-a", "local only");
+        app.fill("#decision-fields-b", "local only");
+        app.fill("#decision-fields-c", "TASK-1");
+        app.frames(5);
+        let actions = trace.borrow();
+        assert!(!actions.iter().any(|e| e["arg"]["action"] == "record"));
+        let saved = actions
+            .iter()
+            .filter(|e| e["op"] == "ask_draft")
+            .filter_map(|e| e["arg"]["value"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(saved, ["TASK-1"]);
+    });
+}

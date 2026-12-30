@@ -1276,7 +1276,9 @@ impl Desktop {
                     .iter()
                     .position(|t| t.id == num("id"))
                     .ok_or("Tab closed")?;
-                self.focus(i);
+                if i != self.active {
+                    self.focus(i);
+                }
             }
             "close_panes" => {
                 let current = tab.id;
@@ -1305,12 +1307,13 @@ impl Desktop {
                 if let Some(h) = replacement {
                     self.select(h, None, false, false)?;
                 }
-                self.focus(
-                    self.tabs
-                        .iter()
-                        .position(|t| t.id == current)
-                        .unwrap_or_else(|| self.active.min(self.tabs.len() - 1)),
-                );
+                if let Some(index) = self.tabs.iter().position(|t| t.id == current) {
+                    // Keeping the same pane is not a focus change. A close to
+                    // its left may still have moved its index.
+                    self.active = index;
+                } else {
+                    self.focus(self.active.min(self.tabs.len() - 1));
+                }
             }
             "close" => {
                 tab.save(&self.store)?;

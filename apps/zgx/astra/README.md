@@ -44,8 +44,9 @@ behavior.
 
 Run `python3 -BI astra/fixtures/voice_live.py /path/to/jcode` with Bun and the
 pinned server. The native window uses synthetic PCM and a loopback Soniox
-peer. The test checks two revisions before Stop, cancellation, one final
-result, insertion and Undo. Test builds cannot open the physical microphone.
+peer. It covers revised words before Stop, cancel, a delayed result discarded
+before a new recording, insertion, Undo and the one-minute limit in a restored
+feedback card. Test builds cannot open the physical microphone.
 
 ## Connect
 
@@ -210,8 +211,11 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   received by the service cannot be recalled. Disable Live to send audio only
   after Stop. Older servers and remote hosts use this latter mode.
   OpenRig requires choosing a personal voice host for each recording.
-  Live failures never trigger a second upload. Changing the shared provider
-  requires confirmation.
+  At one minute a live recording finishes automatically in the original
+  field. A local clip stops recording and waits for Stop or Cancel.
+  Switching chats or opening Settings stops capture. Closing a different
+  tab leaves it running. Live failures never trigger a second upload.
+  Changing the shared provider requires confirmation.
 * After a bridge restart the client reconnects to the selected host.
   An uncertain send still needs review. Reconnecting never resends it.
 * A session in use by another owner can show saved history while waiting.

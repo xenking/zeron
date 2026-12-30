@@ -255,28 +255,13 @@ impl Worker {
                 if current.load(Ordering::Acquire) != generation || active.is_closed() {
                     return;
                 }
-                let result = profile
-                    .dial()
-                    .map_err(|_| "Could not reach this Jcode host.".to_owned())
-                    .and_then(|peer| {
-                        // Each SSH channel can have its own bridge PID on the same host.
-                        if current.load(Ordering::Acquire) != generation
-                            || active.is_closed()
-                            || peer.server != active.server
-                            || peer.openrig_self_host_id() != active.openrig_self_host_id()
-                            || peer.local_session_daemon() != active.local_session_daemon()
-                            || peer.runtime_identity.as_ref().map(|i| &i.git_hash)
-                                != active.runtime_identity.as_ref().map(|i| &i.git_hash)
-                            || (profile.is_local()
-                                && peer.runtime_identity != active.runtime_identity)
-                        {
-                            return Err(
-                                "Jcode connection changed. Reconnect before refreshing.".into()
-                            );
-                        }
-                        drop(active);
-                        fetch(peer, allowed)
-                    });
+                let result = profile.same_host_connection(&active).and_then(|peer| {
+                    if current.load(Ordering::Acquire) != generation || active.is_closed() {
+                        return Err("Jcode connection changed. Reconnect before refreshing.".into());
+                    }
+                    drop(active);
+                    fetch(peer, allowed)
+                });
                 let _ = tx.send(result);
             })
             .map_err(|_| "Could not start refreshing provider limits.")?;

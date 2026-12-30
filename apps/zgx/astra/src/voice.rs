@@ -192,7 +192,10 @@ impl Recording {
             .capture(&mut Clock::new(48_000).unwrap(), frames, 1);
     }
 
-    pub fn start(owner: String, client: Option<jcode_sdk::JcodeClient>) -> Result<Self> {
+    pub fn start(
+        owner: String,
+        client: Option<impl FnOnce() -> Option<jcode_sdk::JcodeClient> + Send + 'static>,
+    ) -> Result<Self> {
         let audio = Arc::new(Audio::new());
         let stream = Self::input(&audio)?;
         let live = client
@@ -206,17 +209,23 @@ impl Recording {
             owner,
         })
     }
-    pub fn health(&mut self) -> std::result::Result<(), String> {
+    pub fn at_limit(&self) -> bool {
+        self.audio.len() == self.audio.data.len()
+    }
+    /// Only a live stream may be finalized automatically. The WAV path
+    /// keeps its audio local until the user explicitly chooses Finish.
+    pub fn health(&mut self) -> std::result::Result<bool, String> {
         if self.audio.failed.load(Ordering::Acquire) {
             return Err("Audio input disconnected.".into());
         }
-        if self.audio.len() == self.audio.data.len() {
+        let full = self.at_limit();
+        if full {
             self.stream.take(); // Stop the device at the existing one-minute limit.
         }
         if let Some(live) = &self.live {
             live.health()?;
         }
-        Ok(())
+        Ok(full && self.live.is_some())
     }
     pub fn preview(&mut self) -> Option<(&[f32], &str)> {
         let changed = self.meter.update(&self.audio);

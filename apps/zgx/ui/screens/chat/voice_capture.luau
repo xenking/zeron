@@ -4,6 +4,7 @@ local ds = require("@ds")
 local Spinner = require("@ds/status").Spinner
 local Wave = require("@ds/voice_wave").VoiceWave
 local prefs = require("@app/screens/settings/prefs")
+local route = require("@app/screens/shell/route")
 local desktop = ui.shared("astra", {})
 local meter = ui.shared("astra.voice", {})
 local M = {}
@@ -33,14 +34,14 @@ function M.bind(props, field, recording, waiting, toggle, cancel)
 	local key = tostring(serial)
 	local ref = props.input_ref or ui.ref()
 	local value = props.value
-	local owner = { editor = ref, toggle = toggle, cancel = cancel, dictating = ui.computed(recording),
-		phase = ui.computed(function() return "recording" end) }
+	local owner = { editor = ref, toggle = toggle, cancel = cancel, dictating = ui.computed(recording) }
 	local active, closed, last = false, false, nil
 	local function sample()
 		local v = meter:get()
 		if v.token == desktop:get().token and v.field == field then return v end
 		return {}
 	end
+	owner.phase = ui.computed(function() return if sample().limit then "limit" else "recording" end)
 	owner.levels = ui.computed(function()
 		local history = sample().voice_levels or {}
 		local newest = {}
@@ -79,6 +80,8 @@ function M.bind(props, field, recording, waiting, toggle, cancel)
 			if not waiting() then clear() end
 			return
 		end
+		-- Settings hides mounted editors, including the only visible stop button.
+		if route.current:get().name == "settings" then cancel() return end
 		local partial = sample().voice_partial
 		if partial == nil or partial == last or focused ~= owner then return end
 		local el = ref:peek()
