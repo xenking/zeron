@@ -478,6 +478,32 @@ fn diagnostics_cover_panel_changes_without_replaying_a_command_or_clearing_an_er
 }
 
 #[test]
+fn draft_autosave_includes_final_dictation_and_keeps_the_editor_unsent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    desk.tabs[0].harness.view.online = true;
+    let mut ui = Window::new(desk);
+    ui.app.fill("#draft", "Review ");
+    ui.settle(|d| d.tab().draft.text == "Review ");
+    {
+        let mut desk = ui.desk.borrow_mut();
+        let view = &mut desk.tabs[0].harness.view;
+        view.transcript = Some("this change".into());
+        view.transcript_id = 1;
+        desk.dirty = true;
+    }
+    ui.settle(|d| d.tab().draft.text == "Review this change" && d.tab().edited.is_none());
+    let desk = ui.desk.borrow();
+    let tab = desk.tab();
+    assert_eq!(ui.app.text("#draft"), "Review this change");
+    assert_eq!(
+        desk.store.load(&tab.key()).unwrap().text,
+        "Review this change"
+    );
+    assert!(tab.sending.is_none() && tab.harness.view.queue.is_empty());
+}
+
+#[test]
 fn native_shell_home() {
     let tmp = tempfile::tempdir().unwrap();
     let desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();

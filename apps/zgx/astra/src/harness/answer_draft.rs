@@ -23,6 +23,7 @@ struct Pending {
     signature: String,
     values: Inputs,
     save_after: Option<Instant>,
+    save_by: Option<Instant>,
     retired: bool,
 }
 
@@ -67,8 +68,15 @@ fn write(path: &Path, signature: &str, data: impl Serialize, limit: u64) -> Resu
 }
 
 impl Pending {
+    fn edited(&mut self, now: Instant) {
+        // Further edits may defer an idle save, never the current checkpoint.
+        let limit = *self.save_by.get_or_insert(now + Duration::from_millis(500));
+        self.save_after = Some(limit.min(now + Duration::from_millis(200)));
+    }
+
     fn save(&mut self) -> Result {
         if self.save_after.is_some() && !self.retired {
+            self.save_by = None;
             let result = write(&self.file, &self.signature, &self.values, TEXT_LIMIT);
             self.save_after = result
                 .is_err()
@@ -110,6 +118,7 @@ impl Draft {
             signature,
             values,
             save_after: None,
+            save_by: None,
             retired: false,
         }))))
     }
@@ -127,7 +136,7 @@ impl Draft {
         let mut pending = self.0.lock().map_err(|_| ERROR)?;
         if !pending.retired {
             pending.values.insert(key.into(), value.clone());
-            pending.save_after = Some(Instant::now() + Duration::from_millis(200));
+            pending.edited(Instant::now());
         }
         Ok(())
     }
@@ -306,4 +315,48 @@ fn valid(d: &Decision, key: &str, value: &Value) -> bool {
             && text();
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn continuous_answer_edits_checkpoint_only_text_then_restart_the_idle_timer() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("private/answer.json");
+        let images = file.with_extension("images");
+        let draft = Draft(Arc::new(Mutex::new(Pending {
+            file: file.clone(),
+            signature: "one".into(),
+            values: Inputs::new(),
+            save_after: None,
+            save_by: None,
+            retired: false,
+        })));
+        draft.save_images(&["picture"]).unwrap();
+        let original = fs::metadata(&images).unwrap().ino();
+        let start = Instant::now() - Duration::from_millis(500);
+        {
+            let mut pending = draft.0.lock().unwrap();
+            for i in 0..=5 {
+                pending.values.insert("o1".into(), json!(i.to_string()));
+                pending.edited(start + Duration::from_millis(i * 100));
+                let delay = (i * 100 + 200).min(500);
+                assert_eq!(
+                    pending.save_after,
+                    Some(start + Duration::from_millis(delay))
+                );
+            }
+        }
+        draft.flush(false).unwrap();
+        assert_eq!(read::<Inputs>(&file, "one", TEXT_LIMIT).unwrap()["o1"], "5");
+        assert_eq!(fs::metadata(images).unwrap().ino(), original);
+        assert_eq!(draft.images::<String>(), ["picture"]);
+        let mut pending = draft.0.lock().unwrap();
+        let next = Instant::now();
+        pending.edited(next);
+        assert_eq!(pending.save_after, Some(next + Duration::from_millis(200)));
+    }
 }

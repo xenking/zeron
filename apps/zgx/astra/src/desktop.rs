@@ -75,6 +75,7 @@ struct Tab {
     harness: Harness,
     draft: Draft,
     edited: Option<Instant>,
+    dirty_since: Option<Instant>,
     sending: Option<String>,
     sending_context: bool,
     removed: Option<(usize, PathBuf, usize)>,
@@ -110,9 +111,21 @@ impl Tab {
         }
         Ok(())
     }
+    fn draft_save_due(&mut self, now: Instant) -> bool {
+        // An edit can move the idle deadline, but not the next checkpoint.
+        // A future timestamp is the retry delay after a failed write.
+        let Some(last) = self.edited.filter(|at| *at <= now) else {
+            self.dirty_since = None;
+            return false;
+        };
+        let first = *self.dirty_since.get_or_insert(last);
+        now.duration_since(last) >= Duration::from_millis(180)
+            || now.duration_since(first) >= Duration::from_millis(500)
+    }
     fn save(&mut self, store: &Store) -> Result<(), String> {
         let answers = self.save_answers(true);
         if self.edited.is_some() {
+            self.dirty_since = None;
             store
                 .save(&self.key(), &mut self.draft)
                 .map_err(|e| format!("Draft not saved. {e}"))?;
@@ -548,6 +561,7 @@ impl Desktop {
             folders: folders::Folders::default(),
             draft: Draft::default(),
             edited: None,
+            dirty_since: None,
             sending: None,
             sending_context: false,
             removed: None,
@@ -674,18 +688,15 @@ impl Desktop {
                 dirty |= self.notice != error;
                 self.notice = error;
             }
-            if tab
-                .edited
-                .is_some_and(|e| e.elapsed() > Duration::from_millis(180))
+            if tab.draft_save_due(Instant::now())
+                && let Err(error) = tab.save(&self.store)
             {
-                if let Err(error) = tab.save(&self.store) {
-                    self.diagnostics.event("draft", "failed", None, 1);
-                    dirty |= self.notice != error;
-                    self.notice = error;
-                    // Keep unsaved edits, but avoid a tight loop on a conflict
-                    // or full disk. A new keystroke resets the normal debounce.
-                    tab.edited = Some(Instant::now() + Duration::from_secs(5));
-                }
+                self.diagnostics.event("draft", "failed", None, 1);
+                dirty |= self.notice != error;
+                self.notice = error;
+                // Keep unsaved edits, but avoid a tight loop on a conflict
+                // or full disk. A new keystroke resets the normal debounce.
+                tab.edited = Some(Instant::now() + Duration::from_secs(5));
             }
         }
         let tab = &self.tabs[self.active];
@@ -2071,6 +2082,53 @@ mod acceptance;
 #[cfg(test)]
 mod guard_tests {
     use super::*;
+
+    #[test]
+    fn draft_autosave_checkpoints_continuous_typing_then_saves_the_idle_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let start = Instant::now();
+        let mut checkpoints = Vec::new();
+        for i in 0..=12 {
+            desk.act(json!({"op":"draft","token":desk.tab().token(),"arg":{"text":i.to_string()}}))
+                .unwrap();
+            let tab = &mut desk.tabs[0];
+            let tick = start + Duration::from_millis(i * 100);
+            tab.edited = Some(tick);
+            if tab.draft_save_due(tick) {
+                tab.save(&desk.store).unwrap();
+                checkpoints.push(desk.store.load(&tab.key()).unwrap().text);
+            }
+        }
+        assert_eq!(checkpoints, ["5", "11"]);
+        let tab = &mut desk.tabs[0];
+        assert!(!tab.draft_save_due(start + Duration::from_millis(1379)));
+        assert!(tab.draft_save_due(start + Duration::from_millis(1380)));
+        tab.save(&desk.store).unwrap();
+        assert_eq!(desk.store.load(&tab.key()).unwrap().text, "12");
+        assert!(!tab.draft_save_due(start + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn draft_autosave_does_not_bypass_the_write_retry_delay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let lock = std::fs::File::open(desk.store.directory()).unwrap();
+        lock.try_lock().unwrap();
+        let now = Instant::now();
+        desk.tabs[0].draft.text = "Keep this".into();
+        desk.tabs[0].edited = Some(now - Duration::from_secs(1));
+        desk.poll();
+        drop(lock);
+        let tab = &mut desk.tabs[0];
+        let retry = tab.edited.unwrap();
+        assert!(retry >= now + Duration::from_secs(5));
+        assert!(!tab.draft_save_due(now + Duration::from_secs(4)));
+        assert!(desk.store.load(&tab.key()).unwrap().text.is_empty());
+        assert!(tab.draft_save_due(retry + Duration::from_millis(180)));
+        tab.save(&desk.store).unwrap();
+        assert_eq!(desk.store.load(&tab.key()).unwrap().text, "Keep this");
+    }
 
     #[test]
     fn root_decision_projection_keeps_the_child_connection_and_rejects_stale_or_foreign_targets() {
