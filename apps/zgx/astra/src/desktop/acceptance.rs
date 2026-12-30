@@ -6,6 +6,8 @@ use std::{
     thread,
 };
 use zgx_script::testing::TestApp;
+#[cfg(target_os = "macos")]
+mod perf_tabs;
 
 struct Peer(Child);
 impl Drop for Peer {
@@ -549,3 +551,5 @@ mod surfaces_live;
 mod recovery;
 
 mod timeline;
+
+mod stream_live;
