@@ -30,7 +30,7 @@ mod history_images;
 mod input;
 pub(crate) mod pastes;
 #[cfg(test)]
-mod peer_tests;
+pub(crate) mod peer_tests;
 mod persistent;
 #[cfg(test)]
 mod replay_tests;

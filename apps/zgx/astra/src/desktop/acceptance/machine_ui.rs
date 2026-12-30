@@ -315,6 +315,7 @@ fn ssh(dir: &Path) {
 // Use the real SDK and a disposable, direct Iroh endpoint. Authorization
 // belongs to the peer, independently of the profile saved in the application.
 pub(super) struct Loopback {
+    opened: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     runtime: tokio::runtime::Runtime,
     endpoint: iroh::Endpoint,
     pub(super) ticket: String,
@@ -323,6 +324,10 @@ pub(super) struct Loopback {
 }
 
 impl Loopback {
+    pub(super) fn stream_count(&self) -> usize {
+        self.opened.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(super) fn finish(self) -> (usize, usize) {
         self.runtime.block_on(self.endpoint.close());
         self.runtime.block_on(self.server).unwrap()
@@ -351,6 +356,8 @@ pub(super) fn loopback(socket: PathBuf) -> Loopback {
     let ticket =
         EndpointTicket::new(EndpointAddr::new(endpoint.id()).with_ip_addr(addr)).to_string();
     let (revoke, access) = tokio::sync::watch::channel(true);
+    let opened = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let stats = opened.clone();
     let listen = endpoint.clone();
     let server = runtime.spawn(async move {
         let mut client = None;
@@ -367,24 +374,17 @@ pub(super) fn loopback(socket: PathBuf) -> Loopback {
                 continue;
             }
             authorized += 1;
-            let socket = socket.clone();
-            let mut allowed = access.clone();
-            tokio::spawn(async move {
-                let Ok((mut write, mut read)) = peer.accept_bi().await else {
-                    return;
-                };
-                let mut server = tokio::net::UnixStream::connect(socket).await.unwrap();
-                let (mut rx, mut tx) = server.split();
-                tokio::select! {
-                    _ = tokio::io::copy(&mut read,&mut tx)=> (),
-                    _ = tokio::io::copy(&mut rx,&mut write)=> (),
-                    _ = allowed.changed()=> peer.close(1u32.into(), b"revoked"),
-                }
-            });
+            tokio::spawn(crate::harness::peer_tests::forward(
+                peer,
+                socket.clone(),
+                access.clone(),
+                stats.clone(),
+            ));
         }
         (authorized, denied)
     });
     Loopback {
+        opened,
         runtime,
         endpoint,
         ticket,
@@ -402,6 +402,7 @@ fn iroh(root: &Path) {
         "SSH must not create an Iroh identity"
     );
     let Loopback {
+        opened: _,
         runtime,
         endpoint,
         ticket,

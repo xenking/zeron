@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
@@ -21,6 +21,40 @@ pub(super) fn loopback_roots(home: &Path) -> Option<iroh::tls::CaTlsConfig> {
     let cert = std::fs::read(tmp.join("cert.der")).ok()?;
     Some(iroh::tls::CaTlsConfig::embedded().with_extra_roots([cert.into()]))
 }
+/// Mirror Jcode's one local API socket per bidirectional QUIC stream.
+pub(crate) async fn forward(
+    peer: iroh::endpoint::Connection,
+    socket: PathBuf,
+    mut access: tokio::sync::watch::Receiver<bool>,
+    opened: Arc<AtomicUsize>,
+) {
+    let mut streams = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(done) = streams.join_next() => done.unwrap(),
+            change = access.changed() => {
+                if change.is_err() || !*access.borrow_and_update() {
+                    peer.close(2u32.into(), b"revoked");
+                    break;
+                }
+            }
+            stream = peer.accept_bi() => {
+                let Ok((mut tx, mut rx)) = stream else { break };
+                opened.fetch_add(1, Ordering::Relaxed);
+                let socket = socket.clone();
+                streams.spawn(async move {
+                    let server = tokio::net::UnixStream::connect(socket).await.unwrap();
+                    let (mut r, mut w) = server.into_split();
+                    tokio::select! {
+                        _ = tokio::io::copy(&mut rx, &mut w) => (),
+                        _ = tokio::io::copy(&mut r, &mut tx) => (),
+                    }
+                });
+            }
+        }
+    }
+}
+
 fn wait(h: &mut Harness, f: impl Fn(&View) -> bool) {
     for _ in 0..550 {
         h.poll();
@@ -105,8 +139,9 @@ fn isolated_iroh_direct_and_prefixed_relay() {
             target,
             relay_urls: vec![],
         };
-        let allowed = Arc::new(AtomicBool::new(false));
-        let guard = allowed.clone();
+        let (allowed, guard) = tokio::sync::watch::channel(false);
+        let opened = Arc::new(AtomicUsize::new(0));
+        let stats = opened.clone();
         let remote = runtime.spawn(async move {
             let mut n = 0;
             let mut first = None;
@@ -117,29 +152,20 @@ fn isolated_iroh_direct_and_prefixed_relay() {
                 } else {
                     first = Some(peer.remote_id());
                 }
-                if !guard.load(Ordering::Acquire) {
+                if !*guard.borrow() {
                     peer.close(1u32.into(), b"not authorized");
                     continue;
                 }
                 n += 1;
-                let Ok((mut tx, mut rx)) = peer.accept_bi().await else {
-                    continue;
-                };
-                let server = tokio::net::UnixStream::connect(root.join("runtime/api.sock"))
-                    .await
-                    .unwrap();
-                let (mut r, mut w) = server.into_split();
-                tokio::select! {
-                    _ = tokio::io::copy(&mut rx, &mut w) => (),
-                    _ = tokio::io::copy(&mut r, &mut tx) => (),
-                    _ = async {
-                        while guard.load(Ordering::Acquire) {
-                            tokio::time::sleep(Duration::from_millis(10)).await;
-                        }
-                    } => {
-                        peer.close(2u32.into(), b"revoked");
-                        break;
-                    }
+                forward(
+                    peer,
+                    root.join("runtime/api.sock"),
+                    guard.clone(),
+                    stats.clone(),
+                )
+                .await;
+                if !*guard.borrow() {
+                    break;
                 }
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -150,18 +176,27 @@ fn isolated_iroh_direct_and_prefixed_relay() {
         wait(&mut h, |v| !v.online && v.error.is_some());
         println!("denied, no catalog or session");
         assert!(h.view.catalog.is_empty());
-        allowed.store(true, Ordering::Release);
-        h.connect(profile);
+        allowed.send(true).unwrap();
+        h.connect(profile.clone());
         wait(&mut h, |v| v.online && !v.catalog.is_empty());
         let id = std::env::var("ASTRA_TEST_SESSION").expect("prepare a disposable stored turn");
         assert!(h.view.catalog.iter().any(|item| item.id == id));
         h.open(&id, false).unwrap();
         wait(&mut h, |v| v.online && !v.rows.is_empty());
         println!("profile recovered, selected catalog entry and loaded real session history");
-        allowed.store(false, Ordering::Release);
+        let second = profile.dial().unwrap();
+        second.ping().unwrap();
+        h.client().unwrap().ping().unwrap();
+        drop(second);
+        h.client().unwrap().ping().unwrap();
+        let third = profile.dial().unwrap();
+        third.ping().unwrap();
+        assert_eq!(opened.load(Ordering::Relaxed), 3);
+        allowed.send(false).unwrap();
         wait(&mut h, |v| !v.online);
         assert!(h.view.rows.is_empty() && h.view.catalog.is_empty() && h.client().is_none());
         assert_eq!(runtime.block_on(remote).unwrap(), 1);
+        assert!(third.is_closed());
         println!("revoked, all rows cleared");
     }
 }

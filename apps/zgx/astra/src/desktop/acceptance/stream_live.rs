@@ -240,10 +240,12 @@ fn isolated_stream_timing() {
         assert!(key.is_file() && key.mode() & 0o777 == 0o600);
         drop(d);
         drop(window);
+        let opened = peer.stream_count();
         let (accepted, denied) = peer.finish();
         assert_eq!(denied, 0);
-        // One authenticated connection per tab, plus auxiliary channels.
-        assert!(accepted >= count);
+        assert_eq!(accepted, 1);
+        assert!(opened >= count);
+        report["iroh_streams"] = json!(opened);
         report["iroh_connections"] = json!(accepted);
     }
     fs::write(base.join("client.json"), report.to_string()).unwrap();

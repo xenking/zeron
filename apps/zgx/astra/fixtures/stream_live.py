@@ -131,7 +131,8 @@ def run_case(args, binaries, base, tabs, chunks, interval, streams=1):
             pair.native_test(TEST, **config_env)
         samples = json.loads((base / "client.json").read_text())
         if args.iroh:
-            assert samples.get("iroh_connections", 0) >= tabs, "missing authenticated Iroh connections"
+            assert samples.get("iroh_connections") == 1, "expected one shared Iroh connection"
+            assert samples.get("iroh_streams", 0) >= tabs, "missing authenticated Iroh streams"
         deadline = time.monotonic() + 8
         for i in range(streams):
             expected = " ".join(f"S{i * chunks + k:04}ж" for k in range(chunks))
@@ -175,6 +176,7 @@ def run_case(args, binaries, base, tabs, chunks, interval, streams=1):
                 **{key: report[key]})
     if args.iroh:
         case["iroh_connections"] = samples["iroh_connections"]
+        case["iroh_streams"] = samples["iroh_streams"]
     return case
 
 

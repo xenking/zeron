@@ -407,7 +407,7 @@ fn can_discover(socket: &Path) -> bool {
     default_route(socket) && local_start::missing(socket)
 }
 
-const SDK_REVISION: &str = "54ad114a11687ebd189feb9db91ffbf14c560c83";
+const SDK_REVISION: &str = "753d5edf3a140fc924f72e65f114a695d1b10e56";
 const BUNDLE_075: &str = "cd555c0c089eacd5fac80b7bc21821fe98412150";
 const BUNDLE_074: &str = "3227174fa150bbedc6533988b0b3926a3af5ccee";
 const BUNDLE_073: &str = "0d3dd9499e3a1b3fb4adc9bcc37e1cb31f4169fc";
@@ -560,6 +560,7 @@ struct Network {
     relay_only: bool,
 }
 
+#[derive(PartialEq)]
 struct RelayPolicy {
     relays: Vec<iroh::RelayUrl>,
     relay_only: bool,
@@ -633,15 +634,38 @@ impl RelayPolicy {
     }
 
     fn connect(self, target: &str, home: &Path) -> Result<sdk::IrohConnection> {
-        use iroh::{Endpoint, RelayMode, endpoint::presets};
         let address = self.address(target)?;
+        self.endpoint(home)?.dial(address).map_err(reason)
+    }
+
+    fn endpoint(self, home: &Path) -> Result<Arc<sdk::IrohEndpoint>> {
+        use iroh::{Endpoint, RelayMode, endpoint::presets};
+        // A relay routes an identity to its latest connection. Binding a
+        // fresh endpoint per tab would strand the older tabs on that relay.
+        struct Bound {
+            home: PathBuf,
+            id: iroh::EndpointId,
+            policy: RelayPolicy,
+            endpoint: std::sync::Weak<sdk::IrohEndpoint>,
+        }
+        static ACTIVE: std::sync::Mutex<Vec<Bound>> = std::sync::Mutex::new(Vec::new());
         let identity = sdk::IrohIdentity::load_or_create(home)
             .map_err(|_| "Check the Jcode Iroh identity and file permissions")?;
+        let id = identity.endpoint_id();
+        let mut active = ACTIVE.lock().map_err(|_| "Iroh endpoint unavailable")?;
+        active.retain(|entry| entry.endpoint.strong_count() > 0);
+        if let Some(entry) = active
+            .iter()
+            .find(|e| e.id == id && e.home == home && e.policy == self)
+            && let Some(endpoint) = entry.endpoint.upgrade()
+        {
+            return Ok(endpoint);
+        }
         // A private relay list must not publish the local endpoint to public discovery.
         let mut builder = if self.relays.is_empty() {
             Endpoint::builder(presets::N0)
         } else {
-            Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom(self.relays))
+            Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom(self.relays.clone()))
         };
         if self.relay_only {
             builder = builder.clear_ip_transports();
@@ -650,8 +674,15 @@ impl RelayPolicy {
         if let Some(roots) = super::peer_tests::loopback_roots(home) {
             builder = builder.ca_tls_config(roots);
         }
-        sdk::IrohConnection::dial(builder.secret_key(identity.into_secret_key()), address)
-            .map_err(reason)
+        let endpoint = sdk::IrohEndpoint::bind(builder.secret_key(identity.into_secret_key()))
+            .map_err(reason)?;
+        active.push(Bound {
+            home: home.to_owned(),
+            id,
+            policy: self,
+            endpoint: Arc::downgrade(&endpoint),
+        });
+        Ok(endpoint)
     }
 }
 
