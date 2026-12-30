@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
@@ -439,6 +439,85 @@ pub struct View {
     pub transcript_id: u64,
     pub transcribing: bool,
     pub voice: Option<crate::voice::Settings>,
+    #[serde(skip)]
+    pub(crate) verified_voice_host: bool,
+    #[serde(skip)]
+    pub(crate) wav: WavSlot,
+}
+
+// A submitted WAV belongs to its socket even after the UI discards the
+// result or switches sessions. Live dictation has its own connection.
+#[derive(Clone, Default)]
+pub(crate) struct WavSlot(Arc<AtomicBool>);
+
+impl WavSlot {
+    const BUSY: &str = "Previous recording is still processing. Try again shortly.";
+
+    pub(crate) fn check(&self) -> Result {
+        if self.0.load(Ordering::Acquire) {
+            return Err(Self::BUSY.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn start(
+        &self,
+        transcribe: impl FnOnce() -> Result<String> + Send + 'static,
+    ) -> Result<crate::voice::Transcript> {
+        struct Upload(Arc<AtomicBool>);
+        impl Drop for Upload {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        if self.0.swap(true, Ordering::AcqRel) {
+            return Err(Self::BUSY.into());
+        }
+        let upload = Upload(self.0.clone());
+        let (tx, rx) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("astra-transcribe".into())
+            .spawn(move || {
+                let result = transcribe();
+                drop(upload);
+                let _ = tx.send(result);
+            })
+            .map_err(|_| "Could not start transcription")?;
+        Ok(rx)
+    }
+}
+
+#[test]
+fn discarded_wav_does_not_release_a_busy_connection_or_block_a_new_one() {
+    let mut view = View::default();
+    let (release, wait) = mpsc::channel();
+    let response = view
+        .wav
+        .start(move || {
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok("discarded".into())
+        })
+        .unwrap();
+    drop(response);
+    view.clear_session(42);
+    assert!(view.wav.check().is_err());
+    assert!(
+        view.wav
+            .start(|| panic!("a second WAV must not be sent"))
+            .is_err()
+    );
+    assert!(View::default().wav.check().is_ok());
+    release.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while view.wav.check().is_err() {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(2));
+    }
+    let next = view.wav.start(|| Ok("new".into())).unwrap();
+    assert_eq!(
+        next.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(),
+        "new"
+    );
 }
 
 enum Action {
@@ -767,6 +846,8 @@ impl View {
             server: mem::take(&mut self.server),
             revision: self.revision.take(),
             capabilities: mem::take(&mut self.capabilities),
+            verified_voice_host: self.verified_voice_host,
+            wav: self.wav.clone(),
             catalog: mem::take(&mut self.catalog),
             ..View::default()
         }
@@ -844,6 +925,7 @@ impl Worker {
             revision: client.runtime_identity.as_ref().map(|r| r.git_hash.clone()),
             host_id: client.openrig_self_host_id().map(str::to_owned),
             capabilities: client.capabilities.clone(),
+            verified_voice_host: Profile::can_verify_peer(&client),
             ..View::default()
         };
         Self {

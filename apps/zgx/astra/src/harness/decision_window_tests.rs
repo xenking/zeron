@@ -168,6 +168,38 @@ fn keyboard_editing_other_and_comments_escapes_back_to_the_composer() {
 }
 
 #[test]
+fn other_enter_advances_only_for_an_active_photo_on_that_answer() {
+    window(|app, state, trace| {
+        let mut d = request();
+        d["can_attach"] = json!(true);
+        d["images"] = json!([
+            {"id":"a","name":"option.png","question":1,"label":"Integration tests"},
+            {"id":"b","name":"other.png","question":2}
+        ]);
+        state["j"]["decisions"] = json!([d]);
+        publish(app, state);
+        click(app, "#ask-option-1-2");
+        click(app, "#ask-other-1");
+        keys(app, &["Enter"]);
+        assert!(app.find("#ask-other-1").is_some());
+
+        click(app, "#ask-tab-2");
+        click(app, "#ask-other-2");
+        keys(app, &["Enter"]);
+        assert!(app.find("#ask-review").is_some());
+        assert!(app.tree().contains("Image attached"));
+
+        click(app, "#ask-back");
+        click(app, "#ask-option-2-1");
+        click(app, "#ask-other-2");
+        keys(app, &["Enter"]);
+        assert!(app.find("#ask-other-2").is_some());
+        assert!(app.tree().contains("Not included"));
+        assert!(!trace.borrow().iter().any(|e| e["op"] == "decision"));
+    });
+}
+
+#[test]
 fn compact_card_switches_to_stacked_options_and_retains_per_question_attachments() {
     window(|app, state, trace| {
         app.ui.scene.borrow_mut().resize(820., 740.);

@@ -458,6 +458,20 @@ impl Desktop {
                 .iter()
                 .position(|t| t.host.session_scope() == host.session_scope() && t.target == target)
         {
+            // A search hit can point back to this very editor. Only an unchanged
+            // personal attachment may keep its in-progress dictation.
+            let current = &self.tabs[index];
+            if self.recording.is_some()
+                && index == self.active
+                && !managed
+                && !current.managed
+                && current.harness.view.online
+                && !current.harness.view.read_only
+                && current.harness.view.session_id == target
+            {
+                self.search.clear();
+                return Ok(());
+            }
             self.focus(index);
             let tab = &mut self.tabs[index];
             if managed {
@@ -2040,6 +2054,36 @@ mod guard_tests {
         desk.act(json!({"op":"reviewed","token":token})).unwrap();
         assert_eq!(desk.tab().draft.text, "check delivery");
         assert!(!desk.tab().draft.uncertain);
+    }
+
+    #[test]
+    fn reopening_the_active_personal_chat_keeps_dictation_until_ownership_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let host = Host {
+            name: "Fixture".into(),
+            profile: Profile::Ssh {
+                alias: "fixture".into(),
+            },
+            self_host_id: None,
+        };
+        let target = Some("session_chat".to_string());
+        desk.select(host.clone(), target.clone(), false, false)
+            .unwrap();
+        let tab = &mut desk.tabs[desk.active];
+        tab.harness.view.online = true;
+        tab.harness.view.session_id = target.clone();
+        let token = tab.token();
+        desk.recording = Some(Recording::fixture(token.clone(), "keep this clip"));
+        desk.act(json!({"op":"open", "token":token, "arg":{"id":"session_chat"}}))
+            .unwrap();
+        assert_eq!(desk.recording.as_ref().unwrap().owner, token);
+
+        // The fixture has no connected server. Rebinding to a managed owner
+        // must stop the clip even when the subsequent read-only attach fails.
+        assert!(desk.select(host, target, true, false).is_err());
+        assert!(desk.tab().managed);
+        assert!(desk.recording.is_none());
     }
 
     #[test]

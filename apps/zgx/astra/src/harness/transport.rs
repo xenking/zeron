@@ -70,12 +70,15 @@ impl Profile {
         self.dial_with_applets(false)
     }
 
+    pub(super) fn can_verify_peer(active: &JcodeClient) -> bool {
+        !active.is_closed()
+            && (active.local_session_daemon().is_some() || active.openrig_self_host_id().is_some())
+    }
+
     /// Open a separate request channel, without attaching the active session.
     /// The same socket path can name a different server after a restart.
     pub(crate) fn same_host_connection(&self, active: &JcodeClient) -> Result<JcodeClient> {
-        if active.is_closed()
-            || (active.local_session_daemon().is_none() && active.openrig_self_host_id().is_none())
-        {
+        if !Self::can_verify_peer(active) {
             return Err("Reconnect to the selected Jcode host.".into());
         }
         let peer = self

@@ -31,16 +31,25 @@ impl Session {
         std::thread::Builder::new()
             .name("zeron-live-dictation".into())
             .spawn(move || {
-                let outcome = connect()
-                    .and_then(|client| client.transcribe_stream_start().ok())
-                    .and_then(|mut stream| {
-                        if pump(&audio, &stop, &latest, &mut stream) {
-                            stream.finish().ok().filter(|text| text.len() <= MAX_TEXT)
-                        } else {
-                            let _ = stream.cancel();
-                            None
-                        }
-                    });
+                let outcome = connect().and_then(|client| {
+                    // A slow private handshake may outlive the recording. A
+                    // queued Finish still owns its audio, a dropped sender does not.
+                    let finishing = match stop.try_recv() {
+                        Err(mpsc::TryRecvError::Disconnected) => return None,
+                        Err(mpsc::TryRecvError::Empty) => false,
+                        Ok(()) => true,
+                    };
+                    if audio.failed.load(Ordering::Acquire) {
+                        return None;
+                    }
+                    let mut stream = client.transcribe_stream_start().ok()?;
+                    if pump(&audio, &stop, &latest, &mut stream, finishing) {
+                        stream.finish().ok().filter(|text| text.len() <= MAX_TEXT)
+                    } else {
+                        let _ = stream.cancel();
+                        None
+                    }
+                });
                 // Provider diagnostics may contain personal data. Never publish
                 // them, retry a chunk, or submit the same audio as a WAV.
                 let _ = tx.send(outcome.ok_or_else(|| ERROR.to_owned()));
@@ -77,9 +86,9 @@ fn pump(
     stop: &Receiver<()>,
     latest: &Mutex<Option<String>>,
     stream: &mut jcode_sdk::TranscriptionStream,
+    mut finishing: bool,
 ) -> bool {
     let mut at = 0;
-    let mut finishing = false;
     let mut block = Vec::with_capacity(BLOCK);
     loop {
         if !finishing {
@@ -137,7 +146,7 @@ mod tests {
     // launch, account, agent or speech provider is needed.
     #[test]
     fn private_pcm_has_replaceable_previews_one_final_and_no_retries() {
-        for mode in ["finish", "cancel", "error"] {
+        for mode in ["finish", "cancel", "error", "early_cancel", "early_finish"] {
             let dir = tempfile::tempdir().unwrap();
             let socket = dir.path().join("speech");
             let listener = UnixListener::bind(&socket).unwrap();
@@ -192,8 +201,41 @@ mod tests {
             .unwrap();
             let audio = Arc::new(Audio::new());
             let mut clock = Clock::new(16_000).unwrap();
-            audio.capture(&mut clock, &[0.25; BLOCK], 1);
-            let session = Session::start(move || Some(client), audio.clone()).unwrap();
+            let samples = if mode == "early_finish" { 17 } else { BLOCK };
+            audio.capture(&mut clock, &[0.25; BLOCK][..samples], 1);
+            let (resume, hold) = mpsc::channel();
+            let session = Session::start(
+                move || {
+                    if mode.starts_with("early_") {
+                        hold.recv_timeout(Duration::from_secs(4)).unwrap();
+                    }
+                    Some(client)
+                },
+                audio.clone(),
+            )
+            .unwrap();
+            if mode == "early_cancel" {
+                drop(session);
+                resume.send(()).unwrap();
+                let (actions, lengths) = peer.join().unwrap();
+                assert!(actions.is_empty() && lengths.is_empty());
+                continue;
+            }
+            if mode == "early_finish" {
+                let result = session.finish();
+                resume.send(()).unwrap();
+                assert_eq!(
+                    result
+                        .recv_timeout(Duration::from_secs(4))
+                        .unwrap()
+                        .unwrap(),
+                    "final words"
+                );
+                let (actions, lengths) = peer.join().unwrap();
+                assert_eq!(actions, ["start", "push", "finish"]);
+                assert_eq!(lengths, [17]);
+                continue;
+            }
             let wait_preview = |session: &Session| {
                 let until = Instant::now() + Duration::from_secs(4);
                 loop {

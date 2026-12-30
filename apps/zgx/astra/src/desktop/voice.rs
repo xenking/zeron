@@ -2,7 +2,7 @@
 //! audio or gains access to a managed session's direct command channel.
 use super::*;
 use crate::voice::{Clip, STREAM, Transcript};
-use std::sync::mpsc::{self, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 
 pub(super) struct Field {
     key: String,
@@ -65,6 +65,7 @@ impl Desktop {
     pub(super) fn voice_live(&self, tab: &Tab) -> bool {
         matches!(tab.host.profile, Profile::ThisMac { .. })
             && self.voice_eligible(tab)
+            && tab.harness.view.verified_voice_host
             && tab.harness.view.capabilities.iter().any(|s| s == STREAM)
     }
 
@@ -82,6 +83,7 @@ impl Desktop {
             // never stall the audio stream of the next recording.
             Some(move || profile.same_host_connection(&active).ok())
         } else {
+            source.harness.view.wav.check()?;
             None
         };
         Recording::start(self.tab().token(), client).map_err(|e| e.to_string())
@@ -394,6 +396,7 @@ impl Desktop {
                     .harness
                     .search_client()
                     .ok_or("The selected voice host disconnected.")?;
+                let slot = source.harness.view.wav.clone();
                 let clip = self
                     .recording
                     .take()
@@ -402,19 +405,11 @@ impl Desktop {
                     .map_err(|e| e.to_string())?;
                 let rx = match clip {
                     Clip::Live(rx) => rx,
-                    Clip::Wav(wav) => {
-                        let (tx, rx) = mpsc::sync_channel(1);
-                        std::thread::Builder::new()
-                            .name("role-dictation".into())
-                            .spawn(move || {
-                                let result = client.transcribe_audio(wav, None).map_err(|_| {
-                                    "Transcription failed on the selected host.".to_owned()
-                                });
-                                let _ = tx.send(result);
-                            })
-                            .map_err(|_| "Could not start dictation.")?;
-                        rx
-                    }
+                    Clip::Wav(wav) => slot.start(move || {
+                        client
+                            .transcribe_audio(wav, None)
+                            .map_err(|_| "Transcription failed on the selected host.".to_owned())
+                    })?,
                 };
                 if let Some(c) = self.role_voice.as_mut() {
                     c.stage = Stage::Waiting(rx);
@@ -505,6 +500,7 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     #[test]
     fn live_voice_requires_an_eligible_personal_host_and_both_capabilities() {
@@ -516,6 +512,12 @@ mod tests {
         assert!(d.voice_eligible(d.tab()));
         assert!(!d.voice_live(d.tab()));
         d.tabs[0].harness.view.capabilities.push(STREAM.into());
+        // A new bridge may advertise STREAM while the older daemon cannot
+        // prove its identity to a second connection. Keep WAV available.
+        assert!(!d.voice_live(d.tab()));
+        assert!(d.voice_eligible(d.tab()));
+        assert!(d.begin_recording(d.tab(), &json!({"live":true})).is_err());
+        d.tabs[0].harness.view.verified_voice_host = true;
         assert!(d.voice_live(d.tab()));
         assert!(!d.voice_source(d.tab())); // OpenRig requires a verified live source.
         d.tabs[0].managed = true;
@@ -537,6 +539,40 @@ mod tests {
         };
         assert!(!d.voice_live(d.tab()));
         assert!(!d.voice_eligible(d.tab()));
+    }
+
+    #[test]
+    fn wav_busy_rejects_capture_before_opening_the_device_and_clears_on_error() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(profile.path().join("profile")).unwrap()).unwrap();
+        let v = &mut d.tabs[0].harness.view;
+        v.online = true;
+        v.capabilities = vec!["transcribe_v1".into(), STREAM.into()];
+        v.verified_voice_host = true;
+        let (release, wait) = mpsc::channel();
+        let reply = v
+            .wav
+            .start(move || {
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                Err("timeout".into())
+            })
+            .unwrap();
+        assert!(d.voice_live(d.tab()));
+        let error = d
+            .dictation(&json!({"action":"record","live":false}))
+            .unwrap_err();
+        assert!(error.contains("still processing"));
+        assert!(d.recording.is_none());
+        assert!(!d.tab().harness.view.transcribing);
+        release.send(()).unwrap();
+        assert_eq!(
+            reply
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap_err(),
+            "timeout"
+        );
+        assert!(d.tab().harness.view.wav.check().is_ok());
     }
 
     #[test]

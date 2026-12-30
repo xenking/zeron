@@ -55,9 +55,10 @@ local function answerState(p, i, q)
     for k, option in ipairs(q.options) do
         if not a.landing and recommended(option) then a.landing = k end
         local key = i .. "-" .. option.label
-        local slot = if private or Voice.sensitive(option.label) then nil else "n" .. i .. "-" .. k
+        local sensitive = private or Voice.sensitive(option.label .. " " .. (option.description or ""))
+        local slot = if sensitive then nil else "n" .. i .. "-" .. k
         local text = p.inputState(input, "comment-" .. key, "", slot)
-        a.comments[k] = { text = text, ref = ui.ref(), sensitive = slot == nil, open = p.inputState(input, "open-" .. key, trimmed(text:peek()) ~= "") }
+        a.comments[k] = { text = text, ref = ui.ref(), sensitive = sensitive, open = p.inputState(input, "open-" .. key, trimmed(text:peek()) ~= "") }
         local before = text:peek()
         ui.effect(function()
             local value = text:get()
@@ -78,14 +79,14 @@ local function answerState(p, i, q)
         if image.label then return table.find(selected:get(), image.label) ~= nil end
         return q.allow_other and (q.multi_select or #selected:get() == 0)
     end
-    function a.hasImage()
+    function a.hasOtherImage()
         for _, image in ipairs(p.now:get().images or {}) do
-            if image.question == i and a.includes(image) then return true end
+            if image.question == i and not image.label and a.includes(image) then return true end
         end
         return false
     end
     function a.filled()
-        return #selected:get() > 0 or trimmed(other:get()) ~= "" or a.hasImage()
+        return #selected:get() > 0 or trimmed(other:get()) ~= "" or a.hasOtherImage()
     end
     function a.response()
         local labels, notes = {}, {}
@@ -255,12 +256,12 @@ return ui.component(function(p)
     local function switch(e, by)
         if tab:peek() == last and by == 1 and e.key == "Tab" then release() else go(tab:peek() + by) end
     end
-    local function inputKey(e, own)
+    local function inputKey(e, answer)
         if e.cmd or e.ctrl or e.alt then return false end
         if e.key == "Escape" or (e.shift and e.key == "Tab") then focus(frame)
         elseif e.key == "Tab" then switch(e, 1)
         elseif e.key == "Enter" and not e.shift then
-            if own and trimmed(own:peek()) ~= "" then advance() end
+            if answer and (trimmed(answer.own:peek()) ~= "" or answer.hasOtherImage()) then advance() end
         else return false end
         return true
     end
@@ -469,7 +470,7 @@ return ui.component(function(p)
                 end
                 if answer.other then table.insert(out, answer.other) end
                 if #out > 0 then return table.concat(out, "\n") end
-                return if a.hasImage() then "Image attached" else "Unanswered"
+                return if a.hasOtherImage() then "Image attached" else "Unanswered"
             end
             rows[i] = ui.ref()
             list[i] = ui.row {
@@ -498,7 +499,7 @@ return ui.component(function(p)
                 Voice.field({ input_id="ask-other-"..i, input_ref=a.ownRef, name="Other answer",
                     placeholder="Other answer",value=a.own,size="sm",grow=1,
                     on_focus_change=function(here)if here then cursor:set(#q.options+1) end end,
-                    on_key=function(e)return inputKey(e,a.own)end },
+                    on_key=function(e)return inputKey(e,a)end },
                     "answer-"..d.stamp.."-"..i,false,nil,{decision=d.stamp,source=d.source,sensitive=a.sensitive}) },
             attach(i,"other",nil),
         }

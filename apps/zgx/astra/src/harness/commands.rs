@@ -557,17 +557,14 @@ impl Worker {
         let client = self.client.clone();
         let current = self.current.clone();
         let generation = self.view.generation;
-        let (tx, rx) = mpsc::sync_channel(1);
         // The SDK can wait up to ten minutes. Keep draining session events,
         // including approval requests, while this particular binding waits.
-        thread::Builder::new()
-            .name("astra-transcribe".into())
-            .spawn(move || {
-                if current.load(Ordering::Acquire) == generation {
-                    let _ = tx.send(client.transcribe_audio(wav, None).map_err(reason));
-                }
-            })
-            .map_err(|_| "Could not start transcription")?;
+        let rx = self.view.wav.start(move || {
+            if current.load(Ordering::Acquire) != generation {
+                return Err("Transcription interrupted".into());
+            }
+            client.transcribe_audio(wav, None).map_err(reason)
+        })?;
         self.view.transcribing = true;
         self.session.voice = Some(rx);
         Ok(())
