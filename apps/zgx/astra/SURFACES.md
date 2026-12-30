@@ -17,7 +17,7 @@ Pass this JSON to `applet`. Give each review a unique session-local instance ID.
 }
 ```
 
-The owner can accept or request changes. The latter opens the optional note. Text entered by keyboard or dictation remains local until the owner sends the review. `review.approve` and `review.request_changes` carry `args.change_id` and the current `state.note`. The action goes through the server to the mounting session, including when a worker requested the review from its parent.
+The owner can accept or request changes. The latter opens the optional note. The agent receives the note only when the owner sends the review. Dictation sends audio through Jcode to the configured speech provider. Live mode sends it while recording. Provisional words are displayed only in the active editor. `review.approve` and `review.request_changes` carry `args.change_id` and the current `state.note`. The action goes through the server to the mounting session, including when a worker requested the review from its parent.
 
 Use `wait: true` only when blocked on the owner's answer. Otherwise omit `wait` and expect a later notification. Use the same instance for updates. Closing the expanded view only changes the local presentation. A mount acknowledgement does not mean the user saw a card. An action conveys feedback and grants no additional authority. Never replay a side effect from a repeated notice.
 
@@ -90,7 +90,7 @@ For a file reveal, let the user request it using an ordinary named event, then f
 
 ## Interoperability and limits
 
-Zeron opts in to `supports_applets` for ordinary chat connections. Jcode compiles Express into typed `jcode.applet/1` documents. The implementation reuses the [pinned Jcode types](https://github.com/xenking/jcode/tree/5dbd6da36bf4ca3e3449ced9a0a3e810a24b7f65/crates/jcode-applet-types) and native Zeron UI components. It has no GPUI or browser runtime dependency.
+Zeron opts in to `supports_applets` for ordinary chat connections. Jcode compiles Express into typed `jcode.applet/1` documents. The implementation reuses the [pinned Jcode types](https://github.com/xenking/jcode/tree/2512e6a2c3b9f7db3c28a76875dc4119ba7f7b4c/crates/jcode-applet-types) and native Zeron UI components. It has no GPUI or browser runtime dependency.
 
 [A2UI inference formats](https://a2ui.org/concepts/inference-formats/) distinguish authoring syntax from the wire representation. [Niach's Rust compiler](https://github.com/Niach/a2ui-express-compiler-rust/tree/125bd3945ab93ee85dbae33a46d2a9490ed127ee) emits A2UI 1.0 surface messages. Those would require a separate mapping to Jcode nodes, state and actions. [Niach's gen-eui](https://github.com/Niach/a2ui-gen-eui/tree/356e8d4ca5ceec9e0dd14ef762a5fe49516779e6) generates Express with a local GGUF model. Both repositories use Apache-2.0. Neither dependency is bundled.
 

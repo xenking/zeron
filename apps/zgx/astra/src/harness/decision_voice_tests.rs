@@ -490,3 +490,202 @@ fn discarded_transcription_cannot_reach_the_next_answer_or_the_main_draft() {
         assert!(!trace.borrow().iter().any(|e| e["op"] == "send"));
     });
 }
+
+fn provisional(app: &zgx_script::testing::TestApp, token: &Value, field: &str, partial: &str) {
+    use zgx_script::Value as Lua;
+    let frame = json!({"token":token, "field":field, "voice_partial":partial,
+        "voice_levels":[0.1,0.2,0.5,1.,0.7,0.4,0.1,0.2,0.2,0.3,0.1,0.15,0.25,0.4,0.85,1.,0.6,0.3,0.6,0.75,0.5,0.2,0.12,0.21,0.67,0.4,0.16]});
+    app.host
+        .shared("astra.voice", Lua::Nil)
+        .set(Lua::from_json(&frame.to_string()).unwrap());
+    app.frames(12);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn live_feedback_revises_the_selection_without_persisting_words_or_sending() {
+    window(|app, state, trace| {
+        state["voice_live"] = json!(true);
+        state["j"]["capabilities"] = json!(["transcribe_v1", "transcribe_stream_v1"]);
+        let mut card = item("voice", "What should change?", "Reviewer");
+        card["fields"] = json!([
+            {"id":"note","label":"Review note","kind":"multiline"},
+            {"id":"short","label":"Title","kind":"text"}
+        ]);
+        card["choices"] = json!([]);
+        card["questions"] = json!([]);
+        state["j"]["decisions"] = json!([card]);
+        publish(app, state);
+        let text = "Please 🌿 check here.";
+        let target = "#decision-voice-note";
+        app.fill(target, text);
+        let editor = app.ui.focused_editor().unwrap();
+        let start = text.find("check").unwrap();
+        editor.set_selection(start + 5, start);
+        app.click("#dictate-decision-voice-note");
+        assert!(
+            trace
+                .borrow()
+                .iter()
+                .any(|v| v["op"] == "voice" && v["arg"]["live"] == true)
+        );
+        state["recording"] = json!(true);
+        publish(app, state);
+        let field = "decision-voice-note";
+        provisional(app, &json!("another"), field, "wrong tab");
+        provisional(app, &state["token"], "decision-voice-short", "wrong field");
+        assert!(editor.editor.borrow().preedit().is_none());
+        assert_eq!(app.ui.focused_editor().unwrap().node, editor.node);
+        for phrase in ["reconsider", "проверь ещё раз"] {
+            provisional(app, &state["token"], field, phrase);
+            assert_eq!(editor.value().get(), text);
+            assert_eq!(editor.editor.borrow().preedit().unwrap().text, phrase);
+            assert!(
+                !trace
+                    .borrow()
+                    .iter()
+                    .any(|v| v.to_string().contains(phrase))
+            );
+        }
+        let wave = app.bounds("#voice-wave");
+        let bounds = app.bounds(target);
+        assert!(
+            wave.width > bounds.width * 0.65 && wave.y > bounds.y + bounds.height * 0.4,
+            "wave={wave:?}, field={bounds:?}"
+        );
+        crate::ui_tests::capture(app, "voice-62-selection", 1320, 846);
+        assert!(app.host.run_command("shell.dictate"));
+        app.frames(3);
+        assert!(
+            trace
+                .borrow()
+                .iter()
+                .any(|v| v["arg"]["action"] == "finish" && v["arg"]["field"] == field)
+        );
+        state["recording"] = json!(false);
+        state["j"]["transcribing"] = json!(true);
+        publish(app, state);
+        assert!(app.find("#discard-decision-voice-note").is_some());
+        assert!(app.find("#voice-wave").is_none());
+        assert_eq!(app.tree().matches("Transcribing…").count(), 1);
+        crate::ui_tests::capture(app, "voice-62-wait", 1320, 846);
+        state["j"]["transcribing"] = json!(false);
+        state["j"]["transcript_id"] = json!(1);
+        state["j"]["transcript"] = json!("review");
+        publish(app, state);
+        assert_eq!(editor.value().get(), "Please 🌿 review here.");
+        assert_eq!(editor.selection(), (start + 6, start + 6));
+        assert!(editor.editor.borrow().preedit().is_none());
+        assert!(editor.undo());
+        assert_eq!(editor.value().get(), text);
+        assert!(
+            !trace
+                .borrow()
+                .iter()
+                .any(|v| v["op"] == "send" || v["op"] == "decision")
+        );
+    });
+}
+
+#[test]
+fn live_feedback_shortcut_respects_focus_sensitive_answers_and_undo() {
+    window(|app, state, trace| {
+        state["voice_live"] = json!(true);
+        state["j"]["capabilities"] = json!(["transcribe_v1", "transcribe_stream_v1"]);
+        let mut request = item("answer", "Pick a reviewer", "Team");
+        request["questions"][0]["allow_other"] = json!(true);
+        state["j"]["decisions"] = json!([request]);
+        publish(app, state);
+        app.fill("#ask-other-1", "Morgan");
+        let editor = app.ui.focused_editor().unwrap();
+        editor.set_selection(0, 6);
+        assert!(app.host.run_command("shell.dictate"));
+        app.frames(5);
+        let field = "answer-answer-1";
+        assert!(
+            trace
+                .borrow()
+                .iter()
+                .any(|v| v["arg"]["action"] == "record" && v["arg"]["field"] == field)
+        );
+        state["recording"] = json!(true);
+        publish(app, state);
+        provisional(app, &state["token"], field, "Sam");
+        assert_eq!(editor.editor.borrow().preedit().unwrap().text, "Sam");
+        crate::ui_tests::capture(app, "voice-62-short", 1320, 846);
+        let wave = app.bounds("#voice-wave");
+        let bar = app.bounds("#voice-bar-3");
+        let cross = app.bounds("#cancel-answer-answer-1");
+        assert!(
+            wave.width >= 36.
+                && bar.height >= 10.
+                && wave.x + wave.width <= cross.x
+                && wave.y < cross.y + cross.height
+                && bar.x >= wave.x,
+            "wave={wave:?}, bar={bar:?}, cancel={cross:?}"
+        );
+        app.click("#cancel-answer-answer-1");
+        state["recording"] = json!(false);
+        publish(app, state);
+        assert!(editor.editor.borrow().preedit().is_none());
+        assert_eq!(editor.value().get(), "Morgan");
+        assert_eq!(editor.selection(), (0, 6));
+        let mut private = item("private", "Enter the API key", "Team");
+        private["questions"][0]["allow_other"] = json!(true);
+        state["j"]["decisions"] = json!([private]);
+        publish(app, state);
+        app.click("#ask-other-1");
+        assert!(app.host.run_command("shell.dictate"));
+        app.click("#ask-comment-1-1");
+        app.frames(5);
+        assert!(app.find("#dictate-answer-private-1").is_none());
+        assert!(app.find("#record-private-1-1").is_none());
+        assert_eq!(
+            trace
+                .borrow()
+                .iter()
+                .filter(|e| e["arg"]["action"] == "record")
+                .count(),
+            1
+        );
+    });
+}
+
+#[test]
+fn live_composer_uses_the_caret_and_retains_explicit_review() {
+    window(|app, state, trace| {
+        state["voice_live"] = json!(true);
+        state["j"]["capabilities"] = json!(["transcribe_v1", "transcribe_stream_v1"]);
+        state["draft"]["text"] = json!("Review for Friday");
+        publish(app, state);
+        app.click("#draft");
+        let editor = app.ui.focused_editor().unwrap();
+        editor.set_selection(6, 6);
+        app.click("#voice-start");
+        state["recording"] = json!(true);
+        publish(app, state);
+        provisional(app, &state["token"], "", "the changes");
+        assert_eq!(
+            editor.editor.borrow().preedit().unwrap().text,
+            " the changes"
+        );
+        crate::ui_tests::capture(app, "voice-62-composer", 1320, 846);
+        app.click("#voice-finish");
+        state["recording"] = json!(false);
+        state["j"]["transcribing"] = json!(true);
+        publish(app, state);
+        assert!(app.find("#voice-discard-pending").is_some());
+        state["j"]["transcribing"] = json!(false);
+        state["j"]["transcript_id"] = json!(1);
+        state["j"]["transcript"] = json!("the final changes");
+        publish(app, state);
+        assert_eq!(editor.value().get(), "Review for Friday");
+        app.click("#voice-append");
+        // A second click can land before the server snapshot drops the preview.
+        app.click("#voice-append");
+        app.frames(6);
+        assert_eq!(editor.value().get(), "Review the final changes for Friday");
+        assert_eq!(app.ui.focused_editor().unwrap().node, editor.node);
+        assert!(!trace.borrow().iter().any(|v| v["op"] == "send"));
+    });
+}

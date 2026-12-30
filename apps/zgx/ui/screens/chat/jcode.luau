@@ -11,6 +11,7 @@ local Button = require("@ds/button")
 local M = {}
 local desktop = ui.shared("astra", {})
 local panel = ui.shared("astra.panel", "")
+local Capture = require("@app/screens/chat/voice_capture")
 local voiceTargets = ui.shared("astra.voice.comments", {})
 local installed = false
 local shared, store, route
@@ -531,6 +532,35 @@ function M.controls(session_id, model_open, slide)
 		last_wait = wait
 	end)
 	local modes = require("@app/screens/chat/modes")(skillAdapter, allowed)
+	local function mainClip()
+		local s = desktop:get()
+		return not voiceTargets:get()[s.token] and not (s.rig_voice and s.rig_voice.clip)
+	end
+	local function recording() return desktop:get().recording == true and mainClip() end
+	local function waiting() return desktop:get().j.transcribing == true and mainClip() end
+	local function cancel()
+		if recording() then fire("voice", { action = "cancel" })
+		elseif waiting() then command("dismiss_transcript") end
+	end
+	local voice
+	local function dictate()
+		local s = desktop:peek()
+		if not allowed() then M.show("Hosts") return end
+		if s.j.transcript or s.j.transcribing or (s.rig_voice and s.rig_voice.clip) or (s.recording and not recording()) then return end
+		if not table.find(s.j.capabilities or {}, "transcribe_v1") then M.show("Voice") return end
+		if s.recording then fire("voice", { action = "finish" }) return end
+		if voiceTargets:peek()[s.token] then
+			local targets = table.clone(voiceTargets:peek())
+			targets[s.token] = nil
+			voiceTargets:set(targets)
+		end
+		voice.focus()
+		fire("voice", { action = "record", live = Capture.live(s) })
+	end
+	voice = Capture.bind({ value = M.text }, "", recording, waiting, dictate, cancel)
+	voice.waiting = waiting
+	voice.spinner = function() return Capture.spinner("voice-discard-pending", cancel) end
+	voice.tooltip = function() return if Capture.live(desktop:get()) then "Dictate live with Soniox" else "Dictate" end
 	return {
 		editor_id = "draft", send_id = "send",
 		placeholder = ui.computed(function()
@@ -598,10 +628,7 @@ function M.controls(session_id, model_open, slide)
 		on_remove_cargo = function(id) if editable(desktop:peek()) then fire("remove_file", { path = id }) end end,
 		on_files = M.attach_files,
 		on_paste_image = paste_image,
-		dictating = ui.computed(function()
-			local s = desktop:get()
-			return s.recording == true and not voiceTargets:get()[s.token] and not (s.rig_voice and s.rig_voice.clip)
-		end),
+		dictation = voice,
         draft_preview = ui.column {w_full=true,
             modes.picker,
             require("@app/screens/chat/approvals").composer({
@@ -635,22 +662,10 @@ function M.controls(session_id, model_open, slide)
                 state=desktop,command=command,show=M.show,open=function(id) fire("open",{id=id}) end,
             },
             require("@app/screens/chat/voice_preview") {
-                state = desktop, text = M.text, command = command, active = allowed, panel = panel,
+                state = desktop, editor = voice, command = command, active = allowed, panel = panel,
             },
         },
-		on_dictate = function()
-			local s = desktop:peek()
-			if not allowed() then M.show("Hosts") return end
-			if s.j.transcript or s.j.transcribing or (s.rig_voice and s.rig_voice.clip) or (s.recording and voiceTargets:peek()[s.token]) then return end
-			if not table.find(s.j.capabilities or {}, "transcribe_v1") then M.show("Voice") return end
-			if not s.recording and voiceTargets:peek()[s.token] then
-				local targets = table.clone(voiceTargets:peek())
-				targets[s.token] = nil
-				voiceTargets:set(targets)
-			end
-			fire("voice", { action = if s.recording then "finish" else "record" })
-		end,
-		on_cancel_dictation = function() fire("voice", { action = "cancel" }) end,
+		on_dictate = dictate,
 		queue = ui.computed(function()
 			local s = desktop:get()
 			return if writable(s) then s.j.queue or {} else {}

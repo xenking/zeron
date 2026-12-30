@@ -28,6 +28,7 @@ fn fixture(width: f32) -> (TestApp, Json, Events) {
         host
     });
     app.ui.scene.borrow_mut().resize(width, 840.);
+    crate::desktop::voice_editor::install(&app.host, &app.ui);
     app.frames(8);
     state["token"] = json!("skill-a");
     state["j"]["online"] = json!(true);
@@ -204,6 +205,31 @@ fn changing_voice_provider_requires_confirmation_and_discard_preserves_draft() {
     }));
     assert!(app.tree().contains("Keep these words"));
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn live_voice_preference_only_changes_the_next_eligible_recording() {
+    let (mut app, mut state, events) = fixture(1320.);
+    state["j"]["local_voice_settings"] = json!(true);
+    state["j"]["voice"] = json!({"backend":"soniox","superwhisper":false,"bridge":false});
+    state["voice_live"] = json!(false);
+    apply(&mut app, &state);
+    assert!(app.host.run_command("voice"));
+    app.frames(24);
+    let switch = r#"role:switch "Live dictation""#;
+    assert!(app.find(switch).is_none());
+    state["voice_live"] = json!(true);
+    apply(&mut app, &state);
+    capture(&mut app, "voice-62-settings", 1320, 840);
+    app.click(switch);
+    app.keys("Escape");
+    app.frames(20);
+    assert!(!events.borrow().iter().any(|e| e["op"] == "voice"));
+    app.click("#voice-start");
+    app.frames(8);
+    assert!(events.borrow().iter().any(|e| e["op"] == "voice"
+        && e["arg"]["action"] == "record"
+        && e["arg"]["live"] == false));
 }
 
 #[test]

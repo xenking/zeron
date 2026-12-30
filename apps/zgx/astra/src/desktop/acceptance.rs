@@ -79,14 +79,20 @@ impl Window {
                 Lua::from_json(&desk.borrow().state().to_string()).unwrap(),
             );
             host.shared("astra.trace", desk.borrow_mut().trace_update(true).unwrap());
+            let meter = host.shared("astra.voice", Lua::from_json("{}").unwrap());
             host.action("astra", move |v| {
                 let Some(service) = service.upgrade() else {
                     return;
                 };
                 let mut d = service.borrow_mut();
+                let recording = d.recording.is_some();
                 if let Err(err) = d.invoke(&v) {
                     d.notice = err;
                     d.dirty = true;
+                }
+                if recording != d.recording.is_some() {
+                    drop(d);
+                    meter.set(Lua::from_json("{}").unwrap());
                 }
             });
             host
@@ -97,6 +103,7 @@ impl Window {
             TestApp::new(load)
         };
         app.ui.scene.borrow_mut().resize(1320., 846.);
+        voice_editor::install(&app.host, &app.ui);
         app.frames(8);
         Self { app, desk }
     }
@@ -105,7 +112,9 @@ impl Window {
         let start = Instant::now();
         loop {
             let mut d = self.desk.borrow_mut();
+            let recording = d.recording.is_some();
             let change = d.poll();
+            let meter = d.voice_update(recording);
             let trace = d.trace_update(change);
             let done = ready(&d);
             let data = change.then(|| Lua::from_json(&d.state().to_string()).unwrap());
@@ -115,6 +124,9 @@ impl Window {
             }
             if let Some(frame) = trace {
                 self.app.host.shared("astra.trace", Lua::Nil).set(frame);
+            }
+            if let Some(frame) = meter {
+                self.app.host.shared("astra.voice", Lua::Nil).set(frame);
             }
             self.app.frames(4);
             assert_eq!(self.app.error(), None);

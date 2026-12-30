@@ -32,6 +32,7 @@ mod rig_press;
 mod search;
 mod tracing;
 mod voice;
+pub(crate) mod voice_editor;
 use search::Search;
 
 // Stable across drafts, sessions and catalog reordering. Keep account names
@@ -1025,7 +1026,7 @@ impl Desktop {
             "new_draft":tab.target.is_none() && tab.harness.view.session_id.is_none(),
             "reveal_memory":tab.reveal_memory,"can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":draft,"rig":self.rig.view(),"workspace":tab.workspace.view,
             "rig_mail":self.mail_view(),"rig_press":self.press_view(),"rig_files":self.files_view(),
-            "notice":self.notice,"recording":self.recording.is_some(),"rig_voice":self.role_voice_view(),"jump":self.jump})
+            "notice":self.notice,"recording":self.recording.is_some(),"voice_live":self.voice_live(tab),"rig_voice":self.role_voice_view(),"jump":self.jump})
     }
     fn invoke(&mut self, payload: &Lua) -> Result<(), String> {
         // Bitmap userdata is opaque to JSON. Keep it in memory for this action only.
@@ -1755,6 +1756,9 @@ impl Desktop {
 
 impl Drop for Desktop {
     fn drop(&mut self) {
+        // Stop capture before profile I/O or disconnecting its host.
+        self.recording = None;
+        self.role_voice = None;
         let _ = self.save_layout();
         for tab in &mut self.tabs {
             let _ = tab.save(&self.store);
@@ -1847,6 +1851,7 @@ pub fn install(
 ) -> Result<(), String> {
     let mut desktop = Desktop::new(store)?;
     desktop.diagnostics = diagnostics;
+    voice_editor::install(host, &cx.ui);
     let app = Rc::new(RefCell::new(desktop));
     install_history_images(host, &app);
     let desk = Rc::downgrade(&app);
@@ -1861,6 +1866,9 @@ pub fn install(
         "astra.trace",
         app.borrow_mut().trace_update(true).unwrap_or(Lua::Nil),
     );
+    // A waveform tick must not republish the transcript or save the layout.
+    let voice = host.shared("astra.voice", Lua::from_json("{}").unwrap());
+    let reset_voice = voice.clone();
     let immediate = shared.clone();
     let listener = Rc::downgrade(&app);
     host.action("astra", move |payload| {
@@ -1879,6 +1887,7 @@ pub fn install(
         if desk.tab().token() != token || recording != desk.recording.is_some() {
             let value = Lua::from_json(&desk.state().to_string());
             drop(desk);
+            reset_voice.set(Lua::from_json("{}").unwrap());
             if let Some(value) = value {
                 immediate.set(value);
             }
@@ -1891,7 +1900,9 @@ pub fn install(
             let Some(app) = state.upgrade() else { break };
             let mut desk = app.borrow_mut();
             let start = Instant::now();
+            let recording = desk.recording.is_some();
             let changed = desk.poll();
+            let meter = desk.voice_update(recording);
             let frame = desk.trace_update(changed);
             let data = changed.then(|| desk.state());
             if start.elapsed() >= Duration::from_millis(100) {
@@ -1899,6 +1910,9 @@ pub fn install(
                     .event("ui", "slow", Some(start.elapsed().as_millis() as u64), 1);
             }
             drop(desk);
+            if let Some(preview) = meter {
+                voice.set(preview);
+            }
             if let Some(value) = data.and_then(|v| Lua::from_json(&v.to_string())) {
                 shared.set(value);
             }

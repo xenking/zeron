@@ -108,6 +108,80 @@ fn window(voice: bool) -> (Window, PathBuf, Value) {
     isolated_window(voice, "synthetic-only")
 }
 
+// Run via astra/fixtures/voice_live.py. The microphone is disabled in test
+// builds. Jcode's native daemon, bridge and Soniox adapter are real.
+#[test]
+#[ignore]
+fn isolated_live_dictation() {
+    let (mut w, base, _) = isolated_window(true, "synthetic-live-only");
+    assert!(w.desk.borrow().state()["voice_live"] == true);
+    w.app.fill("#draft", "Please");
+    let editor = w.app.ui.focused_editor().unwrap();
+    for cancel in [true, false] {
+        click(&mut w, "#voice-start");
+        w.settle(|d| {
+            assert!(d.notice.is_empty(), "{}", d.notice);
+            d.recording.is_some()
+        });
+        let mut first = false;
+        let mut revised = false;
+        for i in 0..10 {
+            let db = [0.01, 0.6, 0.18, 0.005, 0.9, 0.08][i % 6];
+            w.desk
+                .borrow_mut()
+                .recording
+                .as_mut()
+                .unwrap()
+                .feed_pcm(&[db; 5760]);
+            thread::sleep(Duration::from_millis(125));
+            w.settle(|d| {
+                assert!(d.recording.is_some(), "{}", d.notice);
+                assert_eq!(d.tab().draft.text, "Please");
+                assert!(!d.tab().harness.view.transcribing);
+                true
+            });
+            assert_eq!(w.app.ui.focused_editor().unwrap().node, editor.node);
+            assert_eq!(editor.value().get(), "Please");
+            if let Some(mark) = editor.editor.borrow().preedit() {
+                first |= mark.text == " check";
+                revised |= mark.text == " check the draft";
+            }
+            if revised && i >= 5 {
+                break;
+            }
+        }
+        assert!(
+            first && revised,
+            "Both revisions must appear while recording"
+        );
+        if cancel {
+            click(&mut w, r#"role:button "Cancel dictation""#);
+            w.settle(|d| d.recording.is_none());
+            assert!(editor.editor.borrow().preedit().is_none());
+            assert_eq!(editor.value().get(), "Please");
+            continue;
+        }
+        w.capture("voice-live-words");
+        click(&mut w, "#voice-finish");
+        w.settle(|d| d.recording.is_none() && d.tab().harness.view.transcribing);
+        assert!(w.app.find("#voice-discard-pending").is_some());
+        w.capture("voice-live-wait");
+        settle(&mut w, &base, |v| {
+            v.transcript.as_deref() == Some("Check the draft.")
+        });
+        assert_eq!(editor.value().get(), "Please");
+        click(&mut w, "#voice-append");
+        settle(&mut w, &base, |v| {
+            v.transcript_id == 1 && v.transcript.is_none()
+        });
+        assert_eq!(editor.value().get(), "Please Check the draft.");
+        assert!(editor.undo());
+        assert_eq!(editor.value().get(), "Please");
+    }
+    assert!(!w.desk.borrow().tab().harness.view.running);
+    fs::write(base.join("ok"), b"").unwrap();
+}
+
 fn isolated_window(voice: bool, scope: &str) -> (Window, PathBuf, Value) {
     let base = PathBuf::from(env::var_os("ASTRA_APPLET_HOME").unwrap())
         .canonicalize()
@@ -130,7 +204,11 @@ fn isolated_window(voice: bool, scope: &str) -> (Window, PathBuf, Value) {
         serde_json::from_slice(&fs::read(base.join("dialog.json")).unwrap()).unwrap();
     let mut desk = Desktop::new(Store::open(base.join("profile")).unwrap()).unwrap();
     desk.rig = Rig::new("http://127.0.0.1:1").unwrap();
-    desk.hosts[0].profile = Profile::Local { socket };
+    desk.hosts[0].profile = if scope == "synthetic-live-only" {
+        Profile::ThisMac { socket }
+    } else {
+        Profile::Local { socket }
+    };
     desk.tabs[0].host = desk.hosts[0].clone();
     desk.tabs[0].target = Some(SESSION.into());
     desk.tabs[0].connect();

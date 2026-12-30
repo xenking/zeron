@@ -34,7 +34,7 @@ local function answerState(p, i, q)
     local private = Voice.sensitive(q.question .. " " .. (q.header or ""))
     local selected = p.inputState(input, "selected-" .. i, {}, "s" .. i, q.options, "selected")
     local other = p.inputState(input, "other-" .. i, "", if private then nil else "o" .. i)
-    local a = { own = other, ownRef = ui.ref(), comments = {} }
+    local a = { own = other, ownRef = ui.ref(), comments = {}, sensitive = private }
 
     function a.checked(k)
         return table.find(selected:get(), q.options[k].label) ~= nil
@@ -57,7 +57,7 @@ local function answerState(p, i, q)
         local key = i .. "-" .. option.label
         local slot = if private or Voice.sensitive(option.label) then nil else "n" .. i .. "-" .. k
         local text = p.inputState(input, "comment-" .. key, "", slot)
-        a.comments[k] = { text = text, ref = ui.ref(), open = p.inputState(input, "open-" .. key, trimmed(text:peek()) ~= "") }
+        a.comments[k] = { text = text, ref = ui.ref(), sensitive = slot == nil, open = p.inputState(input, "open-" .. key, trimmed(text:peek()) ~= "") }
         local before = text:peek()
         ui.effect(function()
             local value = text:get()
@@ -431,7 +431,7 @@ return ui.component(function(p)
                 return ui.row { w_full = true, min_w = 0, px = "$space.2", pb = "$space.2", gap = "$space.1", items = "start",
                     ui.column { grow = 1, min_w = 0, basis = 0,
                         p.comment(c,d,entry.text,"Add a comment",id,{
-                            ref=entry.ref,autofocus=editing and not p.pending(),on_key=function(e)return inputKey(e,nil)end,
+                            ref=entry.ref,sensitive=entry.sensitive,autofocus=editing and not p.pending(),on_key=function(e)return inputKey(e,nil)end,
                         }) },
                     attach(i,k,o.label),
                 }
@@ -499,7 +499,7 @@ return ui.component(function(p)
                     placeholder="Other answer",value=a.own,size="sm",grow=1,
                     on_focus_change=function(here)if here then cursor:set(#q.options+1) end end,
                     on_key=function(e)return inputKey(e,a.own)end },
-                    "answer-"..d.stamp.."-"..i,false,nil,{decision=d.stamp,source=d.source}) },
+                    "answer-"..d.stamp.."-"..i,false,nil,{decision=d.stamp,source=d.source,sensitive=a.sensitive}) },
             attach(i,"other",nil),
         }
     end

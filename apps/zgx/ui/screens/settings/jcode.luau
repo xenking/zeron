@@ -27,6 +27,13 @@ local function provider(token)
 		local selection = ui.state("voice_choice." .. token, saved)
 		selection:set(saved)
 		return ds.Settings.Group {
+			ui.show(function() return state:get().voice_live == true end, function()
+				return ds.Settings.Row {
+					label = "Live dictation",
+					description = "Send audio to Soniox while recording. Turn off to send only after Stop.",
+					control = ds.Switch { value = prefs.jcode_live_voice, label = "Live dictation" },
+				}
+			end),
 			ds.Settings.Row {
 				label = "Transcription service",
 				description = "Shared by Jcode clients on this Mac.",
@@ -57,7 +64,7 @@ end
 function M.voice()
 	return ds.Settings.Page {
 		title = "Voice",
-		description = "Use the microphone in chat, then review the text before inserting it.",
+		description = "Dictate into chat and feedback fields.",
 		ui.presence(function() return state:get().token end, function(token)
 			return ui.show(function() return state:get().j.local_voice_settings == true end,
 				function() return provider(token) end,

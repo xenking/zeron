@@ -13,7 +13,7 @@ return ui.component(function(props)
 	end
 	local function scope()
 		local s = props.state:get()
-		if not s.j or not (s.j.transcribing or s.j.transcript) then return nil end
+		if not s.j or not s.j.transcript then return nil end
 		if props.panel and target() then return nil end
 		if not props.panel and not props.active() then return nil end
 		return s.token .. "." .. tostring(s.j.transcript_id or 0)
@@ -23,12 +23,14 @@ return ui.component(function(props)
 		local offset = ui.shared("astra.voice.offset." .. key, 0)
 		local expanded = ui.shared("astra.voice.expanded." .. key, true)
 		local function words() return props.state:get().j.transcript or "" end
+		local inserted = false
+		local function ready() return not inserted and active() end
 		local function insert()
-			if not active() or words() == "" then return end
-			local draft = props.text:peek()
-			local space = if draft ~= "" and not string.match(draft, "%s$") then " " else ""
-			props.text:set(draft .. space .. words())
-			props.command("dismiss_transcript")
+			if not ready() or words() == "" then return end
+			props.editor.insert(words(), true, ready, function()
+				inserted = true
+				props.command("dismiss_transcript")
+			end)
 		end
 		local function preview()
 			local function content()
@@ -45,7 +47,7 @@ return ui.component(function(props)
 							on_click = function() expanded:set(not expanded:peek()) end }
 					end),
 					ds.Button { if props.panel then "Insert" else "Insert into comment", id = "voice-append",
-						size = "sm", tone = "secondary", on_click = insert },
+						size = "sm", tone = "secondary", focus_on_press = false, on_click = insert },
 					ds.IconButton { icon = "close", id = "voice-discard", label = "Discard dictation",
 						tooltip = "Discard dictation", size = "sm", tone = "quiet",
 						on_click = function() if active() then props.command("dismiss_transcript") end end },
@@ -56,14 +58,7 @@ return ui.component(function(props)
 			}
 		end
 		return ui.column { w_full = true, px = "$space.4", pt = "$space.3", gap = "$space.3",
-			ui.show(function() return words() ~= "" end, preview, function()
-				return ui.row { w_full = true, items = "center", gap = "$space.2",
-					ds.Text { "Transcribing…", tone = "secondary", style = "caption", grow = 1 },
-					ds.Button { "Discard result", id = "voice-discard-pending", size = "sm", tone = "ghost",
-						tooltip = "The voice provider may still process the sent audio.",
-						on_click = function() if active() then props.command("dismiss_transcript") end end },
-				}
-			end),
+			preview(),
 			ui.div { w_full = true, h = 1, bg = "$zeron.composer.edge" },
 		}
 	end)

@@ -205,6 +205,9 @@ pub enum Command {
     Transcribe {
         wav: Vec<u8>,
     },
+    // Only native capture can hand a completion to its original binding.
+    #[serde(skip)]
+    LiveTranscript(crate::voice::Transcript),
     VoiceSettings {
         backend: Option<String>,
         expected: Option<String>,

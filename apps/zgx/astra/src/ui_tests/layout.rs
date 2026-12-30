@@ -63,6 +63,7 @@ fn shell_with_storage(width: f32, storage: Option<&std::path::Path>) -> Shell {
         host
     });
     app.ui.scene.borrow_mut().resize(width, HEIGHT);
+    crate::desktop::voice_editor::install(&app.host, &app.ui);
     app.frames(10);
     let project = format!("/fixture/{LONG}");
     let model = format!("provider/{}-large-preview", LONG.replace(' ', "-"));

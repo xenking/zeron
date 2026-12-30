@@ -907,6 +907,37 @@ mod tests {
     }
 
     #[test]
+    fn live_voice_completion_is_private_preview_only_and_dismiss_drops_late_results() {
+        let (mut w, peer) = worker(true);
+        let pending = || mpsc::sync_channel(1);
+        assert!(serde_json::from_value::<Command>(json!({"kind":"live_transcript"})).is_err());
+        assert!(w.command(Command::LiveTranscript(pending().1)).is_err());
+        w.client.capabilities.push(crate::voice::STREAM.into());
+        let (tx, rx) = pending();
+        w.command(Command::LiveTranscript(rx)).unwrap();
+        assert!(w.view.transcribing && !w.poll_dictation());
+        assert!(w.view.transcript.is_none());
+        w.command(Command::DismissTranscript).unwrap();
+        assert!(tx.send(Ok("abandoned".into())).is_err());
+        assert!(!w.view.transcribing && !w.poll_dictation());
+        let (tx, rx) = pending();
+        w.command(Command::LiveTranscript(rx)).unwrap();
+        tx.send(Ok("accepted once".into())).unwrap();
+        assert!(w.poll_dictation());
+        assert!(!w.view.transcribing && !w.poll_dictation());
+        assert_eq!(w.view.transcript_id, 1);
+        assert_eq!(w.view.transcript.as_deref(), Some("accepted once"));
+        assert!(w.command(Command::LiveTranscript(pending().1)).is_err());
+        drop(w);
+        assert!(
+            peer.join()
+                .unwrap()
+                .iter()
+                .all(|r| matches!(r["req"].as_str(), Some("hello" | "ping")))
+        );
+    }
+
+    #[test]
     fn transcription_is_preview_only_and_a_new_recording_cannot_replace_unreviewed_text() {
         let (mut w, peer) = worker(false);
         let sample = || Command::Transcribe {

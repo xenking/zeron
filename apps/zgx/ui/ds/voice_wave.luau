@@ -54,8 +54,9 @@ local function bar(levels: any, i: number): Node
 	}
 end
 
-M.VoiceWave = ui.component(function(props: { levels: any, phase: any }): Node
+M.VoiceWave = ui.component(function(props: { levels: any, phase: any, count: number? }): Node
 	local levels, phase = props.levels, props.phase
+	local count = props.count or M.COUNT
 	local function waiting(): boolean
 		return phase:get() == "starting"
 	end
@@ -67,8 +68,14 @@ M.VoiceWave = ui.component(function(props: { levels: any, phase: any }): Node
 		items = "center",
 		gap = M.GAP,
 	}
-	for i = M.COUNT, 1, -1 do
+	for i = count, 1, -1 do
 		table.insert(row, bar(levels, i))
+	end
+	if count <= 10 then
+		row.id = "voice-wave"
+		row.absolute, row.right, row.top, row.bottom = nil, nil, nil, nil
+		row.h, row.shrink = M.H, 0
+		return ui.row(row)
 	end
 	local ink = ui.theme.get("zeron.composer.voice.ink")
 	local function baseline(first: number, breathe: boolean): Node
@@ -101,7 +108,7 @@ M.VoiceWave = ui.component(function(props: { levels: any, phase: any }): Node
 			right = 0,
 			top = 0,
 			bottom = 0,
-			baseline(M.COUNT, false),
+			baseline(count, false),
 			ui.row(row),
 		}),
 	}

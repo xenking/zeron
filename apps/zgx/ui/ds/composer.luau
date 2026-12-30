@@ -972,7 +972,7 @@ return ui.component(function(props: Props): Node
 	end
 	local function send()
 		if props.can_send and not props.can_send() then return end
-		if spoken and spoken.before_send() then
+		if spoken and spoken.before_send and spoken.before_send() then
 			return
 		end
 		local text = value:peek()
@@ -1127,6 +1127,7 @@ return ui.component(function(props: Props): Node
 		size = "sm",
 		icon = true,
 		label = locale.t("ds.composer.cancel_dictation"),
+		focus_on_press = false,
 		on_click = props.on_cancel_dictation,
 		Icon { name = "close", size = 16 },
 	}, if context_trigger then ui.presence(side, function(at: string): Node
@@ -1362,6 +1363,8 @@ return ui.component(function(props: Props): Node
 		}
 	end
 	local mic = ui.show(dictating, Button {
+		id = if spoken and spoken.waiting then "voice-finish" else nil,
+		focus_on_press = false,
 		tone = "accent",
 		shape = "pill",
 		size = "sm",
@@ -1370,6 +1373,9 @@ return ui.component(function(props: Props): Node
 		on_click = props.on_dictate,
 		ui.div { w = 10, h = 10, rounded = ui.raw(3, "the stop glyph's corner"), bg = "$accent.text" },
 	}, Button {
+		id = if spoken and spoken.waiting then "voice-start" else nil,
+		focus_on_press = false,
+		tooltip = if spoken then spoken.tooltip else nil,
 		tone = "ghost",
 		shape = "pill",
 		size = "sm",
@@ -1379,6 +1385,7 @@ return ui.component(function(props: Props): Node
 		on_click = props.on_dictate,
 		Icon { name = "microphone", size = 18 },
 	})
+	if spoken and spoken.waiting then mic = ui.show(spoken.waiting, spoken.spinner, mic) end
 	local function send_control(): Node
 		return Button {
 			id = props.send_id,
@@ -1901,7 +1908,7 @@ return ui.component(function(props: Props): Node
 				caret_width = ui.theme.get("zeron.composer.caret_width"),
 				highlight = mentions.highlight,
 				active_descendant = m.descendant,
-				on_caret = if spoken
+				on_caret = if spoken and spoken.on_caret
 					then function(line, column, anchor, focus)
 						m.on_caret(line, column, anchor, focus)
 						spoken.on_caret()
@@ -2036,7 +2043,7 @@ return ui.component(function(props: Props): Node
 			end, ui.row {
 				items = "center",
 				gap = "$space.2",
-				if spoken then spoken.mic() else mic,
+				if spoken and spoken.mic then spoken.mic() else mic,
 				ui.show(stopping, stop_button),
 				ui.show(function()
 					return not stopping()

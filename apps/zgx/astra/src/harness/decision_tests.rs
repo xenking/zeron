@@ -483,6 +483,7 @@ pub(in crate::harness) mod native {
             host
         });
         app.ui.scene.borrow_mut().resize(1320., 846.);
+        crate::desktop::voice_editor::install(&app.host, &app.ui);
         app.frames(8);
         state["j"]["session_id"] = json!("root");
         state["j"]["online"] = json!(true);

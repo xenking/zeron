@@ -33,6 +33,9 @@ export type Props = {
 	dictation: boolean?,
 	trailing: Node?,
 	input_id: string?,
+	input_ref: Ref?,
+	on_focus_change: ((focused: boolean) -> ())?,
+	voice_track: (() -> boolean)?,
 	w: number?,
 	w_full: boolean?,
 	grow: number?,
@@ -169,8 +172,12 @@ return ui.component(function(props: Props): Node
 			end
 		end)
 	end
-	local input_ref = if spoken then spoken.editor else ui.ref()
+	local input_ref = if spoken then spoken.editor else props.input_ref or ui.ref()
+	local function tracking(): boolean
+		return props.voice_track ~= nil and props.voice_track()
+	end
 	local function room(): number
+		if tracking() then return 0 end
 		if trailing then
 			local width = trailing.width or 0
 			return if width > 0 then math.max(0, width + mic_room(size) - 1 + GAP - control.PAD_PT[size]) else 0
@@ -186,7 +193,8 @@ return ui.component(function(props: Props): Node
 
 	local height = ui.computed(function(): number
 		local h = measure.height or line
-		return math.clamp(h, line * rows, line * max_rows) + PAD_Y * 2 + 2
+		local text = math.clamp(h, line * rows, line * max_rows)
+		return (if props.voice_track then math.max(text, line + 28) else text) + PAD_Y * 2 + 2
 	end)
 
 	local count: field.Count? = props.count
@@ -256,8 +264,8 @@ return ui.component(function(props: Props): Node
 				el:focus()
 			end
 			else nil,
-		on_focus = if spoken then spoken.on_focus else nil,
-		on_blur = if spoken then spoken.on_blur else nil,
+		on_focus = if spoken then spoken.on_focus elseif props.on_focus_change then function() props.on_focus_change(true) end else nil,
+		on_blur = if spoken then spoken.on_blur elseif props.on_focus_change then function() props.on_focus_change(false) end else nil,
 		on_change = if spoken then spoken.on_change else nil,
 		on_caret = if spoken
 			then function()
@@ -289,6 +297,9 @@ return ui.component(function(props: Props): Node
 		input.pe = function()
 			return ui.raw(room(), "clear of the microphone in the corner")
 		end
+	end
+	if props.voice_track then
+		input.pb = function() return if tracking() then 28 else 0 end
 	end
 	local area = ui.textarea(input)
 

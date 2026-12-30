@@ -54,6 +54,7 @@ if ui and ui.shared("jcode",false):peek() then
         ["shell.archive"]=true}
     for i=#M.LIST,1,-1 do
         local id=M.LIST[i].id
+        if id=="shell.dictate" then M.LIST[i].title="Dictate with Jcode" end
         if omit[id] or string.match(id,"^panel%.") then table.remove(M.LIST,i) end
     end
 end

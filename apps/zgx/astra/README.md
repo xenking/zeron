@@ -1,4 +1,4 @@
-# Zeron Jcode 0.6.1 for macOS
+# Zeron Jcode 0.6.2 for macOS
 
 This fork runs Zeron's desktop interface against an existing Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -41,6 +41,11 @@ Run `python3 -BI astra/fixtures/stored_result.py /path/to/jcode` from
 the bytes returned to the result card, then checks the response after
 the file is removed. Pass `--legacy` with an older daemon to check preview-only
 behavior.
+
+Run `python3 -BI astra/fixtures/voice_live.py /path/to/jcode` with Bun and the
+pinned server. The native window uses synthetic PCM and a loopback Soniox
+peer. The test checks two revisions before Stop, cancellation, one final
+result, insertion and Undo. Test builds cannot open the physical microphone.
 
 ## Connect
 
@@ -192,10 +197,21 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   Use the microphone inside a feedback field to dictate into that field.
   Review the text before submitting. Closing the field invalidates its
   recording target.
-* Click the microphone again to finish recording. Review the transcript
-  inside the composer and choose Insert or discard it. Inserting text
-  leaves the draft unsent. **Settings → Voice** changes the shared Jcode
-  service on this Mac after confirmation.
+* Click the microphone or press ⌘D in a supported field. The wave shows
+  input level. Stop finishes the recording, and the small spinner indicates
+  that Jcode is completing the transcript. Escape cancels dictation.
+  The composer and decision comments offer Insert. Other feedback fields
+  receive a single editable insertion at the caret. Use ⌘Z to undo it.
+  Sending a message or answering a question remains a separate action.
+* **Settings → Voice → Live dictation** applies to This Mac when the Jcode
+  executable's built-in API bridge advertises `transcribe_stream_v1`.
+  In Live mode audio goes to Soniox as you speak. Underlined words can
+  change. Cancel discards the text and stops further capture. Audio already
+  received by the service cannot be recalled. Disable Live to send audio only
+  after Stop. Older servers and remote hosts use this latter mode.
+  OpenRig requires choosing a personal voice host for each recording.
+  Live failures never trigger a second upload. Changing the shared provider
+  requires confirmation.
 * After a bridge restart the client reconnects to the selected host.
   An uncertain send still needs review. Reconnecting never resends it.
 * A session in use by another owner can show saved history while waiting.

@@ -253,12 +253,8 @@ ui.effect(function()
 		or (string.find(combo, "shift+", 1, true) and not shift) then finish() end
 end)
 if ui.shared("jcode",false):peek() then
-    ui.command {id="shell.dictate",title="Dictate with Jcode",menu="Edit",key="cmd+d",run=function()
-        local s=ui.shared("astra",{}):peek()
-        if s.j.online and not s.managed and not s.j.read_only then
-            ui.invoke("astra",{op="voice",token=s.token,arg={action=if s.recording then "finish" else "record"}})
-        end
-    end}
+    ui.command {id="shell.dictate",title="Dictate with Jcode",menu="Edit",key=keys.key("shell.dictate"),
+        run=function() require("@app/screens/chat/voice_capture").shortcut() end}
 else
 local command = keys.get("shell.dictate") :: any
 ui.command {

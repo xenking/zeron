@@ -318,14 +318,17 @@ fn can_discover(socket: &Path) -> bool {
         && socket.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
-const SDK_REVISION: &str = "5dbd6da36bf4ca3e3449ced9a0a3e810a24b7f65";
+const SDK_REVISION: &str = "2512e6a2c3b9f7db3c28a76875dc4119ba7f7b4c";
+const BUNDLE_061: &str = "5dbd6da36bf4ca3e3449ced9a0a3e810a24b7f65";
 const BUNDLE_050: &str = "92b23c83b0ca637c6d556f76c9341bf808218b78";
 const BUNDLE_042: &str = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5";
 const PREVIOUS_BUNDLE: &str = "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261";
-fn bundle_revisions() -> [&'static str; 8] {
+fn bundle_revisions() -> [&'static str; 10] {
     [
         SDK_REVISION,
         &SDK_REVISION[..9],
+        BUNDLE_061,
+        &BUNDLE_061[..9],
         BUNDLE_050,
         &BUNDLE_050[..9],
         BUNDLE_042,

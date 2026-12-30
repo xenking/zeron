@@ -508,6 +508,11 @@ impl Worker {
                 };
             }
             Transcribe { wav } => self.transcribe(wav)?,
+            LiveTranscript(result) => {
+                self.check_transcription(crate::voice::STREAM)?;
+                self.view.transcribing = true;
+                self.session.voice = Some(result);
+            }
             VoiceSettings { backend, expected } => {
                 if self.private || !self.local || self.view.read_only {
                     return Err("Voice settings belong to the owning machine.".into());
@@ -539,11 +544,16 @@ impl Worker {
         Ok(())
     }
 
-    fn transcribe(&mut self, wav: Vec<u8>) -> Result {
-        self.supports(api::TRANSCRIBE_CAPABILITY)?;
+    fn check_transcription(&self, capability: &str) -> Result {
+        self.supports(capability)?;
         if self.view.transcript.is_some() || self.session.voice.is_some() {
             return Err("Review or discard the previous recording before starting another.".into());
         }
+        Ok(())
+    }
+
+    fn transcribe(&mut self, wav: Vec<u8>) -> Result {
+        self.check_transcription(api::TRANSCRIBE_CAPABILITY)?;
         let client = self.client.clone();
         let current = self.current.clone();
         let generation = self.view.generation;

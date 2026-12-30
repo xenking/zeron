@@ -1,7 +1,8 @@
 //! Bind feedback to the original field and attachment. OpenRig never receives
 //! audio or gains access to a managed session's direct command channel.
 use super::*;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use crate::voice::{Clip, STREAM, Transcript};
+use std::sync::mpsc::{self, TryRecvError};
 
 pub(super) struct Field {
     key: String,
@@ -33,7 +34,7 @@ impl Field {
 
 enum Stage {
     Recording,
-    Waiting(Receiver<Result<String, String>>),
+    Waiting(Transcript),
     Ready(String),
 }
 
@@ -47,6 +48,114 @@ pub(super) struct RoleClip {
 }
 
 impl Desktop {
+    fn voice_eligible(&self, tab: &Tab) -> bool {
+        let view = &tab.harness.view;
+        !tab.managed
+            && !matches!(tab.host.profile, Profile::Private { .. })
+            && view.online
+            && !view.read_only
+            && view.session_id == tab.target
+            && view
+                .host_id
+                .as_ref()
+                .is_none_or(|id| !self.rig.is_checking(id))
+            && view.capabilities.iter().any(|s| s == "transcribe_v1")
+    }
+
+    pub(super) fn voice_live(&self, tab: &Tab) -> bool {
+        matches!(tab.host.profile, Profile::ThisMac { .. })
+            && self.voice_eligible(tab)
+            && tab.harness.view.capabilities.iter().any(|s| s == STREAM)
+    }
+
+    fn begin_recording(&self, source: &Tab, arg: &Value) -> Result<Recording, String> {
+        let client = if arg["live"] == true {
+            if !self.voice_live(source) {
+                return Err("Live dictation is unavailable on the selected host.".into());
+            }
+            Some(
+                source
+                    .harness
+                    .search_client()
+                    .ok_or("The selected voice host disconnected.")?,
+            )
+        } else {
+            None
+        };
+        Recording::start(self.tab().token(), client).map_err(|e| e.to_string())
+    }
+
+    pub(super) fn voice_update(&mut self, was_recording: bool) -> Option<Lua> {
+        let Some(recording) = &mut self.recording else {
+            return if was_recording {
+                Lua::from_json("{}")
+            } else {
+                None
+            };
+        };
+        let tab = &self.tabs[self.active];
+        let token = tab.token();
+        if recording.owner != token {
+            return Lua::from_json("{}");
+        }
+        let field = self
+            .role_voice
+            .as_ref()
+            .map(|c| c.field.as_str())
+            .or_else(|| tab.feedback.as_ref().map(|f| f.key.as_str()))
+            .unwrap_or("");
+        let (levels, partial) = recording.preview()?;
+        Lua::from_json(
+            &json!({"token":token,"field":field,
+            "voice_levels":levels,"voice_partial":partial})
+            .to_string(),
+        )
+    }
+
+    fn decision_target(&self, source: &str, stamp: &str) -> bool {
+        self.tabs.iter().any(|t| {
+            t.token() == source
+                && self.decision_visible(t)
+                && t.harness
+                    .view
+                    .decisions
+                    .iter()
+                    .any(|d| !d.blocked && d.stamp == stamp)
+        })
+    }
+
+    fn recording_target_valid(&self) -> bool {
+        let tab = self.tab();
+        let view = &tab.harness.view;
+        if self
+            .recording
+            .as_ref()
+            .is_none_or(|r| r.owner != tab.token())
+        {
+            return false;
+        }
+        if self.role_voice.is_some() {
+            // poll_voice validates the role prompt and selected source for
+            // all three stages, including this recording.
+            return true;
+        }
+        if !self.voice_eligible(tab) {
+            return false;
+        }
+        let Some(field) = &tab.feedback else {
+            return true;
+        };
+        if let Some((source, stamp)) = &field.decision
+            && !self.decision_target(source, stamp)
+        {
+            return false;
+        }
+        field
+            .queue
+            .as_ref()
+            .is_none_or(|id| view.queue.iter().any(|q| q.id == *id))
+    }
+
     fn field(&self, arg: &Value) -> Result<Option<Field>, String> {
         let Some(key) = arg["field"].as_str() else {
             return Ok(None);
@@ -57,20 +166,11 @@ impl Desktop {
             queue: None,
         };
         if let Some(stamp) = arg["decision"].as_str() {
-            let source = self
-                .tabs
-                .iter()
-                .find(|t| {
-                    arg["source"] == t.token()
-                        && self.decision_visible(t)
-                        && t.harness
-                            .view
-                            .decisions
-                            .iter()
-                            .any(|d| !d.blocked && d.stamp == stamp)
-                })
-                .ok_or("This request changed. Review it before recording.")?;
-            field.decision = Some((source.token(), stamp.to_owned()));
+            let source = arg["source"].as_str().unwrap_or_default();
+            if !self.decision_target(source, stamp) {
+                return Err("This request changed. Review it before recording.".into());
+            }
+            field.decision = Some((source.to_owned(), stamp.to_owned()));
         }
         if let Some(id) = arg["queue"].as_str() {
             if !self.tab().harness.view.queue.iter().any(|q| q.id == id) {
@@ -91,7 +191,7 @@ impl Desktop {
         } else {
             None
         };
-        let tab = &mut self.tabs[self.active];
+        let tab = self.tab();
         let view = &tab.harness.view;
         let owner = tab.feedback.as_ref().map(|f| f.key.as_str()) == arg["field"].as_str();
         match action {
@@ -100,20 +200,21 @@ impl Desktop {
                     && self.recording.is_none()
                     && !view.transcribing =>
             {
-                tab.harness.dispatch(Command::VoiceSettings {
-                    backend: arg["backend"].as_str().map(str::to_owned),
-                    expected: arg["expected"].as_str().map(str::to_owned),
-                })?;
+                self.tabs[self.active]
+                    .harness
+                    .dispatch(Command::VoiceSettings {
+                        backend: arg["backend"].as_str().map(str::to_owned),
+                        expected: arg["expected"].as_str().map(str::to_owned),
+                    })?;
             }
             "record"
-                if view.online
+                if self.voice_eligible(tab)
                     && self.recording.is_none()
                     && !view.transcribing
-                    && view.transcript.is_none()
-                    && view.capabilities.iter().any(|s| s == "transcribe_v1") =>
+                    && view.transcript.is_none() =>
             {
-                self.recording = Some(Recording::start().map_err(|e| e.to_string())?);
-                tab.feedback = field;
+                self.recording = Some(self.begin_recording(tab, arg)?);
+                self.tabs[self.active].feedback = field;
             }
             "claim"
                 if view.transcript.is_some()
@@ -121,28 +222,34 @@ impl Desktop {
                     && arg["clip"] == view.transcript_id
                     && field.as_ref().is_some_and(|f| f.decision.is_some()) =>
             {
-                tab.feedback = field;
+                self.tabs[self.active].feedback = field;
             }
-            "finish" if owner => {
-                let wav = self
+            "finish" if owner && self.recording_target_valid() => {
+                let clip = self
                     .recording
                     .take()
                     .ok_or("Not recording")?
                     .finish()
                     .map_err(|e| e.to_string())?;
-                tab.harness.dispatch(Command::Transcribe { wav })?;
-                tab.harness.view.transcribing = true;
+                let harness = &mut self.tabs[self.active].harness;
+                harness.dispatch(match clip {
+                    Clip::Wav(wav) => Command::Transcribe { wav },
+                    Clip::Live(rx) => Command::LiveTranscript(rx),
+                })?;
+                harness.view.transcribing = true;
             }
             "cancel" if owner && self.recording.is_some() => {
                 self.recording = None;
-                tab.feedback = None;
+                self.tabs[self.active].feedback = None;
             }
             "cancel"
                 if owner
                     && tab.feedback.is_some()
                     && (view.transcribing || view.transcript.is_some()) =>
             {
-                tab.harness.dispatch(Command::DismissTranscript)?;
+                self.tabs[self.active]
+                    .harness
+                    .dispatch(Command::DismissTranscript)?;
             }
             _ => return Err("Dictation is unavailable on this host or field.".into()),
         }
@@ -153,18 +260,10 @@ impl Desktop {
     // Keep a transcript for a role prompt entirely outside that client's draft.
     fn voice_source(&self, tab: &Tab) -> bool {
         let view = &tab.harness.view;
-        !tab.managed
-            && !matches!(tab.host.profile, Profile::Private { .. })
-            && view.online
-            && !view.read_only
+        self.voice_eligible(tab)
             && !view.transcribing
             && view.transcript.is_none()
-            && view.session_id == tab.target
-            && view
-                .host_id
-                .as_ref()
-                .is_some_and(|id| !self.rig.is_checking(id))
-            && view.capabilities.iter().any(|c| c == "transcribe_v1")
+            && view.host_id.is_some()
             && tab.harness.search_client().is_some()
     }
 
@@ -209,7 +308,8 @@ impl Desktop {
             .tabs
             .iter()
             .filter(|t| self.voice_source(t) && seen.insert(t.host.key()))
-            .map(|t| json!({"token":t.token(),"name":t.host.name}))
+            .map(|t| json!({"token":t.token(),"name":t.host.name,
+                "local":matches!(t.host.profile, Profile::ThisMac { .. }),"live":self.voice_live(t)}))
             .collect();
         let clip = self.role_voice.as_ref().and_then(|clip| {
             if clip.owner != self.tab().token() || clip.prompt != prompt {
@@ -263,7 +363,7 @@ impl Desktop {
                 id: uuid::Uuid::new_v4().to_string(),
                 stage: Stage::Recording,
             };
-            self.recording = Some(Recording::start().map_err(|e| e.to_string())?);
+            self.recording = Some(self.begin_recording(source, arg)?);
             self.role_voice = Some(clip);
             return Ok(());
         }
@@ -291,22 +391,28 @@ impl Desktop {
                     .harness
                     .search_client()
                     .ok_or("The selected voice host disconnected.")?;
-                let wav = self
+                let clip = self
                     .recording
                     .take()
                     .ok_or("Not recording")?
                     .finish()
                     .map_err(|e| e.to_string())?;
-                let (tx, rx) = mpsc::sync_channel(1);
-                std::thread::Builder::new()
-                    .name("role-dictation".into())
-                    .spawn(move || {
-                        let result = client
-                            .transcribe_audio(wav, None)
-                            .map_err(|_| "Transcription failed on the selected host.".to_owned());
-                        let _ = tx.send(result);
-                    })
-                    .map_err(|_| "Could not start dictation.")?;
+                let rx = match clip {
+                    Clip::Live(rx) => rx,
+                    Clip::Wav(wav) => {
+                        let (tx, rx) = mpsc::sync_channel(1);
+                        std::thread::Builder::new()
+                            .name("role-dictation".into())
+                            .spawn(move || {
+                                let result = client.transcribe_audio(wav, None).map_err(|_| {
+                                    "Transcription failed on the selected host.".to_owned()
+                                });
+                                let _ = tx.send(result);
+                            })
+                            .map_err(|_| "Could not start dictation.")?;
+                        rx
+                    }
+                };
                 if let Some(c) = self.role_voice.as_mut() {
                     c.stage = Stage::Waiting(rx);
                 }
@@ -317,6 +423,20 @@ impl Desktop {
     }
 
     pub(super) fn poll_voice(&mut self) -> bool {
+        if self.recording.is_some() {
+            let check = if self.recording_target_valid() {
+                self.recording.as_mut().unwrap().health()
+            } else {
+                Err("Dictation stopped. The original field is unavailable.".into())
+            };
+            if let Err(message) = check {
+                self.recording = None;
+                self.role_voice = None;
+                self.tabs[self.active].feedback = None;
+                self.notice = message;
+                return true;
+            }
+        }
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             let v = &tab.harness.view;
             if (i != self.active || self.recording.is_none())
@@ -364,6 +484,101 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_voice_requires_an_eligible_personal_host_and_both_capabilities() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(profile.path().join("profile")).unwrap()).unwrap();
+        let v = &mut d.tabs[0].harness.view;
+        v.online = true;
+        v.capabilities = vec!["transcribe_v1".into()];
+        assert!(d.voice_eligible(d.tab()));
+        assert!(!d.voice_live(d.tab()));
+        d.tabs[0].harness.view.capabilities.push(STREAM.into());
+        assert!(d.voice_live(d.tab()));
+        assert!(!d.voice_source(d.tab())); // OpenRig requires a verified live source.
+        d.tabs[0].managed = true;
+        assert!(!d.voice_live(d.tab()));
+        d.tabs[0].managed = false;
+        d.tabs[0].harness.view.read_only = true;
+        assert!(!d.voice_live(d.tab()));
+        d.tabs[0].harness.view.read_only = false;
+        d.tabs[0].host.profile = Profile::Ssh {
+            alias: "test".into(),
+        };
+        assert!(d.voice_eligible(d.tab()));
+        assert!(!d.voice_live(d.tab()));
+        assert!(d.begin_recording(d.tab(), &json!({"live":true})).is_err());
+        d.tabs[0].host.profile = Profile::Private {
+            socket: profile.path().join("hidden"),
+            device: 1,
+            inode: 2,
+        };
+        assert!(!d.voice_live(d.tab()));
+        assert!(!d.voice_eligible(d.tab()));
+    }
+
+    #[test]
+    fn voice_preview_is_ephemeral_and_can_only_target_the_originating_field() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(profile.path().join("profile")).unwrap()).unwrap();
+        let tab = &mut d.tabs[0];
+        tab.draft.text = "keep typing".into();
+        tab.harness.view.online = true;
+        tab.harness.view.capabilities = vec!["transcribe_v1".into(), STREAM.into()];
+        let token = tab.token();
+        for field in [None, Some("reply")] {
+            d.tabs[0].feedback = field.map(|key| Field {
+                key: key.into(),
+                decision: None,
+                queue: None,
+            });
+            d.recording = Some(Recording::fixture(token.clone(), "speech preview"));
+            assert!(!d.poll_voice());
+            let preview: Value =
+                serde_json::from_str(&d.voice_update(true).unwrap().to_json()).unwrap();
+            assert_eq!(preview["voice_partial"], "speech preview");
+            assert_eq!(preview["token"], token);
+            assert_eq!(preview["field"], field.unwrap_or(""));
+            assert_eq!(preview["voice_levels"].as_array().unwrap().len(), 1);
+            assert!(d.voice_update(true).is_none());
+            assert!(!d.state().to_string().contains("speech preview"));
+            assert!(
+                d.dictation(&json!({"action":"finish","field":"wrong-field"}))
+                    .is_err()
+            );
+            assert!(d.recording.is_some());
+            d.dictation(&json!({"action":"cancel","field":field}))
+                .unwrap();
+            assert!(d.recording.is_none());
+            assert!(
+                !d.voice_update(true)
+                    .unwrap()
+                    .to_json()
+                    .contains("speech preview")
+            );
+            assert_eq!(d.tab().draft.text, "keep typing");
+            assert!(d.tab().harness.view.transcript.is_none());
+        }
+        for (decision, queue) in [
+            (Some((token.clone(), "withdrawn".into())), None),
+            (None, Some("removed".into())),
+        ] {
+            d.tabs[0].feedback = Some(Field {
+                key: "reply".into(),
+                decision,
+                queue,
+            });
+            d.recording = Some(Recording::fixture(token.clone(), "stale field"));
+            assert!(d.poll_voice());
+            assert!(d.recording.is_none() && d.tab().feedback.is_none());
+        }
+        d.recording = Some(Recording::fixture(token, "old connection"));
+        d.tabs[0].harness.view.generation += 1;
+        assert!(d.poll_voice());
+        assert!(d.recording.is_none());
+        assert_eq!(d.tab().draft.text, "keep typing");
+    }
 
     #[test]
     fn feedback_guards_only_the_original_vote_and_queue_item() {

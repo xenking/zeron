@@ -251,6 +251,64 @@ fn dictation_goes_only_into_the_mounted_note_and_never_submits_it() {
 }
 
 #[test]
+fn live_review_previews_revised_words_and_respects_a_new_keyboard_focus() {
+    let (Shell { mut app, actions }, _) = header::populated(1100.);
+    let mut state = report(&mut app, REPORT, false);
+    state["voice_live"] = json!(true);
+    state["draft"]["text"] = json!("Unrelated draft");
+    publish(&mut app, &state);
+    app.click(r#"role:button "Request changes""#);
+    app.frames(12);
+    let field = r#"role:textbox "What should change?""#;
+    app.click(r#"role:button "Dictate feedback""#);
+    state["recording"] = json!(true);
+    publish(&mut app, &state);
+    let editor = app.ui.focused_editor().unwrap();
+    assert_eq!(app.find(field), Some(editor.node));
+    let key = actions
+        .borrow()
+        .iter()
+        .find(|e| e["op"] == "voice")
+        .unwrap()["arg"]["field"]
+        .clone();
+    let signal = app.host.shared("astra.voice", Value::Nil);
+    for text in ["Keep", "Keep the cursor in the comment field"] {
+        let sample = json!({"token":state["token"],"field":key,"voice_partial":text,
+            "voice_levels":[0.2,0.7,1.,0.6,0.2,0.,0.1,0.1,0.4,0.7,0.9,0.8,0.5,0.3,0.6,0.7,0.15,0.,0.25,0.6,0.15]});
+        signal.set(Value::from_json(&sample.to_string()).unwrap());
+        app.frames(15);
+        assert_eq!(editor.editor.borrow().preedit().unwrap().text, text);
+        assert!(editor.value().get().is_empty());
+    }
+    capture(&mut app, "voice-62-report", 1100, HEIGHT as u32);
+    app.click(r#"role:button "Finish dictation""#);
+    state["recording"] = json!(false);
+    state["j"]["transcribing"] = json!(true);
+    publish(&mut app, &state);
+    capture(&mut app, "voice-62-report-wait", 1100, HEIGHT as u32);
+    app.click("#draft");
+    let draft = app.ui.focused_editor().unwrap();
+    assert_ne!(draft.node, editor.node);
+    assert!(editor.editor.borrow().preedit().is_none());
+    state["j"]["transcribing"] = json!(false);
+    state["j"]["transcript_id"] = json!(1);
+    state["j"]["transcript"] = json!("Keep the cursor in the comment field.");
+    publish(&mut app, &state);
+    assert_eq!(app.ui.focused_editor().unwrap().node, draft.node);
+    assert_eq!(draft.value().get(), "Unrelated draft");
+    assert_eq!(
+        editor.value().get(),
+        "Keep the cursor in the comment field."
+    );
+    assert!(
+        !actions
+            .borrow()
+            .iter()
+            .any(|e| e["op"] == "send" || e["arg"]["kind"] == "surface")
+    );
+}
+
+#[test]
 fn readonly_and_sensitive_fields_offer_no_microphone() {
     let (Shell { mut app, actions }, _) = header::populated(1024.);
     let _ = report(&mut app, r#"root = Input("note", "Notes")"#, true);

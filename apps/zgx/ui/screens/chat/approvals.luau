@@ -50,6 +50,7 @@ end
 
 -- Only explicit comment recording or selection claims a clip. The shared
 -- destination has no transcript or question text, and is never persisted.
+local Capture = require("@app/screens/chat/voice_capture")
 local VoicePreview = require("@app/screens/chat/voice_preview")
 local function destination(s)
     local t=destinations:get()[s.token]
@@ -62,6 +63,11 @@ local function commentField(c,d,text,label,slot,editor)
     local token=c.state:peek().token
     local id=d.stamp.."-"..slot
     local fieldId="comment-"..id
+    local binding
+    local props={value=text,placeholder=label,input_id=fieldId,w_full=true,
+        size=if editor then "sm" else "md",on_key=editor and editor.on_key,
+        input_ref=editor and editor.ref,autofocus=editor and editor.autofocus}
+    if editor and editor.sensitive then return ds.TextField(props) end
     local function matches()
         local s=c.state:get()
         if token~=s.token or c.panel:get()~="Decision" then return false end
@@ -86,14 +92,33 @@ local function commentField(c,d,text,label,slot,editor)
     local function record()
         local s=c.state:peek()
         if not supported() or s.recording or s.j.transcribing or s.j.transcript then return end
+        binding.focus()
         assign((s.j.transcript_id or 0)+1)
-        c.fire("voice",{action="record",field=fieldId,decision=d.stamp,source=d.source})
+        c.fire("voice",{action="record",field=fieldId,decision=d.stamp,source=d.source,live=Capture.live(s)})
     end
+    local function recording() return active() and c.state:get().recording==true end
+    local function waiting() return active() and c.state:get().j.transcribing==true end
     local function cancel()
-        if not active() or not c.state:peek().recording then return end
+        if waiting() then c.cmd("dismiss_transcript") return end
+        if not recording() then return end
         c.fire("voice",{action="cancel",field=fieldId})
         assign(nil)
     end
+    local function finish()
+        if recording() then c.fire("voice",{action="finish",field=fieldId}) end
+    end
+    binding=Capture.bind(props,fieldId,recording,waiting,function()
+        if recording() then finish() else record() end
+    end,cancel)
+    props.trailing=Capture.controls {
+        owner=binding, recording=recording, waiting=waiting, enabled=function()
+            local s=c.state:get()
+            return supported() and not s.recording and not s.j.transcribing and not s.j.transcript
+        end,
+        mic="record-"..id,finish="finish-"..id,cancel="cancel-"..id,pending="voice-discard-pending",
+        label="Record comment",start=record,stop=finish,discard=cancel,
+        tooltip=function()return if Capture.live(c.state:get()) then "Dictate live with Soniox" else "Record comment" end,
+    }
     ui.on_cleanup(function()
         local s=c.state:peek()
         local t=destinations:peek()[token]
@@ -103,23 +128,7 @@ local function commentField(c,d,text,label,slot,editor)
         end
     end)
     return column(
-        ds.TextField {value=text,placeholder=label,input_id="comment-"..id,w_full=true,
-            size=if editor then "sm" else "md",
-            on_key=editor and editor.on_key, input_ref=editor and editor.ref,
-            autofocus=editor and editor.autofocus,
-            trailing=ui.show(function()
-                local s=c.state:get()
-                return supported() and not s.recording and not s.j.transcribing and not s.j.transcript
-            end,function()
-                return ds.IconButton {id="record-"..id,icon="microphone",label="Record comment",
-                    tooltip="Record comment",tone="quiet",size="sm",on_click=record}
-            end),
-        },
-        ui.show(function()return active() and c.state:get().recording end,function()
-            return row(c.button("Finish recording",function()
-                if active() and c.state:peek().recording then c.fire("voice",{action="finish",field=fieldId}) end
-            end,"secondary","finish-"..id),c.button("Cancel recording",cancel,"ghost","cancel-"..id))
-        end),
+        ds.TextField(props),
         ui.show(function()
             local s=c.state:get()
             return supported() and s.j.transcript~=nil and destination(s)==nil
@@ -133,7 +142,7 @@ local function commentField(c,d,text,label,slot,editor)
             end,"ghost","select-"..id)
         end),
         ui.show(active,function()
-            return VoicePreview {state=c.state,text=text,command=c.cmd,active=active}
+            return VoicePreview {state=c.state,editor=binding,command=c.cmd,active=active}
         end))
 end
 
