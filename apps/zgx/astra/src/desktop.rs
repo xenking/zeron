@@ -2021,7 +2021,11 @@ impl Desktop {
                 {
                     return Err("The document changed. Reopen it before saving.".into());
                 }
-                if text("action") == "turn_diff" {
+                if text("action") == "close_document" {
+                    if tab.feedback.is_none() && tab.replies.is_empty() {
+                        tab.workspace.close_document(text("path"), num("revision"));
+                    }
+                } else if text("action") == "turn_diff" {
                     let rows = &tab.harness.view.rows;
                     let receipts: Vec<_> = rows.iter().map(|row| row.file_receipt()).collect();
                     tab.workspace.turn_diff(

@@ -106,6 +106,47 @@ fn compact_tree_search_and_atomic_utf8_save_in_selected_checkout() {
 }
 
 #[test]
+fn last_clean_preview_releases_only_its_own_document_for_sleep() {
+    let root = tempdir().unwrap();
+    let mut panel = owner(root.path());
+    let file = "note.txt";
+    fs::write(root.path().join(file), "unchanged").unwrap();
+    ok(&mut panel, "open", file);
+    let first = u64::from(panel.view.document_revision);
+    assert!(panel.in_use());
+    panel.close_document("another.txt", first);
+    assert_eq!(panel.view.path, file);
+    panel.close_document(file, first);
+    assert!(!panel.in_use());
+    assert!(panel.view.text.is_empty() && !panel.view.editable);
+
+    ok(&mut panel, "open", file);
+    let next = u64::from(panel.view.document_revision);
+    assert!(next > first);
+    panel.close_document(file, first);
+    assert_eq!(panel.view.text, "unchanged");
+    panel.dispatch("files", "");
+    panel.close_document(file, next);
+    wait_for(&mut panel, "files");
+    assert_eq!(panel.view.path, file);
+    panel.view.edit_offer = Some("pending".into());
+    panel.close_document(file, next);
+    assert_eq!(panel.view.path, file);
+    panel.view.edit_offer = None;
+    panel.approved.insert(file.into());
+    panel.close_document(file, next);
+    assert_eq!(panel.view.path, file);
+    panel.approved.clear();
+    ok(&mut panel, "terminal", "");
+    panel.close_document(file, next);
+    assert!(panel.view.terminal_open && panel.in_use());
+    assert_eq!(panel.view.text, "unchanged");
+    ok(&mut panel, "close_terminal", "");
+    panel.close_document(file, next);
+    assert!(!panel.in_use());
+}
+
+#[test]
 fn replaced_checkout_does_not_inherit_the_open_file_index_or_terminal() {
     for linked in [false, true] {
         let temp = tempdir().unwrap();
@@ -990,6 +1031,14 @@ fn native_transcript_links_open_session_text_and_png_without_local_fallback() {
                 let mut ws = service.borrow_mut();
                 assert_eq!(ev["token"], ws.view.host);
                 let action = ev["arg"]["action"].as_str().unwrap();
+                if action == "close_document" {
+                    assert_eq!(ev["arg"]["root"], ws.view.cwd);
+                    ws.close_document(
+                        ev["arg"]["path"].as_str().unwrap(),
+                        ev["arg"]["revision"].as_u64().unwrap(),
+                    );
+                    return;
+                }
                 if action == "reveal" {
                     assert!(ws.view.local_owner);
                     recorder.borrow_mut().push((
@@ -1206,6 +1255,14 @@ fn native_transcript_links_open_session_text_and_png_without_local_fallback() {
         update(&app, &mut state);
         thread::sleep(Duration::from_millis(4));
     }
+    assert_eq!(read(), "// Café ☕");
+    assert!(panel.borrow().in_use());
+    app.hover(r#"role:tab "source.rs""#);
+    app.frames(12);
+    app.click(r#"role:tab "source.rs" >> role:button "Close Tab""#);
+    app.frames(50);
+    assert_eq!(app.error(), None);
+    assert!(!panel.borrow().in_use(), "{}", app.tree());
     assert_eq!(read(), "// Café ☕");
 }
 

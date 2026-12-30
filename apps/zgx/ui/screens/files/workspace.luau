@@ -398,16 +398,24 @@ function M.view(w: Workspace, id: string): View
 	return made
 end
 
-function M.release(id: string)
+function M.release(id: string, closed: boolean?)
 	local v = view_cache[id]
 	if v then
+		local w = v.w
+		w.views[id] = nil
 		if (api :: any).jcode then
+			-- Eviction and attachment cleanup are not explicit closes.
+			local d = v.doc:peek()
+			if closed and d and d.state == "ready" and not next(w.views) and not v.dirty:peek()
+				and not next(w.dirty) and not next(w.drafts:peek()) and not next(w.saving) then
+				local meta = w.meta[d.path]
+				if meta then (api :: any).close_document(w.target, d.path, meta.hash) end
+			end
 			v.opening += 1
 			v.doc:set(nil)
 			v.active:set(nil)
 			v.dirty:set(false)
 		end
-		v.w.views[id] = nil
 		view_cache[id] = nil
 	end
 	view_assigned:set_key(id, nil)

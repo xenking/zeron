@@ -597,7 +597,7 @@ M.show_in_tab = Workspace.show_in_view
 M.show_line = Workspace.show_line
 
 function M.close_tab(id: string)
-	Workspace.release(id)
+	Workspace.release(id, true)
 end
 
 return M

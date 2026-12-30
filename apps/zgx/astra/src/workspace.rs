@@ -220,6 +220,10 @@ enum Update {
 
 impl Workspace {
     pub(crate) fn in_use(&self) -> bool {
+        !self.view.path.is_empty() || self.has_active_work()
+    }
+
+    fn has_active_work(&self) -> bool {
         let v = &self.view;
         self.terminal.is_some()
             || self.pending.is_some()
@@ -229,9 +233,24 @@ impl Workspace {
             || v.busy
             || v.terminal_open
             || v.edit_offer.is_some()
-            || !v.path.is_empty()
-            || v.document_revision != 0
             || v.historical
+    }
+
+    /// Only the last clean Files view can retire its preview. Keep the
+    /// revision monotonic so a delayed close cannot retire a reopened file.
+    pub(crate) fn close_document(&mut self, path: &str, revision: u64) {
+        if path.is_empty()
+            || self.view.path != path
+            || u64::from(self.view.document_revision) != revision
+            || self.has_active_work()
+        {
+            return;
+        }
+        self.view.path.clear();
+        self.view.text = String::new();
+        self.view.image = String::new();
+        self.view.editable = false;
+        self.view.highlight = None;
     }
 
     /// Call on every attachment or permission change, including reconnection

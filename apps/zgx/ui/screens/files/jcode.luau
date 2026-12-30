@@ -286,6 +286,14 @@ function M.install()
 		local s = desktop:peek()
 		return matches(target, s) and not s.j.read_only and s.workspace.path == path and s.workspace.edit_offer == offer
 	end
+	api.close_document = function(target, path, hash)
+		local s = desktop:peek()
+		if not matches(target, s) or s.j.read_only or pending or #queue > 0 then return end
+		local w = s.workspace
+		if w.busy or tostring(w.document_revision) ~= hash or (w.path ~= path and w.path ~= w.cwd .. "/" .. path) then return end
+		ui.invoke("astra", { token = target.device, op = "workspace",
+			arg = { action = "close_document", root = target.root, path = w.path, revision = w.document_revision } })
+	end
 	api.dismiss_guide = function(target, id)
 		local s = desktop:peek()
 		local h = guide(s)
