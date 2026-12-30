@@ -21,10 +21,18 @@ done
 iconutil -c icns "$ICONSET" -o "$RESOURCES/zeron.icns"
 
 mkdir "$WORK/car"
-xcrun actool "$ROOT/dist/macos/Zeron.icon" \
+if xcrun actool "$ROOT/dist/macos/Zeron.icon" \
   --compile "$WORK/car" \
   --platform macosx \
   --minimum-deployment-target 13.0 \
   --app-icon Zeron \
-  --output-partial-info-plist "$WORK/partial.plist" >/dev/null
-mv "$WORK/car/Assets.car" "$RESOURCES/Assets.car"
+  --output-partial-info-plist "$WORK/partial.plist" >/dev/null 2>"$WORK/actool.log"; then
+  mv "$WORK/car/Assets.car" "$RESOURCES/Assets.car"
+elif grep -q 'AssetCatalogAgent-AssetRuntime' "$WORK/actool.log" && [[ -s "$RESOURCES/zeron.icns" ]]; then
+  # On a Mac without an available asset runtime, use the complete retina
+  # iconset just built above. A malformed source catalog still fails the build.
+  echo "Xcode asset runtime disconnected. Using the macOS ICNS icon." >&2
+else
+  cat "$WORK/actool.log" >&2
+  exit 1
+fi

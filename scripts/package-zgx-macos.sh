@@ -51,6 +51,10 @@ cat > "$contents/Info.plist" <<'PLIST'
 <key>NSHumanReadableCopyright</key><string>See Resources/Notices</string>
 </dict></plist>
 PLIST
+if [[ ! -f "$res/Assets.car" ]]; then
+  [[ -s "$res/zeron.icns" ]]
+  plutil -remove CFBundleIconName "$contents/Info.plist"
+fi
 plutil -lint "$contents/Info.plist"
 [[ "$(ls -A "$contents/MacOS")" == "Zeron Jcode" ]]
 [[ -z "$(find "$app" -type l -print -quit)" ]]
