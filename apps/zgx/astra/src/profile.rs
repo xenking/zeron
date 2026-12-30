@@ -252,6 +252,8 @@ impl Store {
         let ext = match crate::workspace::image_type(bytes) {
             Some("image/png") => "png",
             Some("image/jpeg") => "jpg",
+            Some("image/gif") => "gif",
+            Some("image/webp") => "webp",
             _ => anyhow::bail!("Unsupported Desktop image"),
         };
         let name = format!("Desktop image {}.{ext}", existing.len() + 1);

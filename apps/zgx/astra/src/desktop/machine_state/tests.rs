@@ -188,6 +188,89 @@ fn restores_paste_anchors_and_private_images_in_prompt_order_once() {
     assert!(d.tabs.iter().all(|t| !t.harness.view.online && !t.pending));
 }
 
+fn gif(frames: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut enc = image::codecs::gif::GifEncoder::new(&mut bytes);
+        for i in 0..frames {
+            let pixels = image::RgbaImage::from_pixel(2, 1, image::Rgba([i as u8, 40, 60, 255]));
+            enc.encode_frame(image::Frame::new(pixels)).unwrap();
+        }
+    }
+    bytes
+}
+
+// Two 2 x 1 lossless frames, red and blue, encoded with img2webp.
+const WEBP: &str = "UklGRoQAAABXRUJQVlA4WAoAAAACAAAAAQAAAAAAQU5JTQYAAAD/////AABBTk1GKAAAAAAAAAAAAAEAAAAAAGQAAAJWUDhMDwAAAC8BAAAABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAAEAAAAAAGQAAABWUDhMDwAAAC8BAAAABxDR//4HIqL/AQA=";
+
+#[test]
+fn restores_animated_images_in_order_without_reencoding_or_replacing_local_edits() {
+    let root = tempfile::tempdir().unwrap();
+    let mut d = Desktop::new(Store::open(root.path().join("profile")).unwrap()).unwrap();
+    host(&mut d, "offline.invalid");
+    let mut source = shared_draft();
+    source["attachments"][0]["media_type"] = json!("image/gif");
+    source["attachments"][0]["data"] = json!(STANDARD.encode(gif(2)));
+    source["attachments"][2]["media_type"] = json!("image/webp");
+    source["attachments"][2]["data"] = json!(WEBP);
+    assert!(
+        d.apply_tabs(inline(source.clone()))
+            .contains("1 restored offline")
+    );
+    let draft = d.store.load(&d.tab().key()).unwrap();
+    let (text, files) = media::wire(&draft).unwrap();
+    assert_eq!(text, "Read [#paste 7] [#image 1] [#paste 4] [#image 2]");
+    assert_eq!(files.len(), 2);
+    for (path, (index, ext)) in files.iter().zip([(2, "webp"), (0, "gif")]) {
+        assert_eq!(path.extension().unwrap(), ext);
+        let bytes = media::read(path).unwrap();
+        assert_eq!(
+            STANDARD.encode(&bytes),
+            source["attachments"][index]["data"]
+        );
+        assert!(media::preview(bytes, true, true).is_some());
+    }
+    let tab = &mut d.tabs[d.active];
+    tab.draft.text.push_str(" local");
+    tab.edited = Some(Instant::now());
+    tab.save(&d.store).unwrap();
+    d.tabs.pop();
+    d.focus(d.tabs.len() - 1);
+    d.apply_tabs(inline(source));
+    assert!(d.tab().draft.text.ends_with(" local"));
+    assert_eq!(d.tab().draft.files, files);
+    assert_eq!(uploads(&d), 2);
+}
+
+#[test]
+fn desktop_animation_rejects_corrupt_later_frames_and_counts_the_whole_sequence() {
+    let accept = |mime: &str, bytes: &[u8]| {
+        let draft = json!({"v":1,"text":"[#image 1]","attachments":[
+            {"media_type":mime,"label":"[#image 1]","data":STANDARD.encode(bytes)}
+        ]});
+        !inline(draft).tabs.is_empty()
+    };
+    let mut still = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(2, 1)
+        .write_to(&mut still, image::ImageFormat::WebP)
+        .unwrap();
+    assert!(accept("image/webp", still.get_ref()));
+    assert!(!accept("image/gif", still.get_ref()));
+    assert!(accept("image/gif", &gif(64)));
+    assert!(!accept("image/gif", &gif(65)));
+    let mut gif = gif(2);
+    assert!(!accept("image/gif", &gif[..gif.len() - 5]));
+    assert!(!accept("image/gif", &gif[..gif.len() - 1]));
+    gif[6..8].copy_from_slice(&8193u16.to_le_bytes());
+    assert!(!accept("image/gif", &gif));
+    let mut webp = STANDARD.decode(WEBP).unwrap();
+    assert!(!accept("image/webp", &webp[..webp.len() - 7]));
+    assert!(!accept("image/webp", &webp[..webp.len() - 48]));
+    // VP8X stores canvas width and height minus one, as little-endian u24s.
+    webp[24..30].copy_from_slice(&[0, 8, 0, 0, 8, 0]);
+    assert!(!accept("image/webp", &webp));
+}
+
 #[test]
 fn rejects_incomplete_ambiguous_or_external_inline_content() {
     for (index, field, value) in [

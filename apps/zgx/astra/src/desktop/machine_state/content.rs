@@ -3,6 +3,10 @@
 use super::DraftDoc;
 use crate::harness::{DraftRoute, pastes::Paste};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{
+    AnimationDecoder, ImageDecoder, ImageFormat,
+    codecs::{gif::GifDecoder, webp::WebPDecoder},
+};
 use std::io::Cursor;
 
 #[derive(Default)]
@@ -16,14 +20,14 @@ pub(super) struct DraftContent {
 // The SDK limits encoded document sizes. Independently bound decompression
 // and the number of files written by one explicit restore.
 pub(super) struct Budget {
-    images: usize,
+    frames: usize,
     pixels: u64,
 }
 
 impl Budget {
     pub fn new() -> Self {
         Self {
-            images: 64,
+            frames: 64,
             pixels: 32_000_000,
         }
     }
@@ -32,20 +36,63 @@ impl Budget {
         if crate::workspace::image_type(bytes)? != mime {
             return None;
         }
-        self.images = self.images.checked_sub(1)?;
-        let format = image::ImageFormat::from_mime_type(mime)?;
+        let format = ImageFormat::from_mime_type(mime)?;
+        const DECODE_BYTES: u64 = 64 << 20;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(DECODE_BYTES);
         let reader = || {
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(8192);
-            limits.max_image_height = Some(8192);
-            limits.max_alloc = Some(64 << 20);
             let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
-            reader.limits(limits);
+            reader.limits(limits.clone());
             reader
         };
         let (w, h) = reader().into_dimensions().ok()?;
-        self.pixels = self.pixels.checked_sub(u64::from(w) * u64::from(h))?;
-        reader().decode().ok()?;
+        let pixels = u64::from(w) * u64::from(h);
+        let mut charge = || {
+            self.frames = self.frames.checked_sub(1)?;
+            self.pixels = self.pixels.checked_sub(pixels)?;
+            Some(())
+        };
+        charge()?;
+        // Validate every frame under the same snapshot budget. Only the
+        // original bytes are staged and sent, including animation and alpha.
+        let frames = match format {
+            ImageFormat::Gif => {
+                let mut gif = GifDecoder::new(Cursor::new(bytes)).ok()?;
+                gif.set_limits(limits.clone()).ok()?;
+                Some(gif.into_frames())
+            }
+            ImageFormat::WebP => {
+                // The decoder accepts a truncated RIFF if the cut falls
+                // exactly between two frames.
+                let size = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
+                if size as usize != bytes.len() - 8 {
+                    return None;
+                }
+                let webp = WebPDecoder::new(Cursor::new(bytes)).ok()?;
+                if webp.has_animation() {
+                    // The animation decoder holds a canvas and scratch frames
+                    // and does not implement the reader's allocation limit.
+                    if pixels > DECODE_BYTES / 16 {
+                        return None;
+                    }
+                    Some(webp.into_frames())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(mut frames) = frames {
+            frames.next()?.ok()?;
+            for frame in frames {
+                charge()?;
+                frame.ok()?;
+            }
+        } else {
+            reader().decode().ok()?;
+        }
         Some(())
     }
 
@@ -129,7 +176,7 @@ impl Budget {
                     out.text.replace_range(start..start + label.len(), &marker);
                     out.pastes.push(Paste { anchor, text });
                 }
-                "image/png" | "image/jpeg" => {
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp" => {
                     let number: u32 = label
                         .strip_prefix("[#image ")?
                         .strip_suffix(']')?

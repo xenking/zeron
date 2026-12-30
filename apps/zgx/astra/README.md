@@ -78,15 +78,17 @@ identity can only be distinguished by their configured address.
 
 On a compatible connection **Restore Desktop tabs** reads the host's Desktop
 state once. It can bring over sessions, folders, draft text, pasted text
-blocks and inline PNG or JPEG images. Each row of new panels becomes a native
-split with the saved proportions, up to six panes per split. Local drafts and
-existing groups keep their contents and geometry.
+blocks and inline PNG, JPEG, GIF or WebP images. Each row of new panels becomes
+a native split with the saved proportions, up to six panes per split. Local
+drafts and existing groups keep their contents and geometry.
 
 New chats keep the model and reasoning effort when the source Desktop wrote
 them. Connecting checks the selection against that host. A missing route
 holds the first message for review. Open sessions keep their server settings.
 Invalid chips, file references and unsupported media skip that panel.
-Zeron stages the images in the private draft store. Restore never sends
+Zeron keeps the original bytes in the private draft store. Animated GIF and
+WebP frames count toward the shared limit of 64 frames and 32 million pixels
+per restore. Animated WebP also has a 4-megapixel canvas limit. Restore never sends
 the prompt, writes back to Desktop or starts continuous synchronization.
 Run `python3 -BI astra/fixtures/desktop_restore.py /path/to/jcode` from
 `apps/zgx` to verify an isolated import with the embedded API bridge.
