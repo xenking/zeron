@@ -154,6 +154,32 @@ fn interrupted_first_publish_recovers_the_panel_before_reconciling_its_draft() {
 }
 
 #[test]
+fn late_attachment_inserts_at_its_original_position_without_reordering_other_devices() {
+    for remote_reordered in [false, true] {
+        let mut m = DesktopStateMirror::default();
+        let mut ready = tabs(3);
+        ready.edits.remove(1);
+        ready.order.remove(1);
+        if remote_reordered {
+            ready.order.reverse();
+        }
+        apply(&mut m, ready);
+        let mut late = tabs(3);
+        late.edits.retain(|e| e.panel == "p1");
+        apply(&mut m, late);
+        let mut expected = tabs(3).order;
+        if remote_reordered {
+            expected = vec![
+                expected[2].clone(),
+                expected[0].clone(),
+                expected[1].clone(),
+            ];
+        }
+        assert_eq!(Cache::default().read(&m, titles).unwrap().trees, expected);
+    }
+}
+
+#[test]
 fn two_writers_can_converge_or_conflict_but_never_erase_newer_drafts() {
     let mut m = DesktopStateMirror::default();
     let ack = apply(&mut m, tabs(2));

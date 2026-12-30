@@ -216,9 +216,17 @@ pub(super) fn plan(
     let moved = if retiring { None } else { write.moved };
     let mut layout = vec![];
     if !fresh.is_empty() || !removed.is_empty() || moved.is_some() {
-        // On reconnect accept the peer's order, adding just the unpublished
-        // panes. Only a local drag/resize can rearrange the existing panes.
-        let edited = if moved.is_some() || doc.trees.is_empty() {
+        // Attach can finish out of order. Insert late arrivals at their
+        // intended positions only if it leaves every shared tab in place.
+        let aligned = !fresh.is_empty() && {
+            let known = doc
+                .rows
+                .iter()
+                .map(|r| (r.panel.clone(), r.panel.clone()))
+                .collect();
+            geometry::map(&write.order, &known) == doc.trees
+        };
+        let edited = if moved.is_some() || doc.trees.is_empty() || aligned {
             let allowed = present.into_iter().map(|k| (k.clone(), k)).collect();
             geometry::map(&write.order, &allowed)
         } else {
