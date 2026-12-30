@@ -214,6 +214,10 @@ mod tests {
                                 "prompt_tokens":400,"cache_read_tokens":90,"output_tokens":45,"metered_cost_nanos":"7400000"}
                    }]},"images":[]}),
         ];
+        complete_page(&rows)
+    }
+
+    fn complete_page(rows: &[Value]) -> Value {
         let fragments: Vec<_> = rows
             .iter()
             .enumerate()
@@ -316,6 +320,71 @@ mod tests {
             },
         );
         assert_eq!(requests.len(), 4);
+    }
+
+    #[test]
+    fn metadata_only_request_keeps_its_model_and_unknown_usage_on_refresh() {
+        let page = complete_page(&[
+            json!({"message":{"id":"u","role":"user","content":"Test","timestamp_ms":1000},
+                   "trace":{"version":1,"turn_row_id":"u","turn_ordinal":1},"images":[]}),
+            json!({"message":{"id":"answer","role":"tool","content":"Shown","timestamp_ms":3000,
+                   "tool":{"id":"reply","name":"user_response","input":{"content":"Answer"}},
+                   "response_stats":{"duration_secs":2.0}},
+                   "trace":{"version":1,"turn_row_id":"u","turn_ordinal":1,"attempts":[{
+                       "round":1,"attempt":1,"started_at_ms":1100,"duration_ms":1500,
+                       "usage":{"request_id":"r","provider":"Local","model":"Original"}
+                   }]},"images":[]}),
+        ]);
+        for live in [false, true] {
+            let history = page.clone();
+            exercise_pages(
+                true,
+                move |_| history.clone(),
+                |w| {
+                    let id = key("request", "", "r");
+                    if live {
+                        for event in [
+                            json!({"ev":"peer_user_message","session_id":"s","content":"Test"}),
+                            json!({"ev":"request_usage","session_id":"s","request_id":"r",
+                                   "provider":"Local","model":"Original"}),
+                            json!({"ev":"turn_done","session_id":"s","success":true}),
+                        ] {
+                            w.event(serde_json::from_value(event).unwrap());
+                        }
+                        assert_eq!(w.view.trace.span(&id).unwrap().quality, Quality::Observed);
+                    }
+                    w.view.model = Some("Current".into());
+                    for _ in 0..2 {
+                        w.history(false).unwrap();
+                        let recorded = w.view.trace.span(&id).unwrap();
+                        assert_eq!(recorded.quality, Quality::Server);
+                        assert_eq!(recorded.row_id.as_deref(), Some("answer"));
+                        let ui = TraceState::default().project(&w.view.trace);
+                        let totals = &ui["totals"];
+                        assert_eq!(totals["models"], 1);
+                        let models = totals["by_model"].as_array().unwrap();
+                        assert_eq!(models.len(), 1);
+                        let model = &models[0];
+                        assert_eq!(model["model"], "Original");
+                        assert_eq!(model["provider"], "Local");
+                        assert_eq!(model["calls"], 1);
+                        for report in [totals, model] {
+                            assert_eq!(report["usage_partial"], true);
+                            for field in [
+                                "tokens",
+                                "input",
+                                "output",
+                                "cached_input",
+                                "cost",
+                                "cost_nanos",
+                            ] {
+                                assert_eq!(report.get(field), Some(&Value::Null), "{field}");
+                            }
+                        }
+                    }
+                },
+            );
+        }
     }
 
     #[test]
