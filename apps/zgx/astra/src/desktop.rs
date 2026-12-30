@@ -703,14 +703,15 @@ impl Desktop {
         if !self.image_names.is_empty()
             && let Some(host) = &self.image_host
         {
-            let active = self.tab().harness.view.online && !self.tab().managed;
-            let workspace = chat_image::allowed(self.tab());
-            let owner = format!("{}-", self.tab().token());
+            let tab = &self.tabs[self.active];
+            let workspace = chat_image::allowed(tab);
+            let owner = format!("{}-", tab.token());
             self.image_names.retain(|name| {
-                if active
-                    && name
-                        .strip_prefix(&owner)
-                        .is_some_and(|key| workspace || !key.starts_with("md:"))
+                if !tab.managed
+                    && name.strip_prefix(&owner).is_some_and(|key| {
+                        (tab.harness.view.online && (workspace || !key.starts_with("md:")))
+                            || media::has_attachment(&tab.draft, key)
+                    })
                 {
                     return true;
                 }

@@ -61,6 +61,12 @@ pub(super) fn editor_text(d: &Draft) -> String {
     }
 }
 
+pub(super) fn has_attachment(draft: &Draft, key: &str) -> bool {
+    key.starts_with(PREFIX)
+        && (!draft.inline || draft.text.contains(key))
+        && draft.files.iter().any(|path| marker(path) == key)
+}
+
 pub(super) fn project(d: &Draft, view: &mut Value) {
     view.as_object_mut().unwrap().remove("parked_files");
     if d.files.is_empty() {

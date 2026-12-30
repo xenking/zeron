@@ -335,6 +335,53 @@ fn inline_media_follows_the_utf8_selection_and_sends_the_visible_order() {
 }
 
 #[test]
+fn offline_draft_image_keeps_its_pixels_after_restart_until_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        let desk = Desktop::new(Store::open(dir.path().join("profile")).unwrap()).unwrap();
+        Window::make(desk, true)
+    };
+    let pixels = [20, 151, 241, 255].repeat(52 * 32);
+    {
+        let mut ui = open();
+        let node = ui.app.find("#draft").unwrap();
+        let editor = ui.app.ui.editor(node).unwrap();
+        ui.app
+            .desktop
+            .as_ref()
+            .unwrap()
+            .copy_image(52, 32, pixels.clone());
+        ui.app.ui.paste_into(&editor, None);
+        ui.settle(|d| d.tab().draft.files.len() == 1);
+    }
+    let mut ui = open();
+    ui.app.frames(36);
+    let key = {
+        let d = ui.desk.borrow();
+        let t = d.tab();
+        assert!(!t.harness.view.online);
+        format!(
+            "{}-{}",
+            t.token(),
+            super::super::media::marker(&t.draft.files[0])
+        )
+    };
+    let mut chip = ui.app.bounds("#draft");
+    chip.width = 68.;
+    chip.height = 44.;
+    zgx_script::driver::click_at(&mut ui.app.ui, chip);
+    assert!(ui.app.wait_until(|app| app.find("#preview-fit").is_some()));
+    for _ in 0..3 {
+        ui.settle(|_| true);
+        assert_eq!(ui.app.host.hosted_image(&key).unwrap().pixels(), pixels);
+    }
+    ui.capture("draft-preview-offline");
+    ui.app.click(r#"role:button "Remove Pasted image.png""#);
+    ui.settle(|d| !d.tab().draft.text.contains("[#draft-"));
+    assert!(ui.app.host.hosted_image(&key).is_none());
+}
+
+#[test]
 fn invalid_drop_rolls_back_the_batch_and_offline_undo_stays_available() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
