@@ -213,7 +213,7 @@ local function content(inline, viewport)
 				S.text(empty, "$text.secondary"),
 				ui.show(function() return bound().status == "offline" end, function()
 					return ds.Button { "Reconnect", size = "sm", tone = "secondary", on_click = function()
-						if frameKey() == expected then ui.invoke("astra", {token = p.token, op = "reconnect", arg = {}}) end
+						if frameKey() == expected then ui.invoke("astra", {token = p.token, op = "connect", arg = {}}) end
 					end }
 				end),
 			}
