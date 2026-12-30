@@ -7,6 +7,7 @@ use std::{cell::RefCell, rc::Rc};
 mod header;
 #[path = "linked_work.rs"]
 mod linked_work;
+mod panel_resize;
 #[path = "sidebar.rs"]
 mod sidebar;
 #[path = "../surfaces/ui_tests.rs"]

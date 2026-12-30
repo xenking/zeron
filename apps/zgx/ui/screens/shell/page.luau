@@ -44,7 +44,7 @@ local SIDEBAR_GAP = 5
 local EXPAND = 24
 local TITLE_RIGHT = 64
 local TITLE_ROW_PAD = 10
-local FILES_MIN, FILES_W = fit.RIGHT_PANE_MIN, 660
+local FILES_MIN, FILES_W = if jcode then 280 else fit.RIGHT_PANE_MIN, 660
 local INSET = (ui.theme.get("zeron.inset.gap") :: number?) or 4
 local CLOSE = 22
 local COMPOSER_ROOM = 130
@@ -113,6 +113,10 @@ return function(props: Props): Node
 	local grouped_now = ui.computed(function(): boolean
 		-- Keep the focused chat usable at the native 760 pt minimum window width.
 		if jcode and (page_row.width or 0) < 780 then return false end
+		if jcode and props.files:get() and fit.current:get().right
+			and (page_row.width or 0) < fit.page_floor:get() + FILES_MIN + WINDOW_EDGE * 2 + INSET then
+			return false
+		end
 		return #members:get() >= 2
 	end)
 	local function grouped(): boolean
@@ -526,6 +530,7 @@ return function(props: Props): Node
 	local from_x, from_w, resizing = 0, 0, false
 	local drag_held = ui.use_state(nil :: { w: number }?)
 	local edge_over = ui.use_state(false)
+	local edge_focused = ui.use_state(false)
 	local edge_drag = seam.drag()
 	local stepping = ui.use_state(false)
 	local shown = ui.computed(function(): boolean
@@ -541,6 +546,13 @@ return function(props: Props): Node
 	local function less_gaps(v: number, sd: number): number
 		local before = if sd > 0 then SIDEBAR_GAP + INSET else WINDOW_EDGE
 		return v - before - INSET - WINDOW_EDGE
+	end
+	-- Keep the user's preferred width separate from the temporary limit
+	-- imposed by a smaller window, the sidebar or a split conversation.
+	local function limits(vw: number, side: number, floor: number): (number, number)
+		local room = less_gaps(vw, side) - side
+		local keep = if room >= floor + FILES_MIN then math.max(floor, 333) else 333
+		return math.max(FILES_MIN, room - keep), math.max(326, math.round(room * 0.44))
 	end
 	local row_ref = page_row
 	local function expanded(): boolean
@@ -565,6 +577,12 @@ return function(props: Props): Node
 		local was = alloc
 		alloc = { vw = vw, side = side, tree = tree, pref = pref, floor = floor }
 		if vw <= 0 or not shown:get() then
+			return
+		end
+		if jcode then
+			local most, default = limits(vw, side, floor)
+			local width = math.clamp(if chosen:get() then pref else default, FILES_MIN, most)
+			if width ~= right_w:peek() then right_w:set(width) end
 			return
 		end
 		local allowed = fit.panel_room(vw, side, tree, floor)
@@ -617,6 +635,10 @@ return function(props: Props): Node
 		end
 	end)
 	local function resplit()
+		if jcode then
+			chosen:set(false)
+			return
+		end
 		local vw = fit.viewport:peek()
 		if vw <= 0 then
 			return
@@ -642,6 +664,7 @@ return function(props: Props): Node
 	end
 	local split = { on = shown:peek(), open = props.files:peek(), owner = owner(true) }
 	ui.effect(function()
+		if jcode then return end
 		local on = shown:get()
 		local open, who = props.files:get(), owner(false)
 		local changed = on ~= split.on
@@ -666,6 +689,7 @@ return function(props: Props): Node
 	end)
 	local resets = shell_view.seam_reset:peek()
 	ui.effect(function()
+		if jcode then return end
 		local n = shell_view.seam_reset:get()
 		if n == resets then
 			return
@@ -858,6 +882,7 @@ return function(props: Props): Node
 		return w
 	end
 	local function most_w(): number
+		if jcode then return (limits(fit.viewport:get(), sidebar_settled(), fit.page_floor:get())) end
 		return math.max(FILES_MIN, fit.viewport:peek() - sidebar_settled() - fit.page_floor:peek())
 	end
 	local function set_width(want: number)
@@ -940,7 +965,10 @@ return function(props: Props): Node
 		return open_w:get() + gap_before:get()
 	end
 	local panel_edge = ui.div {
+			id = "panel-resize",
 			absolute = true,
+			items = "center",
+			justify = "center",
 			right = function(): number
 				return ui.raw(WINDOW_EDGE + open_w:get() + gap_before:get() / 2 - seam.REACH, "the seam's reach past the gap's middle")
 			end,
@@ -959,26 +987,34 @@ return function(props: Props): Node
 			role = "slider",
 			min = FILES_MIN,
 			max = 8192,
-			step = 16,
+			step = if jcode then 12 else 16,
 			value = function(): number
 				return open_w:get()
 			end,
 			value_text = function(): string
+				if jcode then return `{math.floor(open_w:get())} of {math.floor(most_w())} points wide` end
 				return `{math.floor(open_w:get())} points wide`
 			end,
 			on_change = function(v: number)
 				set_width(v)
 			end,
 			focusable = true,
+			focus_on_press = if jcode then false else nil,
+			on_focus = function() edge_focused:set(true) end,
+			on_blur = function() edge_focused:set(false) end,
 			hidden = function(): boolean
 				return not shown:get() or expanded()
 			end,
-			focus = { outline = 0, bg = "$border.strong" },
+			focus = { outline = 0, bg = if jcode then nil else "$border.strong" },
 			on_key = function(e): boolean
+				if jcode and (e.key == "Home" or e.key == "Enter") then
+					resplit()
+					return true
+				end
 				if e.key ~= "ArrowLeft" and e.key ~= "ArrowRight" then
 					return false
 				end
-				local by = (if e.shift then 64 else 16) * (if e.key == "ArrowLeft" then 1 else -1)
+				local by = (if jcode then 12 else 16) * (if e.shift then 4 else 1) * (if e.key == "ArrowLeft" then 1 else -1)
 				set_width(open_w:peek() + by)
 				return true
 			end,
@@ -999,7 +1035,7 @@ return function(props: Props): Node
 			on_pointer_move = function(e)
 				if resizing then
 					local want = from_w - (e.x - from_x)
-					edge_drag.at(want, FILES_MIN, most_w())
+					if not jcode then edge_drag.at(want, FILES_MIN, most_w()) end
 					set_width(want)
 				end
 			end,
@@ -1008,7 +1044,12 @@ return function(props: Props): Node
 				drag_held:set(nil)
 				edge_drag.release()
 			end,
-			ui.div {
+			if jcode then ui.show(function()
+				return edge_over:get() or edge_focused:get() or drag_held:get() ~= nil
+			end, function()
+				return ui.div { id = "panel-resize-grip", w = 3, h = 41, rounded = "$radius.full",
+					bg = "$text.tertiary", pointer_events = "none", aria_hidden = true }
+			end) else ui.div {
 				absolute = true,
 				left = function(): number
 					return ui.raw(seam.REACH - gap_before:get() / 2, "the gap, in the seam's reach")
