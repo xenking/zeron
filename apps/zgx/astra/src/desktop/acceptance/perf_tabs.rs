@@ -34,7 +34,7 @@ impl Drop for Pool {
         unsafe { objc_autoreleasePoolPop(self.0) }
     }
 }
-fn memory(stage: &str, w: Option<&Window>, gpu: Option<&GpuRenderer>) -> Value {
+pub(super) fn memory(stage: &str, w: Option<&Window>, gpu: Option<&GpuRenderer>) -> Value {
     // SAFETY: An all-zero rusage_info_v2 is valid. The kernel fills this buffer
     // for our own process using the matching version.
     let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
@@ -181,6 +181,41 @@ fn run(n: usize, turns: usize, cycles: usize, path: &std::path::Path) {
         gpu.readback_into(&mut pixels, &mut staging).unwrap();
         let readback = us(start);
         assert_eq!(pixels.len(), (WIDTH * HEIGHT * 4) as usize);
+        // Inspect the actual scene submitted to Metal, after timing and before any extra frame.
+        if turns > 0 {
+            use zgx::scene::NodeKind;
+            let scene = w.app.ui.scene.borrow();
+            let active = w.desk.borrow().active;
+            let expected = format!("Result {active}/");
+            let ask = format!("Review tab {active} checkpoint ");
+            let mut stack = vec![scene.root()];
+            let mut responses = Vec::new();
+            while let Some(node) = stack.pop() {
+                stack.extend(scene.children(node).iter().rev());
+                let content: &str = match scene.kind(node) {
+                    NodeKind::Text { text, .. } => text,
+                    NodeKind::RichText { text, .. } => text.text(),
+                    _ => continue,
+                };
+                let b = scene.bounds(node);
+                if !zgx_script::driver::shows(&scene, node)
+                    || b.y + b.height <= 0.
+                    || b.y >= HEIGHT as f32
+                {
+                    continue;
+                }
+                if content.contains("Review tab ") {
+                    assert!(content.contains(&ask), "stale prompt in {active} {content}");
+                }
+                if content.contains("Result ") && content.contains('/') {
+                    responses.push(content);
+                }
+            }
+            assert!(
+                !responses.is_empty() && responses.iter().all(|v| v.contains(&expected)),
+                "unexpected response in {active}: {responses:?}"
+            );
+        }
         assert_eq!(w.app.text("#draft"), text(w.desk.borrow().active));
         assert_eq!(w.app.error(), None);
         (submit, readback)

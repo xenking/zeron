@@ -73,6 +73,8 @@ fn isolated_stream_timing() {
     let mut window = Window::new(desk);
     window.app.fill("#draft", "stream test");
     window.app.frames(4);
+    #[cfg(target_os = "macos")]
+    let mut samples = vec![super::perf_tabs::memory("connected", Some(&window), None)];
     let sent = now_us();
     window.app.click("#send");
     for i in 1..streams {
@@ -142,6 +144,10 @@ fn isolated_stream_timing() {
             assert!(n < chunks && n + 1 >= visible.len());
             visible.resize(n + 1, rendered);
         }
+        #[cfg(target_os = "macos")]
+        if run.elapsed().as_millis() >= 250 * samples.len() as u128 {
+            samples.push(super::perf_tabs::memory("receiving", Some(&window), None));
+        }
         if done && visible.len() == chunks {
             break;
         }
@@ -161,5 +167,12 @@ fn isolated_stream_timing() {
     }
     let received: Vec<_> = received.into_iter().flatten().collect();
     let report = json!({"view_us":received,"frame_us":visible,"sent_us":sent});
+    #[cfg(target_os = "macos")]
+    let report = {
+        samples.push(super::perf_tabs::memory("complete", Some(&window), None));
+        let mut report = report;
+        report["memory"] = serde_json::Value::Array(samples);
+        report
+    };
     fs::write(base.join("client.json"), report.to_string()).unwrap();
 }

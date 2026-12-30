@@ -87,6 +87,14 @@ def stream_case(d, summary, config):
         out[name] = elapsed[round((count - 1) * .95)] / 1000
         require(out[name] == d[name] == summary[name], f"{name} does not match raw stamps")
     require(all(f >= v for f, v in zip(d["frame_us"], d["view_us"][:chunks])), "frame precedes view")
+    if "memory" in d:
+        samples = d["memory"]
+        require(isinstance(samples, list) and len(samples) >= 2
+                and [s["stage"] for s in samples] == ["connected"] + ["receiving"] * (len(samples) - 2)
+                + ["complete"], "incomplete stream memory samples")
+        for metric in ("footprint", "rss"):
+            require(all(natural(s[metric]) and s[metric] > 0 for s in samples), f"missing stream {metric}")
+            out[f"sampled_max_{metric}_mib"] = max(s[metric] for s in samples) / 2**20
     return out
 
 
@@ -135,6 +143,7 @@ def compare(args):
     failures = []
     for key, metrics in old.items():
         changes = []
+        require(metrics.keys() <= new[key].keys(), f"missing measurements for {key}")
         for name, before in metrics.items():
             after = new[key][name]
             floor = args.mib if name.endswith("_mib") else args.stream_ms if key.startswith("stream/") else args.tab_ms

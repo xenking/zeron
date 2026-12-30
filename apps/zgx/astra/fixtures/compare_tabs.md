@@ -33,7 +33,7 @@ Exit **0** means comparable with no flagged slowdown. **1** prints one line per 
 
 Both thresholds must be reached. Defaults are 20% (`--percent`) plus 2 ms for tab p95 (`--tab-ms`), 10 ms for stream p95 (`--stream-ms`) or 16 MiB for memory (`--mib`). Repeat a flagged case under similar load before attributing a regression.
 
-- Native timing starts at command dispatch. Submit ends at Metal submission. Readback includes submission. The test checks Ctrl+Tab binding, order and drafts. Reported p95 uses nearest rank.
+- Native timing starts at command dispatch. Submit ends at Metal submission. Readback includes submission. The test checks the Ctrl+Tab binding, order, drafts and visible messages in the first submitted scene. Reported p95 uses nearest rank.
 - Memory compares the largest sampled end-of-cycle and final post-GC process footprint and RSS. Reopen closes background tabs before GC. These samples cannot establish an absolute peak or rule out a leak.
-- Streaming checks a real local Jcode daemon and synthetic loopback SSE. View spans all markers. Frame covers the foreground stream only. The four required cases and rounded p95 index match `stream_live.py --parallel`.
+- Streaming checks a real local Jcode daemon and synthetic loopback SSE. View spans all markers. Frame covers the foreground stream only. On macOS the client records footprint and RSS before sending, at 250 ms intervals while receiving and at completion. Missing measurements after a baseline with samples invalidate the comparison. Older baselines still compare timing. The four required cases and rounded p95 index match `stream_live.py --parallel`.
 - Neither fixture measures physical keyboard, compositor, display or hosted provider latency. Timing alone does not verify that the intended binaries were used.

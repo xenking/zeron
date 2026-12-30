@@ -115,6 +115,21 @@ class Monitor(unittest.TestCase):
         self.parallel.unlink()
         self.assertEqual(json.loads(self.check(2, "--json"))["status"], "invalid")
 
+    def test_stream_footprint(self):
+        path = self.a / "stream" / self.parallel.name
+        d = json.loads(path.read_text())
+        samples = [dict(stage=s, rss=210*2**20, footprint=200*2**20)
+                   for s in ("connected", "receiving", "complete")]
+        write(path, dict(d, memory=samples))
+        self.check(2)
+        write(self.parallel, dict(d, memory=samples))
+        self.check(0)
+        samples[1]["footprint"] = 245*2**20
+        write(self.parallel, dict(d, memory=samples))
+        self.assertIn("sampled_max_footprint_mib", self.check(1))
+        write(self.parallel, dict(d, memory=samples[:-1]))
+        self.check(2)
+
     def test_invalid_stream_summary(self):
         file = self.b / "stream/summary.json"
         d = json.loads(file.read_text())
