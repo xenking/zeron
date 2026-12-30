@@ -14,7 +14,7 @@ if [[ -z "${ASTRA_BIN:-}" ]]; then
   justrust build --local="macOS bundle with native ZGX and CoreAudio" --release --locked
 fi
 bin="${ASTRA_BIN:-$PWD/target/release/astra}"
-[[ -x "$bin" && "$("$bin" --version)" == "Zeron Jcode 0.7.2" ]] || { echo "Expected the Zeron Jcode executable" >&2; exit 1; }
+[[ -x "$bin" && "$("$bin" --version)" == "Zeron Jcode 0.7.3" ]] || { echo "Expected the Zeron Jcode executable" >&2; exit 1; }
 out="${ASTRA_OUT:-$root/target/astra}"
 mkdir -p "$out"
 dir="$(mktemp -d "$out/build.XXXXXXXX")"
@@ -43,8 +43,8 @@ cat > "$contents/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>zeron.icns</string>
 <key>CFBundleIconName</key><string>Zeron</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>17</string>
-<key>CFBundleShortVersionString</key><string>0.7.2</string>
+<key>CFBundleVersion</key><string>18</string>
+<key>CFBundleShortVersionString</key><string>0.7.3</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Dictate into the selected field. Jcode sends audio to your speech provider while recording in Live mode or when you press Stop.</string>

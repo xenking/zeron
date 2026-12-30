@@ -85,7 +85,7 @@ impl Profile {
             return active
                 .shared_ssh_transport()
                 .ok_or("SSH disconnected. Reconnect first.")?
-                .connect()
+                .connect_companion()
                 .map_err(reason);
         }
         self.open_transport(false)
@@ -253,7 +253,7 @@ impl Profile {
                 self.validate_remote()?;
                 // The SDK opens the remote Harness stdio bridge over system SSH.
                 // No local runtime, password prompts, installation or host-key enrollment.
-                sdk::SharedSshTransport::new(sdk::SshConnectOptions {
+                sdk::SharedSshTransport::connect_primary(sdk::SshConnectOptions {
                     client_name: options.client_name,
                     supports_user_response: options.supports_user_response,
                     supports_applets,
@@ -261,7 +261,6 @@ impl Profile {
                     connect_timeout: Duration::from_secs(15),
                     ..sdk::SshConnectOptions::new(alias)
                 })
-                .and_then(|ssh| ssh.connect())
             }
             Self::Iroh { target, relay_urls } => {
                 options.socket_path = Some(PathBuf::new());
@@ -401,15 +400,18 @@ fn can_discover(socket: &Path) -> bool {
     default_route(socket) && local_start::missing(socket)
 }
 
-const SDK_REVISION: &str = "afa5f7eba24842544d9e2c4dc6f5dbff34ec4be2";
+const SDK_REVISION: &str = "0d3dd9499e3a1b3fb4adc9bcc37e1cb31f4169fc";
+const BUNDLE_072: &str = "afa5f7eba24842544d9e2c4dc6f5dbff34ec4be2";
 const BUNDLE_061: &str = "5dbd6da36bf4ca3e3449ced9a0a3e810a24b7f65";
 const BUNDLE_050: &str = "92b23c83b0ca637c6d556f76c9341bf808218b78";
 const BUNDLE_042: &str = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5";
 const PREVIOUS_BUNDLE: &str = "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261";
-fn bundle_revisions() -> [&'static str; 10] {
+fn bundle_revisions() -> [&'static str; 12] {
     [
         SDK_REVISION,
         &SDK_REVISION[..9],
+        BUNDLE_072,
+        &BUNDLE_072[..9],
         BUNDLE_061,
         &BUNDLE_061[..9],
         BUNDLE_050,
@@ -746,20 +748,19 @@ import json, os, socket, sys
 assert 'StrictHostKeyChecking=yes' in sys.argv and 'BatchMode=yes' in sys.argv
 assert 'ForwardAgent=no' in sys.argv and 'PermitLocalCommand=no' in sys.argv
 control = sys.argv[sys.argv.index('-S') + 1]
+assert 'SessionType=default' in sys.argv and 'ControlPersist=no' in sys.argv
+assert 'StdinNull=no' in sys.argv and 'ForkAfterAuthentication=no' in sys.argv
 if 'ControlMaster=yes' in sys.argv:
-    if sys.argv[-1] == 'missing.invalid':
+    if sys.argv[-2] == 'missing.invalid':
         sys.exit(1)
-    assert sys.argv[-2:] == ['--','user@build-dev']
-    assert 'SessionType=none' in sys.argv
-    with socket.socket(socket.AF_UNIX) as listener:
-        listener.bind(control)
-        listener.listen()
-        while True:
-            listener.accept()[0].close()
-assert 'ControlMaster=no' in sys.argv and 'ProxyCommand=/bin/false' in sys.argv
-assert 'ProxyJump=none' in sys.argv
-with socket.socket(socket.AF_UNIX) as channel:
-    channel.connect(control)
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(control)
+    listener.listen()
+else:
+    assert 'ControlMaster=no' in sys.argv and 'ProxyCommand=/bin/false' in sys.argv
+    assert 'ProxyJump=none' in sys.argv
+    with socket.socket(socket.AF_UNIX) as channel:
+        channel.connect(control)
 assert '-F' not in sys.argv and sys.argv[-3] == '--'
 assert sys.argv[-1].endswith(' --no-update api --stdio')
 assert sys.argv[-2] == 'user@build-dev'
@@ -768,6 +769,8 @@ with open(os.path.join(os.environ['HOME'], 'channels'), 'a') as f:
 for line in sys.stdin:
     req = json.loads(line)
     if req['req'] == 'hello':
+        with open(os.path.join(os.environ['HOME'], 'capabilities'), 'a') as f:
+            print(*(int(req.get(k,False)) for k in ('supports_user_response','supports_applets','supports_inline_html')), file=f)
         identity = dict(pid=os.getpid(), binary_path='/test/jcode', git_hash='abcdef', generation=1)
         reply = dict(ev='hello_ok',version=1,server='synthetic',capabilities=['sessions'],
                      runtime_identity=identity)
@@ -795,7 +798,7 @@ for line in sys.stdin:
             let profile = Profile::Ssh {
                 alias: "user@build-dev".into(),
             };
-            let active = profile.dial().unwrap();
+            let active = profile.dial_with_applets(true).unwrap();
             assert_eq!(active.server, "synthetic");
             let mut worker = Worker::new(active, 1, Arc::new(AtomicU64::new(1)), false, false);
             worker.catalog().unwrap();
@@ -814,6 +817,10 @@ for line in sys.stdin:
             let paths = channels.lines().collect::<Vec<_>>();
             assert_eq!(paths.len(), 2);
             assert_eq!(paths[0], paths[1]);
+            assert_eq!(
+                fs::read_to_string(Path::new(&path).join("capabilities")).unwrap(),
+                "1 1 0\n0 0 0\n"
+            );
             assert!(
                 Profile::Ssh {
                     alias: "missing.invalid".into()

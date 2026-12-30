@@ -1,4 +1,4 @@
-# Zeron Jcode 0.7.2 for macOS
+# Zeron Jcode 0.7.3 for macOS
 
 This fork runs Zeron's desktop interface against Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -70,7 +70,8 @@ For SSH, use an existing alias or `user@host`. The Jcode SDK uses
 non-interactive SSH with strict host-key checking. Configure authentication
 and the remote Jcode stdio bridge first. The client does not install remote
 software or fall back to this Mac. Secondary channels for an open SSH tab
-reuse its authenticated connection. If it drops, reconnect the tab before
+reuse its authenticated connection. The tab owns the SSH connection and
+only the main chat advertises interactive cards. If it drops, reconnect before
 trying again. Use **Save profile** to keep a profile and
 **Default machine for new chats** to choose the destination of ⌘N.
 A session and its permissions always stay on their original host.
