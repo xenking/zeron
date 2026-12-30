@@ -155,6 +155,10 @@ return function(): Node
 			return
 		end
 		local sidebar: any = boundary.load("@app/screens/shell/sidebar")
+		if ui.shared("jcode", false):peek() then
+			local tabs: any = boundary.load("@app/screens/shell/session_tabs")
+			if tabs and tabs.step(by) then return end
+		end
 		local ids: { string } = if sidebar then sidebar.order:peek() else {}
 		if #ids == 0 then
 			return

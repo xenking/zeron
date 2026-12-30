@@ -107,6 +107,19 @@ local function face(key: string): string
 	return stack_of(key)[1] or splits.panes(key)[1] or key
 end
 
+-- The sidebar shows a subset of a project's sessions. Keyboard navigation
+-- follows the actual tab strip, including unsent drafts and cold Iroh tabs.
+function M.step(by: number): boolean
+	if not jcode then return false end
+	local tabs = shown:peek()
+	if #tabs < 2 then return false end
+	local at = table.find(tabs, splits.current_key() or "")
+	local i = if at then (at - 1 + by) % #tabs + 1 elseif by > 0 then 1 else #tabs
+	require("@app/screens/rig").close()
+	splits.focus(face(tabs[i]))
+	return true
+end
+
 local function carried(payload: any): string?
 	if type(payload) ~= "table" or payload.session_tab then
 		return nil

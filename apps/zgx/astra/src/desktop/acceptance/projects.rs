@@ -143,6 +143,50 @@ fn composer_inset(ui: &mut Window) -> f32 {
 }
 
 #[test]
+fn ctrl_tab_cycles_the_full_native_strip_and_preserves_each_draft() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    let host = desk.tab().host.clone();
+    const N: usize = 52;
+    for _ in 1..N {
+        desk.push_tab(
+            host.clone(),
+            None,
+            false,
+            false,
+            uuid::Uuid::new_v4().to_string(),
+        )
+        .unwrap();
+    }
+    for (i, tab) in desk.tabs.iter_mut().enumerate() {
+        tab.draft.text = format!("Draft {i}");
+    }
+    let mut ui = Window::new(desk);
+    ui.app.frames(20);
+    let first = ui.desk.borrow().tab().id;
+    let mut visited = std::collections::HashSet::new();
+    for _ in 0..N {
+        let id = ui.desk.borrow().tab().id;
+        assert!(
+            visited.insert(id),
+            "skipped a tab after {} steps",
+            visited.len()
+        );
+        super::multihost::shortcut(&mut ui, "shell.next_session", "ctrl+tab");
+        ui.settle(|d| d.tab().id != id);
+    }
+    assert_eq!(ui.desk.borrow().tab().id, first);
+    super::multihost::shortcut(&mut ui, "shell.previous_session", "ctrl+shift+tab");
+    ui.settle(|d| d.tab().id != first);
+    let d = ui.desk.borrow();
+    assert_eq!(d.tabs.len(), N);
+    for (i, tab) in d.tabs.iter().enumerate() {
+        assert_eq!(tab.draft.text, format!("Draft {i}"));
+        assert!(!tab.harness.view.online);
+    }
+}
+
+#[test]
 fn two_projects_reverse_creation_queue_and_restart() {
     let dir = tempfile::tempdir_in("/private/tmp").unwrap();
     let root = dir.path();

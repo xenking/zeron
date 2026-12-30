@@ -45,7 +45,7 @@ fn ready(d: &Desktop, query: &str, n: usize) -> bool {
 
 // Use the shortcut and action registered by the main shell. TestApp has no
 // platform menu, so bind this one accelerator like the desktop window does.
-fn palette(ui: &mut Window, all: bool, query: &str) {
+pub(super) fn shortcut(ui: &mut Window, expected: &str, keys: &str) {
     use zgx::{
         actions::{Action, KeyBinding, Keymap},
         input::{EventPhase, InputEvent},
@@ -57,10 +57,10 @@ fn palette(ui: &mut Window, all: bool, query: &str) {
         .commands()
         .get()
         .into_iter()
-        .find(|c| c.id == "shell.palette")
+        .find(|c| c.id == expected)
         .unwrap();
     let combo = entry.key.as_deref().unwrap();
-    assert_eq!(combo.to_ascii_lowercase(), "cmd+k");
+    assert_eq!(combo.to_ascii_lowercase(), keys);
     let binding = KeyBinding::new(
         [crate::accelerator(combo).unwrap().0],
         Action::new(MenuAction(entry.id.clone())),
@@ -81,9 +81,14 @@ fn palette(ui: &mut Window, all: bool, query: &str) {
             event.prevent_default();
         }
     });
-    app.keys("cmd+k");
-    assert_eq!(heard.borrow().as_deref(), Some("shell.palette"));
-    assert!(app.host.run_command("shell.palette"));
+    app.keys(keys);
+    assert_eq!(heard.borrow().as_deref(), Some(expected));
+    assert!(app.host.run_command(expected));
+}
+
+fn palette(ui: &mut Window, all: bool, query: &str) {
+    shortcut(ui, "shell.palette", "cmd+k");
+    let app = &mut ui.app;
     app.frames(18);
     assert_eq!(app.error(), None);
     if all {
