@@ -10,6 +10,7 @@ export type Attachment = { kind: "image" | "file" | "chat", name: string, src: s
 export type Now = { attachments: { Attachment }?, here: boolean? }
 export type Props = {
 	text: string,
+	content: Node?,
 	full: boolean?,
 	attachments: { Attachment }?,
 	now: (() -> Now?)?,
@@ -261,7 +262,7 @@ return ui.component(function(props: Props): Node
 		if #attachments > 0
 			then ui.row { selectable = false, max_w = "80%", flex_wrap = true, justify = "end", gap = "$space.2", attachments }
 			else nil,
-		if props.text == "" then nil else ui.column {
+		if props.text == "" and not props.content then nil else ui.column {
 			min_w = 0,
 			max_w = "80%",
 			px = "$space.4",
@@ -285,7 +286,7 @@ return ui.component(function(props: Props): Node
 					ref = body,
 					w_full = true,
 					shrink = 0,
-					Markdown { text = props.text, breaks = true, open = props.open, link_menu = props.link_menu, find = props.find, attached = attached_by_name(props.attachments) },
+					props.content or Markdown { text = props.text, breaks = true, open = props.open, link_menu = props.link_menu, find = props.find, attached = attached_by_name(props.attachments) },
 				},
 			},
 			ui.show(

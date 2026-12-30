@@ -1187,6 +1187,12 @@ local function reply(
 			group = `reply:{m.id}`,
 			track = if view and view.blocks then track(view.blocks, m.id) else nil,
 		},
+		if (m :: any).trace_owner and view and view.shown_pictures then ui.presence(function()
+			local media = (now() :: any).history
+			return if media then media.key else nil
+		end, function()
+			return require("@app/screens/chat/history_media").gallery((row:peek() :: any).history, view.shown_pictures)
+		end, { w_full = true, min_w = 0 }) else nil,
 		if m.blocks and m.blocks[1] and m.blocks[1].kind == "jcode_tool" then nil else ui.overlay {
 			w_full = true,
 			h = LANE,
@@ -2239,6 +2245,25 @@ local function Transcript(props: Props): Node
 		local function hovered(): boolean
 			return hover:get() == m.id
 		end
+		local function prompt(): Node
+			local now = state:peek()
+			local media = (now :: any).history
+			local query = if find_for then find_for(`{m.id}:u`) else nil
+			return UserMessage {
+				id = m.id,
+				text = now.text,
+				full = now.dictated,
+				attachments = now.attachments,
+				now = function(): any return state:get() end,
+				open = props.open_link,
+				link_menu = props.link_menu,
+				pictures = props.sent_pictures,
+				find = query,
+				content = if media and props.sent_pictures then require("@app/screens/chat/history_media").prompt(
+					media, media.text or now.text, props.sent_pictures, props.open_link, props.link_menu, query
+				) else nil,
+			}
+		end
 		if mine or m.role == "switch" then
 			tops[m.id] = outer
 			ui.on_cleanup(function()
@@ -2321,19 +2346,11 @@ local function Transcript(props: Props): Node
 						provide = { message = m.id },
 						w_full = true,
 						if m.sender then sender_line(m, props) else nil,
-						UserMessage {
-							id = m.id,
-							text = m.text,
-							full = m.dictated,
-							attachments = m.attachments,
-							now = function(): any
-								return state:get()
-							end,
-							open = props.open_link,
-							link_menu = props.link_menu,
-							pictures = props.sent_pictures,
-							find = if find_for then find_for(`{m.id}:u`) else nil,
-						},
+						-- A live prompt can receive its image references after the text.
+						if (m :: any).trace_owner then ui.presence(function(): string
+							local media = (state:get() :: any).history
+							return if media then media.key else "text"
+						end, prompt, { w_full = true }) else prompt(),
 						strip(m, state, hovered, nil),
 						waiting_line(state, props.on_retry, props.turn_state),
 						if (m :: any).trace_owner then require("@app/screens/chat/trace/view").row(state) else nil,

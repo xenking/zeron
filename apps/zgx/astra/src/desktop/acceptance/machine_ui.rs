@@ -99,7 +99,9 @@ fn assert_shared_draft(draft: &Draft) {
         Some("claude-oauth:claude-fable-5-2")
     );
     assert_eq!(draft.route.effort.as_deref(), Some("low"));
-    assert_eq!(draft.text, "Private fixture text [#paste 3] [#image 1]");
+    let (text, files) = crate::desktop::media::wire(draft).unwrap();
+    assert_eq!(text, "Private fixture text [#paste 3] [#image 1]");
+    assert_eq!(files, draft.files);
     assert_eq!(draft.pastes.len(), 1);
     assert_eq!(draft.pastes[0].anchor, 3);
     assert_eq!(draft.pastes[0].text, "inline\ncontent");
@@ -516,7 +518,7 @@ fn ssh_restore(root: &Path) {
     assert!(
         ui.app
             .tree()
-            .contains("Private fixture text [#paste 3] [#image 1]"),
+            .contains("Private fixture text [#paste 3] \u{fffc}"),
         "{}",
         ui.app.tree()
     );
@@ -548,7 +550,12 @@ fn ssh_restore(root: &Path) {
     ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
     ui.app.frames(36);
     ui.settle(|d| d.visible.len() == 2);
-    assert!((ui.app.bounds(&left).width - width).abs() <= 2.);
+    let restored = ui.app.bounds(&left).width;
+    // The Connections inspector was open before restart. Closing it gives
+    // both lanes more room without changing the imported 60:40 split.
+    let available = restored + ui.app.bounds(&right).width;
+    assert!(restored > width);
+    assert!((restored - available * ratio).abs() <= 2.);
     ui.app.click(&left);
     ui.settle(|d| d.tab().id == original);
     ui.app.frames(24);

@@ -237,31 +237,22 @@ function M.messages(j, owner, scope, passive)
 		local role = string.lower(row.role)
 		local mine = role == "user" or role == "human"
 		local body = if role == "tool" then Results.summary(row, (j.background or {}).tasks) else row.text
+		local history, attachments, blocks
+		if row.images and #row.images > 0 and not passive then
+			history, attachments = require("@app/screens/chat/history_media").project(row, owner, j.session_id)
+		end
 		if mine and row.dictated then
+			if history then history.text = body end
 			body = string.gsub(body, "%[#image (%d+)%]", "[Image #%1]")
 			body = string.gsub(body, "%[#img_(%x+)%]", function(hash)
 				return if #hash == 32 then "[Image]" else nil
 			end)
 		end
 		if not mine and role ~= "assistant" and role ~= "tool" and role ~= "compaction" then body = "**" .. row.role .. "**\n\n" .. body end
-		local streaming = j.running and row == j.rows[#j.rows] and role == "assistant"
+		local streaming = j.running and row == j.rows[#j.rows] and role == "assistant" and not (history and body == "")
 		if streaming then live = { id = row.id, text = body } end
-		local attachments, blocks
 		if role == "tool" or role == "compaction" then
 			blocks = { require("@app/screens/chat/tool_result").block(row, owner) }
-		end
-		if row.images and #row.images > 0 then
-			local pictures = {}
-			for n, item in ipairs(row.images) do
-				pictures[n] = if mine and item.video then { kind = "file", name = item.name }
-					elseif mine then { kind = "image", name = item.name, src = item.src }
-					else { id = row.id .. "." .. n, name = item.name, path = item.src }
-			end
-			if mine then attachments = pictures
-			else
-				blocks = blocks or { { id = row.id, kind = "text", text = body } }
-				table.insert(blocks, { id = row.id .. ".images", kind = "images", images = pictures })
-			end
 		end
 		local detail = row.detail or {}
 		local copyable = not passive and (mine or role == "assistant") and not streaming and not detail.hidden
@@ -272,6 +263,7 @@ function M.messages(j, owner, scope, passive)
 			trace = if not passive and not detail.hidden then row.trace else nil, trace_owner = if not passive then owner else nil,
 			turn_label = if role == "assistant" and not row.trace then Results.turn(detail) else nil,
 			dictated = if mine then row.dictated else nil,
+			history = history,
 			attachments = attachments, blocks = blocks,
 			streaming = streaming, model = if streaming then j.model else nil }
 		if role == "assistant" then reply = messages[i] end

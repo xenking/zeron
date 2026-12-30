@@ -414,8 +414,9 @@ fn history_image_is_loaded_for_the_right_prompt_and_forgotten_on_disconnect() {
     }
     ui.capture("18-history-image");
     ui.app.click(r#"role:button "Open Sketch.png""#);
+    assert!(ui.app.wait_until(|a| a.find("#preview-fit").is_some()));
     ui.app.frames(24);
-    assert!(ui.app.tree().contains("Image Sketch.png"));
+    ui.capture("18-history-preview");
     {
         let mut desk = ui.desk.borrow_mut();
         let token = desk.tab().token();
@@ -423,6 +424,7 @@ fn history_image_is_loaded_for_the_right_prompt_and_forgotten_on_disconnect() {
     }
     ui.settle(|d| !d.tab().harness.view.online);
     ui.app.frames(30);
+    assert!(ui.app.find("#media-preview").is_none());
     assert!(!ui.app.tree().contains("Sketch.png"));
     assert!(!pictures(&ui.app).contains(&key));
     assert!(ui.app.host.hosted_image(&key).is_none());
@@ -432,4 +434,109 @@ fn history_image_is_loaded_for_the_right_prompt_and_forgotten_on_disconnect() {
             .extension()
             .is_some_and(|ext| ext == "png")
     }));
+}
+
+#[test]
+fn history_image_receipts_place_inline_and_viewed_items_in_visual_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(Store::open(dir.path().join("test")).unwrap()).unwrap();
+    desk.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    let tab = &mut desk.tabs[0];
+    tab.target = Some("photos".into());
+    tab.harness.view.session_id = tab.target.clone();
+    tab.harness.view.online = true;
+    let mut ui = Window::make(desk, true);
+    let mut state = ui.desk.borrow().state();
+    let publish = |ui: &mut Window, state: &Value| {
+        ui.app
+            .host
+            .shared("astra", Lua::Nil)
+            .set(Lua::from_json(&state.to_string()).unwrap());
+        ui.app.frames(35);
+        assert_eq!(ui.app.error(), None);
+    };
+    for (key, rgb) in [("a", [66, 117, 205, 255]), ("b", [74, 154, 128, 255])] {
+        let image = zgx::image::ImageData::new(3, 2, rgb.repeat(6)).unwrap();
+        ui.app.host.image(key, Some(std::sync::Arc::new(image)));
+    }
+    let reads = Rc::new(RefCell::new(Vec::new()));
+    let calls = reads.clone();
+    ui.app.host.async_action("astra.history_image", move |arg| {
+        let args: Value = serde_json::from_str(&arg.to_json()).unwrap();
+        let src = args["src"].as_str().unwrap();
+        calls.borrow_mut().push(src.to_owned());
+        let uri = match src {
+            "jcode:a" => "host:a",
+            "jcode:b" => "host:b",
+            _ => panic!("unexpected image"),
+        };
+        async move { Ok(Lua::record([("src", Lua::from(uri))])) }
+    });
+    state["j"]["rows"] = json!([
+        {"role":"user","id":"u","text":"Compare [#image 7] with [#image 4]."},
+        {"role":"assistant","id":"r","text":"Both images are available."}
+    ]);
+    publish(&mut ui, &state);
+    assert!(reads.borrow().is_empty());
+    state["j"]["rows"][0]["images"] = json!([
+        {"name":"A.png","src":"jcode:a","ordinal":4},
+        {"name":"B.png","src":"jcode:b","ordinal":7}
+    ]);
+    state["j"]["rows"][1]["images"] = json!([
+        {"name":"Before.png","src":"jcode:a","ordinal":1,"tool":true},
+        {"name":"After.png","src":"jcode:b","ordinal":2,"tool":true}
+    ]);
+    publish(&mut ui, &state);
+    ui.capture("18-history-inline");
+    let gallery = r#"role:button "Viewed 2 images""#;
+    let first = r#"role:button "Open B.png""#;
+    let second = r#"role:button "Open A.png""#;
+    let viewed = r#"role:button "Open Before.png""#;
+    assert!(ui.app.find(gallery).is_some(), "{}", ui.app.tree());
+    let a = ui.app.bounds(first);
+    let b = ui.app.bounds(second);
+    assert!(a.x + a.width < b.x && a.y == b.y, "{a:?} {b:?}");
+    assert!(!ui.app.tree().contains("[#image "));
+    assert_eq!(ui.app.tree().matches("Open A.png").count(), 1);
+    ui.app.click(first);
+    ui.app.frames(30);
+    assert!(ui.app.find("#preview-fit").is_some());
+    assert_eq!(reads.borrow().last().unwrap(), "jcode:b");
+    ui.app.click(r#"role:button "Next attachment""#);
+    ui.app.frames(30);
+    assert_eq!(reads.borrow().last().unwrap(), "jcode:a");
+    ui.app.click(r#"role:button "Close preview""#);
+    ui.app.frames(30);
+    ui.app.click(gallery);
+    ui.app.frames(24);
+    assert!(ui.app.find(viewed).is_none());
+    ui.app.click(gallery);
+    ui.app.frames(24);
+    ui.app.click(viewed);
+    ui.app.frames(30);
+    assert!(ui.app.find("#preview-fit").is_some());
+    ui.capture("18-history-viewed");
+    ui.app.click(r#"role:button "Close preview""#);
+    let size = ui.app.ui.runtime.signal((760., 846.));
+    ui.app.host.window_size(size);
+    ui.app.ui.scene.borrow_mut().resize(760., 846.);
+    ui.app.frames(40);
+    crate::ui_tests::capture(&mut ui.app, "18-history-narrow", 760, 846);
+    assert!(ui.app.bounds(second).x + ui.app.bounds(second).width <= 760.);
+    // Repeating a marker links the same image. Without a marker A stays at
+    // the end. Collapsing tool output must leave generated images visible.
+    let rows = &mut state["j"]["rows"];
+    rows[0]["id"] = json!("mixed");
+    rows[0]["text"] = json!("Check [#image 7] then compare [#image 7] with the last screenshot.");
+    rows[1]["images"][1]["tool"] = json!(false);
+    publish(&mut ui, &state);
+    assert!(ui.app.find(r#"role:button "Show B.png""#).is_some());
+    assert_eq!(ui.app.tree().matches("Open B.png").count(), 1);
+    assert!(ui.app.find(second).is_some());
+    ui.app.click(r#"role:button "Viewed 1 image""#);
+    ui.app.frames(24);
+    assert!(ui.app.find(viewed).is_none());
+    assert!(ui.app.find(r#"role:button "Open After.png""#).is_some());
+    crate::ui_tests::capture(&mut ui.app, "18-history-mixed", 760, 846);
+    assert_eq!(ui.app.error(), None);
 }
