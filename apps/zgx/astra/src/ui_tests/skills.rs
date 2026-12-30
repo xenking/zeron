@@ -3,7 +3,7 @@ use serde_json::Value as Json;
 use std::{cell::RefCell, rc::Rc};
 
 type Events = Rc<RefCell<Vec<Json>>>;
-fn fixture(width: f32) -> (TestApp, Json, Events) {
+pub(super) fn fixture(width: f32) -> (TestApp, Json, Events) {
     let dir = tempfile::tempdir().unwrap();
     let store = crate::profile::Store::open(dir.path().join("profile")).unwrap();
     let mut state = Desktop::new(store).unwrap().state();
@@ -47,7 +47,7 @@ fn fixture(width: f32) -> (TestApp, Json, Events) {
     (app, state, actions)
 }
 
-fn apply(app: &mut TestApp, state: &Json) {
+pub(super) fn apply(app: &mut TestApp, state: &Json) {
     app.host
         .shared("astra", Value::Nil)
         .set(Value::from_json(&state.to_string()).unwrap());
@@ -654,6 +654,10 @@ fn jcode_composer_keeps_attach_on_the_left_and_grows_by_the_text_height() {
         check(&mut app);
         editor.set_selection(3, 3);
         app.click("#composer-attach");
+        app.frames(18);
+        assert!(events.borrow().iter().all(|e| e["op"] != "attach"));
+        app.click(r#"role:option "Attach a file…""#);
+        app.frames(12);
         let actions = events.borrow();
         let mut attached = actions.iter().filter(|e| e["op"] == "attach");
         assert_eq!(

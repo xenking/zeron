@@ -141,7 +141,7 @@ local function levels(c)
 	local function bg(selected)
 		return function() return if selected() then "$zeron.menu.selected" else "#00000000" end
 	end
-	return ui.show(function() return not Routes.blocked(c.j()) and (#efforts() > 0 or #speeds() > 1) end, function()
+	return ui.show(function() return not Routes.blocked(c.j()) and (#efforts() > 0 or Routes.show_speed(c.j())) end, function()
 		return ui.column { w_full = true, px = "$space.1", pb = "$space.1", gap = "$space.1",
 			ui.row { w_full = true, gap = "$space.1", items = "center", flex_wrap = true,
 				ui.each(ui.computed(efforts), function(value)
@@ -156,12 +156,14 @@ local function levels(c)
 					}
 				end, { key = function(v) return v end, direction = "row", flex_wrap = true, items = "center", gap = 2 }),
 				ui.div { grow = 1 },
-				ui.show(function() return #speeds() > 1 end, function()
+				ui.show(function() return Routes.show_speed(c.j()) end, function()
 					return ui.each(ui.computed(speeds), function(mode)
 						local function selected() return (c.j().speed or "standard") == mode end
 						local name = M.speedName(mode)
 						return ds.Button {
-							id = "model-picker-" .. mode, label = "Speed · " .. name, tooltip = name,
+							id = "model-picker-" .. mode, label = "Speed · " .. name,
+							tooltip = function() return if Routes.unverified(c.j(), mode)
+								then name .. " · Paid, eligibility unverified" else name end,
 							size = "xs", px = "$space.1", tone = "ghost", role = "radio", checked = selected, bg = bg(selected),
 							on_click = function() M.choose(c, "speed", mode) end,
 							if mode == "standard" then ui.text { "1×" }
@@ -284,6 +286,17 @@ local function account_route(j, id, source)
 	return route
 end
 
+-- A provider-only row sends a bare model ID. If another credential can
+-- serve the same ID that request cannot force this particular source.
+local function provider_choice(j, id, source)
+	if not source or string.sub(source, 1, 9) ~= "provider/" or not Accounts.exact(j) then return true end
+	if j.pending_account or j.route_pin then return false end
+	for _, r in ipairs(j.routes or {}) do
+		if r.model == id and r.available and Accounts.source(j, r) ~= source then return false end
+	end
+	return true
+end
+
 function M.browser(c)
 	local source_height = ui.use_state(0)
 	local preferences = ui.computed(function() return Routes.preferences(c.state:get()) end)
@@ -295,7 +308,8 @@ function M.browser(c)
 	local function selected(source)
 		local j = c.j()
 		if not source or string.sub(source, 1, 8) ~= "account/" then
-			return Routes.supports_pending(j, j.pending_model or j.model)
+			local id = j.pending_model or j.model
+			return provider_choice(j, id, source) and Routes.supports_pending(j, id)
 		end
 		local r = account_route(j, j.pending_model or j.model, source)
 		if not r then return false end
@@ -303,7 +317,7 @@ function M.browser(c)
 			return j.pending_account == r.account and j.pending_provider == r.provider and j.pending_api_method == r.api_method
 		end
 		if j.route_pin then return Accounts.source(j, j.route_pin) == source end
-		return Accounts.serving(j,r.account) and r.provider == j.provider
+		return Accounts.serving(j,r.account) and Accounts.provider(j, r.provider)
 	end
 	local function enabled(id, source)
 		local j = c.j()
@@ -311,7 +325,7 @@ function M.browser(c)
 		if string.sub(source, 1, 8) == "account/" then
 			return Accounts.can_pick(j) and account_route(j, id, source) ~= nil
 		end
-		return (not j.route_pin or j.model == id) and Routes.supports_pending(j,id)
+		return (not j.route_pin or j.model == id) and provider_choice(j, id, source) and Routes.supports_pending(j,id)
 	end
 	return {
 		details = function() return levels(c) end,

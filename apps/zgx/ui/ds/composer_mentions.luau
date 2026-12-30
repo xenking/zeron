@@ -315,7 +315,7 @@ function M.use(opts: Use)
 				choose(item)
 				return true
 			end
-			return e.key == "Tab"
+			return e.key == "Tab" or (loading() and token:peek().trigger == "@")
 		elseif e.key == "Escape" then
 			local t = token:peek()
 			if t then

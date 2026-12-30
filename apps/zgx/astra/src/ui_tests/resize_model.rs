@@ -57,6 +57,7 @@ fn picker(models: usize, accounts: usize, height: u32, new_chat: bool) -> TestAp
     }
     j["models"] = json!(ids);
     j["routes"] = json!(routes);
+    j["session_efforts"] = json!(["low", "high"]);
     j["routing"] = json!({"mode":"auto","accounts":rows});
     app.host
         .shared("astra", Value::Nil)

@@ -999,6 +999,9 @@ impl Desktop {
             .collect::<Vec<_>>();
         let root = self.root(tab).filter(|id| Some(id) != tab.target.as_ref());
         let mut harness = serde_json::to_value(&tab.harness.view).expect("serializable harness");
+        if tab.harness.view.session_id.is_some() {
+            harness["session_efforts"] = json!(tab.harness.view.session_efforts());
+        }
         if let Some(routes) = harness["routes"].as_array_mut() {
             model_preference_keys(&tab.host.session_scope(), routes);
         }

@@ -567,7 +567,11 @@ function M.controls(session_id, model_open, slide)
 		if wait and wait ~= last_wait then tray:set("alerts") end
 		last_wait = wait
 	end)
-	local modes = require("@app/screens/chat/modes")(skillAdapter, allowed)
+	local files = require("@app/screens/chat/file_mentions")(skillAdapter, shared)
+	local modes = require("@app/screens/chat/modes")(skillAdapter, allowed, {
+		files = files,
+		attach = M.attach, show = M.show, folder = function() fire("folders", { action = "add" }) end,
+	})
 	local function mainClip()
 		return Capture.in_prompt(desktop:get())
 	end
@@ -647,13 +651,14 @@ function M.controls(session_id, model_open, slide)
 		harnesses = function() return store.catalog:get().harnesses end,
 		models = function() return store.catalog:get().models end,
 		toolbar = require("@app/screens/chat/quick_controls")(skillAdapter, modes, allowed, M.show),
-		mentions = Skills.mentions(skillAdapter, slash),
+		mentions = files.combine(Skills.mentions(skillAdapter, slash)),
 		mention_enabled = function(trigger)
-			return (trigger == "/" or trigger == "$") and allowed() and not submitting and not modes.visible()
-				and not clear_command(M.text:get())
+			if not allowed() or submitting or modes.visible() or clear_command(M.text:get()) then return false end
+			return trigger == "/" or trigger == "$" or (trigger == "@" and files.enabled())
 		end,
-		on_mention = function(item)
+		on_mention = function(item, trigger)
 			if item.owner ~= token or not allowed() or submitting then return end
+			if trigger == "@" then files.choose(item) return end
 			if item.target == "Mode" then M.text:set("/mode ")
 			elseif item.target then M.show(item.target)
 			else Skills.select(skillAdapter, item.value, item.pin) end
@@ -679,7 +684,7 @@ function M.controls(session_id, model_open, slide)
             if handled then M.sync() end
             return handled
         end,
-		atoms = shared.atoms, on_attach = M.attach, on_atom_press = media.open,
+		atoms = shared.atoms, context_trigger = modes.attach, on_atom_press = media.open,
 		on_files = M.attach_files,
 		on_paste_image = paste_image,
 		dictation = voice,

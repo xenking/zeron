@@ -463,10 +463,11 @@ impl Worker {
                     self.view.model = model;
                     self.view.effort = None;
                     self.view.speed = None;
+                    self.view.reported_speed = None;
                     self.view.speed_options.clear();
                     self.view.persistent_budget = None;
                     self.view.persistent_turn = None;
-                    self.view.api_speed_probe = false;
+                    self.view.speed_probes.clear();
                     self.view.account = None;
                     self.view.serving_account = None;
                     self.view.auth_method = None;
@@ -513,6 +514,13 @@ impl Worker {
             }
             SkillAdvice { session_id, advice } if session_id == id => {
                 self.view.skill_context.advice = advice;
+            }
+            McpReady {
+                session_id,
+                tool_count,
+                failed_servers,
+            } if session_id == id && !self.private && !self.view.read_only => {
+                self.view.session_tools.ready(tool_count, failed_servers);
             }
             TextDelta {
                 session_id,
@@ -839,9 +847,19 @@ impl Worker {
                 ..
             } if session_id == id => {
                 if model != self.view.model
-                    || provider != self.view.provider
+                    || provider
+                        .as_deref()
+                        .map_or(self.view.provider.is_some(), |p| {
+                            !self.view.matches_provider(p)
+                        })
                     || account_label != self.view.account
+                    || auth_method != self.view.auth_method
                 {
+                    // Jcode can emit ModelInfo before ModelSwitch(Applied).
+                    // Never carry a paid tier onto the new credential.
+                    self.view.speed = None;
+                    self.view.reported_speed = None;
+                    self.view.speed_options.clear();
                     self.view.persistent_budget = None;
                     self.view.persistent_turn = None;
                 }
@@ -859,8 +877,7 @@ impl Worker {
                     auth_method
                 };
                 self.view.resolve_account();
-                self.view.api_speed_probe = self.view.matches_provider("OpenAI")
-                    && self.view.auth_method.as_deref() == Some("api_key");
+                self.view.runtime_probes();
             }
             PersistentTurn { session_id, state } if session_id == id => {
                 self.view.persistent_turn = Some(state);
@@ -890,8 +907,18 @@ impl Worker {
                 speed_mode,
                 speed_options,
             } if session_id == id => {
+                if self.view.speed != Some(speed_mode) {
+                    self.view.reported_speed = None;
+                }
                 self.view.speed = Some(speed_mode);
                 self.view.speed_options = speed_options;
+            }
+            SpeedModeReported {
+                session_id,
+                requested,
+                actual,
+            } if session_id == id && requested.is_some() && requested == self.view.speed => {
+                self.view.reported_speed = Some(actual);
             }
             SwarmStatus {
                 session_id,

@@ -131,11 +131,11 @@ impl View {
         self.draft_efforts.clear();
         self.speed_options.clear();
         self.persistent_budget = None;
-        self.api_speed_probe = false;
+        self.speed_probes.clear();
         if let Some(route) = routes.next() {
             self.draft_efforts = efforts(route);
             self.speed_options = route.speed_options.clone();
-            self.api_speed_probe = openai_api(route);
+            self.speed_probes = probes(route).to_vec();
             if self
                 .capabilities
                 .iter()
@@ -145,7 +145,8 @@ impl View {
                 self.persistent_budget = route.persistent_budget();
             }
             for other in routes {
-                self.api_speed_probe &= openai_api(other);
+                // An unverified paid tier needs one unambiguous credential.
+                self.speed_probes.clear();
                 if self.persistent_budget != other.persistent_budget() {
                     self.persistent_budget = None;
                 }
@@ -184,12 +185,15 @@ impl View {
         {
             return Err("Select a route or use server defaults first.".into());
         }
+        let prior_probe = self.unverified_tier();
         self.route_blocked = true;
         match command {
             Command::SetModel { model } => {
                 if !self.models.contains(&model) {
                     return Err("Choose an available model for this draft".into());
                 }
+                let changed = Some(&model) != self.pending_model.as_ref().or(self.model.as_ref())
+                    || self.draft_spec.is_some();
                 self.pending_model = Some(model);
                 self.draft_spec = None;
                 self.draft_choices();
@@ -200,7 +204,10 @@ impl View {
                     .effort
                     .take()
                     .filter(|e| self.draft_efforts.contains(e));
-                self.speed = self.speed.filter(|mode| self.speed_available(*mode));
+                self.speed = self.speed.filter(|mode| {
+                    self.speed_available(*mode)
+                        && !(changed && (prior_probe || self.unverified_tier()))
+                });
                 if !self.keeps_duration() || old != (self.effort.clone(), self.speed) {
                     return Err("Review effort and speed for this model before sending.".into());
                 }
@@ -234,11 +241,19 @@ impl View {
                 } else {
                     None
                 };
+                let changed = Some(&target) != current
+                    || self.draft_spec.is_some()
+                    || pin.as_ref().map(|p| &p.account) != self.pending_account.as_ref()
+                    || pin.as_ref().map(|p| &p.provider) != self.pending_provider.as_ref()
+                    || pin.as_ref().map(|p| &p.api_method) != self.pending_api_method.as_ref();
                 self.pending_model = Some(target);
                 self.draft_spec = None;
                 self.set_draft_account(pin);
                 self.draft_choices();
                 self.selected(&self.draft_route())?;
+                if changed && (prior_probe || self.unverified_tier()) {
+                    self.speed = None;
+                }
                 if !self.keeps_duration()
                     || self
                         .effort
@@ -291,23 +306,51 @@ impl View {
         Ok(())
     }
 
+    fn unverified_tier(&self) -> bool {
+        self.speed_options.iter().any(|s| {
+            Some(s.mode) == self.speed
+                && s.mode != api::SpeedMode::Standard
+                && s.availability == api::SpeedAvailability::Unknown
+        })
+    }
+
     pub(super) fn speed_available(&self, mode: api::SpeedMode) -> bool {
+        if mode == api::SpeedMode::Standard && self.speed.is_some() {
+            return true;
+        }
         self.speed_options.iter().any(|s| {
             s.mode == mode
                 && (s.availability == api::SpeedAvailability::Available
-                    || self.api_speed_probe && s.availability == api::SpeedAvailability::Unknown)
+                    || self.speed_probes.contains(&mode)
+                        && s.availability == api::SpeedAvailability::Unknown)
         })
+    }
+
+    pub(super) fn runtime_probes(&mut self) {
+        use api::SpeedMode::*;
+        self.speed_probes = match self.auth_method.as_deref() {
+            Some("api_key") if self.matches_provider("OpenAI") => vec![Fast, Ultrafast],
+            Some("api_key" | "oauth") if self.matches_provider("Anthropic") => vec![Fast],
+            _ => Vec::new(),
+        };
     }
 }
 
-// Native OpenAI API keys can have tiers checked at request time. ChatGPT
-// subscriptions must explicitly advertise each tier.
-fn openai_api(r: &sdk::ModelRouteInfo) -> bool {
-    r.provider.eq_ignore_ascii_case("openai")
-        && matches!(
-            r.api_method.split('@').next(),
-            Some("openai-api" | "openai-api-key")
-        )
+// Only the native providers below check eligibility on the first explicit
+// use. An offer is still required. ChatGPT needs verified availability.
+fn probes(r: &sdk::ModelRouteInfo) -> &'static [api::SpeedMode] {
+    use api::SpeedMode::*;
+    use jcode_base::provider::ModelRouteApiMethod as Method;
+    match Method::parse(&r.api_method) {
+        Method::OpenAIApiKey if r.provider.eq_ignore_ascii_case("openai") => &[Fast, Ultrafast],
+        Method::ClaudeOAuth | Method::AnthropicApiKey
+            if r.provider.eq_ignore_ascii_case("claude")
+                || r.provider.eq_ignore_ascii_case("anthropic") =>
+        {
+            &[Fast]
+        }
+        _ => &[],
+    }
 }
 
 impl Worker {
@@ -356,7 +399,8 @@ impl Worker {
         self.view.speed = None;
         self.view.pending_minutes = None;
         self.view.persistent_budget = None;
-        self.view.api_speed_probe = false;
+        self.view.speed_probes.clear();
+        self.view.reported_speed = None;
         self.view.draft_efforts.clear();
         // Server pins become visible only after create_session. Check before
         // the first SetModel so a draft cannot shadow an unseen server policy.

@@ -331,6 +331,70 @@ struct Tool {
 }
 
 #[derive(Clone, Serialize)]
+struct SessionTool {
+    name: String,
+}
+
+// ListTools is the effective surface, which can be a single MCP search tool
+// even when discovery reports many live tools. Keep both observations.
+#[derive(Clone, Default, Serialize)]
+pub struct SessionTools {
+    count: Option<usize>,
+    failed: Vec<String>,
+    tools: Option<Vec<SessionTool>>,
+    unavailable: bool,
+    #[serde(skip)]
+    fetched: Option<Instant>,
+}
+
+impl SessionTools {
+    pub(super) fn ready(&mut self, count: usize, failed: Vec<String>) {
+        self.count = Some(count);
+        self.failed = failed;
+        self.fetched = None;
+    }
+}
+
+impl Worker {
+    pub(super) fn session_tools(&mut self) -> Result {
+        let id = self.id()?;
+        let cache = &self.view.session_tools;
+        // A quick reopen reuses the last read. Never compete for the agent
+        // lock during a turn or read local configuration to fill gaps.
+        if self.view.running
+            || cache
+                .fetched
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+        {
+            return Ok(());
+        }
+        self.supports("session_tools")?;
+        let reply = self.client.request(ApiRequest::ListTools {
+            session_id: id.to_owned(),
+        });
+        let tools = match reply.map(|frame| frame.event) {
+            Ok(ApiEvent::Tools { session_id, tools }) if session_id == id => tools,
+            _ => {
+                self.view.session_tools.tools = None;
+                self.view.session_tools.unavailable = true;
+                return Ok(());
+            }
+        };
+        let cache = &mut self.view.session_tools;
+        cache.tools = Some(
+            tools
+                .into_iter()
+                .filter(|t| t.name.starts_with("mcp__"))
+                .map(|t| SessionTool { name: t.name })
+                .collect(),
+        );
+        cache.fetched = Some(Instant::now());
+        cache.unavailable = false;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Serialize)]
 struct Listing {
     name: String,
     uri: String,
@@ -644,13 +708,16 @@ impl Worker {
 }
 
 #[cfg(test)]
+mod session_tool_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
 
     // Exercise the actual SDK framing with one private synthetic Unix socket.
-    fn worker(local: bool) -> (Worker, thread::JoinHandle<Vec<Value>>) {
+    pub(super) fn worker(local: bool) -> (Worker, thread::JoinHandle<Vec<Value>>) {
         let socket =
             std::env::temp_dir().join(format!("sk-{}.sock", &Uuid::new_v4().to_string()[..12]));
         let listener = UnixListener::bind(&socket).unwrap();
@@ -676,7 +743,10 @@ mod tests {
                 let mut reply = match req["req"].as_str().unwrap() {
                     "hello" => json!({"ev":"hello_ok","version":1,"server":"test","capabilities":[
                         "sessions","streaming","runtime_commands","skill_message_v1","queued_prompts",
-                        "queued_prompt_fifo_v1","queued_prompt_active_skill","transcribe_v1"]}),
+                        "queued_prompt_fifo_v1","queued_prompt_active_skill","transcribe_v1","session_tools"]}),
+                    "list_tools" => json!({"ev":"tools","session_id":"same","tools":[
+                        {"name":"mcp__docs__lookup","description":"Find a page","parameters":{"private":"schema"}},
+                        {"name":"read","description":"Read files","parameters":{}}]}),
                     "ping" => json!({"ev":"pong"}),
                     "runtime_command" if command == "mode" && args[0] == "toggle" && busy => {
                         busy = false;

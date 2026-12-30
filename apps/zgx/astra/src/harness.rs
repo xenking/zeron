@@ -272,6 +272,10 @@ pub struct Session {
     pub archived: bool,
     pub archived_at_ms: Option<u64>,
     pub updated_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_expires_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_model: Option<String>,
     pub snippet: Option<String>,
     pub message_id: Option<String>,
     pub worker: Option<sdk::WorkerMeta>,
@@ -279,6 +283,7 @@ pub struct Session {
 
 impl From<sdk::SessionInfo> for Session {
     fn from(s: sdk::SessionInfo) -> Self {
+        let cache = s.context.filter(|c| c.cache_expires_at_ms.is_some());
         Self {
             title: s
                 .title
@@ -295,6 +300,8 @@ impl From<sdk::SessionInfo> for Session {
             archived: s.archived,
             archived_at_ms: s.archived_at_ms,
             updated_at_ms: s.updated_at_ms,
+            cache_expires_at_ms: cache.as_ref().and_then(|c| c.cache_expires_at_ms),
+            cache_model: cache.and_then(|c| c.model),
             worker: None,
             snippet: None,
             message_id: None,
@@ -461,13 +468,14 @@ pub struct View {
     pub effort: Option<String>,
     pub speed: Option<api::SpeedMode>,
     pub speed_options: Vec<api::SpeedOption>,
+    pub reported_speed: Option<api::SpeedMode>,
     pub persistent_budget: Option<api::PersistentBudget>,
     pub persistent_turn: Option<api::PersistentTurnState>,
     // Keep an explicit draft choice across catalog refreshes. A server
     // default must not silently replace a saved duration.
     #[serde(skip)]
     pending_minutes: Option<u16>,
-    pub api_speed_probe: bool,
+    pub speed_probes: Vec<api::SpeedMode>,
     pub draft_efforts: Vec<String>,
     pub route_blocked: bool,
     pub prompt_tokens: Option<u64>,
@@ -476,6 +484,7 @@ pub struct View {
     pub routes: Vec<sdk::ModelRouteInfo>,
     pub skills: Vec<Value>,
     pub skill_context: skills::Context,
+    pub session_tools: skills::SessionTools,
     pub details: Value,
     pub topics: Vec<sdk::SideQuestionTopic>,
     pub side: Option<btw::Card>,

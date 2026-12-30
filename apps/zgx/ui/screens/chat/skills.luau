@@ -3,12 +3,15 @@ local ds = require("@ds")
 local M = {}
 
 local glyphs = {
-	plan = "checklist", debug = "action-debug", ask = "chat-round-line", quiet = "moon",
+	plan = "checklist", review = "eye", debug = "action-debug", ask = "chat-round-line", quiet = "moon",
+	eye = "eye", checklist = "checklist", concise = "list", ["action-debug"] = "action-debug",
+	["file-code"] = "file-code", ["file-diff"] = "file-diff", ["magic-stick"] = "magic-stick",
+	["git-commit"] = "git-commit", ["shield-check"] = "shield-check", code = "file-code",
 	swarm = "users-group-rounded", multitask = "split-columns", selfdev = "file-code",
 	moon = "moon", sun = "sun", crown = "star-bold", star = "star", pin = "pin",
-    bug = "action-debug", help = "chat-round-line", todo = "checklist", pencil = "pen",
-    verify = "checklist", test = "checklist", write = "pen", docs = "pen",
-    search = "search", deploy = "cloud", ["poteto-mode"] = "star-bold",
+	bug = "action-debug", help = "chat-round-line", todo = "checklist", pencil = "pen",
+	verify = "checklist", test = "checklist", write = "pen", docs = "pen",
+	search = "search", deploy = "cloud", ["poteto-mode"] = "star-bold",
 }
 
 function M.info(row)
@@ -16,9 +19,9 @@ function M.info(row)
 	if type(row) ~= "table" then return nil end
 	local name = row.name or row.id
 	if type(name) ~= "string" then return nil end
-	local icon = glyphs[row.icon] or glyphs[name]
+	local icon = glyphs[row.icon] or glyphs[string.lower(name)]
 	if not icon then
-		for word in string.gmatch(name, "[^%-]+") do
+		for word in string.gmatch(string.lower(name), "[^%-]+") do
 			icon = glyphs[word]
 			if icon then break end
 		end
@@ -147,8 +150,7 @@ function M.panel(c)
 		return if #pins == 0 then "No confirmed session modes" else "Pinned · " .. table.concat(pins, ", ")
 	end
 	return stack(
-		row(c.button("Refresh", function() M.refresh(c) end, "secondary", "skills-refresh"),
-			c.button("Tools & MCP", function() c.show("Tools") end)),
+		row(c.button("Refresh", function() M.refresh(c) end, "secondary", "skills-refresh")),
 		line(pin_line),
 		each(function() return ctx(c).pending or {} end, function(item)
 			local bound = owner(c)

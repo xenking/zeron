@@ -62,28 +62,32 @@ end
 function M.efforts(j)
     if not j.session_id then return j.draft_efforts or {} end
     if j.pending_model or not Accounts.tunable(j) then return {} end
-    local match, count = nil, 0
-    for _, r in ipairs(j.routes or {}) do
-        if r.available and r.model == j.model and r.provider == j.provider then
-            count += 1
-            if not r.account or serving(j, r.account) or not j.account then match = r end
-        end
-    end
-    if not match or (not j.account and match.account and count > 1) then return {} end
-    return match.reasoning_efforts or {}
+    return j.session_efforts or {}
 end
 
-local function usable_speed(j, option)
-    return option.availability == "available" or (j.api_speed_probe == true and option.availability == "unknown")
+function M.unverified(j, mode)
+    for _, option in ipairs(j.speed_options or {}) do
+        if option.mode == mode then return option.availability == "unknown" end
+    end
+    return false
 end
 
 function M.speeds(j)
     local modes = {}
-    if j.session_id and (j.pending_model or not Accounts.tunable(j)) then return modes end
+    if j.session_id and (j.running or j.pending_model or not Accounts.tunable(j, true)) then return modes end
+    if j.speed and j.speed ~= "standard" then table.insert(modes, "standard") end
+    if j.session_id and not Accounts.tunable(j) then return modes end
     for _, option in ipairs(j.speed_options or {}) do
-        if usable_speed(j, option) and not table.find(modes, option.mode) then table.insert(modes, option.mode) end
+        local offered = option.availability == "available" or (option.availability == "unknown"
+            and table.find(j.speed_probes or {}, option.mode))
+        if offered and not table.find(modes, option.mode) then table.insert(modes, option.mode) end
     end
     return modes
+end
+
+function M.show_speed(j)
+    local choices = M.speeds(j)
+    return #choices > 1 or (#choices == 1 and choices[1] ~= (j.speed or "standard"))
 end
 
 function M.can_switch(j)
@@ -322,7 +326,7 @@ end
 
 local function activeMeters(j)
     for _,r in ipairs(j.routes or {}) do
-        if r.model==j.model and r.provider==j.provider and serving(j,r.account) then return meters(j,r.account) end
+        if r.model==j.model and Accounts.provider(j,r.provider) and serving(j,r.account) then return meters(j,r.account) end
     end
     return "Quota unknown"
 end
@@ -419,8 +423,8 @@ local function selected(j,r)
     if not j.session_id then
         return r.model==(j.pending_model or j.model) and (not j.pending_account or pending(j,r))
     end
-    return j.model==r.model and j.provider==r.provider and
-        (not r.account or serving(j,r.account)) and not j.pending_model
+    return j.model==r.model and Accounts.provider(j,r.provider) and
+        (serving(j,r.account) or (not r.account and (not j.serving_account or j.auth_method == "api_key"))) and not j.pending_model
 end
 
 -- A source-specific star applies only to that route. All and Favorites
@@ -530,7 +534,7 @@ function M.models(c)
                             function()toggle(hidden,r)end),action(c,r)),
                     ui.show(function()return selected(c.j(),now:get())end,function()
                         local function efforts()
-                            return (if c.j().session_id then now:get().reasoning_efforts else c.j().draft_efforts) or {}
+                            return M.efforts(c.j())
                         end
                         return column(ui.show(function()return #efforts()>0 end,function()
                             return title(function()return "Effort · "..(c.j().effort or "Default")end)
@@ -540,7 +544,8 @@ function M.models(c)
                             return title(function()return "Speed · "..(c.j().speed or "Default")end)
                         end),each(function()return c.j().speed_options end,function(v)
                             return column(ds.Button {v.mode,label=v.mode,size="sm",tone="secondary",
-                                disabled=not usable_speed(c.j(),v),on_click=function()c.cmd("speed",{mode=v.mode})end},
+                                disabled=function()return not table.find(M.speeds(c.j()), v.mode) end,
+                                on_click=function()if table.find(M.speeds(c.j()), v.mode) then c.cmd("speed",{mode=v.mode})end end},
                                 if v.reason then text(v.reason) else nil)
                         end,function(v)return v.mode.."/"..v.availability end))
                     end))

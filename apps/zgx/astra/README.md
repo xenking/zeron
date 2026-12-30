@@ -158,8 +158,10 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   levels and speeds supported by that route. Choose **1×** for standard
   speed, one bolt for Fast or two for Super Fast. In the toolbar, the
   effort icon and active bolts open separate menus. Standard hides the bolts.
-  Select
-  **Routing & limits** to inspect the active route and available limit windows.
+  If the provider reports a different speed for the last reply, hover
+  over the bolt to see it. An unverified tier may cost extra. Availability
+  depends on the selected model and credential.
+  Select **Routing & limits** to inspect the active route and limit windows.
   Refresh balances explicitly. A missing limit is unknown.
   The server creates a session on first send. If it rejects a setting,
   review the held draft and choose an available route before sending.
@@ -174,12 +176,20 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
 * Drag the edge of a scrollable panel above the editor to change its
   height. Drag the inside edge of the right panel to change its width.
   The grip appears on hover. Double-click the grip to reset it.
+* Click the context ring for the current count and compaction threshold.
+  Expand **Breakdown** for categories, conversation parts and tool results.
+  Where Jcode supports it, drag the marker on the usage bar or click
+  **Compact at** and enter an exact token count.
 * Paste or drop a file at the cursor. The plus sits on the left in chat.
   Narrow panes and feedback forms group it with the microphone on the
   right. The plus moves above the microphone when both fit. Click a
-  thumbnail or file name to inspect the stored copy in the right panel.
-  **Fit** follows the panel as it changes size. Use the arrows to switch
-  between attachments in reading order.
+  thumbnail or file name to inspect the stored copy over the chat.
+  Drag the left edge to resize the preview. Both chat columns stay put.
+  Zeron remembers the width across launches and fits the image as you
+  resize. Use the arrows to switch attachments and Escape to close.
+* Type **@** to search files on the selected host. In a reply, clicking
+  a supported workspace link previews the file and highlights any linked
+  range. Choose **Open in editor** to work on it in the Files panel.
 * A pending question temporarily replaces the composer. Switch between
   pending questions without losing the separate drafts. For long choices,
   click the title to preview the details and the box to select the answer.
@@ -231,8 +241,11 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
 * Type `/btw` and a question for a separate topic on the selected host.
   **Follow-up** continues the same topic. **Open in sidechat** opens its
   transcript. Return to the parent to resume its draft.
-* The composer offers one-shot and pinned skills. The Tools panel
-  reads local MCP configuration and cached schema data. Explicit refresh
+* The plus and the mode icons open the same menu. **Modes** pins a mode,
+  **Skills** queues a skill for the next message and **MCP** lists the
+  servers and tools reported for this session. Expand a server in place.
+  Older hosts may expose only a total. Use the separate **/tools** panel
+  to inspect local MCP configuration and cached schema data. Explicit refresh
   and resource requests may start the configured server. Review its
   command and the resource before enabling it or attaching bytes.
 * Expand an [interactive reply](SURFACES.md) in place to inspect details.

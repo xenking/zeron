@@ -15,6 +15,58 @@ impl View {
         })
     }
 
+    fn credential_matches(&self, route: &sdk::ModelRouteInfo) -> bool {
+        use ModelRouteApiMethod::*;
+        match ModelRouteApiMethod::parse(&route.api_method) {
+            OpenAIOAuth | ClaudeOAuth => self.auth_method.as_deref() != Some("api_key"),
+            OpenAIApiKey | AnthropicApiKey => self.auth_method.as_deref() != Some("oauth"),
+            _ => true,
+        }
+    }
+
+    // A provider can list a subscription and a bare API key for the same
+    // model. The UI and the command gate must use the same effort ladder.
+    pub(crate) fn session_efforts(&self) -> Vec<&str> {
+        if self.pending_model.is_some() || self.read_only {
+            return Vec::new();
+        }
+        let eligible = |r: &&sdk::ModelRouteInfo| {
+            r.available
+                && self.model.as_ref() == Some(&r.model)
+                && self.matches_provider(&r.provider)
+                && self.credential_matches(r)
+        };
+        let named = self.serving_account.as_ref().filter(|id| {
+            self.routes
+                .iter()
+                .filter(eligible)
+                .any(|r| r.account.as_ref() == Some(*id))
+        });
+        let mut routes = self.routes.iter().filter(eligible).filter(|r| {
+            if let Some(id) = named {
+                r.account.as_ref() == Some(id)
+            } else if self.account.is_some() {
+                // API keys may be named only in the routing catalog.
+                self.auth_method.as_deref() == Some("api_key") && r.account.is_none()
+            } else {
+                true
+            }
+        });
+        let Some(first) = routes.next() else {
+            return vec![];
+        };
+        let mut allowed: Vec<_> = first
+            .reasoning_efforts
+            .iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        for r in routes {
+            allowed.retain(|value| r.reasoning_efforts.iter().flatten().any(|e| e == value));
+        }
+        allowed
+    }
+
     /// Resolve a reported label only when the current provider and model
     /// identify one account. A default key or a policy decision is no proof.
     pub(in crate::harness) fn resolve_account(&mut self) {
@@ -32,8 +84,7 @@ impl View {
                     || id
                         .split_once(':')
                         .is_some_and(|(_, suffix)| suffix == label))
-                && !(self.auth_method.as_deref() == Some("api_key")
-                    && r.api_method.contains("oauth"))
+                && self.credential_matches(r)
             {
                 matches.insert(id.as_str());
             }

@@ -18,14 +18,21 @@ end
 
 function M.serving(j, account)
 	if not account or not j.session_id then return false end
-	if j.serving_account then return account == j.serving_account end
-	return j.account ~= nil and (account == j.account or (j.provider ~= nil and account == j.provider .. ":" .. j.account))
+	return account == j.serving_account
 end
 
-function M.tunable(j)
+function M.provider(j, name)
+	local function key(p)
+		local s = string.lower(p or "")
+		return if s == "claude" then "anthropic" else s
+	end
+	return j.provider ~= nil and key(j.provider) == key(name)
+end
+
+function M.tunable(j, reset)
 	local pin = j.route_pin
-	return not pin or (pin.scope == "session" and pin.model == j.model
-		and M.serving(j, pin.account) and M.has(j, "route_pin_settings_v1"))
+	return not pin or (not j.running and pin.scope == "session" and pin.model == j.model
+		and M.serving(j, pin.account) and (reset or M.has(j, "route_pin_settings_v1")))
 end
 
 -- Mask email addresses in native menu labels, including their AX description.

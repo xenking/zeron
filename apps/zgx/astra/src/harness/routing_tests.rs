@@ -2,8 +2,10 @@
 //! provider, login, account pool, saved history or network service is used.
 use super::*;
 mod accounts;
+mod context_window;
 mod menu;
 mod persistent;
+mod speed;
 mod usage;
 use std::{
     io::{BufRead, BufReader, Write},
@@ -410,6 +412,8 @@ mod native {
         }
         state["j"]["models"] = json!(["primary", "blocked", "claude-5.6"]);
         state["j"]["account"] = json!("serving");
+        state["j"]["serving_account"] = json!("native:serving");
+        state["j"]["session_efforts"] = info["routes"][1]["reasoning_efforts"].clone();
         state["j"]["effort"] = json!("max");
         state["j"]["routing"] = routing();
         state["j"]["route_decision"] = json!({"account":"native:default","reason":"Window at limit","pending":"proxy:alternate"});
@@ -560,6 +564,9 @@ mod native {
             app.click("#composer-context");
             app.frames(24);
             shot(app, "context");
+            assert!(app.find("#context-row-conversation").is_none());
+            app.click("#context-breakdown");
+            app.frames(14);
             assert!(app.tree().contains("Conversation"), "{}", app.tree());
             assert!(app.find("#context-compact").is_none());
             app.keys("Escape");
@@ -673,6 +680,8 @@ mod native {
                 }
             }
             app.click("#jcode-composer-menu");
+            app.frames(20);
+            app.click(r#"role:option "Modes /mode""#);
             app.frames(20);
             crate::ui_tests::capture(app, "mode-pending", 1260, 846);
             app.click(r#"role:option "review Cancel pending""#);
@@ -1064,6 +1073,9 @@ mod native {
             app.click("#composer-context");
             app.frames(24);
             crate::ui_tests::capture(app, "context-closed", 1320, 846);
+            assert!(app.find("#context-open-conversation").is_none());
+            app.click("#context-breakdown");
+            app.frames(14);
             let parent = segment(app, "conversation", 800);
             let system = segment(app, "system_prompt", 100);
             let width = app.bounds("#context-bar-conversation").width;

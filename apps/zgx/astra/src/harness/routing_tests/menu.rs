@@ -40,6 +40,7 @@ fn sample(state: &mut Value) {
         }
     }
     j["routes"] = json!(routes);
+    j["session_efforts"] = json!(["low", "medium", "high", "xhigh"]);
     j["speed"] = json!("standard");
     j["speed_options"] = runtime()["speed_options"].clone();
     j["effort"] = json!("high");
@@ -430,6 +431,7 @@ fn astra(state: &mut Value) {
         }
     }
     j["models"][2] = json!("gpt-6.3-astra");
+    j["session_efforts"] = json!(["low", "medium", "high", "xhigh", "max", "persistent"]);
     j["model"] = json!("gpt-6.3-astra");
     j["speed_options"][2] = json!({"mode":"ultrafast","availability":"available"});
     j["speed"] = json!("ultrafast");
@@ -509,6 +511,84 @@ fn model_toolbar_does_not_downgrade_ultrafast_or_mix_speed_with_effort() {
         assert!(writes().iter().all(|r| r["kind"] == "speed"));
         capture(app, "model-standard", 1320, 846);
     });
+}
+
+#[test]
+fn paid_tier_has_an_explicit_reset_when_the_provider_withdraws_its_offer() {
+    window(|app, state, trace| {
+        astra(state);
+        state["j"]["speed_options"] = json!([]);
+        state["j"]["reported_speed"] = json!("standard");
+        publish(app, state);
+        app.frames(22);
+        assert!(app.shown("#composer-speed"));
+        assert!(app.tree().contains("Super Fast · Last reply Standard"));
+        app.click("#composer-speed");
+        app.frames(22);
+        assert!(app.shown(r#"role:option "Standard""#));
+        assert!(!app.shown(r#"role:option "Fast""#));
+        app.click(r#"role:option "Standard""#);
+        app.frames(22);
+        state["j"]["speed"] = json!("standard");
+        state["j"]["speed_options"] = json!([
+            {"mode":"standard","availability":"available"},
+            {"mode":"fast","availability":"unknown"},
+            {"mode":"ultrafast","availability":"unknown"}
+        ]);
+        state["j"]["speed_probes"] = json!(["fast"]);
+        publish(app, state);
+        app.frames(22);
+        assert!(!app.shown("#composer-speed"));
+        app.click("#composer-model");
+        app.frames(22);
+        assert!(app.shown("#model-picker-fast"));
+        assert!(!app.shown("#model-picker-ultrafast"));
+        state["j"]["running"] = json!(true);
+        publish(app, state);
+        app.frames(22);
+        assert!(!app.shown("#model-picker-fast"));
+        let trace = trace.borrow();
+        let commands: Vec<_> = trace
+            .iter()
+            .filter(|v| v["arg"]["kind"] == "speed")
+            .collect();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0]["arg"]["mode"], "standard");
+    })
+}
+
+#[test]
+fn filtering_to_anonymous_api_never_shows_the_oauth_ladder_or_sends_a_bare_model() {
+    window(|app, state, trace| {
+        sample(state);
+        state["j"]["routes"].as_array_mut().unwrap().push(json!({
+            "model":"gpt-5.4","provider":"OpenAI","api_method":"openai-api-key",
+            "available":true,"reasoning_efforts":["low"]
+        }));
+        state["j"]["running"] = json!(false);
+        publish(app, state);
+        app.click("#composer-model");
+        app.frames(26);
+        app.fill("#model-sources", "OpenAI");
+        app.frames(16);
+        app.click(r#"role:tab "OpenAI""#);
+        app.frames(26);
+        capture(app, "source-key-filter", 1320, 846);
+        assert!(
+            !app.shown(r#"role:radio "Effort · High""#),
+            "{}",
+            app.tree()
+        );
+        assert!(!app.shown("#model-picker-fast"));
+        let model = r#"role:option "GPT-5.4""#;
+        assert!(app.shown(model));
+        app.click(model);
+        app.frames(20);
+        assert!(trace.borrow().iter().all(|v| !matches!(
+            v["arg"]["kind"].as_str(),
+            Some("set_model" | "route" | "speed" | "effort")
+        )));
+    })
 }
 
 #[test]

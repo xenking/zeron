@@ -91,6 +91,8 @@ export type Props = {
 	description_item: ((item: Item) -> Node?)?,
 	trigger: ((menu: Menu) -> Node)?,
 	submenu: boolean?,
+	-- Reuse the searchable list inside an existing Zeron popover.
+	embedded: boolean?,
 	corridor: Menu.Corridor?,
 	fold: (() -> number)?,
 	accent: (() -> boolean)?,
@@ -266,7 +268,7 @@ return ui.component(function(props: Props): Node
 		end
 		return if type(out) == "table" then out else {}
 	end
-	local open = ui.use_state(false)
+	local open = ui.use_state(props.embedded == true)
 	local query = ui.use_state("")
 	local value = props.value
 	local up = props.placement ~= nil and props.placement.side == "top"
@@ -494,7 +496,7 @@ return ui.component(function(props: Props): Node
 	end)
 	local resize = props.resize
 	-- A centered new chat requests "bottom", but ZGX can flip it above the button.
-	local anchor = if resize and not up then ui.ref() else nil
+	local anchor = if resize and not up and not props.embedded then ui.ref() else nil
 	local panel_ref = if anchor then ui.ref() else nil
 	local below = if anchor then ui.use_state(true) else nil
 	if anchor and panel_ref and below then
@@ -508,7 +510,7 @@ return ui.component(function(props: Props): Node
 		end)
 	end
 	local function lower(): boolean
-		return if below then below:get() else false
+		return if below then below:get() else props.embedded == true and not up
 	end
 	local edge = if resize then Resize.new {
 		id = resize.id, label = resize.label, min = 94,
@@ -1624,6 +1626,7 @@ return ui.component(function(props: Props): Node
 			}
 		end,
 	}
+	if props.embedded then return panel.build() end
 	if props.submenu then
 		local build = panel.build
 		panel.build = nil

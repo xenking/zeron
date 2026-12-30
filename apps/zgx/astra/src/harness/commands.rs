@@ -117,6 +117,8 @@ impl Worker {
                             archived: false,
                             archived_at_ms: None,
                             updated_at_ms: Some(hit.timestamp_ms),
+                            cache_expires_at_ms: None,
+                            cache_model: None,
                             parent_id: None,
                             agent_label: None,
                             spawn_grant: Value::Null,
@@ -417,31 +419,7 @@ impl Worker {
             }
             Effort { effort } => {
                 self.ensure_pin_setting(false)?;
-                if self.view.pending_model.is_some()
-                    || !self.view.routes.iter().any(|r| {
-                        r.available
-                            && self.view.model.as_ref() == Some(&r.model)
-                            && self.view.matches_provider(&r.provider)
-                            && r.account.as_ref().is_none_or(|account| {
-                                self.view.serving_account.as_ref() == Some(account)
-                                    || (self.view.account.is_none()
-                                        && self
-                                            .view
-                                            .routes
-                                            .iter()
-                                            .filter(|other| {
-                                                other.available
-                                                    && other.model == r.model
-                                                    && other.provider == r.provider
-                                            })
-                                            .count()
-                                            == 1)
-                            })
-                            && r.reasoning_efforts
-                                .as_ref()
-                                .is_some_and(|list| list.contains(&effort))
-                    })
-                {
+                if !self.view.session_efforts().contains(&effort.as_str()) {
                     return Err("Effort is not available for the serving model".into());
                 }
                 self.client
@@ -469,12 +447,16 @@ impl Worker {
                 self.set_duration(minutes)?;
             }
             Speed { mode } => {
+                if self.view.running {
+                    return Err("Wait for this turn to finish before changing speed.".into());
+                }
                 self.ensure_pin_setting(mode == api::SpeedMode::Standard)?;
                 if self.view.pending_model.is_some() || !self.view.speed_available(mode) {
                     return Err("Speed unavailable for this account".into());
                 }
                 self.id()?;
                 self.view.speed = Some(self.client.set_speed_mode(mode).map_err(reason)?);
+                self.view.reported_speed = None;
                 if self.view.speed != Some(mode) {
                     self.view.route_blocked = true;
                     return Err("Prompt held. The server selected a different speed.".into());
@@ -492,6 +474,7 @@ impl Worker {
             PinSkill { name, enabled } => self.pin_skill(name, enabled)?,
             CancelPin { name } => self.cancel_pin(&name)?,
             Suggestion { id, action } => self.suggestion(id, &action)?,
+            Mcp { action, .. } if action == "tools" => self.session_tools()?,
             Mcp {
                 action,
                 server,
@@ -625,6 +608,14 @@ impl Worker {
         if info.session_id != self.id()? {
             return Err("Mismatched runtime information".into());
         }
+        if self.view.speed != Some(info.speed_mode)
+            || self.view.model != info.model
+            || self.view.provider != info.provider
+            || self.view.account != info.account_label
+            || self.view.auth_method != info.auth_method
+        {
+            self.view.reported_speed = None;
+        }
         self.view.model = info.model;
         self.view.provider = info.provider;
         self.view.account = info.account_label;
@@ -635,8 +626,7 @@ impl Worker {
         self.view.routes = info.routes;
         self.usage_catalog();
         self.view.resolve_account();
-        self.view.api_speed_probe = self.view.matches_provider("OpenAI")
-            && self.view.auth_method.as_deref() == Some("api_key");
+        self.view.runtime_probes();
         self.refresh_duration()
     }
 

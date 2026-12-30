@@ -68,16 +68,22 @@ fn select_a_mode_or_next_skill_before_creation() {
     ui.app.fill("#draft", "Keep this draft");
     ui.app.frames(14);
     ui.app.click("#jcode-composer-menu");
+    ui.app.frames(18);
+    ui.app.click(r#"role:option "Modes /mode""#);
     ui.settle(|d| d.tab().harness.view.skills.len() == 10);
     ui.app.frames(22);
     ui.capture("mode-menu");
-    ui.app.fill(r#"role:textbox "Find a skill""#, "quiet");
+    ui.app.fill(r#"role:textbox "Find a mode""#, "quiet");
     ui.app.frames(8);
     ui.app.keys("Enter");
     ui.settle(|d| d.tab().draft.skill.as_deref() == Some("quiet") && d.tab().draft.pinned);
     ui.app.frames(12);
-    assert!(ui.app.tree().contains("quiet Unpin"), "{}", ui.app.tree());
-    ui.app.click(r#"role:option "quiet Unpin""#);
+    assert!(
+        ui.app.tree().contains("quiet · Pinned"),
+        "{}",
+        ui.app.tree()
+    );
+    ui.app.click(r#"role:option "quiet""#);
     ui.settle(|d| d.tab().draft.skill.is_none());
     ui.app.frames(14);
     ui.app.keys("alt+Enter");
@@ -88,6 +94,8 @@ fn select_a_mode_or_next_skill_before_creation() {
     ui.settle(|d| d.tab().draft.skill.is_none());
     ui.app.frames(16);
     ui.app.click("#jcode-composer-menu");
+    ui.app.frames(18);
+    ui.app.click(r#"role:option "Skills /skills""#);
     ui.app.frames(18);
     ui.app.fill(r#"role:textbox "Find a skill""#, "verify");
     ui.app.frames(10);
@@ -166,10 +174,13 @@ fn mode_filter_toggle_and_escape() {
     ui.app.frames(16);
     ui.app.click("#jcode-composer-menu");
     ui.app.frames(20);
+    ui.app.click(r#"role:option "Modes /mode""#);
+    ui.app.frames(18);
     ui.capture("mode-menu-confirmed");
-    ui.app.fill(r#"role:textbox "Find a skill""#, "quiet");
+    ui.app.fill(r#"role:textbox "Find a mode""#, "quiet");
     ui.app.frames(8);
-    assert!(ui.app.tree().contains("quiet Pin"), "{}", ui.app.tree());
+    assert!(ui.app.find(r#"role:option "quiet""#).is_some());
+    assert!(ui.app.find(r#"role:option "verify-jcode""#).is_none());
     ui.app.keys("Escape");
     ui.app.frames(28);
     assert!(

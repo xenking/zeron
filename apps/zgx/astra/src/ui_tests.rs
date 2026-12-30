@@ -69,8 +69,10 @@ fn window_connect_chat_panels_and_shortcuts() {
     assert!(app.tree().contains("Ready for review"), "{}", app.tree());
     app.click("#jcode-composer-menu");
     app.frames(12);
-    assert!(app.tree().contains("option \"plan Pin\""), "{}", app.tree());
-    app.click(r#"role:option "plan Pin""#);
+    app.click(r#"role:option "Modes /mode""#);
+    app.frames(16);
+    assert!(app.find(r#"role:option "inspect""#).is_none());
+    app.click(r#"role:option "plan""#);
     app.frames(16);
     assert_eq!(app.error(), None);
     state["j"]["skill_context"]["pinned"] = json!(["plan"]);
@@ -79,7 +81,18 @@ fn window_connect_chat_panels_and_shortcuts() {
         .set(Value::from_json(&state.to_string()).unwrap());
     app.frames(12);
     assert!(app.tree().contains("plan · Pinned"), "{}", app.tree());
-    app.click(r#"role:option "inspect Once""#);
+    app.keys("Escape");
+    app.frames(20);
+    app.click("#composer-attach");
+    app.frames(18);
+    app.click(r#"role:option "Skills /skills""#);
+    app.frames(16);
+    assert!(
+        !app.tree()
+            .lines()
+            .any(|l| l.contains("option \"plan\"") && !l.contains("hidden"))
+    );
+    app.click(r#"role:option "inspect""#);
     app.frames(12);
     assert!(app.tree().contains("inspect · Next prompt only"));
     app.click("#next-skill");
@@ -283,6 +296,8 @@ fn native_markers_follow_message_ids_across_page_and_profile_changes() {
     assert_eq!(earlier.get(), 3);
 }
 
+mod composer_menu;
+mod file_mentions;
 mod layout;
 mod rail;
 mod resize_dock;

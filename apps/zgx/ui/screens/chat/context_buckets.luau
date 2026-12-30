@@ -3,15 +3,16 @@
 local ds = require("@ds")
 local Usage = require("@ds/context_usage")
 local colors = {
-    conversation="#8B82D4", system_prompt="#919399", builtin_tools="#D26C83", skills_modes="#CA954B",
-    dynamic_tools="#BB74B4", agents="#5985D5", snapcompact="#46A17D", unattributed="#978171",
+    conversation="#EC8774", system_prompt="#A5A6AF", builtin_tools="#AE92E2", skills_modes="#E2A767",
+    dynamic_tools="#CD74B2", agents="#70A1E0", snapcompact="#46A17D", unattributed="#978171",
     user_messages="#398EAF", tool_results="#A38BE2", reasoning="#71A1D8", assistant_text="#829ACA",
     tool_calls="#6476CF", reminders="#BD79BA", images="#A892BA", provider_native="#687093",
 }
 local tools = {"#A37FD8","#DB93D2","#7866AE","#6986C5","#CB83A0","#8EAFCB"}
-local labels = {builtin_tools="Tool definitions",skills_modes="Skills & modes",dynamic_tools="MCP & dynamic tools"}
+local labels = {builtin_tools="Tool definitions",skills_modes="Skills & modes",dynamic_tools="MCP & dynamic tools",
+    agents="Subagent definitions",snapcompact="Snapcompact checkpoint",reminders="Injected reminders"}
 
-local function breakdown(d, open, budget)
+local function breakdown(d, open, budget, usage)
     local legend, segments = {}, {}
     local total = 0
     local function add(id, label, tokens, color, depth, children, scale)
@@ -29,7 +30,7 @@ local function breakdown(d, open, budget)
         -- paint in that case and keep all server counts in the legend.
         local ratio = row.weight / math.max(tokens,sum)
         for i, child in ipairs(children) do
-            local name = child.name or string.gsub(child.kind,"_"," ")
+            local name = child.name or labels[child.kind] or string.gsub(child.kind,"_"," ")
             if not child.name then name=string.upper(string.sub(name,1,1))..string.sub(name,2) end
             add(child.kind or "tool-"..i,name,child.tokens,colors[child.kind] or tools[1+(i-1)%#tools],
                 depth+1,child.tools,ratio)
@@ -47,17 +48,23 @@ local function breakdown(d, open, budget)
         total += category.tokens or 0
     end
     local meter = d.meter or {}
-    local used = meter.occupied_tokens or d.total_tokens
-    local limit = meter.effective_budget_tokens or d.limit_tokens or budget
+    local used = if usage then usage.tokens else meter.occupied_tokens or d.total_tokens
+    local limit = if usage then usage.window else meter.effective_budget_tokens or d.limit_tokens or budget
+    if usage and not (limit and limit>0 and used and used>0) then
+        segments = {}
+    elseif usage and total==0 then
+        total = used
+        table.insert(segments,{id="used",color="$accent",weight=used})
+    end
     if limit and used and used>0 and limit>used and total>0 then
         table.insert(segments,{id="free",color="$border",weight=total*(limit-used)/used})
     end
     return {legend=legend,segments=segments}
 end
 
-return function(details, budget)
+return function(details, budget, usage)
     local open = ui.use_state({})
-    local model = ui.computed(function()return breakdown(details(),open:get(),budget())end)
+    local model = ui.computed(function()return breakdown(details(),open:get(),budget(),usage and usage())end)
     local function key(r)
         return r.id.."/"..tostring(r.tokens).."/"..r.weight.."/"..r.color.."/"..tostring(r.open).."/"..tostring(r.expandable).."/"..(r.label or "")
     end
@@ -72,10 +79,12 @@ return function(details, budget)
             bg="#00000000",hover={bg="$hover"},rounded="$radius.sm",cursor="pointer",
             on_click=function()open:set_key({r.id},not r.open)end,line}
     end
-    return ui.column {w_full=true,gap="$space.1",
-        ui.row {w_full=true,gap=1,ui.each(ui.computed(function()return model:get().segments end),function(r)
-            return ui.div {id="context-bar-"..r.id,h=7,basis=0,grow=r.weight,bg=r.color,rounded=2}
-        end,{key=key,direction="row",w_full=true,gap=1})},
+    local height = if usage then 6 else 7
+    local bar = ui.row {w_full=true,h=height,bg="$border",rounded=3,pointer_events="none",
+        ui.each(ui.computed(function()return model:get().segments end),function(r)
+            return ui.div {id="context-bar-"..r.id,h=height,basis=0,grow=r.weight,bg=r.color,rounded=2}
+        end,{key=key,direction="row",w_full=true,gap=if usage then 0 else 1})}
+    local list = ui.column {w_full=true,gap="$space.1",
         ui.each(ui.computed(function()return model:get().legend end),entry,{key=key,w_full=true}),
         -- A measured/estimated discrepancy is not a category or leftover tool.
         ui.show(function()return (details().residual_tokens or 0)~=0 end,function()
@@ -84,4 +93,6 @@ return function(details, budget)
                 return "Measured − estimated   "..(if delta<0 then "−" else "+")..Usage.grouped(math.abs(delta))
             end,style="caption",tone="secondary"}
         end)}
+    if usage then return bar,list end
+    return ui.column {w_full=true,gap="$space.1",bar,list}
 end

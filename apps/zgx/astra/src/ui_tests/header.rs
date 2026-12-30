@@ -31,6 +31,7 @@ pub(super) fn populated(width: f32) -> (Shell, Json) {
     j["provider"] = json!("anthropic");
     j["routes"] = json!([{"model":"claude-opus-4-6","provider":"anthropic","api_method":"direct","available":true,"detail":"Direct","reasoning_efforts":["low","medium","high","max"]}]);
     j["effort"] = json!("high");
+    j["session_efforts"] = j["routes"][0]["reasoning_efforts"].clone();
     j["speed"] = json!("standard");
     j["speed_options"] = json!([{"mode":"standard","availability":"available"},{"mode":"fast","availability":"available"}]);
     j["models"] = json!(["claude-opus-4-6", "gpt-5.4"]);

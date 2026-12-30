@@ -2,7 +2,6 @@
 -- A draft can stage its first mode without opening a session.
 local ds = require("@ds")
 local Menu = require("@ds/menu")
-local Dropdown = require("@ds/dropdown")
 local Resize = require("@ds/resize_edge")
 local Skills = require("@app/screens/chat/skills")
 
@@ -40,7 +39,7 @@ local function items(c,filter)
     return rows
 end
 
-return function(c,allowed)
+return function(c,allowed,actions)
     local choice = ui.use_state("")
     local offset = ui.use_state(0)
     local filter = ui.computed(function()
@@ -50,6 +49,7 @@ return function(c,allowed)
         return q and string.lower(q)
     end)
     local function visible() return filter:get()~=nil end
+    -- /mode is also Jcode's explicit command for pinning a regular skill.
     local rows = ui.computed(function()return if visible() then items(c,filter:get()) else {} end)
     local listBody = ui.ref()
     local edge = Resize.new {
@@ -137,93 +137,6 @@ return function(c,allowed)
             ui.text {function()return c.skill:get()end,max_w=145,truncate=true,text_size="$font.size.xs"},
             ds.Icon {name="close",size=11}}
     end)
-    local function control(view,chip)
-        local function supports() return has_skill() or Skills.available(view.j()) end
-        local function can_once() return Skills.can_once(view.j()) end
-        local function pending(name)
-            for _, change in ipairs(Skills.context(view.j()).pending or {}) do
-                if change.name == name then return true end
-            end
-            return false
-        end
-        local function first_change() return (Skills.context(view.j()).pending or {})[1] end
-        local function icon()
-            if first_change() then return "clock-circle" end
-            local first = pins(c)[1]
-            if not first then return "plus" end
-            for _, skill in ipairs(view.j().skills or {}) do
-                local name, glyph = Skills.info(skill)
-                if name == first and glyph then return glyph end
-            end
-            local _, fallback = Skills.info(first)
-            return fallback or "pin"
-        end
-        local function label()
-            local change = first_change()
-            if change then return change.name .. " · " .. (if change.enabled then "Pin" else "Unpin") .. " after this turn" end
-            local names = pins(c)
-            return if #names == 0 then "Mode & skills" else table.concat(names, ", ") .. " · Pinned"
-        end
-        local function short()
-            local change = first_change()
-            if change then return change.name end
-            local names = pins(c)
-            return (names[1] or "") .. (if #names > 1 then " +" .. (#names - 1) else "")
-        end
-        return ui.show(supports,function()
-            local value = ui.use_state(nil)
-            local menu
-            local function choose(name, alt)
-                value:set(nil)
-                if not view.active() then return end
-                if pending(name) then view.cmd("cancel_pin", {name=name}) return end
-                for _, row in ipairs(items(c,"")) do
-                    if row.name ~= name then continue end
-                    local pin = (row.group ~= "Skills") ~= alt
-                    if pin and not view.has("runtime_commands") or not pin and not can_once() then return end
-                    if pin and not view.j().session_id and c.pinned:peek() and c.skill:peek() == name then
-                        c.skill:set("")
-                        c.pinned:set(false)
-                    else
-                        Skills.select(c,name,pin)
-                    end
-                    if not pin then menu.open:set(false) end
-                    return
-                end
-            end
-            return Dropdown {
-                resize={id="skills-resize",label="Resize skills"},
-                label="Mode & skills", search="Find a skill", value=value, width=300, placement=view.place,
-                keep_open=true,
-                trigger=function(state)
-                    menu=state
-                    return chip("jcode-composer-menu",label,menu.toggle,
-                        ds.Icon {name=icon,size=15,
-                            color=function()return if first_change() or #pins(c)>0 then "$accent" else "currentColor" end},
-                        ui.show(function()return (first_change() or #pins(c)>0) and view.width()>=520 end,
-                            ui.text {short,color="$accent",max_w=84,truncate=true}))
-                end,
-                on_open=function()if view.active() then Skills.refresh(c) end end,
-                items=function()
-                    local list={}
-                    for _, row in ipairs(items(c,"")) do
-                        local pin = row.group ~= "Skills"
-                        local tag = if pending(row.name) then "Cancel pending" elseif row.group=="Active" then "Unpin" elseif pin then "Pin" else "Once"
-                        if not view.j().session_id and c.skill:get()~="" and c.skill:get()~=row.name then
-                            tag="Replace · "..tag
-                        end
-                        table.insert(list, {value=row.name,label=row.name,icon=row.icon,tag=tag,
-                            disabled=not pending(row.name) and (if pin then not view.has("runtime_commands") else not can_once())})
-                    end
-                    return list
-                end,
-                extra_when=function()return can_once() and view.has("runtime_commands") end,
-                extra=ui.show(function()return can_once() and view.has("runtime_commands") end,
-                    ds.Text {"⌥↵ to swap Pin and Once",style="caption",tone="secondary",px="$space.2",py="$space.1"}),
-                on_choose=function(name)choose(name,false)end,
-                on_alt_choose=function(name)choose(name,true)end,
-            }
-        end)
-    end
-    return {key=key,visible=visible,picker=picker,control=control,skill=skill,has_skill=has_skill}
+    local control, attach = require("@app/screens/chat/composer_menu")(c, allowed, pins, items, actions)
+    return {key=key, visible=visible, picker=picker, control=control, attach=attach, skill=skill, has_skill=has_skill}
 end

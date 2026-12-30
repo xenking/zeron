@@ -36,14 +36,20 @@ local function quick(c, kind)
 		local rows = {}
 		for _, v in ipairs(available()) do
 			table.insert(rows, { value = v, label = title(v),
+				tag = if speed and Routes.unverified(c.j(), v) then "Paid · Unverified" else nil,
 				icon = if speed and v == "standard" then "action-play" else icon(v), icon_color = ink(v) })
 		end
 		return rows
 	end
-	local function hint() return if speed then label .. " · " .. title(current()) else Menu.effortHint(c.j()) end
+	local function hint()
+		if not speed then return Menu.effortHint(c.j()) end
+		local actual = c.j().reported_speed
+		local observed = if actual and actual ~= current() then " · Last reply " .. title(actual) else ""
+		return label .. " · " .. title(current()) .. observed
+	end
 	return ui.show(function()
 		if Routes.blocked(c.j()) then return false end
-		if speed then return #available() > 1 and current() ~= "standard" end
+		if speed then return current() ~= "standard" end
 		return #available() > 0
 	end, function()
 		local value = ui.use_state(current())
@@ -66,6 +72,7 @@ local function quick(c, kind)
 			trigger = function(menu)
 				return ds.Button {
 					id = "composer-" .. kind, label = hint, on_click = menu.toggle,
+					disabled = function() return speed and not Routes.show_speed(c.j()) end,
 					size = "xs", tone = "ghost", px = "$space.1", min_w = 24,
 					tooltip = ui.show(function() return not menu.open:get() end, ds.Tooltip { hint }),
 					ds.Icon { name = function() return icon(current()) end, size = 16,
@@ -158,7 +165,7 @@ return function(adapter, modes, allowed, show)
 			return ui.row { id = "composer-controls", items = "center", justify = "end", gap = "$space.1",
 				w = function() return math.max(0, width() - 28) end,
 				require("@app/screens/chat/quick_context")(c, chip),
-				modes.control(c, chip),
+				modes.control(c),
 				routing(c, chip),
 				ui.show(function() return j().session_id ~= nil or has("draft_model_catalog") end, function()
 					return ui.row { items = "center", min_w = 0, quick(c, "effort"), quick(c, "speed"), model(c, picker) }
