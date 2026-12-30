@@ -44,7 +44,6 @@ fn only_versioned_safe_documents_are_candidates() {
         json!({"v":1,"text":"no","secret_field":"bad"}),
         json!({"v":2,"text":"newer"}),
         json!({"v":1,"text":"🫛","cursor":1}),
-        json!({"v":1,"text":"no","model":"external"}),
         json!({"v":1,"text":"no","attachments":[{"media_type":"image/png","data":"AAAA"}]}),
     ] {
         let mut dirty = sample();
@@ -155,7 +154,7 @@ fn restores_paste_anchors_and_private_images_in_prompt_order_once() {
     let draft = d.store.load(&d.tab().key()).unwrap();
     assert_eq!(
         draft.text,
-        "Read [#paste 7] [#image 2] [#paste 4] [#image 1]"
+        "Read [#paste 7] [#image 1] [#paste 4] [#image 2]"
     );
     assert_eq!(draft.cwd, "/srv/project");
     assert_eq!(draft.pastes.len(), 2);
@@ -213,6 +212,51 @@ fn rejects_incomplete_ambiguous_or_external_inline_content() {
     let repeated = doc["attachments"][0].clone();
     doc["attachments"].as_array_mut().unwrap().push(repeated);
     assert!(inline(doc).tabs.is_empty());
+}
+
+#[test]
+fn restore_splits_only_new_panes_and_honors_compose_choices_before_typing() {
+    let root = tempfile::tempdir().unwrap();
+    let mut d = Desktop::new(Store::open(root.path().join("profile")).unwrap()).unwrap();
+    host(&mut d, "offline.invalid");
+    let snapshot = || {
+        snapshot(json!({
+            "layout":{"v":1,"rows":[[{"panel":"a","width":0.4},{"panel":"b","width":0.6}],
+                                    [{"panel":"c","width":1.0}]]},
+            "focus":{"v":1,"row":0,"panel":"b"},
+            "panel/a":{"v":1,"kind":"session","session_id":"s-1"},
+            "panel/b":{"v":1,"kind":"compose"},
+            "panel/c":{"v":1,"kind":"compose"},
+            "draft/a":{"v":1,"text":"session text","model":"alien","reasoning_effort":"max"},
+            "draft/b":{"v":1,"text":"","cursor":0,"model":"openai-api:gpt-5.4","reasoning_effort":"high"},
+            "draft/c":{"v":1,"text":"keep me","model":"bad://unexpected"}
+        }))
+    };
+    let before = d.tabs.len();
+    d.apply_tabs(plan(snapshot()).unwrap());
+    assert_eq!(d.active, before + 1);
+    assert_eq!(
+        d.imported_rows,
+        vec![
+            vec![
+                (d.tabs[before].pane.clone(), 0.4),
+                (d.tab().pane.clone(), 0.6)
+            ],
+            vec![(d.tabs[before + 2].pane.clone(), 1.0)]
+        ]
+    );
+    assert_eq!(d.tabs[before].draft.route, Default::default());
+    let stored = d.store.load(&d.tab().key()).unwrap();
+    assert_eq!(stored.route.model.as_deref(), Some("openai-api:gpt-5.4"));
+    assert_eq!(stored.route.effort.as_deref(), Some("high"));
+    assert_eq!(d.state()["j"]["pending_model"], "openai-api:gpt-5.4");
+    assert!(d.tabs[before + 2].draft.route.blocked);
+    assert_eq!(d.tabs[before + 2].draft.text, "keep me");
+    d.focus(before - 1);
+    d.apply_tabs(plan(snapshot()).unwrap());
+    assert_eq!(d.tabs.len(), before + 3);
+    assert!(d.imported_rows.is_empty());
+    assert!(d.tabs.iter().all(|t| !t.harness.view.online));
 }
 
 #[test]

@@ -407,6 +407,10 @@ pub struct View {
     pub model: Option<String>,
     pub default_model: Option<String>,
     pub pending_model: Option<String>,
+    // Preserve Desktop's provider-qualified SetModel argument even when the
+    // Harness catalog and RuntimeInfo expose only the short model name.
+    #[serde(skip)]
+    pub(crate) draft_spec: Option<String>,
     pub pending_account: Option<String>,
     pub pending_provider: Option<String>,
     pub pending_api_method: Option<String>,
@@ -982,7 +986,7 @@ impl Worker {
         // send. This read never opens a session or changes the saved choice.
         if !self.private
             && self.view.session_id.is_none()
-            && self.view.pending_model.is_some()
+            && (self.view.pending_model.is_some() || self.view.effort.is_some())
             && self.client.supports("draft_model_catalog")
             && let Err(e) = self.models()
         {

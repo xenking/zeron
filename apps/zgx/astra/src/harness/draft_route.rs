@@ -22,21 +22,27 @@ impl View {
     pub(super) fn restore_route(&mut self, route: DraftRoute, expected_host: Option<&str>) {
         // A socket or SSH alias can be rebound. A newly reported host ID
         // identifies today's peer, not the owner of an earlier draft.
-        let route = if route.account.is_some()
-            && (expected_host.is_none() || expected_host != self.host_id.as_deref())
-        {
-            self.error = Some(
-                "Check this host. Select the model and account again or use server defaults."
-                    .into(),
-            );
-            DraftRoute {
-                blocked: true,
-                ..DraftRoute::default()
-            }
-        } else {
-            route
-        };
+        let bound = route.account.is_some()
+            || route
+                .model
+                .as_deref()
+                .and_then(|s| s.split_once(':'))
+                .is_some_and(|(prefix, _)| prefix.contains('@'));
+        let route =
+            if bound && (expected_host.is_none() || expected_host != self.host_id.as_deref()) {
+                self.error = Some(
+                    "Check this host. Select the model and account again or use server defaults."
+                        .into(),
+                );
+                DraftRoute {
+                    blocked: true,
+                    ..DraftRoute::default()
+                }
+            } else {
+                route
+            };
         self.route_blocked = route.blocked;
+        self.draft_spec = None;
         self.pending_model = route.model;
         self.pending_account = route.account;
         self.pending_provider = route.provider;
@@ -54,13 +60,53 @@ impl View {
         }
         DraftRoute {
             blocked: self.route_blocked,
-            model: self.pending_model.clone(),
+            model: self
+                .draft_spec
+                .clone()
+                .or_else(|| self.pending_model.clone()),
             account: self.pending_account.clone(),
             provider: self.pending_provider.clone(),
             api_method: self.pending_api_method.clone(),
             effort: self.effort.clone(),
             speed: self.speed,
         }
+    }
+
+    pub(super) fn resolve_saved_choice(&mut self) {
+        if self.pending_account.is_some() {
+            return;
+        }
+        if self.pending_model.is_none() && self.effort.is_some() {
+            self.pending_model = self.default_model.clone();
+        }
+        let Some(requested) = self
+            .draft_spec
+            .take()
+            .or_else(|| self.pending_model.clone())
+        else {
+            return;
+        };
+        self.pending_model = Some(requested.clone());
+        if self.models.contains(&requested) {
+            return;
+        }
+        let mut matches = self.routes.iter().filter(|r| {
+            r.available && account::desktop_selection(r).routed_model_spec() == requested
+        });
+        let Some(route) = matches.next() else { return };
+        if matches.next().is_some() {
+            return;
+        }
+        let selected = account::desktop_selection(route);
+        if selected.account_label().is_some() {
+            let Some(id) = &route.account else { return };
+            self.pending_account = Some(id.clone());
+            self.pending_provider = Some(route.provider.clone());
+            self.pending_api_method = Some(route.api_method.clone());
+        } else {
+            self.draft_spec = Some(requested);
+        }
+        self.pending_model = Some(route.model.clone());
     }
 
     pub(super) fn draft_choices(&mut self) {
@@ -70,6 +116,10 @@ impl View {
         let mut routes = self.routes.iter().filter(|r| {
             r.available
                 && Some(&r.model) == model
+                && self
+                    .draft_spec
+                    .as_ref()
+                    .is_none_or(|spec| account::desktop_selection(r).routed_model_spec() == *spec)
                 && self.pending_account.as_ref().is_none_or(|id| {
                     r.account.as_ref() == Some(id)
                         && self.pending_provider.as_ref() == Some(&r.provider)
@@ -115,6 +165,7 @@ impl View {
                     return Err("Choose an available model for this draft".into());
                 }
                 self.pending_model = Some(model);
+                self.draft_spec = None;
                 self.draft_choices();
                 self.selected(&self.draft_route())?;
                 // Keep explicit choices while both draft models support them.
@@ -158,6 +209,7 @@ impl View {
                     None
                 };
                 self.pending_model = Some(target);
+                self.draft_spec = None;
                 self.set_draft_account(pin);
                 self.draft_choices();
                 self.selected(&self.draft_route())?;
@@ -174,6 +226,7 @@ impl View {
             }
             Command::CancelModel => {
                 self.pending_model = None;
+                self.draft_spec = None;
                 self.set_draft_account(None);
                 self.effort = None;
                 self.speed = None;
@@ -208,11 +261,13 @@ impl View {
 
 impl Worker {
     pub(super) fn check_draft_route(&mut self) -> Result<DraftRoute> {
-        let route = self.view.draft_route();
+        let mut route = self.view.draft_route();
         if route != DraftRoute::default() {
             // A reconnect or a stale catalog must not silently fall back to
             // the server default, or create a session just to check options.
             self.models()?;
+            route = self.view.draft_route();
+            route.model = self.view.pending_model.clone();
             if self.view.selected(&route).is_err()
                 || !route
                     .model
@@ -252,7 +307,26 @@ impl Worker {
             self.view.route_blocked = !self.view.server_pinned();
             return Err(error);
         }
-        self.apply_model(&model, pin.as_ref())?;
+        let spec = self.view.draft_spec.take();
+        let provider = spec.as_ref().and_then(|s| {
+            self.view
+                .routes
+                .iter()
+                .find(|r| {
+                    r.available
+                        && r.model == model
+                        && account::desktop_selection(r).routed_model_spec() == *s
+                })
+                .map(|r| r.provider.clone())
+        });
+        if let Some(selector) = spec {
+            if provider.is_none() {
+                return Err("Review the saved provider before sending.".into());
+            }
+            self.switch_spec(&model, &selector)?;
+        } else {
+            self.apply_model(&model, pin.as_ref())?;
+        }
         if let Some(pin) = &pin {
             self.pin_account(pin)?;
         }
@@ -274,6 +348,7 @@ impl Worker {
             self.active()?;
             self.runtime_info()?;
             if self.view.model.as_ref() != Some(&model)
+                || provider.is_some_and(|name| !self.view.matches_provider(&name))
                 || pin
                     .as_ref()
                     .is_some_and(|p| !self.view.pin_matches_runtime(p))
@@ -290,11 +365,15 @@ impl Worker {
     }
 
     fn apply_model(&mut self, model: &str, pin: Option<&sdk::RoutingRoutePin>) -> Result {
-        self.active()?;
         let requested = pin.map(account::model_spec);
+        self.switch_spec(model, requested.as_deref().unwrap_or(model))
+    }
+
+    fn switch_spec(&mut self, model: &str, requested: &str) -> Result {
+        self.active()?;
         let state = self
             .client
-            .set_model_switch(self.id()?, requested.as_deref().unwrap_or(model))
+            .set_model_switch(self.id()?, requested)
             .map_err(|error| {
                 let message = match error.kind {
                     sdk::ErrorKind::Harness(_) => error.message,

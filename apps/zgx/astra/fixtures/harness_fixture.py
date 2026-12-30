@@ -145,11 +145,12 @@ class Handler(socketserver.StreamRequestHandler):
                     continue
                 panels = ['live', 'compose', 'unknown', 'invalid']
                 docs = {
-                    'layout': dict(rows=[[dict(panel=p, width=0.5) for p in panels]]),
+                    'layout': dict(rows=[[dict(panel=p, width=0.6 if p=='live' else 0.4) for p in panels]]),
                     'focus': dict(panel='live', row=0),
                     'panel/live': dict(kind='session', session_id=options.session),
                     'panel/compose': dict(kind='compose', working_dir=directory),
                     'draft/compose': dict(
+                        model='claude-oauth:claude-fable-5-2', reasoning_effort='low',
                         text='Private fixture text [Paste #3, 2 lines] [#image 1]', cursor=3,
                         attachments=[
                             dict(media_type='image/png', label='[#image 1]',

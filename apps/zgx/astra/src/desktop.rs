@@ -335,6 +335,7 @@ pub(crate) struct Desktop {
     hosts: Vec<Host>,
     machines: profile::Machines,
     restore_request: Option<machine_state::Request>,
+    imported_rows: Vec<Vec<(String, f32)>>,
     machine_note: Option<(String, String)>,
     tabs: Vec<Tab>,
     active: usize,
@@ -378,6 +379,7 @@ impl Desktop {
             hosts: settings.hosts,
             machines: settings.machines,
             restore_request: None,
+            imported_rows: Vec::new(),
             machine_note: None,
             tabs: vec![],
             active: 0,
@@ -938,7 +940,9 @@ impl Desktop {
             // The tab summarizes its whole group. Sidebar rows belong to a single session.
             let waiting=group.iter().map(|g|g.harness.view.decisions.len()).sum::<usize>();
             let session_status=if !view.decisions.is_empty() {"waiting"} else if view.running {"running"} else {"idle"};
-            let here=t.host.session_scope()==tab.host.session_scope() && view.host_id==tab.harness.view.host_id;
+            let here=t.host.session_scope()==tab.host.session_scope()
+                && view.host_id.as_ref().or(t.host.self_host_id.as_ref())
+                    ==tab.harness.view.host_id.as_ref().or(tab.host.self_host_id.as_ref());
             let cwd=if here && !t.managed { view.working_dir.as_deref().or_else(||t.target.is_none().then_some(t.draft.cwd.as_str())) }else{None};
             json!({"id":t.id,"pane":t.pane,"here":here,"existing":t.target.is_some(),"session":view.session_id,"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"session_status":session_status,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
         }).collect::<Vec<_>>();
@@ -965,6 +969,10 @@ impl Desktop {
             }
         }
         harness["machine"] = self.machine_info();
+        if !harness["online"].as_bool().unwrap_or(false) && tab.target.is_none() {
+            harness["pending_model"] = json!(tab.draft.route.model);
+            harness["effort"] = json!(tab.draft.route.effort);
+        }
         harness["local_voice_settings"] = json!(
             matches!(tab.host.profile, Profile::ThisMac { .. })
                 && tab.harness.view.online
@@ -1042,7 +1050,7 @@ impl Desktop {
             }
         }
         json!({"diagnostics":self.diagnostics.status(),"ade":self.agent_view(),"return_tab":self.return_tab(tab),"seat_by_session":seat_by_session,"folders":tab.folder_view(),"places":self.places(),"pane":tab.pane,"peers":self.peers(),"workspace_tokens":workspace_tokens,"root":root,"search":self.search.view(),"bookmark_key":tab.key(),"token":tab.token(),"id":tab.id,"name":tab.host.name,"tabs":tabs,
-            "machine_list":self.machine_list(),"hosts":self.hosts.iter().map(|h|&h.name).collect::<Vec<_>>(),"j":harness,
+            "imported_rows":self.imported_rows,"machine_list":self.machine_list(),"hosts":self.hosts.iter().map(|h|&h.name).collect::<Vec<_>>(),"j":harness,
             "new_draft":tab.target.is_none() && tab.harness.view.session_id.is_none(),
             "reveal_memory":tab.reveal_memory,"can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":draft,"rig":self.rig.view(),"workspace":tab.workspace.view,
             "rig_mail":self.mail_view(),"rig_press":self.press_view(),"rig_files":self.files_view(),

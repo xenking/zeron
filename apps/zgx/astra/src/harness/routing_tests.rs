@@ -1368,6 +1368,52 @@ fn queued_switch_or_runtime_mismatch_holds_first_prompt_and_immediate_retry() {
 }
 
 #[test]
+fn desktop_effort_only_uses_the_confirmed_default_and_provider_specs_round_trip() {
+    let trace = exercise(|w| {
+        w.view.session_id = None;
+        w.view.restore_route(
+            DraftRoute {
+                effort: Some("max".into()),
+                ..Default::default()
+            },
+            None,
+        );
+        w.command(first_prompt()).unwrap();
+    });
+    assert!(
+        trace
+            .iter()
+            .any(|r| r["req"] == "set_model" && r["model"] == "primary")
+    );
+    assert!(
+        trace
+            .iter()
+            .any(|r| r["req"] == "set_reasoning_effort" && r["effort"] == "max")
+    );
+    let mut d = View::default();
+    let saved = DraftRoute {
+        model: Some("claude-oauth:claude-fable-5-2".into()),
+        effort: Some("low".into()),
+        ..Default::default()
+    };
+    d.restore_route(saved.clone(), None);
+    d.models = vec!["claude-fable-5-2".into()];
+    d.routes=serde_json::from_value(json!([{
+        "model":"claude-fable-5-2","provider":"Anthropic","api_method":"claude-oauth","available":true,
+        "detail":"","reasoning_efforts":["low","medium"]
+    }])).unwrap();
+    d.resolve_saved_choice();
+    d.draft_choices();
+    assert_eq!(d.pending_model.as_deref(), Some("claude-fable-5-2"));
+    assert_eq!(d.draft_route(), saved);
+    assert_eq!(d.draft_efforts, ["low", "medium"]);
+    d.routes.clear();
+    d.resolve_saved_choice();
+    assert_eq!(d.pending_model, saved.model);
+    assert!(!d.models.contains(d.pending_model.as_ref().unwrap()));
+}
+
+#[test]
 fn desktop_draft_ladder_infers_missing_efforts_but_respects_explicit_empty_lists() {
     let mut draft = View::default();
     draft.models = vec!["gpt-5.6-sol".into()];

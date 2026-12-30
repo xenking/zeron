@@ -633,6 +633,7 @@ impl Worker {
             self.view.default_model = self.view.model.clone();
             self.view.routes = routes;
             self.usage_catalog();
+            self.view.resolve_saved_choice();
             self.view.draft_choices();
         }
         Ok(())

@@ -23,7 +23,7 @@ local function git_label(root)
 	return if head == "" then branch else branch .. " · " .. head
 end
 
-local function header(peer)
+local function header(peer, active)
 	local ref = ui.ref()
 	local function width() return ref.width or 0 end
 	local function compact() return width() < 605 end
@@ -101,7 +101,8 @@ local function header(peer)
 		local add = ui.shared("jcode.add_project", "")
 		ui.effect(function()
 			local token = add:get()
-			if token == "" then return end
+			-- The unsplit page remains mounted behind a focused split.
+			if token == "" or (active and not active()) then return end
 			add:set("")
 			shift(token)
 		end)

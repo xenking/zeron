@@ -27,6 +27,8 @@ struct Plan {
 
 struct Panel {
     key: String,
+    row: usize,
+    width: f32,
     session: Option<String>,
     directory: Option<String>,
     content: content::DraftContent,
@@ -67,8 +69,7 @@ fn plan(snapshot: DesktopStateSnapshot) -> Result<Plan, String> {
         .and_then(|v| serde_json::from_value(v).ok());
     let mut plan = Plan::default();
     let mut media = content::Budget::new();
-    // Desktop limits a machine to four rows. Keep strip order while Zeron
-    // retains ownership of the split geometry of existing panes.
+    // Desktop saves up to four workspaces with horizontal panels.
     for (row, slots) in layout.rows.into_iter().take(4).enumerate() {
         for slot in slots {
             plan.skipped += 1;
@@ -100,6 +101,8 @@ fn plan(snapshot: DesktopStateSnapshot) -> Result<Plan, String> {
                 .is_some_and(|f| f.row as usize == row && f.panel.as_ref() == Some(&id));
             plan.tabs.push(Panel {
                 key: id,
+                row,
+                width: slot.width.clamp(0.05, 8.0),
                 session: panel.session_id,
                 directory: panel.working_dir,
                 content,
@@ -217,6 +220,8 @@ impl Desktop {
         let view = &source.harness.view;
         let keep_focus = !source.draft.text.is_empty()
             || !source.draft.files.is_empty()
+            || source.draft.route != Default::default()
+            || !source.draft.context_folders.is_empty()
             || source.draft.uncertain
             || source.sending.is_some();
         let mut sessions = HashSet::new();
@@ -255,6 +260,7 @@ impl Desktop {
         }
 
         let (mut added, mut kept, mut skipped) = (0, 0, plan.skipped);
+        let mut rows = vec![Vec::new(); 4];
         let mut focus = None;
         for panel in plan.tabs {
             // A snapshot cannot grant a route to an unknown session, seat,
@@ -304,6 +310,9 @@ impl Desktop {
             if tab.draft.base.is_none() {
                 tab.draft.text = panel.content.text;
                 tab.draft.pastes = panel.content.pastes;
+                if tab.target.is_none() {
+                    tab.draft.route = panel.content.route;
+                }
                 tab.draft.cwd = panel.directory.unwrap_or_default();
                 tab.edited = Some(Instant::now());
                 let staged = panel.content.images.iter().all(|bytes| {
@@ -327,8 +336,13 @@ impl Desktop {
             if panel.focused {
                 focus = Some(index);
             }
+            rows[panel.row].push((tab.pane.clone(), panel.width));
             added += 1;
         }
+        // Only new leaves get an initial geometry. Subsequent edits and
+        // launches use the same persisted split trees as every Zeron tab.
+        rows.retain(|r| !r.is_empty());
+        self.imported_rows = rows;
         self.focus(if keep_focus {
             active
         } else {

@@ -71,12 +71,12 @@ return function(props: Props): Node
 
 	-- The stock page and the focused split share one editor. Reserve header
 	-- space inside the pane, so model changes never move the transcript.
-	local function headed(body: Node): Node
+	local function headed(body: Node, active: (() -> boolean)?): Node
 		if not jcode then return body end
 		return ui.column {
 			w_full = true, h_full = true, min_w = 0, min_h = 0,
 			require("@app/screens/chat/swarm").back(),
-			require("@app/screens/chat/project_header")(),
+			require("@app/screens/chat/project_header")(nil, active),
 			require("@app/screens/chat/trace/view").navigation(),
 			require("@app/screens/shell/agent_controls").offer(),
 			ui.column { w_full = true, grow = 1, basis = 0, min_h = 0, relative = true, body },
@@ -243,7 +243,7 @@ return function(props: Props): Node
 		end,
 		ui.show(function(): boolean
 			return not grouped()
-		end, headed(view)),
+		end, headed(view, function() return not grouped() end)),
 	})
 	local chat_store = require("@app/screens/chat/store")
 	ui.effect(function()
@@ -1133,7 +1133,7 @@ return function(props: Props): Node
                     end)
                 end,function()
                     return ui.div {w_full=true,h_full=true}
-                end)) }
+                    end), function() return grouped() and focused() end) }
             end,function()
                 return require("@app/screens/chat/peer")(id)
             end)

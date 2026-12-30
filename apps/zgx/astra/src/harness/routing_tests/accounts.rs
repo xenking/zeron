@@ -154,6 +154,55 @@ fn first_explicit_model_and_account_do_not_require_a_server_default() {
 }
 
 #[test]
+fn desktop_route_resolves_the_same_account_before_the_first_send_or_stays_offline() {
+    for (peer, case) in [
+        ("lab", Scenario::Normal),
+        ("other", Scenario::Normal),
+        ("lab", Scenario::Stale),
+    ] {
+        let good = peer == "lab" && case == Scenario::Normal;
+        let trace = host(case, |w| {
+            w.view.session_id = None;
+            w.view.host_id = Some(peer.into());
+            w.view.restore_route(
+                DraftRoute {
+                    model: Some("openai-oauth@team:primary".into()),
+                    effort: Some("high".into()),
+                    ..Default::default()
+                },
+                Some("lab"),
+            );
+            w.command(Command::Models).unwrap();
+            if peer == "lab" {
+                assert_eq!(w.view.pending_model.as_deref(), Some("primary"));
+                assert_eq!(w.view.pending_account.as_deref(), Some("openai:team"));
+                assert_eq!(w.view.draft_route().effort.as_deref(), Some("high"));
+            } else {
+                assert!(w.view.route_blocked);
+            }
+            let result = w.command(first_prompt());
+            assert_eq!(result.is_ok(), good, "{result:?}");
+        });
+        for request in [
+            "create_session",
+            "set_model",
+            "set_reasoning_effort",
+            "send_message",
+        ] {
+            assert_eq!(
+                trace.iter().filter(|event| event["req"] == request).count(),
+                usize::from(good),
+                "{request}"
+            );
+        }
+        if good {
+            let req = trace.iter().find(|q| q["req"] == "set_model").unwrap();
+            assert_eq!(req["model"], "openai-oauth@team:primary");
+        }
+    }
+}
+
+#[test]
 fn current_model_guards_cross_model_account_changes_in_both_draft_and_session() {
     let trace = host(Scenario::Normal, |w| {
         w.view.session_id = None;

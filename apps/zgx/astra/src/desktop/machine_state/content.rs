@@ -1,13 +1,14 @@
 //! Desktop shares numbered image and paste chips. Only carry inline content,
 //! in the order in which the chips occur in the prompt.
 use super::DraftDoc;
-use crate::harness::pastes::Paste;
+use crate::harness::{DraftRoute, pastes::Paste};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::Cursor;
 
 #[derive(Default)]
 pub(super) struct DraftContent {
     pub text: String,
+    pub route: DraftRoute,
     pub pastes: Vec<Paste>,
     pub images: Vec<Vec<u8>>,
 }
@@ -49,16 +50,37 @@ impl Budget {
     }
 
     pub fn read(&mut self, draft: DraftDoc) -> Option<DraftContent> {
-        if draft.model.is_some()
-            || draft.reasoning_effort.is_some()
-            || draft.text.contains('\0')
+        if draft.text.contains('\0')
             || !draft.text.is_char_boundary(draft.cursor as usize)
             || draft.attachments.len() > 128
         {
             return None;
         }
+        // A broken selector must neither lose the text nor send it with a
+        // different default. The live catalog is authoritative on connect.
+        let malformed = draft.model.as_ref().is_some_and(|s| {
+            s.is_empty()
+                || s.len() > 512
+                || s.trim() != s
+                || s.chars().any(char::is_control)
+                || s.contains("://")
+                || s.contains("..")
+                || s.starts_with('/')
+        }) || draft.reasoning_effort.as_ref().is_some_and(|s| {
+            s.is_empty()
+                || s.len() > 32
+                || !s
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        });
         let mut out = DraftContent {
             text: draft.text,
+            route: DraftRoute {
+                blocked: malformed,
+                model: draft.model.filter(|_| !malformed),
+                effort: draft.reasoning_effort.filter(|_| !malformed),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut ordered = Vec::new();
@@ -75,6 +97,10 @@ impl Budget {
             ordered.push((start, label, item.media_type, item.data));
         }
         ordered.sort_unstable_by_key(|item| item.0);
+        let mut ordinal = ordered
+            .iter()
+            .filter(|entry| entry.2.starts_with("image/"))
+            .count();
         // Replacing paste labels from the right preserves all earlier offsets.
         let mut end = out.text.len();
         for (start, label, mime, data) in ordered.into_iter().rev() {
@@ -113,6 +139,11 @@ impl Budget {
                         return None;
                     }
                     self.image(&mime, &bytes)?;
+                    // Desktop's numbers survive edits, but Harness numbers the
+                    // actual images in prompt order, independently of pastes.
+                    out.text
+                        .replace_range(start..start + label.len(), &format!("[#image {ordinal}]"));
+                    ordinal -= 1;
                     out.images.push(bytes);
                 }
                 _ => return None,

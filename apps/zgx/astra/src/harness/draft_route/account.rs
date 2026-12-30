@@ -134,18 +134,26 @@ impl View {
     }
 }
 
-pub(super) fn model_spec(pin: &Pin) -> String {
-    // Use the same formatter as the server, including saved OAuth identities.
-    let runtime_key =
-        RuntimeKey::from_api_method(&ModelRouteApiMethod::parse(&pin.api_method), &pin.provider);
+fn selection(model: &str, provider: &str, method: &str) -> RouteSelection {
+    let runtime_key = RuntimeKey::from_api_method(&ModelRouteApiMethod::parse(method), provider);
     RouteSelection {
         runtime_key,
-        provider_label: pin.provider.clone(),
-        model: pin.model.clone(),
-        api_method: pin.api_method.clone(),
+        provider_label: provider.into(),
+        model: model.into(),
+        api_method: method.into(),
         detail: String::new(),
     }
-    .routed_model_spec()
+}
+
+pub(super) fn model_spec(pin: &Pin) -> String {
+    selection(&pin.model, &pin.provider, &pin.api_method).routed_model_spec()
+}
+
+pub(super) fn desktop_selection(route: &sdk::ModelRouteInfo) -> RouteSelection {
+    // Matches Desktop's input/model/menu.rs, including older prefixed catalog IDs.
+    let bare = jcode_base::provider::explicit_model_provider_prefix(&route.model)
+        .map_or(route.model.as_str(), |(_, _, name)| name);
+    selection(bare, &route.provider, &route.api_method)
 }
 
 impl Worker {

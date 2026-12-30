@@ -4,7 +4,101 @@ use std::{env, fs, os::unix::fs::PermissionsExt, path::Path};
 mod guest;
 mod paired;
 
+#[test]
+#[ignore = "run with astra/fixtures/desktop_restore.py and a private Jcode binary"]
+fn isolated_desktop_restore() {
+    let root = PathBuf::from(env::var_os("ASTRA_RESTORE_HOME").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(
+        root.starts_with("/private/tmp")
+            && root
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("zj-restore-")
+    );
+    assert_eq!(env::var("JCODE_TEST_SESSION").unwrap(), "1");
+    assert_eq!(jcode_sdk::user_jcode_home(), root.join("client"));
+    assert_eq!(
+        jcode_sdk::api_socket_path(),
+        root.join("runtime/verified.sock").canonicalize().unwrap()
+    );
+    let mut w = launch(&root);
+    w.app
+        .click(r##"#jcode-inspector >> role:button "Connect""##);
+    w.settle(|d| d.machine_info()["can_restore"] == true);
+    let pid = env::var("ASTRA_RESTORE_PID")
+        .unwrap()
+        .parse::<u32>()
+        .unwrap();
+    assert_eq!(
+        w.desk
+            .borrow()
+            .tab()
+            .harness
+            .search_client()
+            .unwrap()
+            .runtime_identity
+            .as_ref()
+            .unwrap()
+            .pid,
+        pid
+    );
+    w.app.frames(24);
+    w.app
+        .click(r##"#jcode-inspector >> role:button "Restore Desktop tabs""##);
+    w.settle(|d| d.tabs.len() == 3 && d.visible.len() == 2);
+    w.app.frames(36);
+    let d = w.desk.borrow();
+    assert_eq!(d.tab().draft.route.model.as_deref(), Some("fixture-only"));
+    assert!(d.tab().draft.text.is_empty());
+    assert!(!d.tab().harness.view.online);
+    assert_eq!(d.tabs[1].draft.route.effort.as_deref(), Some("high"));
+    let left = format!("#split-lane-{}", d.tabs[1].pane);
+    let right = format!("#split-lane-{}", d.tab().pane);
+    drop(d);
+    let a = w.app.bounds(&left).width;
+    let b = w.app.bounds(&right).width;
+    assert!((a / (a + b) - 0.4).abs() < 0.01);
+    w.capture("desktop-import");
+    w.app.click("#connect");
+    w.settle(|d| {
+        d.tab()
+            .harness
+            .view
+            .models
+            .iter()
+            .any(|m| m == "fixture-only")
+    });
+    assert_eq!(
+        w.desk.borrow().tab().harness.view.pending_model.as_deref(),
+        Some("fixture-only")
+    );
+    w.app.click(&left);
+    w.settle(|d| d.tab().pane == d.tabs[1].pane);
+    w.app.frames(28);
+    if !w.desk.borrow().tab().harness.view.online {
+        w.app.click("#connect");
+    }
+    w.settle(|d| !d.tab().harness.view.models.is_empty());
+    w.app.frames(36);
+    assert_eq!(w.app.text("#draft"), "Hold for review");
+    assert_eq!(
+        w.desk.borrow().tab().harness.view.pending_model.as_deref(),
+        Some("missing")
+    );
+    w.capture("desktop-review");
+    fs::write(root.join("passed"), "drafts restored").unwrap();
+}
+
 fn assert_shared_draft(draft: &Draft) {
+    assert_eq!(
+        draft.route.model.as_deref(),
+        Some("claude-oauth:claude-fable-5-2")
+    );
+    assert_eq!(draft.route.effort.as_deref(), Some("low"));
     assert_eq!(draft.text, "Private fixture text [#paste 3] [#image 1]");
     assert_eq!(draft.pastes.len(), 1);
     assert_eq!(draft.pastes[0].anchor, 3);
@@ -20,7 +114,11 @@ fn assert_shared_draft(draft: &Draft) {
 
 fn launch(root: &Path) -> Window {
     let store = Store::open(root.join("profile")).unwrap();
-    let mut ui = Window::new(Desktop::new(store).unwrap());
+    let mut ui = Window::stored(
+        Desktop::new(store).unwrap(),
+        false,
+        Some(root.join("profile/script-state")),
+    );
     ui.app.frames(24);
     ui.app.click(r#"role:button "Choose host""#);
     ui.app.frames(44);
@@ -393,6 +491,7 @@ fn ssh_restore(root: &Path) {
     ui.app
         .click(r##"#jcode-inspector >> role:button "Restore Desktop tabs""##);
     ui.settle(|d| d.restore_request.is_none() && d.tabs.len() == n + 2);
+    ui.settle(|d| d.visible.len() == 2);
     ui.app.frames(22);
     ui.capture("machine-09-ssh-restored");
     let d = ui.desk.borrow();
@@ -402,8 +501,16 @@ fn ssh_restore(root: &Path) {
     assert_shared_draft(&d.tabs.last().unwrap().draft);
     assert!(d.notice.is_empty());
     let imported = d.tabs.last().unwrap().id;
+    let left = format!("#split-lane-{}", d.tab().pane);
+    let right = format!("#split-lane-{}", d.tabs.last().unwrap().pane);
     drop(d);
-    ui.app.click(&format!("#jcode-tab-{imported}"));
+    let width = ui.app.bounds(&left).width;
+    let ratio = width / (width + ui.app.bounds(&right).width);
+    assert!(
+        (ratio - 0.6).abs() < 0.01,
+        "Desktop frame split was {ratio}"
+    );
+    ui.app.click(&right);
     ui.settle(|d| d.tab().id == imported);
     ui.app.frames(22);
     assert!(
@@ -414,6 +521,7 @@ fn ssh_restore(root: &Path) {
         ui.app.tree()
     );
     ui.capture("machine-10-restored-draft");
+    ui.app.host.save();
     drop(ui);
     let mut ui = launch(&local);
     let d = ui.desk.borrow();
@@ -439,7 +547,9 @@ fn ssh_restore(root: &Path) {
     drop(d);
     ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
     ui.app.frames(36);
-    ui.app.click(&format!("#jcode-tab-{original}"));
+    ui.settle(|d| d.visible.len() == 2);
+    assert!((ui.app.bounds(&left).width - width).abs() <= 2.);
+    ui.app.click(&left);
     ui.settle(|d| d.tab().id == original);
     ui.app.frames(24);
     ui.app.click("#connect");
@@ -449,6 +559,12 @@ fn ssh_restore(root: &Path) {
     ui.settle(|d| d.tab().draft.text == "Keep the SSH draft");
     ui.app.click("#sidebar-add-project");
     ui.app.frames(24);
+    ui.capture("machine-11a-remote-path");
+    assert!(
+        ui.app.find("#remote-folder-path").is_some(),
+        "{}",
+        ui.app.tree()
+    );
     ui.app.fill("#remote-folder-path", "/srv/second project");
     ui.capture("machine-11-ssh-new-project");
     ui.app.keys("Enter");

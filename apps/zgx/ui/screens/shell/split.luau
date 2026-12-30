@@ -426,6 +426,29 @@ ui.effect(function()
             end
             if kept then table.insert(list, keyed(kept,key_of(t))) end
         end
+        -- A Desktop row seeds one native split. Never regroup leaves already
+        -- placed by the user, even when the same snapshot is read again.
+        for _, row in desktop:get().imported_rows or {} do
+            local children, shares, total = {}, {}, 0
+            local function flush()
+                if #children == 0 then return end
+                for i, w in shares do shares[i] = w / total end
+                local node = if #children == 1 then children[1] else {kind="row", children=children, shares=shares}
+                table.insert(list, keyed(node, fresh_key(children[1].id, list)))
+                children, shares, total = {}, {}, 0
+            end
+            for _, slot in row do
+                local pane, w = slot[1], slot[2]
+                if alive[pane] and not found[pane] then
+                    found[pane] = true
+                    table.insert(children, leaf(pane))
+                    table.insert(shares, w)
+                    total += w
+                    if #children == M.MAX then flush() end
+                end
+            end
+            flush()
+        end
         for _, tab in tabs do
             if not found[tab.pane] then table.insert(list,leaf(tab.pane)) end
         end
