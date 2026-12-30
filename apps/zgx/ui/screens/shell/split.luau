@@ -413,9 +413,62 @@ ui.effect(function()
 		trees:set(out)
 	end
 end)
+
+-- The server has mapped these leaves to local panes. Replace only their
+-- slots, keeping other hosts, local drafts and the focused pane in place.
+local function arranged(list: { Node }, incoming: { Node }): { Node }
+    local wanted, previous, slots, kept = {}, {}, {}, {}
+    for _, tree in incoming do
+        for _, id in leaves(tree) do wanted[id] = true end
+    end
+    for _, tree in list do
+        local rest: Node? = tree
+        for _, id in leaves(tree) do
+            if wanted[id] then
+                previous[id] = key_of(tree)
+                rest = without(rest, id)
+            end
+        end
+        if rest then
+            table.insert(kept, keyed(rest, key_of(tree)))
+        else
+            table.insert(slots, #kept)
+        end
+    end
+    local tail = slots[#slots] or #kept
+    for i, tree in incoming do
+        local first = leaves(tree)[1]
+        local key = fresh_key(previous[first] or first, kept)
+        table.insert(kept, (slots[i] or tail) + i, keyed(tree, key))
+    end
+    return kept
+end
+
+-- Strip UI keys recursively. A split without explicit widths uses equal shares.
+local function geometry(tree: Node): Node
+    if tree.kind == "leaf" then return leaf(tree.id :: string) end
+    local kids = {}
+    for _, child in tree.children or {} do table.insert(kids, geometry(child)) end
+    local shares = tree.shares
+    if not shares or #shares ~= #kids then shares = table.create(#kids, 1 / #kids) end
+    return {kind=tree.kind, children=kids, shares=shares}
+end
+
+local applied: string? = nil
+local sent: any = nil
+local function publish(list: { Node }, state: any)
+    local version = if state.shared_layout then state.shared_layout.version else ""
+    local nodes = {}
+    for _, tree in list do table.insert(nodes, geometry(tree)) end
+    if sent and sent.version == version and same(sent.trees, nodes) then return end
+    sent = {trees=nodes, version=version}
+    ui.invoke("astra", {op="tab_layout", token=state.token, arg=sent})
+end
+
 ui.effect(function()
     if jcode then
-        local tabs = desktop:get().tabs
+        local state = desktop:get()
+        local tabs = state.tabs
         if not tabs then return end
         local alive, found, list = {}, {}, {}
         for _, tab in tabs do alive[tab.pane] = true end
@@ -428,7 +481,7 @@ ui.effect(function()
         end
         -- A Desktop row seeds one native split. Never regroup leaves already
         -- placed by the user, even when the same snapshot is read again.
-        for _, row in desktop:get().imported_rows or {} do
+        for _, row in state.imported_rows or {} do
             local children, shares, total = {}, {}, 0
             local function flush()
                 if #children == 0 then return end
@@ -452,7 +505,15 @@ ui.effect(function()
         for _, tab in tabs do
             if not found[tab.pane] then table.insert(list,leaf(tab.pane)) end
         end
+        local incoming = state.shared_layout
+        local accept = incoming and incoming.version ~= applied
+        if accept then
+            list = arranged(list, incoming.trees)
+            applied = incoming.version
+        end
         if not same(trees:peek(),list) then trees:set(list) end
+        -- A new revision may match the current geometry. Acknowledge it once.
+        if accept or not sent then publish(list, state) end
         return
     end
 	local id = M.focused:get()
@@ -505,6 +566,15 @@ ui.effect(function()
 	end
 	trees:set(out)
 end)
+
+if jcode then
+    -- Local drag, split and divider edits change trees. Streaming text does not.
+    ui.effect(function()
+        local list = trees:get()
+        local state = desktop:peek()
+        if state.tabs then publish(list, state) end
+    end)
+end
 
 M.tabs = steady(function(): { string }
 	local out: { string } = {}

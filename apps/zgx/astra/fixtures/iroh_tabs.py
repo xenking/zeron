@@ -1,0 +1,192 @@
+"""Opt-in, model-free Zeron tab sharing test with a private Jcode daemon on macOS."""
+
+import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import select
+import socket
+from socketserver import BaseRequestHandler, ThreadingUnixStreamServer
+import sys
+import tempfile
+import time
+from threading import Thread
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from jcode_pair import Pair
+from paired_workspace import connect
+
+SPACE = "zeron-tabs"
+
+
+class Bridge(BaseRequestHandler):
+    """Transparent Unix hop after Iroh. Count requests, without saving transcripts."""
+
+    def handle(self):
+        with socket.socket(socket.AF_UNIX) as api:
+            api.connect(str(self.server.api))
+            buffers = {self.request: b"", api: b""}
+            while True:
+                readable, _, _ = select.select(list(buffers), [], [], 60)
+                if not readable:
+                    return
+                for source in readable:
+                    try:
+                        data = source.recv(65536)
+                        if not data:
+                            return
+                        (api if source is self.request else self.request).sendall(data)
+                    except ConnectionError:
+                        return
+                    *lines, buffers[source] = (buffers[source] + data).split(b"\n")
+                    for line in lines:
+                        frame = json.loads(line)
+                        if source is self.request:
+                            if frame["req"] == "resolve_sessions":
+                                self.server.lookups.append(frame["session_ids"])
+                            elif frame["req"] == "list_sessions":
+                                self.server.limits.append(frame.get("limit"))
+                            phase = next((stage for stage in ("concurrent", "choose", "opened", "resume", "pause", "bulk", "single")
+                                          if (self.server.base / stage).exists()), "connect")
+                            self.server.calls.append((phase, frame["req"], frame.get("session_id"), frame.get("space")))
+                        elif frame.get("ev") in ("desktop_state", "desktop_state_changed"):
+                            self.server.states.append(frame)
+
+
+def tabs(docs, *, final=False):
+    assert all(key in ("layout", "splits") or key.startswith(("panel/", "draft/")) for key in docs)
+    slots = [slot["panel"] for row in docs.get("layout", {}).get("rows", []) for slot in row]
+    panels = [docs["panel/" + name] for name in slots]
+    # The service stages large writes in 64-entry transactions before switching layout.
+    if final:
+        assert {k[6:] for k in docs if k.startswith("panel/")} == set(slots)
+        assert {k[6:] for k in docs if k.startswith("draft/")} == {slots[0]}
+        assert docs["draft/" + slots[0]]["text"] == "Offline changes on laptop"
+    for key, panel in docs.items():
+        if key.startswith("panel/"):
+            assert panel == dict(v=1, kind="session", session_id=panel["session_id"])
+        if key.startswith("draft/"):
+            assert set(panel) <= {"v", "text", "cursor", "model", "reasoning_effort", "attachments"}
+    assert "upload-" not in json.dumps(docs)
+    return [panel["session_id"] for panel in panels]
+
+
+def verify(stack, pair, count, reconnect, restore, newer):
+    pair.start(stack, embedded_bridge=True)
+    query, caps = connect(stack, pair.api)
+    assert "desktop_state_v1" in caps
+    assert query("desktop_state_get", space=SPACE)["rev"] == 0
+
+    def create(name):
+        with ExitStack() as client:
+            request, _ = connect(client, pair.api)
+            sid = request("create_session", working_dir=str(pair.base / "workspace"))["session"]["session_id"]
+            assert request("rename_session", session_id=sid, title=name)["ev"] == "ok"
+            return sid
+
+    cold = [create(f"Restored {i:03d}") for i in range(count - 2)]
+    ids = [create("Workspace A"), create("Workspace B"), *cold]
+    hidden = [create("Not open")]
+    if restore:
+        (pair.base / "restore").touch()
+
+    (pair.base / "count").write_text(str(count))
+    if reconnect:
+        (pair.base / "reconnect").touch()
+    for side in ("owner", "viewer"):
+        (pair.base / side / "tmp").mkdir(parents=True)
+        (pair.base / side / "jcode").mkdir()
+    peer = stack.enter_context(ThreadingUnixStreamServer(str(pair.base / "peer.sock"), Bridge))
+    peer.base, peer.api, peer.calls, peer.states = pair.base, pair.api, [], []
+    peer.lookups, peer.limits = [], []
+    Thread(target=peer.serve_forever, daemon=True).start()
+    stack.callback(peer.shutdown)
+    beyond_legacy = set()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        run = pool.submit(pair.native_test, "isolated_iroh_tabs", ASTRA_TABS_HOME=str(pair.base),
+                          ASTRA_TABS_PID=str(pair.bridge_pid), ZGX_OFFSCREEN="1",
+                          ZGX_NO_ACTIVATE="1", ZGX_CLIPBOARD="memory")
+        if restore:
+            # Grow the catalog while the source window is closed. The clients share no profile.
+            while not (pair.base / "saved").exists() and not run.done():
+                time.sleep(0.05)
+            if run.done():
+                run.result()
+                raise AssertionError("Source never paused for restore")
+            try:
+                hidden.extend(create(f"Newer {i}") for i in range(newer - 1))
+                page = query("list_sessions", limit=100, include_archived=True)["sessions"]
+                missing = set(ids).difference(row["session_id"] for row in page)
+                assert len(missing) == min(count, max(0, count + newer - 100))
+                legacy = query("list_sessions", limit=256, include_archived=True)["sessions"]
+                beyond_legacy = set(ids).difference(row["session_id"] for row in legacy)
+                assert len(beyond_legacy) == max(0, count + newer - 256)
+                print(f"Catalog {count + newer}: outside first 100 = {len(missing)}, "
+                      f"outside first 256 = {len(beyond_legacy)}", flush=True)
+            finally:
+                (pair.base / "seeded").touch()
+        run.result()
+    for side in ("owner", "viewer"):
+        assert (pair.base / side / "passed").exists()
+
+    totals = Counter((phase, name) for phase, name, _, _ in peer.calls)
+    expected = [("single", ids[0]), ("choose", ids[1]), ("concurrent", ids[1])]
+    if reconnect:
+        expected.insert(1, ("resume", ids[0]))
+    actual = [(phase, sid) for phase, name, sid, _ in peer.calls if name == "attach_session"]
+    assert actual == expected, (actual, expected)
+    writes = [space for _, name, _, space in peer.calls if name == "desktop_state_put"]
+    assert writes == [SPACE] * 3, (writes, totals)
+    assert not any(name.startswith("send_") or name in ("create_session", "queue_prompt")
+                   for _, name, _, _ in peer.calls)
+    assert any(name == "desktop_state_subscribe" and space == SPACE for _, name, _, space in peer.calls)
+    assert totals["bulk", "hello"] == 0
+    for phase in ("connect", "single", "bulk", "resume", "choose", "concurrent"):
+        histories = totals[phase, "get_history_page"] + totals[phase, "get_history"]
+        assert histories == totals[phase, "attach_session"]
+    assert not reconnect or totals["resume", "hello"] == 2  # focused chat and the state channel
+    if "resolve_sessions_v1" in caps:
+        assert peer.lookups and all(set(batch) <= set(ids) for batch in peer.lookups)
+        assert beyond_legacy <= set().union(*peer.lookups)
+    else:
+        assert not peer.lookups and 256 in peer.limits
+    print("Iroh calls", sorted(totals.items()), flush=True)
+    docs, snapshots = {}, []
+    for event in peer.states:
+        assert event["space"] == SPACE
+        if event["ev"] == "desktop_state":
+            docs.clear()
+        for entry in event["entries"]:
+            if entry.get("value") is None:
+                docs.pop(entry["key"], None)
+            else:
+                docs[entry["key"]] = entry["value"]
+        snapshots.append(tabs(docs))
+    assert ids in snapshots and snapshots[-1] == ids[1:], [len(s) for s in snapshots]
+    final = query("desktop_state_get", space=SPACE)
+    assert tabs({e["key"]: e["value"] for e in final["entries"]}, final=True) == ids[1:]
+    assert query("desktop_state_get", space="desktop")["rev"] == 0
+    assert sorted(s["session_id"] for s in query("list_sessions", limit=count + len(hidden))["sessions"]) == sorted(ids + hidden)
+    print(f"PASS Iroh: {count} shared, {len(expected)} attaches, {count - 1} left, bidirectional drafts, conflict after restart, no prompts")
+
+
+if __name__ == "__main__":
+    if not __debug__ or sys.platform != "darwin":
+        raise SystemExit("Requires macOS with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("jcode", type=Path)
+    parser.add_argument("--tabs", type=int, default=2, help="Share 2 to 99 tabs, plus one unshared control")
+    parser.add_argument("--reconnect", action="store_true", help="Disconnect and connect before choosing B")
+    parser.add_argument("--restore", action="store_true", help="Restart the owner with a larger session catalog")
+    parser.add_argument("--newer", type=int, default=16, help="Total unshared chats on restart, e.g. 164 with resolve_sessions_v1")
+    args = parser.parse_args()
+    if not 2 <= args.tabs <= 99:
+        parser.error("--tabs must be between 2 and 99")
+    if not 1 <= args.newer <= 256 or (args.newer != 16 and not args.restore):
+        parser.error("--newer accepts 1 to 256 with --restore")
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="zj-tabs-") as folder, ExitStack() as stack:
+        verify(stack, Pair(Path(folder), [args.jcode.resolve(strict=True)]), args.tabs, args.reconnect, args.restore, args.newer)

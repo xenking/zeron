@@ -12,7 +12,7 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
 };
-mod content;
+pub(super) mod content;
 
 pub(super) struct Request {
     token: String,
@@ -160,7 +160,9 @@ impl Desktop {
             .as_ref()
             .filter(|(t, _)| t == &self.tab().token())
             .map(|(_, m)| m);
-        json!({"transport":transport,"can_restore":self.restore_ready(),"restoring":self.restore_request.is_some(),"note":note})
+        let mut info = json!({"transport":transport,"can_restore":self.restore_ready(),"restoring":self.restore_request.is_some(),"note":note});
+        self.shared_info(&mut info);
+        info
     }
 
     pub(super) fn restore_tabs(&mut self) -> Result<(), String> {

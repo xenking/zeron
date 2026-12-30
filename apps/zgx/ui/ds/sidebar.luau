@@ -107,6 +107,7 @@ export type Props = {
 	waiting_first: boolean?,
 	active_only: State<boolean>?,
 	catalog_bar: ((() -> number, State<boolean>) -> Node)?,
+	before_catalog: { keys: () -> { string }, row: (string) -> Node }?,
 	activity: State<boolean>?,
 	on_activity_settings: (() -> ())?,
 	on_user: (() -> ())?,
@@ -2532,6 +2533,11 @@ return ui.component(function(props: Props): Node
 		end
 
 		local function catalog()
+			if props.before_catalog and not railed() then
+				for _, key in props.before_catalog.keys() do
+					add({ kind = "before-catalog", key = `before-catalog:{key}`, place = "regular", chain = {}, text = key, base = title_h })
+				end
+			end
 			local count = 0
 			for _, s in index:get().everything do
 				if waiting(s) or s.status == "working" then count += 1 end
@@ -3743,7 +3749,9 @@ fn layer(input:LayerInput)->vec4<f32> {
 					}
 				end
 			end
-			if it.kind == "catalog" and props.catalog_bar then
+			if it.kind == "before-catalog" and props.before_catalog then
+				node = props.before_catalog.row(it.text :: string)
+			elseif it.kind == "catalog" and props.catalog_bar then
 				node = props.catalog_bar(function() return now().n or 0 end, fold.switch(fold.groups, fold.groups_open))
 			elseif it.kind == "caption" then
 				node = ui.row { class = "sidebar-category", h = TITLE, pl = "$space.2", items = "center",

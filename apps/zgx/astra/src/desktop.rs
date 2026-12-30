@@ -35,6 +35,7 @@ mod rig_files;
 mod rig_mail;
 mod rig_press;
 mod search;
+mod shared_tabs;
 mod tracing;
 mod voice;
 pub(crate) mod voice_editor;
@@ -58,6 +59,7 @@ pub(crate) fn model_preference_keys(scope: &str, routes: &mut [Value]) {
 }
 
 struct Tab {
+    sharing: shared_tabs::Local,
     activity: diagnostics::Activity,
     feedback: Option<voice::Field>,
     replies: feedback::Files,
@@ -357,6 +359,7 @@ pub(crate) struct Desktop {
     hosts: Vec<Host>,
     machines: profile::Machines,
     restore_request: Option<machine_state::Request>,
+    shared: shared_tabs::Shared,
     imported_rows: Vec<Vec<(String, f32)>>,
     machine_note: Option<(String, String)>,
     tabs: Vec<Tab>,
@@ -401,6 +404,7 @@ impl Desktop {
             hosts: settings.hosts,
             machines: settings.machines,
             restore_request: None,
+            shared: Default::default(),
             imported_rows: Vec::new(),
             machine_note: None,
             tabs: vec![],
@@ -543,9 +547,22 @@ impl Desktop {
         connect: bool,
         pane: String,
     ) -> Result<(), String> {
+        self.push_tab(host, target, managed, connect, pane)?;
+        self.focus(self.tabs.len() - 1);
+        Ok(())
+    }
+    fn push_tab(
+        &mut self,
+        host: Host,
+        target: Option<String>,
+        managed: bool,
+        connect: bool,
+        pane: String,
+    ) -> Result<(), String> {
         let key = host.key();
         self.next += 1;
         let mut tab = Tab {
+            sharing: Default::default(),
             activity: Default::default(),
             feedback: None,
             replies: feedback::Files::default(),
@@ -579,7 +596,6 @@ impl Desktop {
             tab.connect();
         }
         self.tabs.push(tab);
-        self.focus(self.tabs.len() - 1);
         Ok(())
     }
     fn seat(&mut self, identity: String, id: String) -> Result<(), String> {
@@ -691,15 +707,16 @@ impl Desktop {
                 dirty |= self.notice != error;
                 self.notice = error;
             }
-            if tab.draft_save_due(Instant::now())
-                && let Err(error) = tab.save(&self.store)
-            {
-                self.diagnostics.event("draft", "failed", None, 1);
-                dirty |= self.notice != error;
-                self.notice = error;
-                // Keep unsaved edits, but avoid a tight loop on a conflict
-                // or full disk. A new keystroke resets the normal debounce.
-                tab.edited = Some(Instant::now() + Duration::from_secs(5));
+            if tab.draft_save_due(Instant::now()) {
+                self.shared.changed = true;
+                if let Err(error) = tab.save(&self.store) {
+                    self.diagnostics.event("draft", "failed", None, 1);
+                    dirty |= self.notice != error;
+                    self.notice = error;
+                    // Keep unsaved edits, but avoid a tight loop on a conflict
+                    // or full disk. A new keystroke resets the normal debounce.
+                    tab.edited = Some(Instant::now() + Duration::from_secs(5));
+                }
             }
         }
         let tab = &self.tabs[self.active];
@@ -736,6 +753,7 @@ impl Desktop {
         dirty |= self.poll_control();
         dirty |= self.poll_voice();
         dirty |= self.poll_restore();
+        dirty |= self.poll_shared(dirty);
         if dirty && let Err(e) = self.save_layout() {
             self.notice = e;
         }
@@ -1006,7 +1024,7 @@ impl Desktop {
         let tabs=groups.iter().map(|group|{
             let t=group.iter().find(|t|t.id==tab.id).copied().unwrap_or(group[0]);
             let view=&t.harness.view;
-            let title=if view.online {t.target.as_ref().and_then(|id|view.catalog.iter().find(|r|r.id==*id)).map(|r|r.title.as_str()).or(t.target.as_deref()).unwrap_or_else(||t.draft_title())}else if t.target.is_none(){t.draft_title()}else{"Offline"};
+            let title=if view.online {t.target.as_ref().and_then(|id|view.catalog.iter().find(|r|r.id==*id)).map(|r|r.title.as_str()).or(t.target.as_deref()).unwrap_or_else(||t.draft_title())}else if t.target.is_none(){t.draft_title()}else{self.shared_title(t).unwrap_or("Offline")};
             let seat_title = view.session_id.as_deref()
                 .filter(|id| t.managed && view.online && t.target.as_deref() == Some(*id)
                     && (title.trim().is_empty() || title == *id))
@@ -1106,6 +1124,7 @@ impl Desktop {
         }
         let mut draft = json!(&tab.draft);
         media::project(&tab.draft, &mut draft);
+        self.shared_editor(&mut draft);
         draft.as_object_mut().unwrap().remove("context_folders");
         // Publish labels only for sessions already visible to this verified host.
         let mut seat_by_session = std::collections::BTreeMap::new();
@@ -1133,7 +1152,7 @@ impl Desktop {
             }
         }
         json!({"diagnostics":self.diagnostics.status(),"ade":self.agent_view(),"return_tab":self.return_tab(tab),"seat_by_session":seat_by_session,"folders":tab.folder_view(),"places":self.places(),"pane":tab.pane,"peers":self.peers(),"workspace_tokens":workspace_tokens,"root":root,"search":self.search.view(),"bookmark_key":tab.key(),"token":tab.token(),"id":tab.id,"name":tab.host.name,"tabs":tabs,
-            "imported_rows":self.imported_rows,"machine_list":self.machine_list(),"hosts":self.hosts.iter().map(|h|&h.name).collect::<Vec<_>>(),"j":harness,
+            "shared_layout":self.shared.incoming,"imported_rows":self.imported_rows,"machine_list":self.machine_list(),"hosts":self.hosts.iter().map(|h|&h.name).collect::<Vec<_>>(),"j":harness,
             "new_draft":tab.target.is_none() && tab.harness.view.session_id.is_none(),
             "reveal_memory":tab.reveal_memory,"can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":draft,"rig":self.rig.view(),"workspace":tab.workspace.view,
             "reply_files":tab.replies.view(),"rig_mail":self.mail_view(),"rig_press":self.press_view(),"rig_files":self.files_view(),
@@ -1164,6 +1183,9 @@ impl Desktop {
             return Err("View changed. Please try again.".into());
         }
         let op = event["op"].as_str().ok_or("Unknown action")?;
+        if op == "tab_layout" {
+            return self.tab_layout(&event["arg"]);
+        }
         if op == "diagnostics" {
             return self.diagnostic_action(&event["arg"]);
         }
@@ -1296,6 +1318,11 @@ impl Desktop {
                     .take(6)
                     .filter_map(|id| id.as_str().map(str::to_owned))
                     .collect();
+                for i in 0..self.tabs.len() {
+                    if self.visible.contains(&self.tabs[i].pane) {
+                        self.connect_shared_tab(i);
+                    }
+                }
             }
             "start_jcode" => {
                 let view = &tab.harness.view;
@@ -1318,6 +1345,7 @@ impl Desktop {
                     self.rig_press = Default::default();
                 }
                 let selected = tab.host.key();
+                let current = tab.id;
                 for t in &mut self.tabs {
                     if t.host.key() != selected {
                         continue;
@@ -1330,6 +1358,17 @@ impl Desktop {
                         t.observe(&self.diagnostics, &self.rig);
                     } else {
                         let view = &t.harness.view;
+                        // Attach visible panes. Restored background chats share
+                        // a single state subscription until the user opens them.
+                        if matches!(
+                            t.host.profile,
+                            Profile::ThisMac { .. } | Profile::Local { .. } | Profile::Iroh { .. }
+                        ) && t.id != current
+                            && !view.online
+                            && !self.visible.contains(&t.pane)
+                        {
+                            continue;
+                        }
                         // A successful Hello can still be followed by a failed attach.
                         let failed =
                             t.target.is_some() && view.session_id.is_none() && view.error.is_some();
@@ -1398,6 +1437,8 @@ impl Desktop {
                 }
             }
             "restore_tabs" => self.restore_tabs()?,
+            "shared_open" | "shared_open_all" => self.shared_open(arg, op == "shared_open_all")?,
+            "shared_draft" => self.resolve_draft(arg)?,
             "iroh" | "ssh" | "default_host" | "forget_host" => self.machine(op, arg)?,
             "tab" => {
                 let i = self
@@ -1408,6 +1449,7 @@ impl Desktop {
                 if i != self.active {
                     self.focus(i);
                 }
+                self.connect_shared_tab(i);
             }
             "close_panes" => {
                 let current = tab.id;
@@ -1422,6 +1464,9 @@ impl Desktop {
                     .transpose()?;
                 for t in self.tabs.iter_mut().filter(|t| closing(t)) {
                     media::finish(t, &self.store)?;
+                }
+                for t in self.tabs.iter().filter(|t| closing(t)) {
+                    self.shared.close(t);
                 }
                 self.tabs.retain_mut(|t| {
                     if !closing(t) {
@@ -1442,6 +1487,7 @@ impl Desktop {
                     self.active = index;
                 } else {
                     self.focus(self.active.min(self.tabs.len() - 1));
+                    self.connect_shared_tab(self.active);
                 }
             }
             "close" => {
@@ -1449,12 +1495,14 @@ impl Desktop {
                 if let Some((_, file, _)) = tab.removed.take() {
                     self.store.discard(&file);
                 }
+                self.shared.close(tab);
                 tab.harness.close();
                 self.tabs.remove(self.active);
                 if let Some(host) = default {
                     self.select(host, None, false, false)?;
                 }
                 self.focus(self.active.min(self.tabs.len() - 1));
+                self.connect_shared_tab(self.active);
             }
             "search" => {
                 self.search
@@ -1685,6 +1733,9 @@ impl Desktop {
                 tab.edited = Some(Instant::now());
             }
             "send" => {
+                if tab.sharing.conflicted() {
+                    return Err("Review the shared draft before sending.".into());
+                }
                 if tab.harness.view.rollout.is_some() {
                     return Err("Wait for the Jcode update before sending.".into());
                 }

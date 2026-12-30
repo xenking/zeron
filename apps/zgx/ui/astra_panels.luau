@@ -88,6 +88,15 @@ local function hosts(c)
                     return c.button("Start Jcode",function()c.fire("start_jcode")end,"primary","start-jcode")
                 end))
         end),
+        ui.show(function()return (c.j().machine or {}).sharing ~= nil end,function()
+            return line(function()
+                local state = (c.j().machine or {}).sharing
+                if state == "ready" then return "Tabs & drafts · Synced" end
+                if state == "full" then return "Tabs & drafts · Storage full" end
+                if state == "unavailable" then return "Tabs & drafts · Reconnect" end
+                return "Tabs & drafts · Connecting…"
+            end)
+        end),
         ui.show(function()return (c.j().machine or {}).can_restore end,function()
             return ui.show(function()return (c.j().machine or {}).restoring end,function()
                 return line("Reading Desktop tabs…")

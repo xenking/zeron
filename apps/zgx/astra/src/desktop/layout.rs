@@ -8,10 +8,14 @@ use std::collections::HashSet;
 pub(super) struct Layout {
     tabs: Vec<Slot>,
     focus: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    closed: Vec<shared_tabs::Closed>,
 }
 #[derive(Serialize, Deserialize, PartialEq)]
 struct Slot {
     pane: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared: Option<shared_tabs::Mark>,
     host: String,
     identity: Option<String>,
     target: Option<String>,
@@ -76,6 +80,7 @@ impl Desktop {
                 false,
                 slot.pane.clone(),
             )?;
+            self.tabs[self.active].sharing.mark = slot.shared.clone();
             self.tabs[self.active].harness.full_history = slot.full_history;
             self.tabs[self.active].trace.restore(&slot.trace);
         }
@@ -90,6 +95,7 @@ impl Desktop {
                 self.host_focus.insert(slot.host.clone(), slot.pane.clone());
             }
         }
+        self.shared.closed = prior.closed.clone();
         self.layout = prior;
         if let Some(i) = self.tabs.iter().position(|t| t.pane == self.layout.focus) {
             self.focus(i);
@@ -125,6 +131,7 @@ impl Desktop {
                     let host = t.host.key();
                     Slot {
                         pane: t.pane.clone(),
+                        shared: t.sharing.mark.clone(),
                         focused_on_host: self.host_focus.get(&host) == Some(&t.pane),
                         host,
                         identity: t
@@ -140,6 +147,7 @@ impl Desktop {
                 })
                 .collect(),
             focus: self.tab().pane.clone(),
+            closed: self.shared.closed.clone(),
         };
         if self.layout != next {
             self.store

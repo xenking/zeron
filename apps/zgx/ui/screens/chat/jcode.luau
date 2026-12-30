@@ -57,7 +57,7 @@ local function draft(s)
 	local d = s.draft
 	if not d then return end
 	local changed = s.token ~= token
-	if changed or not previous or previous.parked ~= d.parked or (previous.uncertain and not d.uncertain) then
+	if changed or not previous or previous.shared_edit ~= d.shared_edit or previous.parked ~= d.parked or (previous.uncertain and not d.uncertain) then
 		Pastes.restore(d.pastes)
 	end
 	if changed then
@@ -117,7 +117,7 @@ local function draft(s)
 				if token == owner and editable(desktop:peek()) then media.remove(key) end
 			end })
 	end
-	if refresh or (not submitting and (not previous or previous.text ~= d.text)) then
+	if refresh or (not submitting and (not previous or previous.shared_edit ~= d.shared_edit or previous.text ~= d.text)) then
 		media.restore(token, d.text or "", items)
 	end
 	local old = shared.cargo:peek()
@@ -185,7 +185,7 @@ local slash = {
 
 function M.send()
 	local s = desktop:peek()
-	if submitting or not editable(s) or not s.j.online then return false end
+	if submitting or not editable(s) or not s.j.online or s.draft.shared_conflict then return false end
 	if s.recording or s.j.transcribing or s.j.transcript or s.j.rollout then return false end
 	local text = words()
 	-- /cls and /clear-view only affect this attachment. /clear is a
@@ -460,7 +460,7 @@ function M.controls(session_id, model_open, slide)
 	local function can_send()
 		local s = desktop:get()
 		return not replying:get() and editable(s) and s.j.online and s.j.session_id == session_id:get() and not submitting
-			and not s.recording and not s.j.transcribing and not s.j.transcript and not s.j.rollout and not s.j.route_blocked and not Routes.blocked(s.j)
+			and not s.draft.shared_conflict and not s.recording and not s.j.transcribing and not s.j.transcript and not s.j.rollout and not s.j.route_blocked and not Routes.blocked(s.j)
 			and #(Skills.context(s.j).pending or {}) == 0
 	end
 	ui.effect(function()
@@ -691,6 +691,33 @@ function M.controls(session_id, model_open, slide)
 		dictation = voice,
         draft_preview = ui.column {w_full=true,
             modes.picker,
+            ui.show(function()
+                local s = desktop:get()
+                return s.draft and s.draft.shared_conflict ~= nil and not s.recording and not s.draft.uncertain
+            end, function()
+                local function choose(value)
+                    local conflict = desktop:peek().draft.shared_conflict
+                    if conflict then
+                        fire("shared_draft", { choice = value, version = conflict.version, panel = conflict.panel })
+                    end
+                end
+                return ui.column {w_full=true, px="$space.3", pt="$space.2", gap="$space.1",
+                    ui.text { "Draft changed on another device", text_size="$font.size.sm", weight="$font.weight.medium", literal=true },
+                    ui.text {function()return (desktop:get().draft.shared_conflict or {}).preview or "" end,
+                        w_full=true, literal=true, truncate=true, text_size="$font.size.sm", color="$text.secondary" },
+                    ui.row { w_full=true, items="center", gap="$space.1",
+                        ui.div { grow=1 },
+                        Button {"Use shared", id="shared-use", size="sm", shape="pill", on_click=function() choose("shared") end},
+                        Button {"Keep mine", id="shared-keep", size="sm", shape="pill", tone="secondary", on_click=function() choose("mine") end},
+                    },
+                }
+            end),
+            ui.show(function()return desktop:get().draft and desktop:get().draft.shared_note ~= nil end,function()
+                return ui.row {w_full=true,px="$space.3",pt="$space.2",items="center",
+                    ui.text {function()return desktop:get().draft.shared_note or "" end, literal=true, text_size="$font.size.xs",
+                        color="$text.secondary", truncate=true, min_w=0, grow=1},
+                }
+            end),
             require("@app/screens/chat/approvals").composer({
                 state=desktop, panel=panel, fire=fire, cmd=command,
                 j=function() return desktop:get().j end,

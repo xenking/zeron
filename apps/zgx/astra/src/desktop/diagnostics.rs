@@ -33,7 +33,7 @@ fn classify(event: &Value) -> Option<Tag> {
         "open" | "new" => ("session", "open"),
         "tab" => ("session", "select"),
         "close" | "close_panes" => ("session", "close"),
-        "restore_tabs" => ("session", "restore"),
+        "restore_tabs" | "shared_open" | "shared_open_all" => ("session", "restore"),
         "send" => ("session", "send"),
         "decision" => ("decision", "action"),
         "search_hit" => ("search", "select"),

@@ -152,7 +152,15 @@ impl Profile {
         &self,
         active: &JcodeClient,
     ) -> Result<sdk::desktop_state::DesktopStateSnapshot> {
-        use sdk::desktop_state::DesktopStateClient;
+        self.desktop_connection(active)?
+            .get("desktop")
+            .map_err(|_| "Could not read Desktop tabs from this machine.".into())
+    }
+
+    pub(crate) fn desktop_connection(
+        &self,
+        active: &JcodeClient,
+    ) -> Result<sdk::desktop_state::DesktopStateClient> {
         if active.is_closed()
             || matches!(self, Self::Private { .. })
             || !active.supports(api::DESKTOP_STATE_CAPABILITY)
@@ -169,9 +177,8 @@ impl Profile {
         if !self.matches_host(active, &peer) {
             return Err("Machine identity changed. Reconnect before restoring tabs.".into());
         }
-        DesktopStateClient::new(peer)
-            .and_then(|client| client.get("desktop"))
-            .map_err(|_| "Could not read Desktop tabs from this machine.".into())
+        sdk::desktop_state::DesktopStateClient::new(peer)
+            .map_err(|_| "Could not access tabs on this machine.".into())
     }
 
     fn open_transport(&self, supports_applets: bool) -> Result<JcodeClient> {
@@ -400,7 +407,7 @@ fn can_discover(socket: &Path) -> bool {
     default_route(socket) && local_start::missing(socket)
 }
 
-const SDK_REVISION: &str = "cd555c0c089eacd5fac80b7bc21821fe98412150";
+const SDK_REVISION: &str = "54ad114a11687ebd189feb9db91ffbf14c560c83";
 const BUNDLE_074: &str = "3227174fa150bbedc6533988b0b3926a3af5ccee";
 const BUNDLE_073: &str = "0d3dd9499e3a1b3fb4adc9bcc37e1cb31f4169fc";
 const BUNDLE_072: &str = "afa5f7eba24842544d9e2c4dc6f5dbff34ec4be2";

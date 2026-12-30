@@ -79,6 +79,37 @@ When available, the server identity also scopes private session drafts,
 reading positions and removed queue entries. Older peers without an
 identity can only be distinguished by their configured address.
 
+### Tabs on another laptop
+
+Connect to the other laptop's Jcode Server using its trusted Iroh profile.
+Under **Tabs on …**, click a chat to open it, or choose **Open all** to bring
+in its open tabs without changing focus. Opening a list does not attach to
+each chat. Background tabs fetch history when displayed. Use Ctrl+Tab and
+Ctrl+Shift+Tab to cycle the tab strip in either direction.
+
+Full-access local and Iroh clients share the machine's `zeron-tabs` space.
+Saving a chat draft also saves its text, pasted blocks and supported inline
+attachments to that server. Anyone with owner access to the same host can
+read them. A new compose tab can carry a model and effort hint. Account
+selection, credentials, local paths, parked drafts, unsent voice previews and
+OpenRig-controlled sessions stay out of the document. Sending always takes a
+separate user action. Disconnect to stop the live subscription.
+
+Moving, splitting or closing an open tab updates the shared layout. A partial
+open keeps the other tabs intact. Nested horizontal and vertical splits need
+`desktop_splits_v1`. On older servers the client uses horizontal rows.
+`resolve_sessions_v1` lets the client look up older sessions beyond the
+first 256 entries. Missing, archived or managed chats are omitted.
+
+After a disconnected edit, reconnect to the same server. If both versions
+changed, compare the incoming draft in the composer, then choose **Keep mine**
+or **Use shared**. A tab closed elsewhere stays local while focused, running
+or holding a draft. Shared state allows up to 256 entries and 16 MiB per host
+space. The 4 MiB limit per entry includes encoded attachments. A draft that
+cannot be shared remains in the private profile.
+
+### Import from Jcode Desktop
+
 On a compatible connection **Restore Desktop tabs** reads the host's Desktop
 state once. It can bring over sessions, folders, draft text, pasted text
 blocks and inline PNG, JPEG, GIF or WebP images. Each row of new panels becomes
@@ -92,7 +123,8 @@ Invalid chips, file references and unsupported media skip that panel.
 Zeron keeps the original bytes in the private draft store. Animated GIF and
 WebP frames count toward the shared limit of 64 frames and 32 million pixels
 per restore. Animated WebP also has a 4-megapixel canvas limit. Restore never sends
-the prompt, writes back to Desktop or starts continuous synchronization.
+the prompt or writes to GPUI's `desktop` space. Imported chats become ordinary
+Zeron tabs and follow the host's sharing rules described above.
 Run `python3 -BI astra/fixtures/desktop_restore.py /path/to/jcode` from
 `apps/zgx` to verify an isolated import with the embedded API bridge.
 

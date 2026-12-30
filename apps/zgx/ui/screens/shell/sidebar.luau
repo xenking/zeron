@@ -1626,6 +1626,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		waiting_first = jcode,
 		active_only = if jcode and not props.island then active_only else nil,
 		catalog_bar = if jcode and not props.island then catalog_bar else nil,
+		before_catalog = if jcode and not props.island then require("@app/screens/shell/remote_tabs") else nil,
 		on_archive = if jcode then nil else M.archive,
 		archived = shelf,
 		known = function(): { ds.SidebarProject }

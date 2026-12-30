@@ -19,9 +19,27 @@ pub(super) struct DraftContent {
 
 // The SDK limits encoded document sizes. Independently bound decompression
 // and the number of files written by one explicit restore.
-pub(super) struct Budget {
+pub(in crate::desktop) struct Budget {
     frames: usize,
     pixels: u64,
+}
+
+pub(in crate::desktop) fn malformed_choice(draft: &DraftDoc) -> bool {
+    draft.model.as_ref().is_some_and(|s| {
+        s.is_empty()
+            || s.len() > 512
+            || s.trim() != s
+            || s.chars().any(char::is_control)
+            || s.contains("://")
+            || s.contains("..")
+            || s.starts_with('/')
+    }) || draft.reasoning_effort.as_ref().is_some_and(|s| {
+        s.is_empty()
+            || s.len() > 32
+            || !s
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    })
 }
 
 impl Budget {
@@ -32,7 +50,7 @@ impl Budget {
         }
     }
 
-    fn image(&mut self, mime: &str, bytes: &[u8]) -> Option<()> {
+    pub(in crate::desktop) fn image(&mut self, mime: &str, bytes: &[u8]) -> Option<()> {
         if crate::workspace::image_type(bytes)? != mime {
             return None;
         }
@@ -96,7 +114,7 @@ impl Budget {
         Some(())
     }
 
-    pub fn read(&mut self, draft: DraftDoc) -> Option<DraftContent> {
+    pub(super) fn read(&mut self, draft: DraftDoc) -> Option<DraftContent> {
         if draft.text.contains('\0')
             || !draft.text.is_char_boundary(draft.cursor as usize)
             || draft.attachments.len() > 128
@@ -105,21 +123,7 @@ impl Budget {
         }
         // A broken selector must neither lose the text nor send it with a
         // different default. The live catalog is authoritative on connect.
-        let malformed = draft.model.as_ref().is_some_and(|s| {
-            s.is_empty()
-                || s.len() > 512
-                || s.trim() != s
-                || s.chars().any(char::is_control)
-                || s.contains("://")
-                || s.contains("..")
-                || s.starts_with('/')
-        }) || draft.reasoning_effort.as_ref().is_some_and(|s| {
-            s.is_empty()
-                || s.len() > 32
-                || !s
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        });
+        let malformed = malformed_choice(&draft);
         let mut out = DraftContent {
             text: draft.text,
             route: DraftRoute {

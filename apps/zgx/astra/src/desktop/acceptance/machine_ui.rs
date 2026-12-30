@@ -3,6 +3,7 @@ use std::{env, fs, os::unix::fs::PermissionsExt, path::Path};
 
 mod guest;
 mod paired;
+mod shared_tabs;
 
 #[test]
 #[ignore = "run with astra/fixtures/desktop_restore.py and a private Jcode binary"]
@@ -299,16 +300,18 @@ fn ssh(dir: &Path) {
 
 // Use the real SDK and a disposable, direct Iroh endpoint. Authorization
 // belongs to the peer, independently of the profile saved in the application.
-fn iroh(root: &Path) {
+struct Loopback {
+    runtime: tokio::runtime::Runtime,
+    endpoint: iroh::Endpoint,
+    ticket: String,
+    revoke: tokio::sync::watch::Sender<bool>,
+    server: tokio::task::JoinHandle<(usize, usize)>,
+}
+
+fn loopback(socket: PathBuf) -> Loopback {
     use iroh::{Endpoint, EndpointAddr, RelayMode, endpoint::presets};
     use iroh_tickets::endpoint::EndpointTicket;
-    use std::os::unix::fs::MetadataExt;
 
-    let key = root.join("jcode/iroh/secret.key");
-    assert!(
-        !key.try_exists().unwrap(),
-        "SSH must not create an Iroh identity"
-    );
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let endpoint = runtime.block_on(async {
         Endpoint::builder(presets::Minimal)
@@ -327,7 +330,6 @@ fn iroh(root: &Path) {
     let ticket =
         EndpointTicket::new(EndpointAddr::new(endpoint.id()).with_ip_addr(addr)).to_string();
     let (revoke, access) = tokio::sync::watch::channel(true);
-    let socket = root.join("peer.sock");
     let listen = endpoint.clone();
     let server = runtime.spawn(async move {
         let mut client = None;
@@ -361,6 +363,30 @@ fn iroh(root: &Path) {
         }
         (authorized, denied)
     });
+    Loopback {
+        runtime,
+        endpoint,
+        ticket,
+        revoke,
+        server,
+    }
+}
+
+fn iroh(root: &Path) {
+    use std::os::unix::fs::MetadataExt;
+
+    let key = root.join("jcode/iroh/secret.key");
+    assert!(
+        !key.try_exists().unwrap(),
+        "SSH must not create an Iroh identity"
+    );
+    let Loopback {
+        runtime,
+        endpoint,
+        ticket,
+        revoke,
+        server,
+    } = loopback(root.join("peer.sock"));
     let mut ui = launch(root);
     ui.app.click("#iroh-settings");
     ui.app.frames(28);
