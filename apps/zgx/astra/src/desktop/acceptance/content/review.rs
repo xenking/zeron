@@ -156,7 +156,7 @@ fn video_and_image_keep_separate_numbers_and_original_bytes_after_reopen() {
     ui.settle(|d| d.tab().harness.view.queue.len() == 1);
     let client = ui.desk.borrow().tab().harness.client().unwrap();
     let queue = client.get_queued_prompts("session_1").unwrap();
-    assert_eq!(queue[0].content, "Review this scene");
+    assert_eq!(queue[0].content, "Review this scene[video 1][#image 1]");
     assert_eq!(
         queue[0].images,
         [

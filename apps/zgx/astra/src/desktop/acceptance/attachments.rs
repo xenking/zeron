@@ -18,6 +18,32 @@ pub(super) fn window(root: &Path) -> Window {
     ui
 }
 
+pub(super) fn editor_attachment(ui: &mut Window, text: &str, file: &str) {
+    let node = ui.app.find("#draft").unwrap();
+    let el = ui.app.ui.editor(node).unwrap();
+    let editor = el.editor.borrow();
+    let [item] = editor.atoms() else {
+        panic!("Expected one inline file")
+    };
+    let value = editor.text();
+    assert_eq!(&value[..item.range.start], text);
+    assert_eq!(item.range.end, value.len());
+    let marks: Value = serde_json::from_str(
+        &ui.app
+            .host
+            .shared("chat.composer.atoms", Lua::Nil)
+            .get()
+            .to_json(),
+    )
+    .unwrap();
+    assert_eq!(marks[0]["data"]["file_icon"], file);
+    let d = ui.desk.borrow();
+    assert_eq!(super::super::media::plain(&d.tab().draft), text);
+    assert_eq!(
+        super::super::media::wire(&d.tab().draft).unwrap().1,
+        d.tab().draft.files
+    );
+}
 #[test]
 fn native_paste_drop_preview_undo_and_queued_bytes_survive_reopen() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
@@ -84,22 +110,77 @@ fn native_paste_drop_preview_undo_and_queued_bytes_survive_reopen() {
         assert_eq!(items[i]["kind"], "image");
         assert_eq!(items[i]["src"], json!(staged[i]));
     }
+    ui.app.frames(20);
     ui.capture("17-pasted-files");
-    ui.app.click(r#"role:button "Pasted image.png""#);
+    use zgx::input::{InputEvent, PointerButton};
+    let bounds = ui.app.bounds("#draft");
+    let x = bounds.x + 233.;
+    let y = bounds.y + 22.;
+    let button = PointerButton::Primary;
+    ui.app.ui.dispatch(InputEvent::PointerMove { x, y });
+    ui.app.frames(2);
+    ui.app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    ui.app.ui.dispatch(InputEvent::PointerUp { x, y, button });
+    ui.app.frames(42);
+    assert!(
+        ui.app.find("#media-preview").is_some(),
+        "no preview: {:?} {:?}",
+        ui.app.error(),
+        ui.app.host.shared("astra.panel", Lua::Nil).get().to_json()
+    );
+    ui.settle(|d| !d.image_names.is_empty());
+    ui.capture("17-inline-preview");
+    let wide = ui.app.bounds("#preview-viewport").width;
+    ui.app.hover("#panel-resize");
+    ui.app.frames(10);
+    ui.capture("17-inline-edge");
+    let (x, y) = zgx_script::driver::middle(ui.app.bounds("#panel-resize"));
+    ui.app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    ui.app
+        .ui
+        .dispatch(InputEvent::PointerMove { x: x + 120., y });
+    ui.app.frames(4);
+    ui.app.ui.dispatch(InputEvent::PointerUp {
+        x: x + 120.,
+        y,
+        button,
+    });
+    ui.app.frames(38);
+    assert!(ui.app.bounds("#preview-viewport").width < wide - 80.);
+    let view = ui.app.bounds("#preview-viewport");
+    let img = ui.app.bounds("#preview-fit");
+    assert!(
+        img.width > 150. && img.x >= view.x - 1. && img.x + img.width <= view.x + view.width + 1.
+    );
+    ui.capture("17-inline-narrow");
+    ui.app.click("#preview-fit");
     ui.app.frames(16);
-    assert!(ui.app.tree().contains("Image Pasted image.png"));
-    ui.app.keys("escape");
-    ui.app.frames(20);
-    ui.app.hover(r#"role:button "Pasted image.png""#);
+    ui.app.click(r#"role:button "Fit""#);
     ui.app.frames(12);
-    ui.app.click(r#"role:button "Remove Pasted image.png""#);
-    ui.settle(|d| d.tab().draft.files.len() == 2 && d.tab().removed.is_some());
+    assert!(ui.app.find("#preview-fit").is_some());
+    assert!(ui.app.tree().contains("Pasted image.png"));
+    ui.app.click(r#"role:button "Next attachment""#);
+    ui.settle(|d| d.image_names.len() == 2);
     ui.app.frames(16);
-    ui.app.click(r#"role:button "Open Alerts""#);
-    ui.app.frames(20);
-    ui.app.click(r#"role:button "Undo""#);
-    assert_eq!(ui.desk.borrow().tab().draft.files, staged);
-    ui.settle(|d| d.tab().draft.files == staged);
+    assert!(ui.app.tree().contains("sample.PNG"));
+    ui.app.click(r#"role:button "Previous attachment""#);
+    ui.app.frames(14);
+    ui.app.click(r#"role:button "Remove Pasted image.png""#);
+    ui.app.frames(36);
+    assert_eq!(
+        super::super::media::wire(&ui.desk.borrow().tab().draft)
+            .unwrap()
+            .1,
+        vec![staged[0].clone(), staged[2].clone()]
+    );
+    ui.app.keys("cmd+z");
+    ui.app.frames(16);
+    assert_eq!(
+        super::super::media::wire(&ui.desk.borrow().tab().draft)
+            .unwrap()
+            .1,
+        staged
+    );
     ui.app.frames(24);
     ui.app.click("#send");
     ui.settle(|d| {
@@ -115,7 +196,10 @@ fn native_paste_drop_preview_undo_and_queued_bytes_survive_reopen() {
     let queue = client.get_queued_prompts("session_1").unwrap();
     assert_eq!(queue.len(), 1);
     let prompt = &queue[0];
-    assert_eq!(prompt.content, "Check these files");
+    assert_eq!(
+        prompt.content,
+        "Check these files[#file 1][#image 1][#image 2]"
+    );
     assert_eq!(
         prompt.images,
         [
@@ -136,6 +220,94 @@ fn native_paste_drop_preview_undo_and_queued_bytes_survive_reopen() {
     };
     assert_eq!(name, "notes.bin");
     assert_eq!(*data, STANDARD.encode(bytes));
+}
+
+#[test]
+fn inline_media_follows_the_utf8_selection_and_sends_the_visible_order() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let root = dir.path();
+    let (_peer, _) = peer(
+        "harness_fixture.py",
+        &[
+            "--socket",
+            root.join("api.sock").to_str().unwrap(),
+            "--attachments",
+        ],
+    );
+    let mut ui = window(root);
+    let left = "Compare \u{1f30e} ";
+    let middle = " with ";
+    let right = " in the release report.";
+    ui.app.fill("#draft", &format!("{left}A{middle}B{right}"));
+    let clipboard = ui.app.desktop.clone().unwrap();
+    let node = ui.app.find("#draft").unwrap();
+    let editor = ui.app.ui.editor(node).unwrap();
+    let b = left.len() + 1 + middle.len();
+    editor.set_selection(b + 1, b);
+    clipboard.copy_image(52, 32, [20, 151, 241, 255].repeat(52 * 32));
+    ui.app.ui.paste_into(&editor, None);
+    ui.settle(|d| d.tab().draft.files.len() == 1);
+    ui.app.frames(12);
+    editor.set_selection(left.len(), left.len() + 1);
+    clipboard.copy_image(52, 32, [238, 89, 72, 255].repeat(52 * 32));
+    ui.app.ui.paste_into(&editor, None);
+    ui.settle(|d| d.tab().draft.files.len() == 2);
+    ui.app.frames(36);
+    assert_eq!(editor.editor.borrow().atoms().len(), 2);
+    assert_eq!(
+        editor.editor.borrow().text(),
+        format!("{left}\u{fffc}{middle}\u{fffc}{right}")
+    );
+    let caret = left.len() + '\u{fffc}'.len_utf8();
+    assert_eq!(editor.selection(), (caret, caret));
+    ui.app
+        .ui
+        .dispatch(zgx::input::InputEvent::Text(" here".into()));
+    ui.app.frames(5);
+    let paths = ui.desk.borrow().tab().draft.files.clone();
+    let expected = format!("{left}[#image 1] here{middle}[#image 2]{right}");
+    ui.settle(|d| super::super::media::wire(&d.tab().draft).unwrap().0 == expected);
+    let mut rendered = 0;
+    for _ in 0..80 {
+        ui.app.frames(3);
+        let atoms = ui.app.host.shared("chat.composer.atoms", Lua::Nil).get();
+        let list: Value = serde_json::from_str(&atoms.to_json()).unwrap();
+        rendered = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| {
+                a["style"]["svg"]["code"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("data:image/png;base64,"))
+            })
+            .count();
+        if rendered == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(rendered, 2);
+    ui.app.frames(6);
+    ui.capture("inline-selection");
+    drop(ui);
+    let mut ui = window(root);
+    ui.app.frames(28);
+    let current = super::super::media::wire(&ui.desk.borrow().tab().draft).unwrap();
+    assert_eq!(current.0, expected);
+    assert_eq!(current.1, [paths[1].clone(), paths[0].clone()]);
+    let bytes = current
+        .1
+        .iter()
+        .map(|p| ("image/png".into(), STANDARD.encode(fs::read(p).unwrap())))
+        .collect::<Vec<_>>();
+    ui.app.click("#send");
+    ui.settle(|d| d.tab().harness.view.queue.len() == 1 && d.tab().draft.files.is_empty());
+    let client = ui.desk.borrow().tab().harness.client().unwrap();
+    let prompts = client.get_queued_prompts("session_1").unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].content, expected);
+    assert_eq!(prompts[0].images, bytes);
 }
 
 #[test]

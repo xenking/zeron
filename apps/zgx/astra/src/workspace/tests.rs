@@ -218,7 +218,7 @@ fn changed_deleted_linked_and_read_only_documents_remain_intact() {
     assert_eq!(fs::read_to_string(locked).unwrap(), "read-only");
 }
 
-fn png_data(red: u8) -> Vec<u8> {
+pub(crate) fn png_data(red: u8) -> Vec<u8> {
     let mut data = Vec::new();
     let mut encoder = png::Encoder::new(&mut data, 1, 1);
     encoder.set_color(png::ColorType::Rgba);
@@ -483,7 +483,7 @@ fn sdk_peer() -> JcodeClient {
     sdk_source("remote")
 }
 
-fn sdk_source(label: &'static str) -> JcodeClient {
+pub(crate) fn sdk_source(label: &'static str) -> JcodeClient {
     sdk_source_with(label, None)
 }
 
@@ -521,7 +521,9 @@ fn sdk_source_with(label: &'static str, remote: Option<remote::Store>) -> JcodeC
                             } else {
                                 FileReferenceKind::Text
                             },
-                            path: if path == "foreign.rs" {
+                            path: if path.ends_with("/alias.png") {
+                                "/other/chart.png".into()
+                            } else if path == "foreign.rs" {
                                 "/another/project.rs".into()
                             } else {
                                 path
@@ -532,7 +534,7 @@ fn sdk_source_with(label: &'static str, remote: Option<remote::Store>) -> JcodeC
                 },
                 ApiRequest::OpenFileReference { session_id, path } => {
                     ApiEvent::FileReferenceOpened {
-                        session_id: if path.ends_with("wrong") {
+                        session_id: if path.ends_with("wrong") || path.ends_with("/wrong.png") {
                             "other".into()
                         } else {
                             session_id
@@ -591,6 +593,77 @@ fn sdk_source_with(label: &'static str, remote: Option<remote::Store>) -> JcodeC
         },
     )
     .unwrap()
+}
+
+#[test]
+fn chat_images_only_read_regular_rasters_in_the_current_binding() {
+    let root = tempdir().unwrap();
+    let cwd = root.path().to_str().unwrap();
+    let mut panel = owner(root.path());
+    let png = png_data(60);
+    fs::write(root.path().join("local.png"), &png).unwrap();
+    fs::write(root.path().join("text.png"), "not an image").unwrap();
+    fs::write(root.path().join("too-large.png"), &png).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(root.path().join("too-large.png"))
+        .unwrap()
+        .set_len(super::MAX_IMAGE as u64 + 1)
+        .unwrap();
+    symlink("local.png", root.path().join("alias.png")).unwrap();
+    symlink(".", root.path().join("link")).unwrap();
+    let read = |path: &str| panel.chat_image(path).and_then(|job| job());
+    assert_eq!(read(&format!("{cwd}/local.png")), Some(png));
+    for path in [
+        "local.png",
+        "/outside.png",
+        "https://example.invalid/x.png",
+        "file:///demo.png",
+    ] {
+        assert!(read(path).is_none());
+    }
+    for path in [
+        "../local.png",
+        "./local.png",
+        "link/local.png",
+        "alias.png",
+        "text.png",
+        "too-large.png",
+        ".git/config.png",
+        "diagram.svg",
+        "a\\b.png",
+        "//host/logo.png",
+    ] {
+        assert!(read(&format!("{cwd}/{path}")).is_none(), "{path}");
+    }
+    let pending = panel.chat_image(&format!("{cwd}/local.png")).unwrap();
+    panel.bind(
+        "remote",
+        "s",
+        cwd,
+        false,
+        Some(sdk_source("remote")),
+        &["file_references".into()],
+    );
+    assert!(pending().is_none());
+    let remote = |name: &str| {
+        panel
+            .chat_image(&format!("{cwd}/{name}"))
+            .and_then(|job| job())
+    };
+    assert_eq!(remote("local.png"), Some(png_data(b'r')));
+    assert!(remote("alias.png").is_none());
+    assert!(remote("wrong.png").is_none());
+    assert!(remote("text.jpg").is_none());
+    panel.bind("remote", "s", cwd, false, None, &[]);
+    assert!(
+        panel
+            .chat_image(&format!("{cwd}/local.png"))
+            .and_then(|read| read())
+            .is_none()
+    );
+    panel.bind_context("mac", "s", cwd, None);
+    assert!(panel.chat_image(&format!("{cwd}/local.png")).is_none());
 }
 
 #[test]

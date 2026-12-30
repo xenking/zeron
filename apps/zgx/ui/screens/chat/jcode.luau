@@ -1,5 +1,7 @@
 -- Adapter for the original chat store and composer. The desktop host owns
 -- session identifiers, submitted drafts, staged files and acknowledgement.
+local Inline = require("@app/screens/chat/inline_media")
+local media
 local Pastes = require("@app/screens/chat/pastes")
 local Results = require("@app/screens/chat/results")
 local ReplyImages = require("@app/screens/chat/reply_images")
@@ -68,12 +70,8 @@ local function draft(s)
 	end
 	-- The standard composer clears its editor after on_send. Do not write
 	-- that clear through to the durable draft until the server accepts it.
-	if submitting and not d.uncertain then
-		submitting = nil
-		set(M.text, d.text or "")
-	elseif not submitting and (not previous or previous.text ~= d.text) then
-		set(M.text, d.text or "")
-	end
+	local refresh = submitting and not d.uncertain
+	if refresh then submitting = nil end
 	if not previous or previous.cwd ~= d.cwd then set(M.cwd, d.cwd or "") end
 	if not auto_queue and (not previous or previous.mode ~= d.mode) then
 		set(M.mode, if d.mode == "" then "send" else d.mode or "send")
@@ -81,10 +79,11 @@ local function draft(s)
 	if not previous or previous.skill ~= d.skill then set(M.skill, d.skill or "") end
 	if not previous or previous.pinned ~= d.pinned then set(M.pinned, d.pinned == true) end
 	local staged, images, videos = {}, 0, 0
-	for _, path in ipairs(d.files or {}) do
+	for n, path in ipairs(d.files or {}) do
 		local name = string.match(path, "[^/]+$") or path
 		local ext = string.match(string.lower(name), "%.(%w+)$")
-		local image = shared.is_image(name)
+		local mediaInfo = d.media and d.media[n]
+		local image = if mediaInfo then mediaInfo.kind == "image" else shared.is_image(name)
 		local meta
 		if image or ext == "gif" then
 			images += 1
@@ -102,6 +101,24 @@ local function draft(s)
 	if videos == 0 then
 		for _, item in ipairs(staged) do item.index = nil end
 	end
+	local items = {}
+	for n, info in ipairs(d.media or {}) do
+		local owner, key = token, info.key
+		table.insert(items, { key = key, token = owner, name = staged[n].name, kind = info.kind,
+			meta = staged[n].meta,
+			read = function(thumb)
+				return ui.call("astra.draft_media", {token = owner, key = key, thumbnail = thumb})
+			end,
+			valid = function(state)
+				return state.token == owner and state.draft and state.draft.text:find(key,1,true) ~= nil
+			end,
+			remove = function()
+				if token == owner and editable(desktop:peek()) then media.remove(key) end
+			end })
+	end
+	if refresh or (not submitting and (not previous or previous.text ~= d.text)) then
+		media.restore(token, d.text or "", items)
+	end
 	local old = shared.cargo:peek()
 	local same = #old == #staged
 	for i, item in ipairs(staged) do
@@ -118,7 +135,7 @@ local function draft(s)
 end
 
 local function words()
-	local text = M.text:peek()
+	local text = media.encode()
 	local quotes = shared.quotes:peek()
 	if next(quotes) then return Quote.expand(text, Quote.kept(text, quotes)) end
 	return text
@@ -126,7 +143,7 @@ end
 
 function M.sync(mode)
 	if not previous or submitting or not editable(desktop:peek()) then return end
-	fire("draft", { text = words(), pastes = Pastes.selected(words()), cwd = M.cwd:peek(), mode = mode or M.mode:peek(),
+	fire("draft", { inline = true, text = words(), pastes = Pastes.selected(words()), cwd = M.cwd:peek(), mode = mode or M.mode:peek(),
 		skill = M.skill:peek(), pinned = M.pinned:peek() })
 end
 
@@ -310,6 +327,7 @@ function M.install()
 	if installed then return end
 	installed = true
 	shared = require("@app/screens/chat/shared")
+	media = Inline.bind(M.text, shared.atoms)
 	store = require("@app/screens/chat/store")
 	route = require("@app/screens/shell/route")
 	require("@app/screens/chat/markers").install()
@@ -324,6 +342,7 @@ function M.install()
 	end)
 	ui.effect(function()
 		M.text:get()
+		shared.atoms:get()
 		M.cwd:get()
 		M.mode:get()
 		M.skill:get()
@@ -338,7 +357,7 @@ function M.interrupt(id)
 end
 
 function M.attach()
-	if editable(desktop:peek()) then fire("attach") end
+	if editable(desktop:peek()) and not submitting then fire("attach", { selection = media.selection() }) end
 end
 
 function M.attach_files(files)
@@ -348,15 +367,15 @@ function M.attach_files(files)
 	for _, file in ipairs(files) do
 		if file.path then table.insert(paths, file.path) end
 	end
-	if #paths > 0 then fire("attach", { paths = paths }) end
+	if #paths > 0 then fire("attach", { paths = paths, selection = media.selection() }) end
 end
 
 local function paste_image()
 	if not editable(desktop:peek()) or submitting then return false end
-	local owner = token
+	local owner, selection = token, media.selection()
 	ui.clipboard.read_image():after(function(image)
 		if image and token == owner and editable(desktop:peek()) and not submitting then
-			fire("attach", { image = image })
+			fire("attach", { image = image, selection = selection })
 		end
 	end)
 	return true
@@ -534,8 +553,7 @@ function M.controls(session_id, model_open, slide)
 	end)
 	local modes = require("@app/screens/chat/modes")(skillAdapter, allowed)
 	local function mainClip()
-		local s = desktop:get()
-		return not s.voice_feedback and not voiceTargets:get()[s.token] and not (s.rig_voice and s.rig_voice.clip)
+		return Capture.in_prompt(desktop:get())
 	end
 	local function recording() return desktop:get().recording == true and mainClip() end
 	local function waiting() return desktop:get().j.transcribing == true and mainClip() end
@@ -645,8 +663,7 @@ function M.controls(session_id, model_open, slide)
             if handled then M.sync() end
             return handled
         end,
-        cargo = shared.cargo, on_attach = M.attach,
-		on_remove_cargo = function(id) if editable(desktop:peek()) then fire("remove_file", { path = id }) end end,
+		atoms = shared.atoms, on_attach = M.attach, on_atom_press = media.open,
 		on_files = M.attach_files,
 		on_paste_image = paste_image,
 		dictation = voice,

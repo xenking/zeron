@@ -45,7 +45,7 @@ end
 local inspector = if desktop then ui.shared("astra.panel", "") else nil
 -- Ordinary questions live over the draft. A request for access still
 -- belongs to the inspector and must not look like an ordinary answer.
-function M.inline_answer(): boolean
+local function inline_request(): boolean
 	if not desktop or not inspector or inspector:get() ~= "Decision" then return false end
 	local s = desktop:get()
 	local j = s.j
@@ -55,8 +55,16 @@ function M.inline_answer(): boolean
 	end
 	return true
 end
+function M.inline_answer(): boolean
+	if not inline_request() then return false end
+	-- Keep Stop, Cancel and the insertion anchor available until the main
+	-- editor acknowledges its clip. Dictation inside Ask keeps its own card.
+	local s = desktop:get()
+	return not ((s.recording or s.j.transcribing or s.j.transcript)
+		and require("@app/screens/chat/voice_capture").in_prompt(s))
+end
 function M.inspecting(): boolean
-	return inspector ~= nil and inspector:get() ~= "" and not M.inline_answer()
+	return inspector ~= nil and inspector:get() ~= "" and not inline_request()
 end
 M.files = ui.computed(function(): boolean
 	if M.inspecting() then return true end

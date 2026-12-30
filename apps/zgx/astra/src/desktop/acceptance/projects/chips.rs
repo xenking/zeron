@@ -23,6 +23,17 @@ fn check_chips(ui: &mut Window, active: usize, lanes: &[String]) {
     for (i, lane) in lanes.iter().enumerate() {
         let pane = ui.app.bounds(lane);
         // The active editor is a shared overlay positioned over its lane.
+        if i == active {
+            let draft = ui.app.bounds("#draft");
+            assert!(draft.x >= pane.x && draft.x + draft.width <= pane.x + pane.width + 1.);
+            let body = if i == 0 {
+                String::new()
+            } else {
+                "Review the attachment and compare the change.\n".repeat(16)
+            };
+            super::super::attachments::editor_attachment(ui, &body, NAMES[i]);
+            continue;
+        }
         let chip = ui.app.bounds(&format!(r#""{}""#, NAMES[i]));
         assert!(chip.x >= pane.x && chip.x + chip.width <= pane.x + pane.width + 1.);
         assert!(
@@ -86,7 +97,7 @@ fn split_drafts_keep_long_attachment_names_on_focus_and_resize() {
     ui.app.frames(54);
     ui.settle(|d| d.visible.is_empty());
     crate::ui_tests::capture(&mut ui.app, "chips-narrow", 760, 846);
-    assert!(ui.app.find(&format!(r#""{}""#, NAMES[0])).is_some());
+    super::super::attachments::editor_attachment(&mut ui, "", NAMES[0]);
     assert!(ui.app.find(&format!(r#""{}""#, NAMES[1])).is_none());
     viewport.set((1320., 846.));
     ui.app.ui.scene.borrow_mut().resize(1320., 846.);

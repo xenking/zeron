@@ -29,7 +29,14 @@ impl Tab {
         std::path::Path::new(&self.draft.cwd)
             .file_name()
             .and_then(|v| v.to_str())
-            .or_else(|| self.draft.text.lines().next())
+            .or_else(|| {
+                self.draft
+                    .text
+                    .lines()
+                    .next()
+                    .map(|s| s.split("[#draft-").next().unwrap_or("").trim())
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or("New chat")
     }
 }
@@ -167,9 +174,8 @@ impl Desktop {
                 None
             };
             // Rendering an unfocused draft needs labels, never staged paths.
-            let files: Vec<_> = t
-                .draft
-                .files
+            let (_, active_files) = media::wire(&t.draft).unwrap_or_default();
+            let files: Vec<_> = active_files
                 .iter()
                 .filter_map(|path| path.file_name()?.to_str())
                 .collect();
@@ -177,7 +183,7 @@ impl Desktop {
                 t.pane.clone(),
                 json!({
                     "online":online, "view":view, "folders":t.folder_view(),
-                    "bookmark":t.key(), "text":t.draft.text, "cwd":t.draft.cwd,
+                    "bookmark":t.key(), "text":media::plain(&t.draft), "cwd":t.draft.cwd,
                     "files":files, "question":question,
                     "waiting":if online { v.decisions.len() } else { 0 },
                     "token":t.token(),

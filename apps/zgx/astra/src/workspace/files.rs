@@ -23,6 +23,43 @@ const MAX_ROWS: usize = 500;
 const MAX_TEXT: usize = 1 << 20;
 pub(crate) const MAX_IMAGE: usize = 8 << 20;
 
+impl super::Workspace {
+    // A Markdown picture is not a Files gesture. Never replace the active
+    // document, check writability, or start a new connection on its behalf.
+    pub(crate) fn chat_image(
+        &self,
+        path: &str,
+    ) -> Option<impl FnOnce() -> Option<Vec<u8>> + Send + use<>> {
+        let binding = self.binding.as_ref()?.clone();
+        let file = Path::new(path);
+        if binding.context_only
+            || binding.current().is_err()
+            || !file.is_absolute()
+            || path.len() > 4096
+            || path.contains(['\\', '?', '#'])
+            || path.contains("//")
+            || path.chars().any(char::is_control)
+            || path.split('/').any(|part| matches!(part, "." | ".."))
+            || relative(&binding.cwd, path).is_err()
+        {
+            return None;
+        }
+        let mime = match file.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            _ => return None,
+        };
+        let path = path.to_owned();
+        Some(move || {
+            let bytes = binding.read_chat_image(&path, mime).ok()?;
+            binding.current().ok()?;
+            (bytes.len() <= MAX_IMAGE && image_type(&bytes) == Some(mime)).then_some(bytes)
+        })
+    }
+}
+
 #[derive(Serialize)]
 pub struct FileRow {
     pub path: String,
@@ -41,6 +78,41 @@ pub(super) struct Document {
 }
 
 impl Binding {
+    fn read_chat_image(&self, path: &str, mime: &str) -> Result<Vec<u8>> {
+        if self.local_owner {
+            ensure!(self.cwd.symlink_metadata()?.is_dir(), "Linked workspace");
+            let checkout = self.checkout()?;
+            let (parent, leaf) = parent_of(&checkout.directory, relative(&self.cwd, path)?)?;
+            let file = open_file(&parent, leaf, false)?;
+            ensure!(file.metadata()?.nlink() == 1, "Linked image");
+            let bytes = read_limited(file, MAX_IMAGE)?;
+            self.checkout()?;
+            return Ok(bytes);
+        }
+        ensure!(self.remote_refs, "No remote image preview");
+        let client = self.remote()?;
+        // The SDK can also resolve a previously touched file outside the
+        // checkout. Require the exact absolute path, including after symlinks.
+        let found = client.resolve_file_references(&self.session, vec![path.into()])?;
+        ensure!(
+            matches!(found.as_slice(), [Resolution::Found {
+            path: resolved, kind: jcode_sdk::api::FileReferenceKind::Image, line: None,
+        }] if resolved == path),
+            "Unresolved image"
+        );
+        self.current()?;
+        let Preview::Image { media_type, data } =
+            client.open_file_reference(&self.session, path.into())?
+        else {
+            bail!("Not an image");
+        };
+        ensure!(
+            media_type == mime && data.len() <= MAX_IMAGE.div_ceil(3) * 4,
+            "Invalid image"
+        );
+        Ok(STANDARD.decode(data)?)
+    }
+
     pub(super) fn files(&self, query: &str) -> Result<(Vec<FileRow>, bool)> {
         if query.is_empty() {
             return self.directory("", 0);

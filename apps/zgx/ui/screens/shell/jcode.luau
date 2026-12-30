@@ -166,6 +166,7 @@ local function project(s)
 end
 local Trace = require("@app/screens/chat/trace/view")
 function M.install()
+    require("@app/screens/chat/media_preview").install()
     Trace.install()
     require("@app/screens/shell/agent_controls").install(show)
     chat.install()
@@ -359,7 +360,7 @@ function M.inspector(width)
             id="jcode-inspector", absolute=true,top=0,bottom=0,right=0,w=width,
             rounded="$zeron.inset.radius",border=1,border_color="$zeron.inset.edge",bg="$zeron.inset.bg",
             px="$space.3",py="$space.2",gap="$space.2",overflow="hidden",
-            ui.show(function()return panel:get()~="OpenRig" and panel:get()~="Report" end,function()
+            ui.show(function()return panel:get()~="OpenRig" and panel:get()~="Report" and panel:get()~="Preview" end,function()
                 return ui.row { w_full=true,items="center",pl="$space.1",
                     ds.Text {function()return titles[panel:get()] or panel:get()end,style="body",weight="$font.weight.semibold",grow=1},
                     ds.IconButton { icon="close",label="Close",tooltip="Close  ⌘.",tone="quiet",on_click=function()show("")end },
@@ -371,6 +372,7 @@ function M.inspector(width)
             ui.switch(panel,{
                 Decision=function()return panels.decisions(kit)end,
                 Report=function()return require("@app/screens/chat/surfaces").inspector()end,
+                Preview=function()return require("@app/screens/chat/media_preview").inspector()end,
                 Git=files, Files=files, Terminal=files,
                 OpenRig=function()return require("@app/astra_rig")(state,fire,panel)end,
             },function()return panels.view(kit)end)}

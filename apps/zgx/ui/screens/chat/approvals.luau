@@ -135,7 +135,10 @@ end
 local drafts={}
 local desktop=ui.shared("astra",{})
 local function draftKey(s,d)
-    return ui.json.encode({s.id,s.bookmark_key or "",s.j.host_id or "",s.j.session_id or "",d.owner,d.id})
+    -- A parent can see several connections to the same worker. A saved
+    -- worker draft is restored by its owner, never by a sibling connection.
+    local worker=if d.source~=s.token then d.source else ""
+    return ui.json.encode({s.id,s.bookmark_key or "",s.j.host_id or "",s.j.session_id or "",d.owner,d.id,worker})
 end
 ui.effect(function()
     local s=desktop:get()
@@ -182,8 +185,9 @@ local function questionDraft(c,d)
     local refresh=old and ordered and old.ordered==ordered and d.revision>old.revision
         and s.token==old.token and d.source==old.source
     local attached=old and old.token==s.token and old.source==d.source and old.stamp==d.stamp
-    local legacy=not d.saved_input and (s.j.local_owner or s.j.host_id)
-    local same=old and old.shape==shape and (attached or legacy)
+    local reconnect=old and not d.saved_input and (s.j.local_owner or s.j.host_id)
+        and old.token~=s.token and old.source==old.token and d.source==s.token
+    local same=old and old.shape==shape and (attached or reconnect)
     local inputs=if same or refresh then old.inputs else {}
     drafts[key]={shape=shape,inputs=inputs,token=s.token,source=d.source,stamp=d.stamp,seen=os.time(),
         ordered=ordered,revision=d.revision}

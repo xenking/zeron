@@ -13,7 +13,7 @@ fn check_draft(d: &Desktop, panes: &[String], root: &Path) {
     assert_eq!(a.target.as_deref(), Some("session-a"));
     assert!(b.target.is_none() && !b.trace.open && b.harness.view.decisions.is_empty());
     assert_eq!(b.draft.cwd, root.join("B").display().to_string());
-    assert_eq!(b.draft.text, DRAFT);
+    assert_eq!(crate::desktop::media::plain(&b.draft), DRAFT);
     assert_eq!(b.draft.files.len(), 1);
     assert_eq!(fs::read(&b.draft.files[0]).unwrap(), b"Only in B");
 }
@@ -77,8 +77,7 @@ fn r1_split_trace_diff_preserves_other_draft_and_layout() {
         assert_eq!(ui.desk.borrow().tabs[0].harness.view.decisions.len(), 1);
         assert!((ui.app.bounds(&left).width - width).abs() <= 2.);
         assert!(ui.app.bounds(&left).x < ui.app.bounds(&right).x);
-        assert_eq!(ui.app.text("#draft"), DRAFT);
-        assert!(ui.app.find(r#"role:button "Remove review.md""#).is_some());
+        super::super::attachments::editor_attachment(ui, DRAFT, "review.md");
     };
     assert!(ui.desk.borrow().tabs[0].harness.view.decisions.is_empty());
     fs::write(root.join("release-review"), b"").unwrap();

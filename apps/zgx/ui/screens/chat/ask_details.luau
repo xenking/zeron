@@ -28,7 +28,7 @@ end
 function M.reader(c, d, live)
     local function session()
         local s = c.state:get()
-        if not live() or not s.j.local_owner or not d.source or not d.owner
+        if not live() or not d.source or not d.owner
             or d.owner ~= s.j.session_id or d.source ~= s.token then return nil end
         return { id = d.owner, device = d.source, cwd = s.j.working_dir }
     end

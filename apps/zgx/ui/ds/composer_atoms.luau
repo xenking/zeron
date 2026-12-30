@@ -5,6 +5,7 @@ local M = {}
 
 export type ChipData = {
 	kind: string,
+	media: string?,
 	label: string,
 	link: string?,
 	cargo_id: string?,
@@ -540,6 +541,11 @@ function M.bind_editor(atoms_state: State<{ AtomEntry }>, el_ref: any)
 	bound_editors[atoms_state] = el_ref
 end
 
+function M.editor(atoms_state: State<{ AtomEntry }>): any
+	local ref = bound_editors[atoms_state]
+	return if ref then ref:peek() else nil
+end
+
 local function bound_target(atoms_state: State<{ AtomEntry }>, el: any?): any
 	if el then
 		return el
@@ -712,7 +718,7 @@ function M.restyle(atoms: { AtomEntry }?): { AtomEntry }
 			from = a.from,
 			to = a.to,
 			data = a.data,
-			style = if a.data then M.style_of(a.data) else a.style,
+			style = if a.style and a.style.svg then a.style elseif a.data then M.style_of(a.data) else a.style,
 		})
 	end
 	return out

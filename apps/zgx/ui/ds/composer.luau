@@ -126,6 +126,7 @@ export type Props = {
 	on_retry_cargo: ((id: string) -> ())?,
 	on_open_cargo: ((id: string) -> ())?,
 	atoms: State<{ ComposerAtoms.AtomEntry }>?,
+	on_atom_press: ((atom: any) -> ())?,
 	cargo_chip: ((item: cargo.Item) -> ComposerAtoms.ChipSpec?)?,
 	on_paste_text: ((text: string, editor: any) -> boolean)?,
 	on_paste_image: (() -> boolean)?,
@@ -1050,6 +1051,12 @@ return ui.component(function(props: Props): Node
 	local previous_text_expanded = ui.use_state(read(props.expanded) == true)
 	local function layout_input(): Layout.Input
 		local _ = ui.theme.current:get()
+		local with_chip = false
+		if props.atoms then
+			for _, a in ipairs(props.atoms:get()) do
+				if a.data and a.data.media then with_chip = true break end
+			end
+		end
 		return {
 			width = pill_w:get(),
 			sample = metrics.sample:get(),
@@ -1057,7 +1064,7 @@ return ui.component(function(props: Props): Node
 			control_corner = control.nest("$zeron.composer.radius", Layout.BORDER),
 			header_height = head_h_seen:get(),
 			header_gap = head_gap(),
-			expanded = read(props.expanded) == true,
+			expanded = with_chip or read(props.expanded) == true,
 			cargo = has_cargo(),
 			asking = asking(),
 			-- Only the full-width recording track needs an extra row.
@@ -1852,6 +1859,7 @@ return ui.component(function(props: Props): Node
 					then function(atom: any)
 						if atom then
 							hovered_atom = atom
+							if props.on_atom_press then props.on_atom_press(atom) end
 						end
 						return true
 					end

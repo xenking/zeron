@@ -529,6 +529,147 @@ fn provisional(app: &zgx_script::testing::TestApp, token: &Value, field: &str, p
 }
 
 #[test]
+fn incoming_question_waits_for_the_original_live_draft_and_never_receives_its_words() {
+    window(|app, state, trace| {
+        crate::ui_tests::prepare_text(app, 1320, 846);
+        let before = "Review old before release";
+        state["draft"]["text"] = json!(before);
+        state["voice_live"] = json!(true);
+        state["j"]["capabilities"] = json!(["transcribe_v1", "transcribe_stream_v1"]);
+        publish(app, state);
+        app.click("#draft");
+        let editor = app.ui.focused_editor().unwrap();
+        let start = before.find("old").unwrap();
+        editor.set_selection(start, start + 3);
+        assert!(app.host.run_command("shell.dictate"));
+        state["recording"] = json!(true);
+        publish(app, state);
+        provisional(app, &state["token"], "", "interim");
+        let mut card = item("review", "Which audience?", "Reviewer");
+        card["questions"][0]["allow_other"] = json!(true);
+        state["j"]["decisions"] = json!([card]);
+        publish(app, state);
+        provisional(app, &state["token"], "", "updated interim");
+        assert!(
+            app.find("#voice-finish")
+                .is_some_and(|id| app.ui.scene.borrow().layout_visible(id))
+        );
+        assert!(app.find("#ask-card").is_none() && app.find("#jcode-inspector").is_none());
+        assert_eq!(app.ui.focused_editor().unwrap().node, editor.node);
+        assert_eq!(editor.value().get(), before);
+        assert_eq!(
+            editor.editor.borrow().preedit().unwrap().text,
+            "updated interim"
+        );
+        crate::ui_tests::capture(app, "ask-while-dictating", 1320, 846);
+        assert!(app.host.run_command("shell.dictate"));
+        state["recording"] = json!(false);
+        state["j"]["transcribing"] = json!(true);
+        publish(app, state);
+        assert!(
+            app.find("#voice-discard-pending").is_some_and(|id| app
+                .ui
+                .scene
+                .borrow()
+                .layout_visible(id))
+        );
+        state["j"]["transcribing"] = json!(false);
+        state["j"]["transcript_id"] = json!(1);
+        state["j"]["transcript"] = json!("final text");
+        publish(app, state);
+        publish(app, state);
+        let after = "Review final text before release";
+        assert_eq!(editor.value().get(), after);
+        state["j"]["transcript"] = Value::Null;
+        state["draft"]["text"] = json!(after);
+        publish(app, state);
+        assert!(app.find("#ask-card").is_some());
+        assert!(!app.text("#ask-other-1").contains("final text"));
+        app.fill("#ask-other-1", "Public summary only");
+        app.click("#ask-collapse");
+        app.frames(12);
+        assert_eq!(app.ui.focused_editor().unwrap().node, editor.node);
+        assert_eq!(editor.value().get(), after);
+        assert_eq!(editor.selection(), (start + 10, start + 10));
+        app.click("#decision-review");
+        app.frames(16);
+        assert_eq!(app.text("#ask-other-1"), "Public summary only");
+        let log = trace.borrow();
+        assert_eq!(
+            log.iter()
+                .filter(|event| event["arg"]["kind"] == "dismiss_transcript")
+                .count(),
+            1
+        );
+        assert!(
+            log.iter()
+                .any(|event| event["op"] == "voice" && event["arg"]["action"] == "finish")
+        );
+        assert!(!log.iter().any(|event| {
+            event["op"] == "send"
+                || event["op"] == "decision"
+                || event.to_string().contains("interim")
+                || (event["op"] != "draft" && event.to_string().contains("final text"))
+        }));
+    });
+}
+
+#[test]
+fn cancel_live_voice_on_worker_arrival_preserves_drafts_for_identical_question_handles() {
+    window(|app, state, trace| {
+        state["draft"]["text"] = json!("Private draft");
+        state["voice_live"] = json!(true);
+        state["j"]["capabilities"] = json!(["transcribe_v1", "transcribe_stream_v1"]);
+        let mut first = item("first", "How should I respond?", "Reviewer");
+        first["questions"][0]["allow_other"] = json!(true);
+        state["j"]["decisions"] = json!([first]);
+        publish(app, state);
+        app.fill("#ask-other-1", "For the first attachment");
+        app.click("#ask-collapse");
+        app.frames(12);
+        app.click("#draft");
+        let editor = app.ui.focused_editor().unwrap();
+        editor.set_selection(0, 7);
+        app.click("#voice-start");
+        state["recording"] = json!(true);
+        publish(app, state);
+        provisional(app, &state["token"], "", "discarded interim");
+        let mut second = first.clone();
+        second["stamp"] = json!("second");
+        second["source"] = json!("worker-9");
+        // A different request appears first. This is also the case where a
+        // worker was reattached and its new connection reused the old ID.
+        second["id"] = json!("ask:second");
+        state["j"]["decisions"] = json!([second, first]);
+        publish(app, state);
+        app.click("#voice-cancel");
+        state["recording"] = json!(false);
+        publish(app, state);
+        assert_eq!(app.text("#ask-other-1"), "For the first attachment");
+        assert_eq!(editor.value().get(), "Private draft");
+        assert_eq!(editor.selection(), (0, 7));
+        assert!(editor.editor.borrow().preedit().is_none());
+        second["id"] = first["id"].clone();
+        second["stamp"] = json!("reattached");
+        state["j"]["decisions"] = json!([first, second]);
+        publish(app, state);
+        app.click("#ask-task-reattached");
+        app.frames(12);
+        assert!(!app.tree().contains("For the first attachment"));
+        app.fill("#ask-other-1", "For the second attachment");
+        app.click("#ask-task-first");
+        app.frames(12);
+        assert_eq!(app.text("#ask-other-1"), "For the first attachment");
+        app.click("#ask-task-reattached");
+        app.frames(12);
+        assert_eq!(app.text("#ask-other-1"), "For the second attachment");
+        assert!(!trace.borrow().iter().any(|event| event["op"] == "send"
+            || event["op"] == "decision"
+            || event.to_string().contains("discarded interim")));
+    });
+}
+
+#[test]
 fn live_feedback_revises_the_selection_without_persisting_words_or_sending() {
     window(|app, state, trace| {
         crate::ui_tests::prepare_text(app, 1320, 846);

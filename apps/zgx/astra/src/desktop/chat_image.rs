@@ -1,0 +1,117 @@
+//! Markdown and Ask previews belong to a single active Harness attachment.
+use super::*;
+
+const UNAVAILABLE: &str = "Image unavailable in this workspace";
+const MAX_IMAGES: usize = 32;
+const MAX_BYTES: usize = 64 << 20;
+const MAX_READS: usize = 4;
+
+pub(super) fn allowed(tab: &Tab) -> bool {
+    let chat = &tab.harness.view;
+    let work = &tab.workspace.view;
+    !tab.managed
+        && chat.online
+        && !chat.read_only
+        && !work.context_only
+        && tab.target == chat.session_id
+        && chat.session_id.as_ref() == Some(&work.session)
+        && chat.working_dir.as_ref() == Some(&work.cwd)
+        && tab.host.profile.is_local() == work.local_owner
+        && chat.local_owner == work.local_owner
+}
+
+fn owner<'a>(desk: &'a Desktop, token: &str, session: &str) -> Option<&'a Workspace> {
+    let tab = desk.tab();
+    if !allowed(tab)
+        || tab.token() != token
+        || session != tab.workspace.view.session
+        || tab
+            .harness
+            .view
+            .host_id
+            .as_ref()
+            .is_some_and(|id| desk.rig.is_checking(id))
+    {
+        return None;
+    }
+    tab.check_direct_route(&desk.rig, session).ok()?;
+    tab.harness.client()?;
+    Some(&tab.workspace)
+}
+
+pub(super) fn install(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
+    let desk = Rc::downgrade(app);
+    host.async_action("files.chat_image", move |arg| {
+        let desk = desk.clone();
+        async move {
+            let target = arg.field("target").ok_or(UNAVAILABLE)?;
+            let (Some(Lua::Str(session)), Some(Lua::Str(token)), Some(Lua::Str(path))) = (
+                target.field("chat"),
+                target.field("device"),
+                arg.field("path"),
+            ) else {
+                return Err(UNAVAILABLE.into());
+            };
+            let prefix = format!("{token}-md:");
+            let key = format!("{prefix}{}", uuid::Uuid::new_v4());
+            let (tx, mut rx) = zgx::task::latest();
+            {
+                let app = desk.upgrade().ok_or(UNAVAILABLE)?;
+                let mut app = app.borrow_mut();
+                let read = owner(&app, token, session)
+                    .and_then(|w| w.chat_image(path))
+                    .ok_or(UNAVAILABLE)?;
+                let host = app.image_host.as_ref().ok_or(UNAVAILABLE)?;
+                let names = app
+                    .image_names
+                    .iter()
+                    .filter(|name| name.starts_with(&prefix));
+                if names.clone().count() >= MAX_IMAGES
+                    || names
+                        .filter(|name| host.hosted_image(name).is_none())
+                        .count()
+                        >= MAX_READS
+                {
+                    return Err(UNAVAILABLE.into());
+                }
+                std::thread::Builder::new()
+                    .name("astra-chat-image".into())
+                    .spawn(move || {
+                        tx.send(read().and_then(|bytes| {
+                            zgx_gpu::assets::decode_image_kept(bytes.into()).ok()
+                        }));
+                    })
+                    .map_err(|_| UNAVAILABLE)?;
+                // The desktop purges this reservation on disconnect or a tab
+                // change. A late result must not resurrect a forgotten picture.
+                app.image_names.insert(key.clone());
+            }
+            let image = rx.recv().await.flatten();
+            let app = desk.upgrade().ok_or(UNAVAILABLE)?;
+            let mut app = app.borrow_mut();
+            if !app.image_names.remove(&key) {
+                return Err(UNAVAILABLE.into());
+            }
+            owner(&app, token, session).ok_or(UNAVAILABLE)?;
+            let image = image.ok_or(UNAVAILABLE)?;
+            let host = app.image_host.clone().ok_or(UNAVAILABLE)?;
+            let used = app
+                .image_names
+                .iter()
+                .filter(|name| name.starts_with(&prefix))
+                .filter_map(|name| host.hosted_image(name))
+                .map(|i| i.bytes())
+                .sum::<usize>();
+            if used + image.bytes() > MAX_BYTES {
+                return Err(UNAVAILABLE.into());
+            }
+            app.image_names.insert(key.clone());
+            drop(app);
+            host.image(&key, Some(image));
+            Ok(Lua::record([(
+                "src",
+                Lua::from(format!("host:{key}").as_str()),
+            )]))
+        }
+    });
+}

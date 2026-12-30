@@ -18,6 +18,7 @@ local boundary = require("@app/screens/shell/boundary")
 
 local pictures = ReplyImages.for_session(function(): any
 	local s = store.session:get()
+	if s and jcode and s.state ~= "missing" then return { id = s.id, device = s.picture_owner, cwd = s.cwd } end
 	return if s and s.state ~= "missing" then s else nil
 end)
 local sessions = require("@account/sessions")
@@ -96,6 +97,11 @@ local function Session(id: Id?): Node
 		local panel: any = boundary.load("@app/screens/panel")
 		local id = which()
 		if r and not r.outside and panel and panel.open_file and id then
+			if jcode then
+				local active = ui.shared("astra", {}):peek()
+				if not s or s.id ~= id or active.token ~= s.picture_owner or not active.j
+					or active.j.session_id ~= id or not active.j.online or active.managed then return end
+			end
 			(panel.open_file :: any)(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
 		end
 	end

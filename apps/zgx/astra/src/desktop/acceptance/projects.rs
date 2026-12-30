@@ -180,7 +180,7 @@ fn two_projects_reverse_creation_queue_and_restart() {
     project(&mut ui, root, "B");
     route(&mut ui, "gpt-5.3-codex", "medium", "standard");
     tab(&mut ui, a);
-    assert_eq!(ui.app.text("#draft"), "First from A");
+    super::attachments::editor_attachment(&mut ui, "First from A", "note.txt");
     {
         let d = ui.desk.borrow();
         assert_eq!(d.tab().draft.cwd, root.join("A").display().to_string());

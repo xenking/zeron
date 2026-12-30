@@ -7,6 +7,7 @@ local prefs = require("@app/screens/settings/prefs")
 local route = require("@app/screens/shell/route")
 local desktop = ui.shared("astra", {})
 local meter = ui.shared("astra.voice", {})
+local destinations = ui.shared("astra.voice.comments", {})
 local BARS = 8
 local M = {}
 local focused
@@ -17,6 +18,10 @@ local delivered = {}
 
 function M.live(source)
 	return (source.voice_live == true or source.live == true) and prefs.jcode_live_voice:get()
+end
+
+function M.in_prompt(s)
+	return not s.voice_feedback and not destinations:get()[s.token] and not (s.rig_voice and s.rig_voice.clip)
 end
 
 function M.shortcut()

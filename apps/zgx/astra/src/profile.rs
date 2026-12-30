@@ -67,6 +67,11 @@ pub struct Draft {
     pub parked_pastes: Vec<crate::harness::pastes::Paste>,
     pub text: String,
     pub files: Vec<PathBuf>,
+    // Only anchored files are sent. Keep a deleted chip available for editor undo.
+    pub inline: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parked_files: Vec<PathBuf>,
+    pub parked_inline: bool,
     pub cwd: String,
     #[serde(skip_serializing_if = "crate::harness::folders::Context::is_empty")]
     pub context_folders: crate::harness::folders::Context,

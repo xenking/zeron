@@ -4,9 +4,10 @@ use crate::harness::btw::Action;
 
 impl Tab {
     pub(super) fn side_question(&self) -> Result<Option<Command>, String> {
-        let text = self.draft.text.trim();
+        let (message, files) = media::wire(&self.draft)?;
+        let text = message.trim();
         let (name, tail) = text.split_at(text.find(char::is_whitespace).unwrap_or(text.len()));
-        if name != "/btw" && !(text == "btw" && self.draft.files.is_empty()) {
+        if name != "/btw" && !(text == "btw" && files.is_empty()) {
             return Ok(None);
         }
         if self.target.is_none()
@@ -30,7 +31,7 @@ impl Tab {
         Ok(Some(Command::Side(Action::Start {
             question: tail.trim().into(),
             pastes: self.draft.pastes.clone(),
-            files: self.draft.files.clone(),
+            files,
             profile: self.host.profile.clone(),
         })))
     }

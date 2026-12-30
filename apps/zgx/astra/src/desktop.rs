@@ -18,6 +18,7 @@ use zgx_script::{ScriptHost, Value as Lua};
 mod ade;
 mod btw;
 mod catalog;
+mod chat_image;
 mod citations;
 mod diagnostics;
 mod display;
@@ -25,6 +26,7 @@ mod folders;
 mod layout;
 mod machine_state;
 mod machines;
+mod media;
 mod recovery;
 mod rig_files;
 mod rig_mail;
@@ -71,7 +73,7 @@ struct Tab {
     edited: Option<Instant>,
     sending: Option<String>,
     sending_context: bool,
-    removed: Option<(usize, PathBuf)>,
+    removed: Option<(usize, PathBuf, usize)>,
     workspace: Workspace,
     folders: folders::Folders,
     bound: Option<(u64, String, String, bool)>,
@@ -693,9 +695,14 @@ impl Desktop {
             && let Some(host) = &self.image_host
         {
             let active = self.tab().harness.view.online && !self.tab().managed;
+            let workspace = chat_image::allowed(self.tab());
             let owner = format!("{}-", self.tab().token());
             self.image_names.retain(|name| {
-                if active && name.starts_with(&owner) {
+                if active
+                    && name
+                        .strip_prefix(&owner)
+                        .is_some_and(|key| workspace || !key.starts_with("md:"))
+                {
                     return true;
                 }
                 host.image(name, None);
@@ -1023,6 +1030,7 @@ impl Desktop {
             harness["catalog"] = json!(catalog);
         }
         let mut draft = json!(&tab.draft);
+        media::project(&tab.draft, &mut draft);
         draft.as_object_mut().unwrap().remove("context_folders");
         // Publish labels only for sessions already visible to this verified host.
         let mut seat_by_session = std::collections::BTreeMap::new();
@@ -1276,7 +1284,7 @@ impl Desktop {
                 if copy {
                     // Existing destination tabs may have folders, attachments
                     // or a model selected even when their editor looks empty.
-                    let text = tab.draft.text.clone();
+                    let text = media::plain(&tab.draft);
                     let pastes = tab.draft.pastes.clone();
                     self.select(h, None, false, false)?;
                     let target = &mut self.tabs[self.active];
@@ -1333,13 +1341,13 @@ impl Desktop {
                     .then(|| self.default_host())
                     .transpose()?;
                 for t in self.tabs.iter_mut().filter(|t| closing(t)) {
-                    t.save(&self.store)?;
+                    media::finish(t, &self.store)?;
                 }
                 self.tabs.retain_mut(|t| {
                     if !closing(t) {
                         return true;
                     }
-                    if let Some((_, file)) = t.removed.take() {
+                    if let Some((_, file, _)) = t.removed.take() {
                         self.store.discard(&file);
                     }
                     t.harness.close();
@@ -1357,8 +1365,8 @@ impl Desktop {
                 }
             }
             "close" => {
-                tab.save(&self.store)?;
-                if let Some((_, file)) = tab.removed.take() {
+                media::finish(tab, &self.store)?;
+                if let Some((_, file, _)) = tab.removed.take() {
                     self.store.discard(&file);
                 }
                 tab.harness.close();
@@ -1460,6 +1468,9 @@ impl Desktop {
                     }
                 }
                 tab.draft.text = text("text").into();
+                if arg["inline"] == true {
+                    tab.draft.inline = true;
+                }
                 tab.draft.cwd = text("cwd").into();
                 tab.draft.mode = text("mode").into();
                 tab.draft.skill = arg["skill"]
@@ -1481,6 +1492,8 @@ impl Desktop {
             "attach" => {
                 const LIMIT: &str =
                     "Cannot attach. Choose regular files up to 16 MiB each and 32 MiB total.";
+                let start = tab.draft.files.len();
+                let selection = media::selection(&tab.draft, arg)?;
                 if let Some(image) = image {
                     let path = self
                         .store
@@ -1495,7 +1508,6 @@ impl Desktop {
                     } else {
                         return Ok(());
                     };
-                    let start = tab.draft.files.len();
                     for file in files {
                         let Ok(staged) = self.store.stage(&file, &tab.draft.files) else {
                             for path in tab.draft.files.drain(start..) {
@@ -1506,6 +1518,7 @@ impl Desktop {
                         tab.draft.files.push(staged);
                     }
                 }
+                media::insert(&mut tab.draft, selection, start);
                 tab.edited = Some(Instant::now());
             }
             "attach_skill" => {
@@ -1537,7 +1550,10 @@ impl Desktop {
                     .store
                     .stage(&input, &tab.draft.files)
                     .map_err(|_| "Cannot attach. Check attachment size and storage.")?;
+                let start = tab.draft.files.len();
+                let end = media::editor_text(&tab.draft).len();
                 tab.draft.files.push(staged);
+                media::insert(&mut tab.draft, Some(end..end), start);
                 tab.edited = Some(Instant::now());
                 tab.harness.view.skill_context.preview = None;
                 tab.harness.dispatch(Command::Mcp {
@@ -1555,15 +1571,26 @@ impl Desktop {
                     .position(|p| p == std::path::Path::new(text("path")))
                 {
                     let file = tab.draft.files.remove(i);
+                    let key = media::marker(&file);
+                    let at = tab.draft.text.find(&key).unwrap_or(tab.draft.text.len());
+                    tab.draft.text = tab.draft.text.replace(&key, "");
                     tab.edited = Some(Instant::now());
                     tab.save(&self.store)?;
-                    if let Some((_, old)) = tab.removed.replace((i, file)) {
+                    if let Some((_, old, _)) = tab.removed.replace((i, file, at)) {
                         self.store.discard(&old);
                     }
                 }
             }
             "undo_file" => {
-                if let Some((index, file)) = tab.removed.take() {
+                if let Some((index, file, at)) = tab.removed.take() {
+                    if tab.draft.inline {
+                        let at = if tab.draft.text.is_char_boundary(at) {
+                            at
+                        } else {
+                            tab.draft.text.len()
+                        };
+                        tab.draft.text.insert_str(at, &media::marker(&file));
+                    }
                     tab.draft
                         .files
                         .insert(index.min(tab.draft.files.len()), file);
@@ -1571,6 +1598,8 @@ impl Desktop {
                 }
             }
             "park" => {
+                std::mem::swap(&mut tab.draft.files, &mut tab.draft.parked_files);
+                std::mem::swap(&mut tab.draft.inline, &mut tab.draft.parked_inline);
                 std::mem::swap(&mut tab.draft.pastes, &mut tab.draft.parked_pastes);
                 std::mem::swap(&mut tab.draft.text, &mut tab.draft.parked);
                 tab.edited = Some(Instant::now());
@@ -1582,7 +1611,8 @@ impl Desktop {
                 if tab.draft.uncertain {
                     return Err("Review delivery before submitting again.".into());
                 }
-                if tab.draft.text.trim().is_empty() && tab.draft.files.is_empty() {
+                let (message, files) = media::wire(&tab.draft)?;
+                if message.trim().is_empty() && files.is_empty() {
                     return Err("Enter a message or attach a file".into());
                 }
                 let side = tab.side_question()?;
@@ -1605,8 +1635,8 @@ impl Desktop {
                 }
                 tab.sending_context = side.is_none();
                 let command = side.unwrap_or_else(|| Command::Compose {
-                    text: tab.draft.text.clone(),
-                    files: tab.draft.files.clone(),
+                    text: message,
+                    files,
                     pastes: tab.draft.pastes.clone(),
                     skill: tab.draft.skill.clone(),
                     pinned: tab.draft.pinned,
@@ -1803,10 +1833,15 @@ impl Drop for Desktop {
         // Stop capture before profile I/O or disconnecting its host.
         self.recording = None;
         self.role_voice = None;
+        if let Some(host) = self.image_host.take() {
+            for key in self.image_names.drain() {
+                host.image(&key, None);
+            }
+        }
         let _ = self.save_layout();
         for tab in &mut self.tabs {
-            let _ = tab.save(&self.store);
-            if let Some((_, file)) = tab.removed.take() {
+            let _ = media::finish(tab, &self.store);
+            if let Some((_, file, _)) = tab.removed.take() {
                 self.store.discard(&file);
             }
             tab.harness.close();
@@ -1832,6 +1867,8 @@ pub fn profile_store() -> Result<(Store, PathBuf), String> {
 mod tool_diff;
 
 fn install_history_images(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
+    media::install(host, app);
+    chat_image::install(host, app);
     tool_diff::install(host, app);
     display::results::install(host, app);
     app.borrow_mut().image_host = Some(host.clone());

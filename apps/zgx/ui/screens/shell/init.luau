@@ -402,6 +402,7 @@ return function(): Node
 					if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) then return places.back() end
 					return false
 				end
+				if require("@app/screens/chat/media_preview").key(e) then return true end
 				if require("@app/screens/chat/trace/view").key(e) then return true end
 			end
 			if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) then

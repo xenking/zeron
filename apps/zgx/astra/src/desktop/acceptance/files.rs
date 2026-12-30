@@ -44,6 +44,8 @@ fn gesture(ui: &mut Window, id: &str, key: &str) {
     assert_eq!(ui.app.error(), None);
 }
 
+#[path = "files_chat_image.rs"]
+mod chat_images;
 #[path = "files_ade.rs"]
 mod controls;
 #[path = "files_guide.rs"]
