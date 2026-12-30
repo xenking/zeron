@@ -225,7 +225,7 @@ impl Desktop {
                 .sharing
                 .mark
                 .as_ref()
-                .is_none_or(|m| m.detached || m.panel != r.panel)
+                .is_none_or(|m| !m.detached && m.panel != r.panel)
             {
                 self.shared
                     .closed

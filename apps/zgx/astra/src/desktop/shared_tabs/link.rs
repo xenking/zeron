@@ -606,6 +606,49 @@ mod tests {
     }
 
     #[test]
+    fn opening_remote_tabs_cannot_republish_a_retained_private_draft() {
+        for all in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+            let mut mirror = DesktopStateMirror::default();
+            let mut tabs = shared_tabs::tests::tabs(2);
+            tabs.edits[0].draft.text.clear();
+            shared_tabs::tests::apply(&mut mirror, tabs);
+            let doc = Arc::new(
+                Cache::default()
+                    .read(&mirror, shared_tabs::tests::titles)
+                    .unwrap(),
+            );
+            let (scope, _replies, writes) = attach(&mut d, doc.clone());
+            let t = &mut d.tabs[0];
+            t.target = doc.rows[0].session.clone();
+            t.harness.view.session_id = t.target.clone();
+            t.harness.view.online = true;
+            t.harness.view.capabilities = vec![shared_tabs::DESKTOP_STATE_CAPABILITY.into()];
+            t.mark(&doc.rows[0], None);
+            assert!(d.reconcile(&scope, &Document::default()));
+            let t = &mut d.tabs[0];
+            assert!(t.sharing.mark.as_ref().unwrap().detached);
+            t.draft.text = "only on this device".into();
+            t.edited = Some(Instant::now());
+            t.save(&d.store).unwrap();
+            let args = serde_json::json!({"version":doc.rev.to_string(),"id":"s0","panel":"p0"});
+            d.shared_open(&args, all).unwrap();
+            d.reconcile(&scope, &doc);
+            assert!(writes.try_recv().is_err(), "published on open, all={all}");
+            assert_eq!(d.tab().draft.text, "only on this device");
+            assert_eq!(d.tabs.len(), if all { 2 } else { 1 });
+            d.reshare().unwrap();
+            d.reconcile(&scope, &doc);
+            assert_eq!(
+                writes.try_recv().unwrap().edits[0].draft.text,
+                "only on this device"
+            );
+            d.tabs[0].harness.view.online = false;
+        }
+    }
+
+    #[test]
     fn reopening_a_session_refreshes_its_panel_even_with_an_unchanged_draft() {
         let tmp = tempfile::tempdir().unwrap();
         let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
@@ -619,6 +662,32 @@ mod tests {
         assert!(writes.try_recv().is_err());
         d.shared.close(&d.tabs[0]);
         assert_eq!(d.shared.closed[0].panel, doc.rows[0].panel);
+    }
+
+    #[test]
+    fn remote_close_preserves_local_terminal_and_releases_only_idle_tabs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let (scope, _replies, writes) = attach(&mut d, Arc::default());
+        let doc = layout();
+        for row in &doc.rows {
+            d.push_tab(
+                d.tab().host.clone(),
+                row.session.clone(),
+                false,
+                false,
+                row.panel.clone(),
+            )
+            .unwrap();
+            d.tabs.last_mut().unwrap().mark(row, None);
+        }
+        d.tabs[1].workspace.view.terminal_open = true;
+        assert!(d.reconcile(&scope, &Document::default()));
+        assert_eq!(d.tabs.len(), 2);
+        assert_eq!(d.tabs[1].target.as_deref(), Some("s0"));
+        assert!(d.tabs[1].workspace.view.terminal_open);
+        assert!(d.tabs[1].sharing.mark.as_ref().unwrap().detached);
+        assert!(writes.try_recv().is_err());
     }
 
     #[test]

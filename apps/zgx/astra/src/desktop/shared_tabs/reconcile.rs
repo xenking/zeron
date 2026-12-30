@@ -304,6 +304,7 @@ impl Desktop {
                 // Remote close. Never discard text, a running turn or the focus.
                 let local = t.local_stamp();
                 if i == self.active
+                    || t.has_local_work()
                     || t.harness.view.running
                     || t.sharing
                         .mark
@@ -342,10 +343,11 @@ impl Desktop {
                     {
                         continue;
                     }
-                    if t.sharing
-                        .mark
-                        .as_ref()
-                        .is_some_and(|m| m.local == local && !m.pending)
+                    if !t.has_local_work()
+                        && t.sharing
+                            .mark
+                            .as_ref()
+                            .is_some_and(|m| m.local == local && !m.pending)
                         && t.draft.parked.is_empty()
                         && t.draft.parked_files.is_empty()
                         && t.draft.parked_pastes.is_empty()

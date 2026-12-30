@@ -6,20 +6,24 @@ use super::*;
 const IDLE: Duration = Duration::from_secs(30);
 
 impl Tab {
+    pub(super) fn has_local_work(&self) -> bool {
+        self.sending.is_some()
+            || self.recovery.is_some()
+            || self.feedback.is_some()
+            || !self.replies.is_empty()
+            || self.edited.is_some()
+            || self.draft.uncertain
+            || self.return_to.is_some()
+            || self.trace.open
+            || self.trace.viewing_flow
+            || self.ade.in_use()
+            || self.workspace.in_use()
+            || self.folders.in_use()
+    }
+
     fn can_sleep(&self, id: &str) -> bool {
         let v = &self.harness.view;
-        self.sending.is_none()
-            && self.recovery.is_none()
-            && self.feedback.is_none()
-            && self.replies.is_empty()
-            && self.edited.is_none()
-            && !self.draft.uncertain
-            && self.return_to.is_none()
-            && !self.trace.open
-            && !self.trace.viewing_flow
-            && !self.ade.in_use()
-            && !self.workspace.in_use()
-            && !self.folders.in_use()
+        !self.has_local_work()
             && self.sharing.settled()
             && self.harness.can_park()
             && !v.topics.iter().any(|c| c.parent_session_id == id)

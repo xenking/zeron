@@ -127,7 +127,9 @@ in the local profile. It never copies SQLite database files between devices.
 After a disconnected edit, reconnect to the same server. If both versions
 changed, compare the incoming draft in the composer, then choose **Keep mine**
 or **Use shared**. A tab closed elsewhere stays local while focused, running
-or holding a draft. Choose **Share again** to put it back on the server.
+or holding a draft, terminal or open file. Opening it from the sidebar or
+choosing **Open all** keeps the retained draft private. Choose **Share again**
+to put it back on the server.
 A private compose draft restored without a confirmed server or a shared
 record stays on this device. Confirm the destination before choosing
 **Share again**. Editing text on one laptop preserves the other laptop's
