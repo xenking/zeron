@@ -206,3 +206,47 @@ fn native_transcript_links_preview_text_lines_and_image_before_explicit_edit() {
     assert_eq!(fs::read_to_string(path).unwrap(), text);
     ui.capture("preview-link-editor");
 }
+
+#[test]
+fn native_transcript_links_retry_image_without_an_extra_click() {
+    let (_tmp, _peer, mut ui, root) = checkout();
+    let link = r#"role:link "plot""#;
+    let messages = json!([{"role":"assistant","id":"plot","text":"Inspect [plot](plot.png)."}]);
+    ui.app
+        .host
+        .shared("chat.messages", Lua::Nil)
+        .set(Lua::from_json(&messages.to_string()).unwrap());
+    ui.app.frames(20);
+    ui.app.click(link);
+    assert!(
+        ui.app
+            .wait_until(|a| a.tree().contains("Preview unavailable"))
+    );
+    assert_eq!(ui.app.error(), None);
+    assert!(ui.app.find(r#"role:button "Open in editor""#).is_none());
+    ui.app.keys("Escape");
+    ui.app.frames(20);
+
+    // A file generated after the first click becomes available on the next
+    // permitted retry. The loaded pixels must reach that open preview.
+    fs::write(root.join("plot.png"), png_data(54)).unwrap();
+    let clock = zgx::clock::VirtualClock::with_epoch(
+        std::time::SystemTime::now() + std::time::Duration::from_secs(4),
+    );
+    ui.app.click(link);
+    drop(clock);
+    assert!(ui.app.wait_until(|app| {
+        ui.desk
+            .borrow()
+            .image_names
+            .iter()
+            .any(|key| app.host.hosted_image(key).is_some())
+    }));
+    ui.app.frames(24);
+    assert!(
+        ui.app.find("#preview-fit").is_some(),
+        "loaded image not shown"
+    );
+    assert!(!ui.app.tree().contains("Preview unavailable"));
+    assert!(ui.app.find(r#"role:button "Open in editor""#).is_some());
+}

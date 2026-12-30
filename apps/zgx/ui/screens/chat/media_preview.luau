@@ -89,16 +89,21 @@ local function page()
     if item.pictures then
         item.pictures.fetch(item.path)
         ui.effect(function()
-            if current ~= active or ready:peek() then return end
+            local shown = ready:peek()
+            if current ~= active or (shown and shown.src) then return end
             local p = item.pictures.resolve(item.path)
-            if not p or p.state == "failed" then ready:set({})
-            elseif p.state == "ready" then ready:set({ src = p.src }) end
+            if p and p.state == "ready" then ready:set({ src = p.src })
+            elseif not shown and (not p or p.state == "failed") then ready:set({}) end
         end)
     elseif not item.src and item.read then
         local function update(body)
             if current == active then ready:set(body or {}) end
         end
         item.read(false):after(update, function() update({}) end)
+    end
+    local function available()
+        local r = ready:get()
+        return r and (r.text ~= nil or r.src ~= nil)
     end
     local function expand()
         local value = ready:peek()
@@ -131,10 +136,7 @@ local function page()
             ui.show(function() local r = ready:get() return r and r.src ~= nil end, function()
                 return ds.IconButton { icon = "expand-arrows", label = "Expand image", tooltip = "Expand image", tone = "quiet", on_click = expand }
             end),
-            if item.edit then ui.show(function()
-                local r = ready:get()
-                return r and (r.text ~= nil or r.src ~= nil)
-            end, function()
+            if item.edit then ui.show(available, function()
                 return ds.IconButton { icon = "file-code", label = "Open in editor", tooltip = "Open in editor",
                     tone = "quiet", on_click = function()
                         if current ~= active or not item.valid(desktop:peek()) then return end
@@ -145,7 +147,7 @@ local function page()
             ds.IconButton { icon = "close", label = "Close preview", tooltip = "Close preview  Esc", tone = "quiet", on_click = M.close } },
         ui.div { h = 1, w_full = true, bg = "$border", shrink = 0 },
         ui.column { id = "preview-viewport", w_full = true, p = "$space.3", grow = 1, basis = 0, min_h = 0, overflow = "hidden",
-            ui.show(function() return ready:get() ~= nil end, function()
+            ui.show(available, function()
                 local r = ready:peek()
                 if r.src then return picture(r.src) end
                 if r.text and item.reference then
@@ -155,13 +157,15 @@ local function page()
                         language = require("@ds/syntax").language(ref.path), label = item.name,
                         reveal = if ref.line then ui.use_state(ref) else nil, w_full = true, h_full = true }
                 end
-                if r.text then
-                    return ui.scroll { w_full = true, h_full = true,
-                        ui.text { r.text, literal = true, selectable = true, w_full = true, wrap = true,
-                            text_size = "$font.size.sm", font = "$font.mono" } }
-                end
-                return ds.Text { if r.size then tostring(r.size) .. " bytes" else "Preview unavailable", tone = "muted" }
-            end, function() return ds.Skeleton { w_full = true, h = 96 } end) },
+                return ui.scroll { w_full = true, h_full = true,
+                    ui.text { r.text, literal = true, selectable = true, w_full = true, wrap = true,
+                        text_size = "$font.size.sm", font = "$font.mono" } }
+            end, function()
+                return ui.show(function() return ready:get() ~= nil end, function()
+                    local r = ready:peek()
+                    return ds.Text { if r.size then tostring(r.size) .. " bytes" else "Preview unavailable", tone = "secondary" }
+                end, function() return ds.Skeleton { w_full = true, h = 96 } end)
+            end) },
         ui.row { w_full = true, shrink = 0, pb = "$space.2", justify = "center", items = "center", gap = "$space.2",
             if #items > 1 then ds.IconButton { icon = "alt-arrow-left", label = "Previous attachment", size = "sm",
                 disabled = index == 1, on_click = function() step(-1) end } else nil,

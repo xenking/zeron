@@ -172,6 +172,12 @@ fn native_paste_drop_preview_undo_and_queued_bytes_survive_reopen() {
     assert!(ui.app.tree().contains("sample.PNG"));
     ui.app.click(r#"role:button "Previous attachment""#);
     ui.app.frames(14);
+    ui.app.click(r#"role:button "Previous attachment""#);
+    assert!(ui.app.wait_until(|app| app.tree().contains("7 bytes")));
+    assert_eq!(ui.app.error(), None);
+    ui.capture("17-binary-fallback");
+    ui.app.click(r#"role:button "Next attachment""#);
+    ui.app.frames(16);
     ui.app.click(r#"role:button "Remove Pasted image.png""#);
     ui.app.frames(36);
     assert_eq!(
