@@ -110,6 +110,50 @@ fn large_layout_is_atomic_and_selective_open_does_not_close_remote_siblings() {
 }
 
 #[test]
+fn interrupted_first_publish_recovers_the_panel_before_reconciling_its_draft() {
+    for local in ["", "a competing edit"] {
+        let mut m = DesktopStateMirror::default();
+        // The first packet commits 32 panel/draft pairs. The connection
+        // drops before the following packet publishes the layout.
+        let mut plan = planned(&m, tabs(32), true);
+        assert_eq!(plan.batches.len(), 2);
+        let entries = plan
+            .batches
+            .remove(0)
+            .into_iter()
+            .map(|c| DesktopStateEntry {
+                value: c.value.map(|v| validate_entry(&c.key, &v).unwrap()),
+                key: c.key,
+                rev: 1,
+            })
+            .collect::<Vec<_>>();
+        m.merge(1, &entries);
+        assert!(m.get("layout").is_none());
+        let original = m.get("draft/p0").unwrap().clone();
+
+        // Another device opens p0 from the catalog while p0 is invisible.
+        let mut opening = tabs(1);
+        opening.edits[0] = edit(0, local);
+        let ack = apply(&mut m, opening);
+        assert_eq!(m.get("draft/p0"), Some(&original));
+        assert!(ack.marked.is_empty());
+        assert!(
+            Cache::default()
+                .read(&m, titles)
+                .unwrap()
+                .panel("p0")
+                .is_some()
+        );
+
+        // The original client can complete its publication idempotently.
+        let ack = apply(&mut m, tabs(32));
+        assert_eq!(ack.marked.len(), 32);
+        assert_eq!(Cache::default().read(&m, titles).unwrap().rows.len(), 32);
+        assert_eq!(m.get("draft/p0"), Some(&original));
+    }
+}
+
+#[test]
 fn two_writers_can_converge_or_conflict_but_never_erase_newer_drafts() {
     let mut m = DesktopStateMirror::default();
     let ack = apply(&mut m, tabs(2));

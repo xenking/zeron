@@ -143,12 +143,25 @@ pub(super) fn plan(
             block(Reason::Invalid);
             continue;
         }
-        if row.is_none() {
-            fresh.insert(panel.clone(), panel.clone());
-            present.insert(panel.clone());
-        }
         let draft_key = format!("draft/{panel}");
         let existing = m.get(&key);
+        if row.is_none() {
+            // Multi-packet publication commits panel/draft pairs before the
+            // layout. Another client can open this session in that interval.
+            // Restore the reference first, then reconcile the actual draft
+            // on the next snapshot. Never overwrite an unrecognized pair.
+            if existing.is_some_and(|p| p != &definition)
+                || (existing.is_none() && m.get(&draft_key).is_some())
+            {
+                block(Reason::Hidden);
+                continue;
+            }
+            fresh.insert(panel.clone(), panel.clone());
+            present.insert(panel.clone());
+            if existing.is_some() && m.get(&draft_key) != next.as_ref() {
+                continue;
+            }
+        }
         let panel_value = if row.is_some_and(|r| r.session == edit.session) {
             existing.cloned().unwrap_or(definition)
         } else {
