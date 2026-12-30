@@ -88,6 +88,11 @@ impl Desktop {
             )?;
             self.tabs[self.active].sharing.mark = slot.shared.clone();
             self.tabs[self.active].sharing.requested = slot.requested.clone();
+            if slot.identity.is_none()
+                && (slot.shared.is_none() || self.tabs[self.active].host.self_host_id.is_some())
+            {
+                self.tabs[self.active].protect_unbound_compose();
+            }
             self.tabs[self.active].sharing.last_title = slot.last_title.clone();
             self.tabs[self.active].harness.full_history = slot.full_history;
             self.tabs[self.active].trace.restore(&slot.trace);
@@ -120,6 +125,7 @@ impl Desktop {
                     .map_err(|_| "Cannot read earlier draft")?;
                 if old.base.take().is_some() {
                     self.tabs[0].draft = old;
+                    self.tabs[0].protect_unbound_compose();
                     self.tabs[0].edited = Some(Instant::now());
                     self.tabs[0].save(&self.store)?;
                 }

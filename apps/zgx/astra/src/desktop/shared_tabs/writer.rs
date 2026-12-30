@@ -23,6 +23,7 @@ pub(super) struct Edit {
     pub session: Option<String>,
     pub project: Option<String>,
     pub local: Stamp,
+    pub choice: Stamp,
     pub expected: Stamp,
     pub draft: Draft,
 }
@@ -188,6 +189,7 @@ pub(super) fn plan(
                 panel,
                 session: edit.session,
                 local: edit.local,
+                choice: edit.choice,
                 remote: stamp,
                 detached: false,
                 pending: false,

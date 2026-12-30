@@ -458,8 +458,7 @@ mod tests {
             session: None,
             local: Some([1; 32]),
             remote: Some([2; 32]),
-            detached: false,
-            pending: false,
+            ..Mark::default()
         };
         d.shared.links.get_mut(&scope).unwrap().busy = true;
         d.act(serde_json::json!({"token":d.tab().token(),"op":"close","arg":{}}))
@@ -537,9 +536,7 @@ mod tests {
             panel: doc.rows[0].panel.clone(),
             session: None,
             local: None,
-            remote: None,
-            detached: false,
-            pending: false,
+            ..Mark::default()
         });
         t.sharing.issue = Some((Some([1; 32]), Some([2; 32]), Reason::Conflict));
         assert!(d.reconcile(&scope, &doc));
@@ -577,6 +574,159 @@ mod tests {
         let arg = serde_json::json!({"version":doc.rev.to_string(),"id":"s0","panel":"p0"});
         assert!(d.shared_open(&arg, false).is_err());
         assert_eq!(d.tabs.len(), 1);
+        d.tabs[0].harness.view.online = false;
+    }
+
+    #[test]
+    fn first_send_keeps_cold_or_disconnected_peers_in_their_original_state() {
+        for disconnected in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+            let doc = layout();
+            let (scope, _replies, _writes) = attach(&mut d, doc.clone());
+            d.push_tab(d.tab().host.clone(), None, false, false, "peer".into())
+                .unwrap();
+            let t = &mut d.tabs[1];
+            let mut compose = doc.rows[0].clone();
+            compose.session = None;
+            t.mark(&compose, None);
+            if disconnected {
+                t.harness.disconnect();
+            }
+            assert!(d.reconcile(&scope, &doc));
+            let t = &d.tabs[1];
+            assert_eq!(t.target, doc.rows[0].session);
+            assert_eq!(
+                t.harness.view.status,
+                if disconnected { "Offline" } else { "" }
+            );
+            assert!(!t.harness.view.online && !t.pending);
+            assert_eq!(d.active, 0);
+        }
+    }
+
+    #[test]
+    fn reopening_a_session_refreshes_its_panel_even_with_an_unchanged_draft() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let doc = layout();
+        let (scope, _replies, writes) = attach(&mut d, doc.clone());
+        let t = &mut d.tabs[0];
+        t.target = doc.rows[0].session.clone();
+        t.receive(&doc.rows[0], &d.store).unwrap();
+        t.sharing.mark.as_mut().unwrap().panel = "previous".into();
+        d.reconcile(&scope, &doc);
+        assert!(writes.try_recv().is_err());
+        d.shared.close(&d.tabs[0]);
+        assert_eq!(d.shared.closed[0].panel, doc.rows[0].panel);
+    }
+
+    #[test]
+    fn remote_close_retains_a_local_model_edit_even_without_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let (scope, _replies, _writes) = attach(&mut d, Arc::default());
+        d.push_tab(d.tab().host.clone(), None, false, false, "peer".into())
+            .unwrap();
+        let t = &mut d.tabs[1];
+        let mut compose = layout().rows[0].clone();
+        compose.session = None;
+        t.mark(&compose, None);
+        t.draft.route.model = Some("my-local-choice".into());
+        d.store.save(&t.key(), &mut t.draft).unwrap();
+        assert!(d.reconcile(&scope, &Document::default()));
+        assert_eq!(d.tabs.len(), 2);
+        assert!(d.tabs[1].sharing.mark.as_ref().unwrap().detached);
+    }
+
+    #[test]
+    fn text_edits_preserve_a_remote_model_hint_until_an_explicit_local_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let mut mirror = DesktopStateMirror::default();
+        let mut write = shared_tabs::tests::tabs(1);
+        let edit = &mut write.edits[0];
+        edit.session = None;
+        edit.draft.route.model = Some("peer".into());
+        edit.draft.route.effort = Some("high".into());
+        shared_tabs::tests::apply(&mut mirror, write);
+        let doc = Arc::new(
+            Cache::default()
+                .read(&mirror, shared_tabs::tests::titles)
+                .unwrap(),
+        );
+        let (scope, _replies, writes) = attach(&mut d, doc.clone());
+        let t = &mut d.tabs[0];
+        t.harness.view.online = true;
+        t.harness.view.capabilities = vec![shared_tabs::DESKTOP_STATE_CAPABILITY.into()];
+        t.draft.route.model = Some("local".into());
+        t.draft.route.effort = Some("low".into());
+        t.receive(&doc.rows[0], &d.store).unwrap();
+        assert_eq!(t.draft.route.model.as_deref(), Some("local"));
+        t.draft.text.push('!');
+        d.store.save(&t.key(), &mut t.draft).unwrap();
+        d.reconcile(&scope, &doc);
+        let write = writes.try_recv().unwrap();
+        let ack = shared_tabs::tests::apply(&mut mirror, write);
+        d.shared.ack(&scope, &mut d.tabs, ack);
+        let row = mirror.get("draft/p0").unwrap();
+        assert_eq!(row["model"], "peer");
+        assert_eq!(row["reasoning_effort"], "high");
+        assert_eq!(row["text"], "ok!");
+        let doc = Cache::default()
+            .read(&mirror, shared_tabs::tests::titles)
+            .unwrap();
+        let t = &mut d.tabs[0];
+        t.draft.route.model = Some("chosen".into());
+        d.store.save(&t.key(), &mut t.draft).unwrap();
+        d.shared.links.get_mut(&scope).unwrap().busy = false;
+        d.reconcile(&scope, &doc);
+        shared_tabs::tests::apply(&mut mirror, writes.try_recv().unwrap());
+        assert_eq!(mirror.get("draft/p0").unwrap()["model"], "chosen");
+        d.tabs[0].harness.view.online = false;
+    }
+
+    #[test]
+    fn offline_first_draft_needs_a_share_action_after_restore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let open = || Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        {
+            let mut d = open();
+            d.tabs[0].draft.text = "private before first sync".into();
+            d.tabs[0].edited = Some(Instant::now());
+            d.tabs[0].save(&d.store).unwrap();
+            d.save_layout().unwrap();
+        }
+        let mut d = open();
+        let (scope, _replies, writes) = attach(&mut d, Arc::default());
+        d.reconcile(&scope, &Document::default());
+        assert!(writes.try_recv().is_err());
+        assert!(d.tab().sharing.mark.as_ref().unwrap().detached);
+        assert_eq!(d.tab().draft.text, "private before first sync");
+    }
+
+    #[test]
+    fn an_unbound_compose_stays_local_when_the_alias_acquires_a_new_identity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        let t = &mut d.tabs[0];
+        assert!(t.host.self_host_id.is_none());
+        t.draft.text = "saved before pairing".into();
+        d.store.save(&t.key(), &mut t.draft).unwrap();
+        t.harness.view.online = true;
+        t.harness.view.host_id = Some("another".into());
+        t.harness.view.capabilities = vec![shared_tabs::DESKTOP_STATE_CAPABILITY.into()];
+        t.sync(&d.store, &d.rig).unwrap();
+        let (scope, _replies, writes) = attach(&mut d, Arc::default());
+        d.reconcile(&scope, &Document::default());
+        assert!(writes.try_recv().is_err());
+        assert_eq!(d.tab().draft.text, "saved before pairing");
+        d.reshare().unwrap();
+        d.reconcile(&scope, &Document::default());
+        assert_eq!(
+            writes.try_recv().unwrap().edits[0].draft.text,
+            "saved before pairing"
+        );
         d.tabs[0].harness.view.online = false;
     }
 }

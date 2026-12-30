@@ -28,6 +28,14 @@ impl Tab {
         stamp
     }
 
+    fn compose_choice(&self) -> Stamp {
+        let route = &self.draft.route;
+        (self.target.is_none()
+            && !route.blocked
+            && (route.model.is_some() || route.effort.is_some()))
+        .then(|| document::digest(&json!([route.model, route.effort])))
+    }
+
     fn panel(&self) -> String {
         if let Some(mark) = self.sharing.mark.as_ref() {
             return mark.panel.clone();
@@ -53,6 +61,7 @@ impl Tab {
             session: row.session.clone(),
             local,
             remote: row.stamp,
+            choice: self.compose_choice(),
             detached: false,
             pending: false,
         });
@@ -116,20 +125,33 @@ impl Tab {
                     }
                     return true;
                 }
-                if prior.is_none() {
+                // A reopened session can carry a new panel ID and the same
+                // draft. Future closes and activity watches must follow it.
+                if prior.is_none_or(|p| p.panel != r.panel) {
                     self.mark(r, local);
                     return true;
                 }
                 return false;
             }
         }
+        let choice = self.compose_choice();
+        let mut draft = self.draft.clone();
+        // A connected editor keeps its own routing. Editing only its text
+        // must also keep the other device's last accepted model hint.
+        if self.target.is_none()
+            && let Some(r) = row
+            && prior.is_some_and(|m| !m.pending && m.choice == choice && m.remote == r.stamp)
+        {
+            draft.route = r.content.model_hint().clone();
+        }
         write.edits.push(Edit {
             pane: self.pane.clone(),
             panel: row.map_or_else(|| self.panel(), |r| r.panel.clone()),
             session: self.target.clone(),
             project: None,
-            draft: self.draft.clone(),
+            draft,
             local,
+            choice,
             expected: prior.and_then(|p| p.remote),
         });
         false
@@ -280,8 +302,14 @@ impl Desktop {
             }
             if t.sharing.mark.is_some() && row.is_none() {
                 // Remote close. Never discard text, a running turn or the focus.
+                let local = t.local_stamp();
                 if i == self.active
                     || t.harness.view.running
+                    || t.sharing
+                        .mark
+                        .as_ref()
+                        .is_some_and(|m| m.pending || m.local != local)
+                    || (t.target.is_none() && !t.draft.cwd.is_empty())
                     || !t.draft.text.is_empty()
                     || !t.draft.files.is_empty()
                     || !t.draft.parked.is_empty()
@@ -362,7 +390,9 @@ impl Desktop {
                 tab.sharing.detach();
                 continue;
             }
-            let was_online = tab.harness.view.online;
+            let view = &tab.harness.view;
+            let resume = view.online || view.status.is_empty() || view.status == "Connecting";
+            let anchor = shared.links[scope].anchor == (tab.id, view.generation);
             tab.harness.disconnect();
             tab.end_connection();
             tab.target.clone_from(&row.session);
@@ -373,8 +403,14 @@ impl Desktop {
             } else if tab.receive(row, &self.store).is_err() {
                 tab.sharing.issue = Some((None, row.stamp, Reason::Invalid))
             }
-            if was_online && i == self.active {
-                tab.connect()
+            if resume {
+                // A peer submitted this draft. Treat its new session as a
+                // cold tab so a busy notification can wake it, preserving
+                // both an explicit Disconnect and the current focus.
+                tab.harness.view.status.clear();
+                if anchor || i == self.active || self.visible.contains(&tab.pane) {
+                    tab.connect()
+                }
             }
             shared.changed = true;
         }

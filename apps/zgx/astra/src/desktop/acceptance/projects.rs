@@ -143,6 +143,53 @@ fn composer_inset(ui: &mut Window) -> f32 {
 }
 
 #[test]
+fn connections_keeps_the_left_split_focused_when_home_becomes_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Desktop::new(Store::open(dir.path().join("profile")).unwrap()).unwrap();
+    let left = d.tab().pane.clone();
+    let right = uuid::Uuid::new_v4().to_string();
+    d.tabs[0].target = Some("left".into());
+    d.push_tab(
+        d.tab().host.clone(),
+        Some("right".into()),
+        false,
+        false,
+        right.clone(),
+    )
+    .unwrap();
+    d.shared.incoming = json!({"version":"1","trees":[{"kind":"row",
+        "children":[{"kind":"leaf","id":left},{"kind":"leaf","id":right}],
+        "shares":[0.5,0.5]}]});
+    let mut ui = Window::new(d);
+    ui.settle(|d| d.visible.len() == 2);
+    ui.app.frames(32);
+    ui.app.click(r#"role:button "Choose host""#);
+    ui.app.frames(44);
+    // Simulate the attach that changes the route while Connections is open.
+    {
+        let mut d = ui.desk.borrow_mut();
+        let view = &mut d.tabs[0].harness.view;
+        view.session_id = Some("left".into());
+        view.online = true;
+        d.dirty = true;
+    }
+    ui.settle(|_| true);
+    ui.app.frames(44);
+    ui.capture("split-connections-after-attach");
+    let width = ui.app.bounds("#shell-files").width;
+    assert!(
+        width > 240.,
+        "Connections lost its width on attach: {width}"
+    );
+    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.frames(42);
+    ui.settle(|_| true);
+    assert_eq!(ui.desk.borrow().tab().pane, left);
+    assert!(ui.app.find("#jcode-inspector").is_none());
+    ui.desk.borrow_mut().tabs[0].harness.view.online = false;
+}
+
+#[test]
 fn ctrl_tab_cycles_the_full_native_strip_and_preserves_each_draft() {
     let tmp = tempfile::tempdir().unwrap();
     let mut desk = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();

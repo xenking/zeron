@@ -19,6 +19,7 @@ fn edit(i: usize, text: &str) -> Edit {
         session: Some(format!("s{i}")),
         project: None,
         local: None,
+        choice: None,
         expected: None,
         draft: Draft {
             text: text.into(),

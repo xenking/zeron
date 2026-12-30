@@ -233,11 +233,14 @@ function M.install()
             end
         end
     end)
-    local inspecting=false
+    -- The inspector belongs to the window. Reapply its priority when
+    -- Connect changes the route from Home to a restored split session.
+    local inspected: string? = nil
     ui.effect(function()
-        local visible=view.inspecting()
-        if visible and not inspecting then require("@app/screens/shell/fit").panel_opened(false) end
-        inspecting=visible
+        local chat=route.chat:get()
+        local key=if view.inspecting() then chat.session or chat.name else nil
+        if key and key~=inspected then require("@app/screens/shell/fit").panel_opened(false) end
+        inspected=key
     end)
     require("@app/screens/chat/surfaces").install()
     ui.effect(function()

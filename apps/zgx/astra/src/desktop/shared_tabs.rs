@@ -17,12 +17,15 @@ mod reconcile;
 mod sidebar;
 mod writer;
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Mark {
     panel: String,
     session: Option<String>,
     local: Stamp,
     remote: Stamp,
+    // Track the local model and effort separately from edits to the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    choice: Stamp,
     #[serde(default)]
     detached: bool,
     // Keep the decision durable until its compare-and-set is acknowledged.
@@ -131,6 +134,28 @@ impl Local {
 }
 
 impl Tab {
+    // An old socket path alone cannot authorize publishing a private draft
+    // to a newly identified server. Keep the existing Share again affordance.
+    pub(super) fn protect_unbound_compose(&mut self) {
+        if self.target.is_none()
+            && (self.sharing.mark.is_some()
+                || !self.draft.text.is_empty()
+                || !self.draft.files.is_empty()
+                || !self.draft.parked.is_empty()
+                || !self.draft.parked_files.is_empty()
+                || !self.draft.cwd.is_empty())
+        {
+            self.sharing = Local {
+                mark: Some(Mark {
+                    panel: uuid::Uuid::new_v4().to_string(),
+                    detached: true,
+                    ..Mark::default()
+                }),
+                ..Local::default()
+            };
+        }
+    }
+
     // A peer-supplied path by itself never grants access to a directory.
     fn known_project(&self, rig: &Rig, dir: &str) -> bool {
         let path = std::path::Path::new(dir);

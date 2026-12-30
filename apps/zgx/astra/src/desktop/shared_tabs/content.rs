@@ -332,6 +332,10 @@ pub(super) fn decode(doc: DraftDoc) -> Result<Content, ()> {
 }
 
 impl Content {
+    pub(super) fn model_hint(&self) -> &DraftRoute {
+        &self.0.route
+    }
+
     pub(super) fn title(&self) -> String {
         if self.0.title.is_empty() {
             "New chat".into()

@@ -238,9 +238,7 @@ impl Desktop {
                     panel: r.panel.clone(),
                     session: r.session.clone(),
                     local: None,
-                    remote: None,
-                    detached: false,
-                    pending: false,
+                    ..Mark::default()
                 });
                 let initial_project =
                     project.filter(|_| existing.is_none() && tab.draft.cwd.is_empty());

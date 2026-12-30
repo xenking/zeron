@@ -210,9 +210,12 @@ impl Tab {
                 self.draft = store
                     .load(&format!("{scope}:{id}"))
                     .map_err(|_| "Cannot read the private draft. Check its permissions.")?;
+            } else {
+                self.protect_unbound_compose();
             }
-            self.host.self_host_id = view.host_id.clone();
+            self.host.self_host_id = self.harness.view.host_id.clone();
         }
+        let view = &self.harness.view;
         if !self.managed
             && self.bound.is_none()
             && let Some(id) = self.target.as_deref().or(view.session_id.as_deref())
