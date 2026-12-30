@@ -3,6 +3,7 @@
 use super::*;
 mod accounts;
 mod menu;
+mod persistent;
 mod usage;
 use std::{
     io::{BufRead, BufReader, Write},
@@ -567,7 +568,7 @@ mod native {
             app.frames(24);
             shot(app, "effort");
             assert!(app.tree().contains("option \"Medium\""), "{}", app.tree());
-            for denied in ["High", "Low", "Ultrafast"] {
+            for denied in ["High", "Low", "Standard", "Fast", "Super Fast"] {
                 assert!(!app.tree().contains(&format!("option \"{denied}\"")));
             }
             app.keys("Escape");
@@ -652,13 +653,13 @@ mod native {
                     crate::ui_tests::capture(app, "compact-toolbar", 802, 846);
                 }
                 let bar = app.bounds("#composer-toolbar");
+                assert!(app.find("#composer-host").is_none());
                 let mut right = bar.x;
                 for id in [
                     "#composer-context",
                     "#jcode-composer-menu",
-                    "#composer-effort",
-                    "#composer-host",
                     "#composer-routing",
+                    "#composer-effort",
                     "#composer-model",
                 ] {
                     let btn = app.bounds(id);

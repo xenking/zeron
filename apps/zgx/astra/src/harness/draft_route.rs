@@ -49,6 +49,7 @@ impl View {
         self.pending_api_method = route.api_method;
         self.effort = route.effort;
         self.speed = route.speed;
+        self.pending_minutes = route.persistent_minutes;
     }
 
     pub(super) fn draft_route(&self) -> DraftRoute {
@@ -69,6 +70,7 @@ impl View {
             api_method: self.pending_api_method.clone(),
             effort: self.effort.clone(),
             speed: self.speed,
+            persistent_minutes: self.pending_minutes,
         }
     }
 
@@ -128,10 +130,25 @@ impl View {
         });
         self.draft_efforts.clear();
         self.speed_options.clear();
+        self.persistent_budget = None;
+        self.api_speed_probe = false;
         if let Some(route) = routes.next() {
             self.draft_efforts = efforts(route);
             self.speed_options = route.speed_options.clone();
+            self.api_speed_probe = openai_api(route);
+            if self
+                .capabilities
+                .iter()
+                .any(|s| s == api::PERSISTENT_BUDGET_CAPABILITY)
+                && self.capabilities.iter().any(|s| s == "runtime_commands")
+            {
+                self.persistent_budget = route.persistent_budget();
+            }
             for other in routes {
+                self.api_speed_probe &= openai_api(other);
+                if self.persistent_budget != other.persistent_budget() {
+                    self.persistent_budget = None;
+                }
                 let allowed = efforts(other);
                 self.draft_efforts.retain(|e| allowed.contains(e));
                 self.speed_options.retain(|s| {
@@ -146,15 +163,24 @@ impl View {
             && !self.capabilities.iter().any(|s| s == account::SETTINGS)
         {
             self.draft_efforts.clear();
+            self.persistent_budget = None;
             self.speed_options
                 .retain(|s| s.mode == api::SpeedMode::Standard);
+        }
+        if let (Some(minutes), Some(budget)) = (self.pending_minutes, &mut self.persistent_budget) {
+            if (budget.min_minutes..=budget.max_minutes).contains(&minutes) {
+                budget.minutes = minutes;
+            }
         }
     }
 
     pub(super) fn draft_choice(&mut self, command: Command) -> Result {
         if self.route_blocked
             && self.pending_model.is_none()
-            && matches!(command, Command::Effort { .. } | Command::Speed { .. })
+            && matches!(
+                command,
+                Command::Effort { .. } | Command::Speed { .. } | Command::PersistentBudget { .. }
+            )
         {
             return Err("Select a route or use server defaults first.".into());
         }
@@ -175,7 +201,7 @@ impl View {
                     .take()
                     .filter(|e| self.draft_efforts.contains(e));
                 self.speed = self.speed.filter(|mode| self.speed_available(*mode));
-                if old != (self.effort.clone(), self.speed) {
+                if !self.keeps_duration() || old != (self.effort.clone(), self.speed) {
                     return Err("Review effort and speed for this model before sending.".into());
                 }
             }
@@ -213,14 +239,17 @@ impl View {
                 self.set_draft_account(pin);
                 self.draft_choices();
                 self.selected(&self.draft_route())?;
-                if self
-                    .effort
-                    .as_ref()
-                    .is_some_and(|e| !self.draft_efforts.contains(e))
+                if !self.keeps_duration()
+                    || self
+                        .effort
+                        .as_ref()
+                        .is_some_and(|e| !self.draft_efforts.contains(e))
                     || self.speed.is_some_and(|s| !self.speed_available(s))
                 {
                     self.effort = None;
                     self.speed = None;
+                    self.pending_minutes = None;
+                    self.draft_choices();
                     return Err("Review effort and speed for this account before sending.".into());
                 }
             }
@@ -230,6 +259,7 @@ impl View {
                 self.set_draft_account(None);
                 self.effort = None;
                 self.speed = None;
+                self.pending_minutes = None;
                 self.draft_choices();
             }
             Command::Effort { effort } => {
@@ -238,6 +268,15 @@ impl View {
                 }
                 self.pending_model = self.pending_model.take().or_else(|| self.model.clone());
                 self.effort = Some(effort);
+                if self.effort.as_deref() != Some("persistent") {
+                    self.pending_minutes = None;
+                    self.draft_choices();
+                }
+            }
+            Command::PersistentBudget { minutes } => {
+                self.check_minutes(minutes)?;
+                self.pending_minutes = Some(minutes);
+                self.draft_choices();
             }
             Command::Speed { mode } => {
                 if !self.speed_available(mode) {
@@ -253,10 +292,22 @@ impl View {
     }
 
     pub(super) fn speed_available(&self, mode: api::SpeedMode) -> bool {
-        self.speed_options
-            .iter()
-            .any(|s| s.mode == mode && s.availability == api::SpeedAvailability::Available)
+        self.speed_options.iter().any(|s| {
+            s.mode == mode
+                && (s.availability == api::SpeedAvailability::Available
+                    || self.api_speed_probe && s.availability == api::SpeedAvailability::Unknown)
+        })
     }
+}
+
+// Native OpenAI API keys can have tiers checked at request time. ChatGPT
+// subscriptions must explicitly advertise each tier.
+fn openai_api(r: &sdk::ModelRouteInfo) -> bool {
+    r.provider.eq_ignore_ascii_case("openai")
+        && matches!(
+            r.api_method.split('@').next(),
+            Some("openai-api" | "openai-api-key")
+        )
 }
 
 impl Worker {
@@ -278,6 +329,9 @@ impl Worker {
                     .as_ref()
                     .is_some_and(|e| !self.view.draft_efforts.contains(e))
                 || route.speed.is_some_and(|s| !self.view.speed_available(s))
+                || route
+                    .persistent_minutes
+                    .is_some_and(|m| self.view.check_minutes(m).is_err())
             {
                 self.view.route_blocked = true;
                 return Err(
@@ -300,6 +354,9 @@ impl Worker {
         self.view.set_draft_account(None);
         self.view.effort = None;
         self.view.speed = None;
+        self.view.pending_minutes = None;
+        self.view.persistent_budget = None;
+        self.view.api_speed_probe = false;
         self.view.draft_efforts.clear();
         // Server pins become visible only after create_session. Check before
         // the first SetModel so a draft cannot shadow an unseen server policy.
@@ -337,6 +394,9 @@ impl Worker {
                 .map_err(reason)?;
             self.view.effort = Some(effort.clone());
         }
+        if let Some(minutes) = route.persistent_minutes {
+            self.set_duration(minutes)?;
+        }
         if let Some(mode) = route.speed {
             self.active()?;
             self.view.speed = Some(self.client.set_speed_mode(mode).map_err(reason)?);
@@ -354,6 +414,9 @@ impl Worker {
                     .is_some_and(|p| !self.view.pin_matches_runtime(p))
                 || route.effort.is_some() && self.view.effort != route.effort
                 || route.speed.is_some() && self.view.speed != route.speed
+                || route
+                    .persistent_minutes
+                    .is_some_and(|m| self.view.persistent_budget.map(|b| b.minutes) != Some(m))
             {
                 return Err(
                     "Prompt held. The server did not confirm the selected model settings.".into(),

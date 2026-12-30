@@ -77,6 +77,7 @@ fn inline_ask_owns_the_keyboard_until_the_message_and_its_selection_return() {
         }
         assert_eq!(app.ui.focused_editor().unwrap().selection(), (5, 9));
         assert_eq!(app.text("#draft"), "Keep this prompt");
+        crate::ui_tests::capture(app, "review-collapsed", 1320, 846);
         click(app, "#decision-review");
         keys(app, &["Escape"]);
         assert_eq!(app.ui.focused_editor().unwrap().selection(), (5, 9));

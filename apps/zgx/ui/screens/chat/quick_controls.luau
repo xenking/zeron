@@ -3,7 +3,6 @@
 local ds = require("@ds")
 local Dropdown = require("@ds/dropdown")
 local Routes = require("@app/screens/chat/routes")
-local Skills = require("@app/screens/chat/skills")
 
 local function chip(id, label, click, ...)
 	return ds.Button {
@@ -17,41 +16,65 @@ local Menu = require("@app/screens/chat/model_menu")
 local routing = require("@app/screens/chat/account_menu")
 local name = Menu.name
 
-local function effort(c)
-	local function choices()
-		local j, list = c.j(), {}
-		for _, value in ipairs(Routes.efforts(j)) do
-			table.insert(list, { value = "effort/" .. value, label = name(value),
-				icon = Menu.icon(value), icon_color = Menu.ink(value), tag = if j.effort == value then "✓" else nil })
-		end
-		for _, value in ipairs(Routes.speeds(j)) do
-			table.insert(list, { value = "speed/" .. value, label = name(value),
-				icon = if j.speed == value then "check" else "fast-tier" })
-		end
-		return list
+local function quick(c, kind)
+	local speed = kind == "speed"
+	local label = if speed then "Speed" else "Reasoning effort"
+	local function available()
+		return if speed then Routes.speeds(c.j()) else Routes.efforts(c.j())
 	end
-	local function label() return name(c.j().effort or c.j().speed or "default") end
-	local function hint() return "Effort & speed · " .. label() end
-	return ui.show(function() return not Routes.blocked(c.j()) and #choices() > 0 end, function()
-		local value = ui.use_state(nil)
+	local function current()
+		if speed then return c.j().speed or "standard" end
+		return c.j().effort or "default"
+	end
+	local function icon(v) return if speed then Menu.bolt(v) else Menu.icon(v) end
+	local function title(v) return if speed then Menu.speedName(v) else name(v) end
+	local function ink(v)
+		if speed then return if v == "standard" then "$text.tertiary" else "$warning" end
+		return Menu.ink(v)
+	end
+	local function choices()
+		local rows = {}
+		for _, v in ipairs(available()) do
+			table.insert(rows, { value = v, label = title(v),
+				icon = if speed and v == "standard" then "action-play" else icon(v), icon_color = ink(v) })
+		end
+		return rows
+	end
+	local function hint() return if speed then label .. " · " .. title(current()) else Menu.effortHint(c.j()) end
+	return ui.show(function()
+		if Routes.blocked(c.j()) then return false end
+		if speed then return #available() > 1 and current() ~= "standard" end
+		return #available() > 0
+	end, function()
+		local value = ui.use_state(current())
+		ui.effect(function()
+			local v = current()
+			if value:peek() ~= v then value:set(v) end
+		end)
 		return Dropdown {
-			resize = { id = "effort-resize", label = "Resize effort and speed" },
-			label = "Effort & speed", value = value, items = choices, search = false, width = 195,
-			placement = c.place, keep_open = true,
-			trigger = function(menu)
-				return chip("composer-effort", hint, menu.toggle, ds.Icon { name = function() return if #Routes.efforts(c.j()) == 0 then "fast-tier" else Menu.icon(c.j().effort) end, size = 15,
-					color = function() return Menu.ink(c.j().effort) end },
-					ui.show(function() return c.width() >= 416 end, ui.text { label, max_w = 70, truncate = true }))
+			resize = { id = kind .. "-resize", label = "Resize " .. string.lower(label) },
+			label = label, value = value, items = choices, search = false, width = function() return if not speed and current() == "persistent" and c.j().persistent_budget then 322 else 184 end,
+			frame = if speed then nil else function(list)
+				return ui.column { w_full = true, list, ui.div { w_full = true, px = "$space.2", Menu.duration(c, "effort") } }
 			end,
-			on_choose = function(key)
-				value:set(nil)
-				local kind, option = string.match(key, "^(%w+)/(.*)$")
+			placement = c.place, keep_open = not speed,
+			on_open = function()
 				local j = c.j()
-				if kind == "effort" and j.effort ~= option and table.find(Routes.efforts(j), option) then
-					c.cmd("effort", { effort = option })
-				elseif kind == "speed" and j.speed ~= option and table.find(Routes.speeds(j), option) then
-					c.cmd("speed", { mode = option })
-				end
+				if not speed and j.session_id and j.effort == "persistent" and not j.running
+					and not j.persistent_budget and c.has("persistent_budget_v1") then c.cmd("models") end
+			end,
+			trigger = function(menu)
+				return ds.Button {
+					id = "composer-" .. kind, label = hint, on_click = menu.toggle,
+					size = "xs", tone = "ghost", px = "$space.1", min_w = 24,
+					tooltip = ui.show(function() return not menu.open:get() end, ds.Tooltip { hint }),
+					ds.Icon { name = function() return icon(current()) end, size = 16,
+						color = function() return ink(current()) end },
+				}
+			end,
+			on_choose = function(v)
+				value:set(current())
+				Menu.choose(c, kind, v)
 			end,
 		}
 	end)
@@ -94,9 +117,8 @@ local function model(c, picker)
 			ui.show(function() return Routes.blocked(c.j()) ~= nil end, ds.Icon { name = "danger-triangle", color = "$warning", size = 14 }),
 			ui.presence(mark, function(provider) return ds.Mark { name = provider, bare = true, size = 14 } end),
 			ui.show(function() return c.width() >= 255 end, ui.text {
-				label, truncate = true, max_w = function() return math.clamp(c.width() - 230, 40, 164) end,
+				label, truncate = true, max_w = function() return math.clamp(c.width() - 208, 44, 164) end,
 			}),
-			ui.show(function() return c.j().speed == "fast" end, ds.Icon { name = "fast-tier", size = 13 }),
 			ds.Icon { name = "alt-arrow-down", size = 11 },
 		}
 	end, Menu.browser(c))
@@ -137,15 +159,9 @@ return function(adapter, modes, allowed, show)
 				w = function() return math.max(0, width() - 28) end,
 				require("@app/screens/chat/quick_context")(c, chip),
 				modes.control(c, chip),
-				effort(c),
-				ui.show(function()
-					return Skills.available(j()) or has("session_context_breakdown")
-						or j().prompt_tokens ~= nil or j().budget ~= nil or #Routes.efforts(j()) > 0 or #Routes.speeds(j()) > 0
-				end, ui.div { w = 1, h = 13, mx = "$zeron.space.hair", bg = "$border.strong" }),
-				chip("composer-host", host, hosts, ds.Icon { name = "monitor", size = 15 }),
 				routing(c, chip),
 				ui.show(function() return j().session_id ~= nil or has("draft_model_catalog") end, function()
-					return model(c, picker)
+					return ui.row { items = "center", min_w = 0, quick(c, "effort"), quick(c, "speed"), model(c, picker) }
 				end),
 			}
 		end)

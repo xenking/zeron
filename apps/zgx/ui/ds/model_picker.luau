@@ -54,6 +54,7 @@ export type Browser = {
 	pick: (model: string, source: string) -> boolean,
 	enabled: (model: string, source: string) -> boolean,
 	selected: (source: string?) -> boolean,
+	details: (() -> Node)?,
 }
 export type Props = {
 	browser: Browser?,
@@ -351,6 +352,7 @@ return ui.component(function(props: Props): Node
 				label = m.label,
 				disabled = m.disabled or (browser ~= nil and not browser.enabled(m.value, viewed())),
 				description = m.reason,
+				details = browser ~= nil and browser.details ~= nil and not m.reason and in_source() == m.value,
 				mark = m.mark or (if agent then agent.mark else nil),
 				svg = if agent then agent.icon else nil,
 				svg_seed = m.harness,
@@ -854,6 +856,11 @@ return ui.component(function(props: Props): Node
 			local m = by_id:get()[item.value]
 			return m ~= nil and (m.harness == viewed() or (m.sources ~= nil and table.find(m.sources, viewed()) ~= nil))
 		end,
+		wrap_item = if browser then function(item, row)
+			if not item.details or not browser.details then return row end
+			return ui.column { w_full = true, rounded = Menu.row_radius(), bg = "$zeron.menu.selected",
+				row, browser.details() }
+		end else nil,
 		trailing_item = if browser then function(item, lit)
 			return ui.row { items = "center", gap = "$space.1",
 				ui.show(function() return shown_model:get() == item.value end,

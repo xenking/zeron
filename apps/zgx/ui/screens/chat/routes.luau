@@ -73,11 +73,15 @@ function M.efforts(j)
     return match.reasoning_efforts or {}
 end
 
+local function usable_speed(j, option)
+    return option.availability == "available" or (j.api_speed_probe == true and option.availability == "unknown")
+end
+
 function M.speeds(j)
     local modes = {}
     if j.session_id and (j.pending_model or not Accounts.tunable(j)) then return modes end
     for _, option in ipairs(j.speed_options or {}) do
-        if option.availability == "available" then table.insert(modes, option.mode) end
+        if usable_speed(j, option) and not table.find(modes, option.mode) then table.insert(modes, option.mode) end
     end
     return modes
 end
@@ -99,6 +103,7 @@ local compact = {
     ["gemini-3.1-pro"]="Gemini 3.1 Pro",
     ["gpt-5"]="GPT-5", ["gpt-5.4"]="GPT-5.4", ["gpt-5.5"]="GPT-5.5", ["gpt-5.6"]="GPT-5.6",
     ["gpt-5.3-codex"]="GPT-5.3 Codex", ["gpt-5.6-sol"]="GPT-5.6 Sol", ["gpt-5.6-terra"]="GPT-5.6 Terra",
+    ["gpt-6.2-sol"]="GPT-6.2 Sol", ["gpt-6.3-astra"]="GPT-6.3 Astra", ["gpt-6.3-luna"]="GPT-6.3 Luna",
 }
 function M.model_label(id)
     return compact[id] or id or "Jcode"
@@ -162,7 +167,7 @@ end
 function M.catalog(j)
     local models, sources, providers, seen = {}, {}, {}, {}
     local current = j.pending_model or j.model
-    local efforts, speeds = M.efforts(j), M.speeds(j)
+    local efforts = M.efforts(j)
     local routes = {}
     for _, route in ipairs(j.routes or {}) do
         local group = routes[route.model] or {sources={}}
@@ -210,7 +215,6 @@ function M.catalog(j)
             item.mark = M.mark(provider,id)
         end
         if id == current and not item.reason then
-            item.fast = table.find(speeds, "standard") ~= nil and table.find(speeds, "fast") ~= nil
             if #efforts > 0 then
                 item.effort, item.efforts = j.effort or "default", {}
                 if not j.effort and not table.find(efforts, "default") then
@@ -536,7 +540,7 @@ function M.models(c)
                             return title(function()return "Speed · "..(c.j().speed or "Default")end)
                         end),each(function()return c.j().speed_options end,function(v)
                             return column(ds.Button {v.mode,label=v.mode,size="sm",tone="secondary",
-                                disabled=v.availability~="available",on_click=function()c.cmd("speed",{mode=v.mode})end},
+                                disabled=not usable_speed(c.j(),v),on_click=function()c.cmd("speed",{mode=v.mode})end},
                                 if v.reason then text(v.reason) else nil)
                         end,function(v)return v.mode.."/"..v.availability end))
                     end))

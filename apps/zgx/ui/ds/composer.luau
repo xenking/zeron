@@ -863,6 +863,12 @@ return ui.component(function(props: Props): Node
 		return if props.keep then ui.state(`composer:{props.keep}:{key}`, initial) else ui.use_state(initial)
 	end
 	local pill_w = kept("pill_w", 0)
+	local trailing_seen = kept("trailing_w", 0)
+	local tall = ui.use_state(false)
+	local function inline_controls(width: number): Layout.Inline?
+		if not inline_wave then return nil end
+		return Layout.inline(width, trailing_seen:get(), read(props.expanded) == true or tall:get())
+	end
 	local function control_corner(): number
 		return control.nest("$zeron.composer.radius", Layout.BORDER)
 	end
@@ -872,7 +878,7 @@ return ui.component(function(props: Props): Node
 		editor = field,
 		width = function(peek: boolean?): number
 			local width = if peek then pill_w:peek() else pill_w:get()
-			return Layout.measurement(width, if inline_wave then control_corner() else nil).width
+			return (inline_controls(width) or Layout.measurement(width)).width
 		end,
 		estimate = function(line_height: number): Layout.Sample?
 			local line = ui.theme.get("zeron.composer.line")
@@ -883,8 +889,17 @@ return ui.component(function(props: Props): Node
 			return Layout.estimate_lines(1 + #value:find("\n", { limit = capped - 1 }), line_height)
 		end,
 	}
+	if inline_wave then
+		ui.effect(function()
+			local widest = Layout.inline(pill_w:get(), 0, true)
+			local sample = metrics.sample:get()
+			-- Only lift the button when the editor will still have at least
+			-- three lines after reclaiming the button's horizontal space.
+			tall:set(widest.narrow and sample ~= nil and sample.wrapped_height >= 3 * sample.line_height
+				and (sample.unwrapped_width > widest.width * 2 or #value:find("\n", { limit = 2 }) == 2))
+		end)
+	end
 	local head_h_seen = kept("head_h", 0)
-	local trailing_seen = kept("trailing_w", 0)
 	local footer_w = kept("footer_w", 0)
 	local right_w = kept("right_w", 0)
 	local model_w = kept("model_w", 0)
@@ -1055,21 +1070,25 @@ return ui.component(function(props: Props): Node
 	local previous_text_expanded = ui.use_state(read(props.expanded) == true)
 	local function layout_input(): Layout.Input
 		local _ = ui.theme.current:get()
-		local with_chip = false
+		local with_chip, with_image = false, false
 		if props.atoms then
 			for _, a in ipairs(props.atoms:get()) do
-				if a.data and a.data.media then with_chip = true break end
+				if a.data and a.data.media then
+					with_chip = true
+					if a.data.kind == "image" then with_image = true break end
+				end
 			end
 		end
 		return {
 			width = pill_w:get(),
 			sample = metrics.sample:get(),
 			trailing_width = trailing_seen:get(),
-			attach_right = inline_wave ~= nil,
+			inline = inline_controls(pill_w:get()),
+			image = with_image,
 			control_corner = control_corner(),
 			header_height = head_h_seen:get(),
 			header_gap = head_gap(),
-			expanded = with_chip or read(props.expanded) == true,
+			expanded = (with_chip and not inline_wave) or read(props.expanded) == true,
 			cargo = has_cargo(),
 			asking = asking(),
 			-- Only the full-width recording track needs an extra row.
@@ -1121,7 +1140,7 @@ return ui.component(function(props: Props): Node
 	end)
 	local view_geometry = ui.computed(function(): ViewGeometry
 		local g = frame_geometry:get()
-		local clip_h = ComposerMotion.clip_height(g, transition.destination:get())
+		local clip_h = if inline_wave then g.text.height else ComposerMotion.clip_height(g, transition.destination:get())
 		return { height = g.height, header_height = g.header_height,
 			text = { left = g.text.left, right = g.text.right, top = g.text.top, height = clip_h },
 			controls = g.controls, tray_inset = g.tray_inset }
@@ -2055,10 +2074,9 @@ return ui.component(function(props: Props): Node
 		},
 		ui.div {
 			absolute = true,
-			left = if inline_wave then nil else presented(function(g) return g.controls.leading.left end),
-			right = if inline_wave then presented(function(g)
-				return Layout.attach_inset(g.text.right, g.controls.trailing.right)
-			end) else nil,
+			left = presented(function(g)
+				return if inline_wave then Layout.attach_left(pill_w:get(), g.controls) else g.controls.leading.left
+			end),
 			bottom = presented(function(g) return g.controls.leading.bottom end),
 			ui.show(function()
 				if inline_wave and (dictating() or (spoken.waiting and spoken.waiting())) then return false end

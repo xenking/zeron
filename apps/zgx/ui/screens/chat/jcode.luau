@@ -452,7 +452,6 @@ function M.controls(session_id, model_open, slide)
 	local replying = ui.computed(require("@app/screens/shell/view").inline_answer)
 	local model = ui.state("jcode.model", nil)
 	local effort = ui.state("jcode.effort", nil)
-	local fast = ui.state("jcode.fast", false)
 	local function allowed()
 		local s = desktop:peek()
 		return editable(s) and s.j.online and not submitting and s.j.session_id == session_id:peek()
@@ -469,23 +468,6 @@ function M.controls(session_id, model_open, slide)
 		if not j then return end
 		set(model, j.pending_model or j.model)
 		set(effort, j.effort)
-		set(fast, j.speed == "fast")
-	end)
-	ui.effect(function()
-		local speed = if fast:get() then "fast" else "standard"
-		local j = desktop:peek().j
-		if allowed() and (j.speed or "standard") ~= speed and model:peek() == (j.pending_model or j.model)
-			and table.find(Routes.speeds(j), speed) then
-			command("speed", { mode = speed })
-		end
-	end)
-	ui.effect(function()
-		local value = effort:get()
-		local j = desktop:peek().j
-		if value and value ~= "default" and allowed() and value ~= j.effort
-			and model:peek() == (j.pending_model or j.model) and table.find(Routes.efforts(j), value) then
-			command("effort", { effort = value })
-		end
 	end)
 	-- A restored draft may name a route removed while the app was closed.
 	-- Show the native picker once. Dismissing it keeps the draft untouched.
@@ -648,7 +630,7 @@ function M.controls(session_id, model_open, slide)
 		can_send = can_send,
 		running = ui.computed(turn_running),
 		turn_running = turn_running,
-		model = model, effort = effort, fast = fast,
+		model = model, effort = effort,
 		on_model = function(id)
 			local j = desktop:peek().j
 			if not allowed() or not Routes.can_switch(j) or not Routes.available(j, id) or not Routes.supports_pending(j, id)
@@ -726,7 +708,7 @@ function M.controls(session_id, model_open, slide)
                         if not d then return "" end
                         return (d.questions and d.questions[1] and d.questions[1].question) or d.title
                     end,style="body",grow=1,min_w=0,truncate=true},
-                    Button {"Review",id="decision-review",size="sm",on_click=function()M.show("Decision")end},
+                    Button {"Review",id="decision-review",size="sm",shape="pill",on_click=function()M.show("Decision")end},
                 }
             end),
             require("@app/screens/chat/side_question") {

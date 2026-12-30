@@ -362,7 +362,12 @@ impl Worker {
                 // broader policy as a substitute for this session's route.
                 return Err("Update Jcode to select an account for this chat.".into());
             }
-            SetModel { .. } | CancelModel | Effort { .. } | Speed { .. } | Route { .. }
+            SetModel { .. }
+            | CancelModel
+            | Effort { .. }
+            | Speed { .. }
+            | PersistentBudget { .. }
+            | Route { .. }
                 if self.view.session_id.is_none() =>
             {
                 return self.view.draft_choice(command);
@@ -393,6 +398,11 @@ impl Worker {
                     self.view.route_blocked = false;
                 }
                 self.switch(state, Some(model));
+                if matches!(state, api::ModelSwitchState::Applied)
+                    && self.client.supports("runtime_info")
+                {
+                    self.runtime_info()?;
+                }
             }
             CancelModel => {
                 self.supports("queued_model_switch_v1")?;
@@ -447,7 +457,16 @@ impl Worker {
                     }
                 } else {
                     self.view.effort = Some(effort);
+                    self.refresh_duration()?;
                 }
+            }
+            PersistentBudget { minutes } => {
+                self.ensure_pin_setting(false)?;
+                if self.view.running || self.view.pending_model.is_some() {
+                    return Err("Wait for the turn to finish before changing its duration.".into());
+                }
+                self.view.check_minutes(minutes)?;
+                self.set_duration(minutes)?;
             }
             Speed { mode } => {
                 self.ensure_pin_setting(mode == api::SpeedMode::Standard)?;
@@ -616,7 +635,9 @@ impl Worker {
         self.view.routes = info.routes;
         self.usage_catalog();
         self.view.resolve_account();
-        Ok(())
+        self.view.api_speed_probe = self.view.matches_provider("OpenAI")
+            && self.view.auth_method.as_deref() == Some("api_key");
+        self.refresh_duration()
     }
 
     pub(super) fn models(&mut self) -> Result {

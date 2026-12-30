@@ -464,6 +464,9 @@ impl Worker {
                     self.view.effort = None;
                     self.view.speed = None;
                     self.view.speed_options.clear();
+                    self.view.persistent_budget = None;
+                    self.view.persistent_turn = None;
+                    self.view.api_speed_probe = false;
                     self.view.account = None;
                     self.view.serving_account = None;
                     self.view.auth_method = None;
@@ -835,6 +838,13 @@ impl Worker {
                 auth_method,
                 ..
             } if session_id == id => {
+                if model != self.view.model
+                    || provider != self.view.provider
+                    || account_label != self.view.account
+                {
+                    self.view.persistent_budget = None;
+                    self.view.persistent_turn = None;
+                }
                 self.view.model = model;
                 self.view.provider = provider;
                 self.view.effort = reasoning_effort;
@@ -849,6 +859,11 @@ impl Worker {
                     auth_method
                 };
                 self.view.resolve_account();
+                self.view.api_speed_probe = self.view.matches_provider("OpenAI")
+                    && self.view.auth_method.as_deref() == Some("api_key");
+            }
+            PersistentTurn { session_id, state } if session_id == id => {
+                self.view.persistent_turn = Some(state);
             }
             ModelSwitch {
                 session_id,

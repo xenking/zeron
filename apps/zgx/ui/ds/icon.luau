@@ -46,6 +46,7 @@ export type Name =
 	| "effort-xhigh"
 	| "fast-tier"
 	| "fast-tier-bold"
+	| "fast-tier-double"
 	| "star"
 	| "star-bold"
 	| "status-working"

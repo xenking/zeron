@@ -599,7 +599,7 @@ fn dictation_is_inline_and_never_opens_or_shrinks_the_chat() {
 }
 
 #[test]
-fn jcode_composer_stacks_attach_over_the_mic_on_wrap_and_keeps_the_editor() {
+fn jcode_composer_keeps_attach_on_the_left_and_grows_by_the_text_height() {
     for width in [832, 1320] {
         let (mut app, mut state, events) = fixture(width as f32);
         prepare_text(&mut app, width, 840);
@@ -608,49 +608,50 @@ fn jcode_composer_stacks_attach_over_the_mic_on_wrap_and_keeps_the_editor() {
         app.fill("#draft", "Review the draft");
         app.frames(40);
         let editor = app.ui.focused_editor().unwrap();
-        let check = |app: &mut TestApp, stacked: bool| {
+        let check = |app: &mut TestApp| {
             let attach = app.bounds("#composer-attach");
             let mic = app.bounds("#voice-start");
             let send = app.bounds("#send");
             let draft = app.bounds("#draft");
             assert!(
-                draft.x + draft.width <= attach.x && mic.x + mic.width < send.x,
+                attach.x + attach.width < draft.x
+                    && draft.x + draft.width < mic.x
+                    && mic.x + mic.width < send.x
+                    && (attach.y - mic.y).abs() <= 1.
+                    && (mic.y - send.y).abs() <= 1.,
                 "{width}: {draft:?}, {attach:?}, {mic:?}, {send:?}"
             );
-            if stacked {
-                assert!(
-                    (attach.x - mic.x).abs() < 1. && attach.y + attach.height < mic.y,
-                    "{width}: expected stack {attach:?}, {mic:?}"
-                );
-            } else {
-                assert!(
-                    attach.x + attach.width < mic.x && (attach.y - mic.y).abs() < 1.,
-                    "{width}: expected row {attach:?}, {mic:?}"
-                );
-            }
             assert_eq!(app.ui.focused_editor().unwrap().node, editor.node);
         };
         capture(&mut app, &format!("composer-compact-{width}"), width, 840);
-        check(&mut app, false);
+        check(&mut app);
+        let compact = app.bounds("#draft");
+        let initial = app.bounds("#chat-composer");
         editor.set_selection(6, 6);
         app.keys("shift+Enter");
         app.frames(40);
-        check(&mut app, true);
+        check(&mut app);
+        let grown = app.bounds("#chat-composer").height - initial.height;
+        assert!(
+            grown > 0. && grown <= compact.height + 1.,
+            "{width}: {grown} vs {compact:?}"
+        );
         assert_eq!(editor.value().get(), "Review\n the draft");
         app.keys("cmd+z");
         app.frames(40);
-        check(&mut app, false);
+        check(&mut app);
         assert_eq!(editor.value().get(), "Review the draft");
         assert_eq!(editor.selection(), (6, 6));
+        assert_eq!(app.bounds("#chat-composer").height, initial.height);
         let long = "Review the changes in both versions and explain the differences. ".repeat(4);
         app.fill("#draft", &long);
         app.frames(40);
         capture(&mut app, &format!("composer-wrapped-{width}"), width, 840);
-        check(&mut app, true);
+        check(&mut app);
         assert_eq!(editor.value().get(), long);
         app.fill("#draft", "Review");
         app.frames(40);
-        check(&mut app, false);
+        check(&mut app);
         editor.set_selection(3, 3);
         app.click("#composer-attach");
         let actions = events.borrow();
@@ -663,6 +664,34 @@ fn jcode_composer_stacks_attach_over_the_mic_on_wrap_and_keeps_the_editor() {
         assert!(events.borrow().iter().all(|e| e["op"] != "send"));
         assert_eq!(app.error(), None);
     }
+}
+
+#[test]
+fn jcode_composer_only_stacks_attachment_in_tall_narrow_fields() {
+    let (mut app, mut state, events) = fixture(664.);
+    prepare_text(&mut app, 664, 840);
+    state["j"]["skill_context"]["pinned"] = json!([]);
+    apply(&mut app, &state);
+    for (lines, stacked) in [(1, false), (2, false), (3, true), (1, false)] {
+        app.fill("#draft", &vec!["Draft"; lines].join("\n"));
+        app.frames(45);
+        capture(&mut app, &format!("compact-field-{lines}"), 664, 840);
+        let draft = app.bounds("#draft");
+        let plus = app.bounds("#composer-attach");
+        let mic = app.bounds("#voice-start");
+        let send = app.bounds("#send");
+        assert!(app.bounds("#chat-composer").width < 400.);
+        assert!(draft.x + draft.width <= plus.x && mic.x + mic.width < send.x);
+        if stacked {
+            assert!(plus.y + plus.height < mic.y && (plus.x - mic.x).abs() <= 1.);
+        } else {
+            assert!(plus.x + plus.width < mic.x && (plus.y - mic.y).abs() <= 1.);
+        }
+        app.frames(40);
+        assert_eq!(app.bounds("#composer-attach").x, plus.x);
+        assert_eq!(app.error(), None);
+    }
+    assert!(events.borrow().iter().all(|e| e["op"] != "send"));
 }
 
 #[test]

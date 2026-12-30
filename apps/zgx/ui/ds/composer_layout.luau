@@ -4,7 +4,7 @@ local LINE, ONE_LINE = 22, 47
 local TEXT_TOP, TEXT_BOTTOM, TEXT_MIN, TEXT_MAX = 16, 4, 76, 260
 local CONTROL, TEXT_SIDE, TEXT_OPEN_SIDE = 28, 8, 16
 local STEP = CONTROL + TEXT_SIDE
-local INLINE_CONTROLS = CONTROL + 2 * STEP
+local INLINE_NARROW = 400
 local INSET_LINE = (ONE_LINE - CONTROL) / 2
 local ACTIONS, ACTIONS_OVER, HYSTERESIS = 42, 3, 32
 M.BORDER = 1
@@ -12,11 +12,13 @@ M.TEXT_MIN_VIEWPORT = TEXT_MIN - TEXT_TOP - TEXT_BOTTOM
 M.TEXT_MAX_VIEWPORT = TEXT_MAX - TEXT_TOP - TEXT_BOTTOM
 
 export type Sample = { unwrapped_width: number, wrapped_height: number, line_height: number }
+export type Inline = { left: number, right: number, width: number, narrow: boolean, stack: boolean }
 export type Input = {
 	width: number,
 	sample: Sample?,
 	trailing_width: number,
-	attach_right: boolean?,
+	inline: Inline?,
+	image: boolean?,
 	control_corner: number,
 	header_height: number,
 	header_gap: number,
@@ -47,17 +49,25 @@ export type Geometry = {
 	controls: Controls,
 }
 
-local function open_right(attach_corner: number?): number
-	return if attach_corner then attach_corner - CONTROL / 2 + 2 * STEP else TEXT_OPEN_SIDE
+function M.measurement(width: number)
+	return { left = TEXT_OPEN_SIDE, width = math.max(0, width - M.BORDER * 2 - TEXT_OPEN_SIDE * 2) }
 end
 
-function M.measurement(width: number, attach_corner: number?)
-	return { left = TEXT_OPEN_SIDE, width = math.max(0, width - M.BORDER * 2 - TEXT_OPEN_SIDE - open_right(attach_corner)) }
+function M.inline(width: number, tail: number, tall: boolean): Inline
+	local narrow = width > 0 and width < INLINE_NARROW
+	local stack = narrow and tall
+	local left = if narrow then TEXT_OPEN_SIDE else INSET_LINE + STEP
+	local minimum = CONTROL + STEP + (if narrow and not stack then STEP else 0)
+	local right = INSET_LINE + TEXT_SIDE + math.max(tail, minimum)
+	return { left = left, right = right, width = math.max(0, width - M.BORDER * 2 - left - right),
+		narrow = narrow, stack = stack }
 end
 
-function M.attach_inset(text_right: number, inset: number): number
-	-- The recording controls can still be shrinking after the mic returns.
-	return math.min(text_right - STEP, inset + 2 * STEP)
+function M.attach_left(width: number, controls: Controls): number
+	if width <= 0 or width >= INLINE_NARROW then return controls.leading.left end
+	local inset = controls.trailing.right
+	local lift = controls.leading.bottom - inset
+	return width - 2 * M.BORDER - inset - CONTROL - 2 * STEP + lift
 end
 
 function M.estimate(text: string, line_height: number): Sample?
@@ -119,11 +129,9 @@ end
 function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 	local chrome = chrome_of(p.control_corner)
 	local tail = if p.trailing_width > 0 then p.trailing_width else CONTROL * 2 + TEXT_SIDE
-	-- The spinner and recording controls replace the attachment, so they can
-	-- use the same space without forcing an extra line.
-	if p.attach_right then tail = math.max(tail, INLINE_CONTROLS) end
-	local line_left = if p.attach_right then TEXT_OPEN_SIDE else INSET_LINE + STEP
-	local line_right = TEXT_SIDE + tail + INSET_LINE
+	local inline = p.inline
+	local line_left = if inline then inline.left else INSET_LINE + STEP
+	local line_right = if inline then inline.right else TEXT_SIDE + tail + INSET_LINE
 	local room = p.width - M.BORDER * 2 - line_left - line_right
 	local forced = p.expanded or p.cargo or p.asking or p.dictating
 	local next_text_expanded = previous_text_expanded
@@ -133,14 +141,12 @@ function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 			expanded = true
 		elseif p.sample == nil then
 			expanded = previous_text_expanded
-		elseif previous_text_expanded then
+		elseif previous_text_expanded and not inline then
 			expanded = p.sample.unwrapped_width > room - HYSTERESIS
 		else
 			expanded = p.sample.unwrapped_width > room
 		end
-		-- A temporarily wider recording strip must not latch the editor open
-		-- via the normal text hysteresis when dictation is cancelled.
-		if not p.attach_right or tail <= INLINE_CONTROLS then next_text_expanded = expanded end
+		next_text_expanded = expanded
 	end
 	local head = if p.cargo or p.asking then math.max(0, p.header_height) else 0
 	local line_height = if p.sample then math.max(1, p.sample.line_height) else LINE
@@ -151,9 +157,29 @@ function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 	local head_adjustment = if head > 0 then head + p.header_gap - TEXT_TOP else 0
 	local height = if expanded then box + head_adjustment + chrome.actions_height + M.BORDER * 2 else ONE_LINE + M.BORDER * 2
 	local natural_height = if expanded then natural_box + head_adjustment + chrome.actions_height + M.BORDER * 2 else height
-	local left = if expanded then TEXT_OPEN_SIDE else line_left
-	local right = if expanded then open_right(if p.attach_right then p.control_corner else nil) else line_right
-	local inset = if expanded then chrome.inset else INSET_LINE
+	local left = if expanded and not inline then TEXT_OPEN_SIDE else line_left
+	local right = if expanded and not inline then TEXT_OPEN_SIDE else line_right
+	local inset = if expanded and not inline then chrome.inset else INSET_LINE
+	local top = if expanded then (if head > 0 then head + p.header_gap else TEXT_TOP) else (ONE_LINE - compact_line) / 2
+	local viewport = if expanded then box - TEXT_TOP - TEXT_BOTTOM else compact_line
+	local lift = 0
+	if inline then
+		local pad = (ONE_LINE - compact_line) / 2
+		top = if head > 0 then head + p.header_gap else pad
+		local min_text = if p.expanded then TEXT_MIN + chrome.actions_height - pad * 2
+			elseif p.image then M.TEXT_MIN_VIEWPORT else compact_line
+		local needed = math.max(natural_text, min_text)
+		viewport = math.min(needed, M.TEXT_MAX_VIEWPORT)
+		height = top + viewport + pad + M.BORDER * 2
+		natural_height = top + needed + pad + M.BORDER * 2
+		if inline.stack then
+			if viewport >= compact_line + STEP then
+				lift = STEP
+			else
+				right = math.max(right, inset + 3 * STEP)
+			end
+		end
+	end
 	return {
 		width = math.max(0, p.width),
 		mode = if expanded then "expanded" else "compact",
@@ -170,14 +196,12 @@ function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 			left = left,
 			right = right,
 			width = math.max(0, p.width - M.BORDER * 2 - left - right),
-			top = if expanded then (if head > 0 then head + p.header_gap else TEXT_TOP) else (ONE_LINE - compact_line) / 2,
-			height = if expanded then box - TEXT_TOP - TEXT_BOTTOM else compact_line,
+			top = top,
+			height = viewport,
 		},
 		controls = {
-			-- With inline dictation the editor has no leading obstruction to
-			-- animate around. Lift the attachment one row above the microphone.
-			leading = if p.attach_right
-				then { left = 0, bottom = inset + (if expanded then STEP else 0), height = 0 }
+			leading = if inline and inline.narrow
+				then { left = 0, bottom = inset + lift, height = 0 }
 				else { left = inset, bottom = inset, height = CONTROL },
 			trailing = { right = inset, bottom = inset - 2, height = 32 },
 			voice = {

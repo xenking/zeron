@@ -150,7 +150,7 @@ return function(c,allowed)
         local function icon()
             if first_change() then return "clock-circle" end
             local first = pins(c)[1]
-            if not first then return "tuning" end
+            if not first then return "plus" end
             for _, skill in ipairs(view.j().skills or {}) do
                 local name, glyph = Skills.info(skill)
                 if name == first and glyph then return glyph end

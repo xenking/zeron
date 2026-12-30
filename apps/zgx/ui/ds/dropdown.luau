@@ -29,6 +29,9 @@ export type Item = {
 	src: string?,
 	emoji: string?,
 	description: string?,
+	-- A wrapped row can contain controls below the button. Measure the
+	-- wrapper so scrolling and keyboard navigation use the same bounds.
+	details: boolean?,
 	hint: string?,
 	hint_when_found: boolean?,
 	private: boolean?,
@@ -426,6 +429,7 @@ return ui.component(function(props: Props): Node
 			return ""
 		end
 		local v = if item.value ~= nil then tostring(item.value) else ""
+		if item.details then v ..= "\0details" end
 		return if item.hint
 			then `{v}\0{item.hint}\0{if item.hint_when_found then "found" else "always"}`
 			else v
@@ -464,12 +468,12 @@ return ui.component(function(props: Props): Node
 	local tall_h: { [string]: number } = {}
 	local remeasured = ui.use_state(0)
 	local function height_of(item: Item): number
-		return if item.description then tall_h[key_of(item)] or tall_row() else ROW
+		return if item.description or item.details then tall_h[key_of(item)] or tall_row() else ROW
 	end
 	local function row_at(list: { Item }, i: number): (number, number)
 		local top = INSET + (i - 1) * step()
 		for j = 1, i - 1 do
-			if list[j].description then
+			if list[j].description or list[j].details then
 				top += height_of(list[j]) - ROW
 			end
 		end
@@ -478,7 +482,7 @@ return ui.component(function(props: Props): Node
 	local function extent(list: { Item }): number
 		local h = list_h(#list)
 		for _, item in list do
-			if item.description then
+			if item.description or item.details then
 				h += height_of(item) - ROW
 			end
 		end
@@ -1169,6 +1173,13 @@ return ui.component(function(props: Props): Node
 						return ui.div {}
 					end
 					local item_label = item.label or ""
+					local function measure_row(size: { w: number, h: number })
+						local key = key_of(item)
+						if math.abs((tall_h[key] or 0) - size.h) >= 0.5 then
+							tall_h[key] = size.h
+							remeasured:set(remeasured:peek() + 1)
+						end
+					end
 					local r = row({
 						role = "option",
 						focus_on_press = if props.keep_open and props.search ~= false then false else nil,
@@ -1207,15 +1218,7 @@ return ui.component(function(props: Props): Node
 							choose(item.value)
 						end,
 						tall = item.description ~= nil,
-						on_resize = if measure and item.description
-							then function(size: { w: number, h: number })
-								local key = key_of(item)
-								if math.abs((tall_h[key] or 0) - size.h) >= 0.5 then
-									tall_h[key] = size.h
-									remeasured:set(remeasured:peek() + 1)
-								end
-							end
-							else nil,
+						on_resize = if measure and item.description and not item.details then measure_row else nil,
 						opacity = if item.disabled then ui.raw(0.45, "a choice out of reach, dimmed") else nil,
 						cursor = if item.disabled then "default" else nil,
 						tile(item),
@@ -1281,6 +1284,9 @@ return ui.component(function(props: Props): Node
 					}, false)
 					if props.wrap_item then
 						r = props.wrap_item(item, r)
+					end
+					if measure and item.details then
+						r = ui.column { w_full = true, on_resize = measure_row, r }
 					end
 					if not props.expanded then
 						return r

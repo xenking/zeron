@@ -706,6 +706,35 @@ fn explicit_removal_survives_late_snapshot_and_new_sdk_connection_without_saving
 }
 
 #[test]
+fn terminal_events_clear_the_previous_persistent_deadline_and_fallback() {
+    exercise(|w| {
+        for (state, end) in [
+            (
+                json!({"mode":"persistent","started_at":"2026-12-15T00:00:00Z","deadline":"2026-12-15T01:30:00Z"}),
+                json!({"ev":"turn_stopped","session_id":"s","reason":"cancelled","message":"Stop"}),
+            ),
+            (
+                json!({"mode":"fell_back_to_max"}),
+                json!({"ev":"turn_done","session_id":"s","success":true}),
+            ),
+        ] {
+            w.set_status("generating".into());
+            event(
+                w,
+                json!({"ev":"persistent_turn","session_id":"s","state":state}),
+            );
+            assert!(w.view.persistent_turn.is_some());
+            event(w, json!({"ev":"turn_done","session_id":"another"}));
+            assert!(w.view.persistent_turn.is_some());
+            event(w, end);
+            assert!(!w.view.running);
+            w.set_status("generating".into());
+            assert!(w.view.persistent_turn.is_none());
+        }
+    });
+}
+
+#[test]
 fn observed_turn_timing_requires_an_uninterrupted_accepted_prompt() {
     for recovery in [false, true] {
         let tmp = tempfile::tempdir_in("/tmp").unwrap();

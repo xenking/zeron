@@ -123,18 +123,11 @@ fn route(ui: &mut Window, model: &str, effort: &str, speed: &str) {
     pick_model(ui, model);
     ui.settle(|d| d.tab().draft.route.model.as_deref() == Some(model));
     ui.app.frames(32);
-    ui.app.keys("Escape");
-    ui.app.frames(24);
-    ui.app.click("#composer-effort");
-    ui.app.frames(24);
-    let choose = |ui: &mut Window, value: &str| {
-        let label = value[0..1].to_ascii_uppercase() + &value[1..];
-        ui.app.click(&format!(r#"role:option "{label}""#));
-    };
-    choose(ui, effort);
+    let label = effort[0..1].to_ascii_uppercase() + &effort[1..];
+    ui.app.click(&format!(r#"role:radio "Effort · {label}""#));
     ui.settle(|d| d.tab().draft.route.effort.as_deref() == Some(effort));
     ui.app.frames(25);
-    choose(ui, speed);
+    ui.app.click(&format!("#model-picker-{speed}"));
     ui.settle(|d| json!(d.tab().draft.route.speed) == speed);
     ui.app.frames(16);
     let name = ui.desk.borrow().tab().host.name.clone();

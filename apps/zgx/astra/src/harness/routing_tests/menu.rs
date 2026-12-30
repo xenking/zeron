@@ -419,6 +419,163 @@ fn sources_filter_first_and_bind_all_four_fields_only_on_selection() {
     })
 }
 
+fn astra(state: &mut Value) {
+    sample(state);
+    let j = &mut state["j"];
+    for route in j["routes"].as_array_mut().unwrap() {
+        if route["model"] == "gpt-5.4" {
+            route["model"] = json!("gpt-6.3-astra");
+            route["reasoning_efforts"] =
+                json!(["low", "medium", "high", "xhigh", "max", "persistent"]);
+        }
+    }
+    j["models"][2] = json!("gpt-6.3-astra");
+    j["model"] = json!("gpt-6.3-astra");
+    j["speed_options"][2] = json!({"mode":"ultrafast","availability":"available"});
+    j["speed"] = json!("ultrafast");
+    j["effort"] = json!("persistent");
+    j["running"] = json!(false);
+    j["persistent_budget"] = json!({"minutes":720,"default_minutes":1440,"min_minutes":1,"max_minutes":1440,"supported":true});
+}
+
+#[test]
+fn model_toolbar_does_not_downgrade_ultrafast_or_mix_speed_with_effort() {
+    window(|app, state, trace| {
+        astra(state);
+        publish(app, state);
+        app.frames(36);
+        capture(app, "model-ultrafast", 1320, 846);
+        assert!(app.find("#composer-host").is_none());
+        assert!(app.find(r##"#composer-effort >> ~"Persistent""##).is_none());
+        let effort = app.bounds("#composer-effort");
+        let speed = app.bounds("#composer-speed");
+        let model = app.bounds("#composer-model");
+        assert!(effort.x + effort.width <= speed.x + 1. && speed.x + speed.width <= model.x + 1.);
+        app.click("#composer-model");
+        app.frames(28);
+        capture(app, "model-astra", 1320, 846);
+        assert!(app.find("#model-picker-ultrafast").is_some());
+        assert!(app.find(r#"role:radio "Effort · Persistent""#).is_some());
+        app.keys("Escape");
+        app.frames(24);
+        app.click("#composer-speed");
+        app.frames(24);
+        capture(app, "model-speeds", 1320, 846);
+        assert!(!app.tree().contains("option \"Persistent\""));
+        assert!(app.find(r#"role:option "Super Fast""#).is_some());
+        let writes = || {
+            trace
+                .borrow()
+                .iter()
+                .filter_map(|e| {
+                    let a = &e["arg"];
+                    matches!(
+                        a["kind"].as_str(),
+                        Some("effort" | "speed" | "route" | "set_model")
+                    )
+                    .then_some(a.clone())
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(writes().is_empty(), "{:?}", writes());
+        app.click(r#"role:option "Fast""#);
+        app.frames(22);
+        assert_eq!(writes().len(), 1);
+        assert_eq!(writes()[0]["mode"], "fast");
+        state["j"]["speed"] = json!("fast");
+        publish(app, state);
+        app.frames(22);
+        app.click("#composer-model");
+        app.frames(25);
+        app.click("#model-picker-ultrafast");
+        app.frames(12);
+        assert_eq!(writes().len(), 2);
+        assert_eq!(writes()[1]["mode"], "ultrafast");
+        state["j"]["speed_options"][2]["availability"] = json!("unavailable");
+        publish(app, state);
+        app.frames(26);
+        assert!(app.find("#model-picker-ultrafast").is_none());
+        assert_eq!(writes().len(), 2);
+        app.click("#model-picker-standard");
+        app.frames(12);
+        assert_eq!(writes()[2]["mode"], "standard");
+        state["j"]["speed"] = json!("standard");
+        publish(app, state);
+        app.keys("Escape");
+        app.frames(28);
+        assert!(app.find("#composer-speed").is_none());
+        assert!(app.find("#composer-effort").is_some());
+        assert_eq!(writes().len(), 3);
+        assert!(writes().iter().all(|r| r["kind"] == "speed"));
+        capture(app, "model-standard", 1320, 846);
+    });
+}
+
+#[test]
+fn persistent_time_is_edited_inline_without_picking_a_model_or_sending() {
+    window(|app, state, trace| {
+        astra(state);
+        state["draft"]["text"] = json!("Keep this prompt");
+        publish(app, state);
+        app.frames(28);
+        app.click("#composer-model");
+        app.frames(28);
+        let durations = || {
+            trace
+                .borrow()
+                .iter()
+                .filter_map(|e| e["arg"]["minutes"].as_u64())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(app.error(), None);
+        app.click("#model-time-60");
+        app.frames(16);
+        assert_eq!(durations(), [60]);
+        state["j"]["persistent_budget"]["minutes"] = json!(60);
+        publish(app, state);
+        app.frames(20);
+        for denied in ["0", "1441", "1.5", "ten"] {
+            app.fill("#model-minutes", denied);
+            app.keys("Enter");
+            app.frames(12);
+            assert_eq!(durations(), [60]);
+        }
+        app.fill("#model-minutes", "90");
+        app.frames(16);
+        capture(app, "model-custom-time", 1320, 846);
+        app.keys("Enter");
+        app.frames(12);
+        assert_eq!(durations(), [60, 90]);
+        state["j"]["persistent_budget"]["minutes"] = json!(90);
+        publish(app, state);
+        app.keys("Escape");
+        app.frames(30);
+        app.click("#composer-effort");
+        app.hover("#draft");
+        app.frames(34);
+        capture(app, "model-efforts", 1320, 846);
+        assert_eq!(app.text("#effort-minutes"), "90");
+        app.click("#effort-time-240");
+        app.frames(12);
+        assert_eq!(durations(), [60, 90, 240]);
+        state["j"]["running"] = json!(true);
+        publish(app, state);
+        app.frames(20);
+        assert!(app.find("#effort-minutes").is_none());
+        state["j"]["running"] = json!(false);
+        state["j"]["persistent_budget"] = Value::Null;
+        publish(app, state);
+        app.frames(22);
+        assert!(app.find("#effort-minutes").is_none());
+        assert_eq!(app.text("#draft"), "Keep this prompt");
+        assert!(!trace.borrow().iter().any(|e| e["op"] == "send"
+            || matches!(
+                e["arg"]["kind"].as_str(),
+                Some("effort" | "speed" | "route" | "set_model")
+            )));
+    });
+}
+
 #[test]
 fn route_popup_reads_every_window_and_only_offers_current_settings() {
     window(|app, state, trace| {

@@ -103,7 +103,7 @@ fn classify(event: &Value) -> Option<Tag> {
             _ => return None,
         },
         "command" => match arg["kind"].as_str()? {
-            "route" | "set_model" | "effort" | "speed" => ("model", "change"),
+            "route" | "set_model" | "effort" | "speed" | "persistent_budget" => ("model", "change"),
             "models" | "usage" | "routing" => ("model", "open"),
             "edit" | "remove" | "steer" | "promote" | "reorder" | "hold" | "mode" => {
                 ("queue", "change")

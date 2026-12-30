@@ -1,4 +1,4 @@
-# Zeron Jcode 0.7.0 for macOS
+# Zeron Jcode 0.7.1 for macOS
 
 This fork runs Zeron's desktop interface against Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -154,11 +154,19 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   draft. It sends the path as context with the next message. Removing
   a folder only updates future messages. Click a branch or the change
   count to choose a repository. The main working folder stays unchanged.
-* Choose a source, model, effort and speed below the composer. Select
+* Click the model below the composer. The selected row shows the effort
+  levels and speeds supported by that route. Choose **1×** for standard
+  speed, one bolt for Fast or two for Super Fast. In the toolbar, the
+  effort icon and active bolts open separate menus. Standard hides the bolts.
+  Select
   **Routing & limits** to inspect the active route and available limit windows.
   Refresh balances explicitly. A missing limit is unknown.
   The server creates a session on first send. If it rejects a setting,
   review the held draft and choose an available route before sending.
+* On supported ChatGPT sessions, choose **Persistent** to set the time
+  for future turns. Select a preset or enter minutes and press Return.
+  Jcode accepts 1 to 1440 minutes and defaults to 24 hours. A change
+  stays in this chat. Older hosts and other routes keep their own limits.
 * Right-click a tab to open it beside the active conversation. The
   keyboard follows the selected pane. A narrow window shows one pane
   until there is room for the group. Relaunch restores the local layout
@@ -166,8 +174,9 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
 * Drag the edge of a scrollable panel above the editor to change its
   height. Drag the inside edge of the right panel to change its width.
   The grip appears on hover. Double-click the grip to reset it.
-* Paste or drop a file at the cursor. The plus sits to the left of the
-  microphone in a single line and above it in a taller editor. Click a
+* Paste or drop a file at the cursor. The plus sits on the left in chat.
+  Narrow panes and feedback forms group it with the microphone on the
+  right. The plus moves above the microphone when both fit. Click a
   thumbnail or file name to inspect the stored copy in the right panel.
   **Fit** follows the panel as it changes size. Use the arrows to switch
   between attachments in reading order.

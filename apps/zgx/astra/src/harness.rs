@@ -31,6 +31,7 @@ mod input;
 pub(crate) mod pastes;
 #[cfg(test)]
 mod peer_tests;
+mod persistent;
 #[cfg(test)]
 mod replay_tests;
 mod resume;
@@ -184,6 +185,9 @@ pub enum Command {
     CancelModel,
     Effort {
         effort: String,
+    },
+    PersistentBudget {
+        minutes: u16,
     },
     Route {
         account: Option<String>,
@@ -388,6 +392,8 @@ pub struct DraftRoute {
     pub api_method: Option<String>,
     pub effort: Option<String>,
     pub speed: Option<api::SpeedMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persistent_minutes: Option<u16>,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -455,6 +461,13 @@ pub struct View {
     pub effort: Option<String>,
     pub speed: Option<api::SpeedMode>,
     pub speed_options: Vec<api::SpeedOption>,
+    pub persistent_budget: Option<api::PersistentBudget>,
+    pub persistent_turn: Option<api::PersistentTurnState>,
+    // Keep an explicit draft choice across catalog refreshes. A server
+    // default must not silently replace a saved duration.
+    #[serde(skip)]
+    pending_minutes: Option<u16>,
+    pub api_speed_probe: bool,
     pub draft_efforts: Vec<String>,
     pub route_blocked: bool,
     pub prompt_tokens: Option<u64>,
@@ -1315,6 +1328,7 @@ impl Worker {
             "Idle" | "idle" | "Stopped" | "stopped" | "done" | "error"
         ) {
             self.view.egress = None;
+            self.view.persistent_turn = None;
         }
         self.view.running = matches!(
             status.as_str(),

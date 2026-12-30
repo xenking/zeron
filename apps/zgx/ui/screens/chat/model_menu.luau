@@ -35,48 +35,147 @@ local function rule()
 	return ui.div { w_full = true, h = 1, bg = "$border.subtle", shrink = 0 }
 end
 
-local function levels(c)
-	local function speed() return c.j().speed == "fast" end
-	local function has_speed()
-		local values = Routes.speeds(c.j())
-		return table.find(values, "fast") ~= nil and table.find(values, "standard") ~= nil
+function M.bolt(mode)
+	return if mode == "ultrafast" then "fast-tier-double" else "fast-tier"
+end
+
+function M.speedName(mode)
+	return if mode == "ultrafast" then "Super Fast" elseif mode == "fast" then "Fast" else "Standard"
+end
+
+-- Each list is the server's offer for the selected route. A model switch
+-- can revoke an item between pointer down and pointer up.
+function M.choose(c, kind, value)
+	local j = c.j()
+	if Routes.blocked(j) then return end
+	if kind == "effort" and value ~= j.effort and table.find(Routes.efforts(j), value) then
+		c.cmd("effort", { effort = value })
+	elseif kind == "speed" and value ~= j.speed and table.find(Routes.speeds(j), value) then
+		c.cmd("speed", { mode = value })
 	end
-	local function choices() return Routes.efforts(c.j()) end
-	return ui.show(function() return #choices() > 0 or has_speed() end, function()
-		return ui.column { w_full = true, rule(),
-			ui.row { w_full = true, p = "$space.1", gap = "$space.1", items = "center",
-				ui.each(ui.computed(choices), function(value)
-					local function selected() return (c.j().effort or "default") == value end
-					local name = M.name(value)
-					return ds.Button {
-						label = "Effort · " .. name, tooltip = name, size = "sm", px = "$space.2",
-						tone = "ghost", gap = "$space.1", role = "radio", checked = selected,
-						bg = function() return if selected() then "$zeron.menu.selected" else "#00000000" end,
-						on_click = function()
-							if not selected() and table.find(choices(), value) then c.cmd("effort", { effort = value }) end
-						end,
-						ds.Icon { name = M.icon(value), size = 16, color = M.ink(value) },
-						ui.show(selected, ui.text { name, color = "$text.primary" }),
-					}
-				end, { key = function(v) return v end, direction = "row", flex_wrap = true, items = "center", gap = 2, grow = 1, basis = 0, min_w = 0 }),
-				ui.show(has_speed, function()
-					return ds.Button {
-						id = "model-picker-fast", label = "Fast mode", tooltip = function() return if speed() then "Use standard speed" else "Use fast speed" end,
-						role = "switch", checked = speed, size = "sm", icon = true, tone = "ghost",
-						on_click = function()
-							if has_speed() then c.cmd("speed", {mode = if speed() then "standard" else "fast"}) end
-						end,
-						ds.Icon { name = function() return if speed() then "fast-tier-bold" else "fast-tier" end,
-							color = function() return if speed() then "$warning" else "$text.secondary" end, size = 16 },
-					}
-				end),
+end
+
+local presets = { 60, 240, 720, 1440 }
+
+local function time_name(minutes)
+	return if minutes % 60 == 0 then tostring(minutes / 60) .. "h" else tostring(minutes) .. "m"
+end
+
+function M.effortHint(j)
+	local label = "Reasoning effort · " .. M.name(j.effort or "default")
+	if j.effort ~= "persistent" then return label end
+	if j.running and j.persistent_turn then
+		if j.persistent_turn.mode == "fell_back_to_max" then return label .. " · Running at Max" end
+		local until_time = j.persistent_turn.deadline
+		if until_time then return label .. " · Until " .. string.sub(until_time, 12, 16) .. " UTC" end
+	end
+	return if j.persistent_budget then label .. " · " .. time_name(j.persistent_budget.minutes) else label
+end
+
+function M.duration(c, prefix)
+	local function budget()
+		local j = c.j()
+		local v = j.persistent_budget
+		if v and v.supported and j.effort == "persistent" and not j.running
+			and (not j.session_id or not j.pending_model) and not Routes.blocked(j)
+			and table.find(Routes.efforts(j), "persistent") then return v end
+		return nil
+	end
+	local function scope()
+		local v = budget()
+		if v then return (c.j().pending_model or c.j().model or "") .. "/" .. tostring(v.minutes) end
+	end
+	return ui.presence(scope, function()
+		local v = budget()
+		if not v then return ui.div {} end
+		local text = ui.use_state(if table.find(presets, v.minutes) then "" else tostring(v.minutes))
+		local function valid(minutes)
+			local live = budget()
+			return live and minutes and minutes >= live.min_minutes and minutes <= live.max_minutes
+		end
+		local function choose(minutes)
+			if valid(minutes) and minutes ~= budget().minutes then
+				c.cmd("persistent_budget", { minutes = minutes })
+			end
+		end
+		local function value()
+			local s = text:get()
+			return if string.match(s, "^%d+$") then tonumber(s) else nil
+		end
+		local buttons = {}
+		for _, n in ipairs(presets) do
+			if not valid(n) then continue end
+			local selected = n == v.minutes
+			table.insert(buttons, ds.Button {
+				id = prefix .. "-time-" .. n, label = "Persistent · " .. time_name(n),
+				size = "xs", px = "$space.2", tone = if selected then "secondary" else "ghost",
+				role = "radio", checked = selected, on_click = function() choose(n) end,
+				time_name(n),
+			})
+		end
+		local function apply() choose(value()) end
+		return ui.row { w_full = true, items = "center", gap = 2, flex_wrap = true,
+			ds.Icon { name = "clock-circle", color = "$text.secondary", size = 14 },
+			ui.row { items = "center", gap = 2, table.unpack(buttons) },
+			ui.div { grow = 1 },
+			ui.row { gap = 2, items = "center",
+				ds.TextField { input_id = prefix .. "-minutes", value = text, name = "Persistent minutes", size = "sm",
+					w = 61, placeholder = "min", inputmode = "numeric", select_on_focus = true,
+					on_key = function(e)
+						if e.key == "Enter" then apply() return true end
+						return false
+					end },
+				ui.show(function() return text:get() ~= "" end, ds.Text { "min", tone = "secondary", style = "caption" }),
+				ds.Button { id = prefix .. "-apply", size = "xs", icon = true, tone = "ghost", label = "Apply duration",
+					tooltip = tostring(v.min_minutes) .. "–" .. tostring(v.max_minutes) .. " min",
+					disabled = function() return not valid(value()) or value() == v.minutes end,
+					on_click = apply, ds.Icon { name = "check", size = 14 } },
 			},
 		}
 	end)
 end
 
--- The sources column uses the space beside the effort controls too.
-local SIDE_EXTRA = 26
+local function levels(c)
+	local function efforts() return Routes.efforts(c.j()) end
+	local function speeds() return Routes.speeds(c.j()) end
+	local function bg(selected)
+		return function() return if selected() then "$zeron.menu.selected" else "#00000000" end
+	end
+	return ui.show(function() return not Routes.blocked(c.j()) and (#efforts() > 0 or #speeds() > 1) end, function()
+		return ui.column { w_full = true, px = "$space.1", pb = "$space.1", gap = "$space.1",
+			ui.row { w_full = true, gap = "$space.1", items = "center", flex_wrap = true,
+				ui.each(ui.computed(efforts), function(value)
+					local function selected() return (c.j().effort or "default") == value end
+					local name = M.name(value)
+					return ds.Button {
+						label = "Effort · " .. name, tooltip = name, size = "xs", px = "$space.1",
+						tone = "ghost", gap = "$space.1", role = "radio", checked = selected, bg = bg(selected),
+						on_click = function() M.choose(c, "effort", value) end,
+						ds.Icon { name = M.icon(value), size = 16, color = M.ink(value) },
+						ui.show(selected, ui.text { name, color = "$text.primary" }),
+					}
+				end, { key = function(v) return v end, direction = "row", flex_wrap = true, items = "center", gap = 2 }),
+				ui.div { grow = 1 },
+				ui.show(function() return #speeds() > 1 end, function()
+					return ui.each(ui.computed(speeds), function(mode)
+						local function selected() return (c.j().speed or "standard") == mode end
+						local name = M.speedName(mode)
+						return ds.Button {
+							id = "model-picker-" .. mode, label = "Speed · " .. name, tooltip = name,
+							size = "xs", px = "$space.1", tone = "ghost", role = "radio", checked = selected, bg = bg(selected),
+							on_click = function() M.choose(c, "speed", mode) end,
+							if mode == "standard" then ui.text { "1×" }
+							else ds.Icon { name = M.bolt(mode), size = 16,
+								color = function() return if selected() then "$warning" else "$text.secondary" end },
+						}
+					end, { key = function(v) return v end, direction = "row", gap = 2, items = "center" })
+				end),
+			},
+			M.duration(c, "model"),
+		}
+	end)
+end
+
 local function sources(current, starred, models, input, limit, height)
 	local search, focused, cursor = ui.use_state(""), ui.use_state(false), ui.use_state(nil)
 	local refs = {}
@@ -142,7 +241,7 @@ local function sources(current, starred, models, input, limit, height)
 				end
 			end,
 			clearable = true, escape_clears = true, w_full = true, size = "sm" },
-		ui.scroll { w_full = true, max_h = function() return limit() + SIDE_EXTRA end, fade = {8, 8}, fade_overflow = true,
+		ui.scroll { w_full = true, max_h = function() return limit() end, fade = {8, 8}, fade_overflow = true,
 			ui.each(matching, function(initial, _, item)
 				local ref = ui.ref()
 				refs[initial.id] = ref
@@ -215,8 +314,9 @@ function M.browser(c)
 		return (not j.route_pin or j.model == id) and Routes.supports_pending(j,id)
 	end
 	return {
-		resize = { id = "model-resize", label = "Resize model list", chrome = 130,
-			side_height = function() return source_height:get() - SIDE_EXTRA end },
+		details = function() return levels(c) end,
+		resize = { id = "model-resize", label = "Resize model list", chrome = 100,
+			side_height = function() return source_height:get() end },
 		width = function()
 			local size = ui.window and ui.window.size and ui.window.size:get()
 			return math.min(564, (size and size.width or 760) - 24)
@@ -246,8 +346,7 @@ function M.browser(c)
 				ui.row { w_full = true, items = "stretch",
 					sources(source, starred, models, input, limit, source_height),
 					ui.div { w = 1, bg = "$border.subtle", shrink = 0 },
-					ui.column { grow = 1, min_w = 0, basis = 0, list,
-						ui.show(function() return selected(source:get()) end, function() return levels(c) end) },
+					ui.column { grow = 1, min_w = 0, basis = 0, list },
 				},
 				ui.show(c.can_route, function()
 					return ui.column { w_full = true, rule(),
