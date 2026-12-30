@@ -96,6 +96,12 @@ fn only_an_unblocked_compose_shares_choices_and_held_delivery_stays_local() {
     d.text = "continue".into();
     let doc = encode(tmp.path(), &d, true).unwrap().unwrap();
     assert_eq!(doc.reasoning_effort, None);
+    d.route.blocked = false;
+    d.route.model = Some("provider@private-account:model".into());
+    let mut hinted = encode(tmp.path(), &d, true).unwrap().unwrap();
+    assert!(hinted.model.is_none() && hinted.reasoning_effort.is_none());
+    hinted.model.clone_from(&d.route.model);
+    assert!(decode(hinted).is_err());
     d.uncertain = true;
     assert!(encode(tmp.path(), &d, true).is_err());
     d.uncertain = false;

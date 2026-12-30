@@ -51,6 +51,18 @@ pub(super) struct Cache {
     drafts: HashMap<String, Option<(Digest32, Content, usize)>>,
 }
 impl Cache {
+    pub fn size(&self, mirror: &DesktopStateMirror, key: &str) -> usize {
+        // Draft bytes dominate a shared window. Reuse the length computed
+        // during decoding rather than encoding every sibling on each edit.
+        if let Some(panel) = key.strip_prefix("draft/")
+            && let Some(Some((_, _, size))) = self.drafts.get(panel)
+        {
+            return *size;
+        }
+        serde_json::to_vec(mirror.get(key).expect("live key"))
+            .expect("JSON value")
+            .len()
+    }
     pub fn invalidate(&mut self, key: &str) {
         if let Some(panel) = key.strip_prefix("draft/") {
             self.drafts.remove(panel);

@@ -88,6 +88,7 @@ fn check(doc: &DraftDoc) -> Result<(), ()> {
         || !doc.text.is_char_boundary(doc.cursor as usize)
         || doc.attachments.len() > 128
         || malformed_choice(doc)
+        || doc.model.as_ref().is_some_and(|m| m.contains('@'))
         || doc.text.len() > MAX_ENTRY_BYTES
         || serde_json::to_vec(doc).map_err(|_| ())?.len() > MAX_ENTRY_BYTES
     {
@@ -131,7 +132,10 @@ pub(super) fn encode(root: &Path, draft: &Draft, compose: bool) -> Result<Option
         reasoning_effort: None,
         attachments: vec![],
     };
-    if compose && !draft.route.blocked {
+    if compose
+        && !draft.route.blocked
+        && !draft.route.model.as_ref().is_some_and(|m| m.contains('@'))
+    {
         doc.model.clone_from(&draft.route.model);
         doc.reasoning_effort.clone_from(&draft.route.effort);
     }

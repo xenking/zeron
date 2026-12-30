@@ -227,3 +227,76 @@ fn bad_routes_and_foreign_draft_paths_are_filtered_without_looking_up_the_wrong_
     assert!(!document::native_id(&"a".repeat(129)));
     assert!(!document::native_id(""));
 }
+
+#[test]
+fn first_keystroke_and_close_guard_the_same_pair_of_keys() {
+    let mut m = DesktopStateMirror::default();
+    let mut blank = tabs(2);
+    blank.edits[0] = edit(0, "");
+    let ack = apply(&mut m, blank);
+    let owner = &ack.marked[0].1;
+    assert_eq!(owner.remote, None);
+    let close = || Write {
+        closed: vec![Closed {
+            scope: "host".into(),
+            panel: "p0".into(),
+            session: Some("s0".into()),
+            remote: None,
+        }],
+        ..Default::default()
+    };
+    let type_first = || Write {
+        edits: vec![edit(0, "typing")],
+        ..Default::default()
+    };
+    for w in [close(), type_first()] {
+        let plan = planned(&m, w, true);
+        assert_eq!(plan.batches.len(), 1);
+        for key in ["panel/p0", "draft/p0"] {
+            assert!(plan.batches[0].iter().any(|change| change.key == key));
+        }
+    }
+    apply(&mut m, type_first());
+    apply(&mut m, close());
+    assert_eq!(m.get("draft/p0").unwrap()["text"], "typing");
+}
+
+#[test]
+fn bulk_close_frees_room_before_new_edits_and_keeps_each_layout_valid() {
+    let mut m = DesktopStateMirror::default();
+    let published = apply(&mut m, tabs(127));
+    assert_eq!(m.keys().count(), 256);
+    let extra = || Write {
+        edits: vec![edit(127, "new")],
+        order: vec![Split::Leaf { id: "p127".into() }],
+        ..Default::default()
+    };
+    assert!(planned(&m, extra(), true).ack.refused);
+    let mut pending: Vec<_> = published
+        .marked
+        .into_iter()
+        .map(|(_, mark)| Closed {
+            scope: "test".into(),
+            panel: mark.panel,
+            session: mark.session,
+            remote: mark.remote,
+        })
+        .collect();
+    while !pending.is_empty() {
+        let ack = apply(
+            &mut m,
+            Write {
+                closed: pending.clone(),
+                ..extra()
+            },
+        );
+        assert!(!ack.refused && !ack.closed.is_empty());
+        pending.retain(|p| !ack.closed.contains(p));
+        assert_eq!(
+            Cache::default().read(&m, titles).unwrap().rows.len(),
+            pending.len()
+        );
+    }
+    assert!(!apply(&mut m, extra()).refused);
+    assert_eq!(m.get("draft/p127").unwrap()["text"], "new");
+}

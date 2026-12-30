@@ -162,7 +162,8 @@ impl Worker {
                         })?;
                         let plan = writer::plan(&m, &doc, &cache, w, &self.root, native);
                         ack = plan.ack;
-                        for changes in plan.batches {
+                        let mut batches = plan.batches.into_iter();
+                        while let Some(changes) = batches.next() {
                             if !closing && self.active.is_closed() {
                                 return Ok(());
                             }
@@ -177,7 +178,12 @@ impl Worker {
                                         // The reply only contains our keys, so reload the gap.
                                         m.replace(&connection.get(SPACE).map_err(|_| ())?);
                                         cache = Cache::default();
-                                        ack = Ack::default();
+                                        // Applied is authoritative for our keys. Discarding
+                                        // it would make our previous keystroke look like a
+                                        // conflicting edit once typing continued.
+                                        if batches.len() > 0 {
+                                            ack = Ack::default();
+                                        }
                                         break;
                                     }
                                     for entry in entries {

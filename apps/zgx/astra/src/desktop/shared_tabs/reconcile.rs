@@ -49,9 +49,9 @@ impl Tab {
             local,
             remote: row.stamp,
             detached: false,
+            pending: false,
         });
         self.sharing.issue = None;
-        self.sharing.prefer_local = false;
     }
 
     pub(super) fn receive(&mut self, row: &Row, store: &Store) -> Result<(), String> {
@@ -99,10 +99,9 @@ impl Tab {
             self.sharing.issue = None;
         }
         let prior = self.sharing.mark.as_ref();
-        let changed = self.sharing.prefer_local
-            || prior.map_or(local.is_some(), |p| {
-                p.local != local || p.session != self.target
-            });
+        let changed = prior.map_or(local.is_some(), |p| {
+            p.pending || p.local != local || p.session != self.target
+        });
         if let Some(r) = row {
             let remote_changed = prior.map_or(stamp.is_some(), |p| p.remote != stamp);
             if !changed {
@@ -205,8 +204,10 @@ impl Desktop {
         let mut panes = HashMap::new();
         let mut order = vec![];
         let mut close = Vec::new();
+        let mut separate = vec![];
         let mut rebind = Vec::new();
         let mut claimed = HashSet::new();
+        let retry = !shared.links[scope].refused;
         for (i, t) in self.tabs.iter_mut().enumerate() {
             if t.host.session_scope() != scope || !t.shareable(&self.rig) {
                 continue;
@@ -220,6 +221,21 @@ impl Desktop {
             }
             if t.sharing.mark.as_ref().is_some_and(|p| p.detached) {
                 continue;
+            }
+            // The same compose pane may turn into different sessions on two
+            // laptops. Never bind a newly submitted session to its peer's edits.
+            if t.target.is_some()
+                && let Some(m) = &t.sharing.mark
+                && m.session.is_none()
+                && doc
+                    .rows
+                    .iter()
+                    .find(|r| r.panel == m.panel)
+                    .is_some_and(|r| {
+                        r.session != t.target && (r.session.is_some() || r.stamp != m.remote)
+                    })
+            {
+                t.sharing = Local::default();
             }
             let panel = t.panel();
             let row = doc.rows.iter().find(|r| r.panel == panel).or_else(|| {
@@ -253,6 +269,9 @@ impl Desktop {
                 {
                     t.sharing.mark.as_mut().unwrap().detached = true;
                     t.sharing.issue = None;
+                    if self.visible.len() > 1 && self.visible.contains(&t.pane) {
+                        separate.push(Split::Leaf { id: t.pane.clone() });
+                    }
                 } else {
                     close.push(i)
                 }
@@ -266,7 +285,20 @@ impl Desktop {
                 // session can never take over an existing session binding.
                 if t.target.is_none() && r.session.is_some() {
                     let local = t.local_stamp();
-                    if t.sharing.mark.as_ref().is_some_and(|m| m.local == local) {
+                    let id = r.session.as_ref().unwrap();
+                    if !allowed(&self.rig, t.host.self_host_id.as_ref(), id)
+                        || t.check_direct_route(&self.rig, id).is_err()
+                    {
+                        continue;
+                    }
+                    if t.sharing
+                        .mark
+                        .as_ref()
+                        .is_some_and(|m| m.local == local && !m.pending)
+                        && t.draft.parked.is_empty()
+                        && t.draft.parked_files.is_empty()
+                        && t.draft.parked_pastes.is_empty()
+                    {
                         rebind.push((i, r));
                     } else if let Some(m) = &mut t.sharing.mark {
                         m.detached = true;
@@ -284,6 +316,9 @@ impl Desktop {
             }
             panes.insert(t.pane.clone(), id.clone());
             order.push(id);
+            if retry && matches!(t.sharing.issue, Some((_, _, Reason::Limit))) {
+                t.sharing.issue = None;
+            }
             redraw |= t.reconcile_draft(row, &self.store, &mut write);
         }
         for (i, row) in rebind {
@@ -328,6 +363,12 @@ impl Desktop {
             }
             shared.changed = true;
         }
+        // When a peer closes one half of a split, preserve any active
+        // draft as a separate local tab. Its sibling is no longer split.
+        if !separate.is_empty() && shared.incoming.is_null() {
+            shared.version += 1;
+            shared.incoming = json!({"version":shared.version.to_string(),"trees":separate});
+        }
         let mut local = geometry::map(&shared.trees, &panes);
         let mapped: HashSet<_> = geometry::layout(&local)
             .rows
@@ -345,6 +386,11 @@ impl Desktop {
             return redraw;
         }
         write.moved = shared.moves.get(scope).copied();
+        if write.moved.is_some() && shared.trees.is_empty() && !panes.is_empty() {
+            // The Luau tree is loaded separately from the window metadata.
+            // Do not advertise a placeholder flat strip while restoring it.
+            return redraw;
+        }
         if !write.edits.is_empty() || !write.closed.is_empty() || write.moved.is_some() {
             write.order = local;
             link.send(write);

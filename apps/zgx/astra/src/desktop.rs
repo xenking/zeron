@@ -708,7 +708,7 @@ impl Desktop {
                 self.notice = error;
             }
             if tab.draft_save_due(Instant::now()) {
-                self.shared.changed = true;
+                self.shared.edited(tab);
                 if let Err(error) = tab.save(&self.store) {
                     self.diagnostics.event("draft", "failed", None, 1);
                     dirty |= self.notice != error;
@@ -1454,7 +1454,7 @@ impl Desktop {
                 if i != self.active {
                     self.focus(i);
                 }
-                self.connect_shared_tab(i);
+                self.connect_chosen_tab(i);
             }
             "close_panes" => {
                 let current = tab.id;

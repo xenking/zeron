@@ -408,6 +408,7 @@ fn can_discover(socket: &Path) -> bool {
 }
 
 const SDK_REVISION: &str = "54ad114a11687ebd189feb9db91ffbf14c560c83";
+const BUNDLE_075: &str = "cd555c0c089eacd5fac80b7bc21821fe98412150";
 const BUNDLE_074: &str = "3227174fa150bbedc6533988b0b3926a3af5ccee";
 const BUNDLE_073: &str = "0d3dd9499e3a1b3fb4adc9bcc37e1cb31f4169fc";
 const BUNDLE_072: &str = "afa5f7eba24842544d9e2c4dc6f5dbff34ec4be2";
@@ -415,10 +416,12 @@ const BUNDLE_061: &str = "5dbd6da36bf4ca3e3449ced9a0a3e810a24b7f65";
 const BUNDLE_050: &str = "92b23c83b0ca637c6d556f76c9341bf808218b78";
 const BUNDLE_042: &str = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5";
 const PREVIOUS_BUNDLE: &str = "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261";
-fn bundle_revisions() -> [&'static str; 16] {
+fn bundle_revisions() -> [&'static str; 18] {
     [
         SDK_REVISION,
         &SDK_REVISION[..9],
+        BUNDLE_075,
+        &BUNDLE_075[..9],
         BUNDLE_074,
         &BUNDLE_074[..9],
         BUNDLE_073,
@@ -930,6 +933,14 @@ for line in sys.stdin:
         let (endpoint, identity) = bundle_endpoint(&base, &executable).unwrap();
         assert_eq!(endpoint, recent);
         assert_eq!(identity.git_hash.as_deref(), Some(BUNDLE_042));
+        for hash in [&BUNDLE_075[..9], BUNDLE_075] {
+            old.git_hash = Some(hash.to_owned());
+            let path = sdk::bundle_bridge::bundle_bridge_socket(&base, &old);
+            let _current = UnixListener::bind(&path).unwrap();
+            let (endpoint, identity) = bundle_endpoint(&base, &executable).unwrap();
+            assert_eq!(endpoint, path);
+            assert_eq!(identity.git_hash.as_deref(), Some(hash));
+        }
         symlink(temp.path().join("missing"), &current).unwrap();
         let (invalid, _) = bundle_endpoint(&base, &executable).unwrap();
         assert_eq!(invalid, current);

@@ -63,11 +63,8 @@ fn change(m: &DesktopStateMirror, group: &mut Vec<Change>, key: String, value: O
     }
 }
 
-fn fits(m: &DesktopStateMirror, batches: &[Vec<Change>]) -> bool {
-    let mut sizes: HashMap<_, _> = m
-        .keys()
-        .filter_map(|k| Some((k, serde_json::to_vec(m.get(k)?).ok()?.len())))
-        .collect();
+fn fits(m: &DesktopStateMirror, cache: &Cache, batches: &[Vec<Change>]) -> bool {
+    let mut sizes: HashMap<_, _> = m.keys().map(|k| (k, cache.size(m, k))).collect();
     for batch in batches {
         for c in batch {
             match &c.value {
@@ -98,7 +95,11 @@ pub(super) fn plan(
     let mut present: HashSet<_> = doc.rows.iter().map(|r| r.panel.clone()).collect();
     let mut groups = Vec::new();
     let mut fresh = HashMap::new();
-    for edit in write.edits {
+    // Free occupied slots first. A close must include the layout and both
+    // keys in one transaction, even when several hundred tabs are retired.
+    // After the ACK the next scan will pick up edits and any remaining closes.
+    let retiring = !write.closed.is_empty();
+    for edit in write.edits.into_iter().filter(|_| !retiring) {
         let panel = edit.panel;
         let row = doc.rows.iter().find(|r| r.panel == panel);
         let remote = row.and_then(|r| r.stamp);
@@ -141,17 +142,31 @@ pub(super) fn plan(
             block(Reason::Invalid);
             continue;
         }
-        let mut group = vec![];
         if row.is_none() {
             fresh.insert(panel.clone(), panel.clone());
             present.insert(panel.clone());
         }
-        if row.is_none_or(|r| r.session != edit.session) {
-            change(m, &mut group, key, Some(definition));
-        }
-        change(m, &mut group, format!("draft/{panel}"), next);
-        if !group.is_empty() {
-            groups.push(group)
+        let draft_key = format!("draft/{panel}");
+        let existing = m.get(&key);
+        let panel_value = if row.is_some_and(|r| r.session == edit.session) {
+            existing.cloned().unwrap_or(definition)
+        } else {
+            definition
+        };
+        // Jcode checks each listed key against expected_rev *before*
+        // suppressing unchanged values. This protects an empty panel racing
+        // its first keystroke, without bumping the unchanged panel's version.
+        if existing != Some(&panel_value) || m.get(&draft_key) != next.as_ref() {
+            groups.push(vec![
+                Change {
+                    key,
+                    value: Some(panel_value),
+                },
+                Change {
+                    key: draft_key,
+                    value: next,
+                },
+            ])
         }
         result.ack.marked.push((
             edit.pane,
@@ -161,29 +176,34 @@ pub(super) fn plan(
                 local: edit.local,
                 remote: stamp,
                 detached: false,
+                pending: false,
             },
         ));
     }
 
     let mut removed = HashSet::new();
     let mut obsolete = Vec::new();
-    for close in write.closed {
+    for close in write.closed.into_iter().take((MAX_CHANGES_PER_PUT - 2) / 2) {
         // Don't drop a newer draft that arrived while this client was offline.
         if doc.rows.iter().any(|row| {
             row.panel == close.panel && row.session == close.session && row.stamp == close.remote
         }) && removed.insert(close.panel.clone())
         {
             for prefix in ["panel", "draft"] {
-                change(m, &mut obsolete, format!("{prefix}/{}", close.panel), None);
+                obsolete.push(Change {
+                    key: format!("{prefix}/{}", close.panel),
+                    value: None,
+                });
             }
         }
         result.ack.closed.push(close);
     }
+    let moved = if retiring { None } else { write.moved };
     let mut layout = vec![];
-    if !fresh.is_empty() || !removed.is_empty() || write.moved.is_some() {
+    if !fresh.is_empty() || !removed.is_empty() || moved.is_some() {
         // On reconnect accept the peer's order, adding just the unpublished
         // panes. Only a local drag/resize can rearrange the existing panes.
-        let edited = if write.moved.is_some() || doc.trees.is_empty() {
+        let edited = if moved.is_some() || doc.trees.is_empty() {
             let allowed = present.into_iter().map(|k| (k.clone(), k)).collect();
             geometry::map(&write.order, &allowed)
         } else {
@@ -209,7 +229,7 @@ pub(super) fn plan(
             change(m, &mut layout, "splits".into(), Some(value));
         }
     }
-    result.ack.moved = write.moved;
+    result.ack.moved = moved;
     // Keep a panel and its draft together. Publish both layout keys atomically
     // once every new pane exists, and delete only explicitly retired keys.
     let mut batch = Vec::new();
@@ -226,7 +246,7 @@ pub(super) fn plan(
     if !batch.is_empty() {
         result.batches.push(batch)
     }
-    if !result.batches.is_empty() && !fits(m, &result.batches) {
+    if !result.batches.is_empty() && !fits(m, cache, &result.batches) {
         return Plan::refused(result.ack);
     }
     result

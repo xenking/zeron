@@ -121,7 +121,8 @@ class Handler(socketserver.StreamRequestHandler):
                 print(request, sequence, flush=True)
             if options.side_trace:
                 with options.side_trace.open('a') as out:
-                    out.write(json.dumps(dict(req=request, session=packet.get('session_id'))) + '\n')
+                    scope = dict(space=packet.get('space')) if request.startswith('desktop_state_') else {}
+                    out.write(json.dumps(dict(req=request, session=packet.get('session_id'), **scope)) + '\n')
                 if self.side(packet):
                     continue
             session = dict(session_id=options.session, title='Operator · Workspace checks',
@@ -147,6 +148,9 @@ class Handler(socketserver.StreamRequestHandler):
                                + (['side_questions_v1'] if options.side_trace else []) + owners, **hello)
             elif request == 'ping':
                 self.send('pong', tag)
+            elif request == 'desktop_state_subscribe' and options.desktop_tabs:
+                # This fixture can import old Desktop, but refuses live sync.
+                self.send('error', tag, code='permission_denied', message='No live sharing on this guest')
             elif request == 'desktop_state_get' and options.desktop_tabs:
                 if not first_read or self.session or packet.get('space') != 'desktop':
                     self.send('error', tag, code='permission_denied', message='Dedicated desktop reads only')

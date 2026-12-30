@@ -10,6 +10,8 @@ pub(super) struct Layout {
     focus: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     closed: Vec<shared_tabs::Closed>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_orders: Vec<String>,
 }
 #[derive(Serialize, Deserialize, PartialEq)]
 struct Slot {
@@ -96,6 +98,7 @@ impl Desktop {
             }
         }
         self.shared.closed = prior.closed.clone();
+        self.shared.resume_orders(&prior.pending_orders);
         self.layout = prior;
         if let Some(i) = self.tabs.iter().position(|t| t.pane == self.layout.focus) {
             self.focus(i);
@@ -148,6 +151,7 @@ impl Desktop {
                 .collect(),
             focus: self.tab().pane.clone(),
             closed: self.shared.closed.clone(),
+            pending_orders: self.shared.pending_orders(),
         };
         if self.layout != next {
             self.store

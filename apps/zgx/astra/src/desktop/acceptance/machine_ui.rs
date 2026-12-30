@@ -222,9 +222,23 @@ exec /usr/bin/nc -U "$HOME/peer.sock"
     assert!(!trace.contains("iVBOR") && !trace.contains("aW5saW5lCmNvbnRlbnQ="));
     assert!(!trace.contains("Keep the SSH draft"));
     assert_eq!(trace.matches("desktop_state_get").count(), 3);
+    let calls = trace
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap());
+    let mut subscriptions = 0;
+    for call in calls {
+        match call["req"].as_str() {
+            Some("desktop_state_get") => assert_eq!(call["space"], "desktop"),
+            Some("desktop_state_subscribe") => {
+                assert_eq!(call["space"], "zeron-tabs");
+                subscriptions += 1;
+            }
+            _ => {}
+        }
+    }
+    assert!(subscriptions > 0);
     for forbidden in [
         "desktop_state_put",
-        "desktop_state_subscribe",
         "send_message",
         "create_session",
         "queue_prompt",

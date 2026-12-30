@@ -24,6 +24,9 @@ pub(super) struct Mark {
     remote: Stamp,
     #[serde(default)]
     detached: bool,
+    // Keep the decision durable until its compare-and-set is acknowledged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pending: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -41,7 +44,6 @@ pub(super) struct Local {
     // a durable checkpoint, not on each token in any of the other 50 chats.
     signature: Option<(Stamp, bool, Stamp)>,
     issue: Option<(Stamp, Stamp, Reason)>,
-    prefer_local: bool,
     revision: u64,
 }
 
@@ -125,7 +127,26 @@ impl Shared {
             && self.incoming.is_null()
             && link.doc.as_ref().is_some_and(|doc| doc.rows.len() == count)
     }
+    pub fn pending_orders(&self) -> Vec<String> {
+        let mut hosts: Vec<_> = self.moves.keys().cloned().collect();
+        hosts.sort_unstable();
+        hosts
+    }
+    pub fn resume_orders(&mut self, hosts: &[String]) {
+        for host in hosts {
+            self.version += 1;
+            self.moves.insert(host.clone(), self.version);
+        }
+    }
+
+    pub fn edited(&mut self, tab: &Tab) {
+        self.changed = true;
+        if let Some(link) = self.links.get_mut(&tab.host.session_scope()) {
+            link.refused = false;
+        }
+    }
     pub fn close(&mut self, tab: &Tab) {
+        self.edited(tab);
         if let Some(mark) = tab.sharing.mark.as_ref().filter(|s| !s.detached)
             && !tab.managed
             && !tab.harness.view.read_only
@@ -136,6 +157,9 @@ impl Shared {
     fn remember_close(&mut self, scope: String, mark: &Mark) {
         self.closed
             .retain(|x| x.scope != scope || x.panel != mark.panel);
+        if let Some(link) = self.links.get_mut(&scope) {
+            link.refused = false;
+        }
         self.closed.push(Closed {
             scope,
             panel: mark.panel.clone(),
@@ -150,7 +174,6 @@ impl Shared {
                 if t.host.session_scope() == scope && !t.managed {
                     t.sharing.mark = Some(mark);
                     t.sharing.issue = None;
-                    t.sharing.prefer_local = false;
                 }
             } else {
                 // The user closed a pane while its first publication was in flight.

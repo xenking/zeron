@@ -145,6 +145,7 @@ impl Desktop {
                     local: None,
                     remote: None,
                     detached: false,
+                    pending: false,
                 });
                 if r.stamp.is_some()
                     && tab.edited.is_none()
@@ -168,6 +169,38 @@ impl Desktop {
         }
         self.shared.changed = true;
         Ok(())
+    }
+
+    // Clicking a restored tab is an explicit history request, including
+    // local copies kept after a peer closed them and pre-sync servers.
+    pub(in crate::desktop) fn connect_chosen_tab(&mut self, i: usize) {
+        let t = &self.tabs[i];
+        if t.harness.view.online
+            || t.harness.view.status == "Connecting"
+            || !t.shareable(&self.rig)
+            || !matches!(
+                t.host.profile,
+                Profile::ThisMac { .. } | Profile::Local { .. } | Profile::Iroh { .. }
+            )
+            || t.target
+                .as_ref()
+                .is_some_and(|id| t.check_direct_route(&self.rig, id).is_err())
+        {
+            return;
+        }
+        let scope = t.host.session_scope();
+        if self.tabs.iter().any(|s| {
+            let v = &s.harness.view;
+            !s.managed
+                && !s.pending
+                && !v.read_only
+                && v.online
+                && v.session_id == s.target
+                && s.host.session_scope() == scope
+                && v.host_id == s.host.self_host_id
+        }) {
+            self.tabs[i].connect();
+        }
     }
 
     pub(in crate::desktop) fn connect_shared_tab(&mut self, i: usize) {
@@ -256,7 +289,7 @@ impl Desktop {
             Some("mine") => {
                 let local = tab.local_stamp();
                 tab.mark(row, local);
-                tab.sharing.prefer_local = true;
+                tab.sharing.mark.as_mut().unwrap().pending = true;
             }
             Some("shared") => tab.receive(row, &self.store)?,
             _ => return Err(err.into()),

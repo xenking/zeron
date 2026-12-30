@@ -430,7 +430,10 @@ local function arranged(list: { Node }, incoming: { Node }): { Node }
             end
         end
         if rest then
-            table.insert(kept, keyed(rest, key_of(tree)))
+            local key = key_of(tree)
+            -- The old key may belong to a pane that just left this split.
+            local first = leaves(rest)[1]
+            table.insert(kept, keyed(rest, fresh_key(if wanted[key] then first else key, kept)))
         else
             table.insert(slots, #kept)
         end
@@ -438,7 +441,8 @@ local function arranged(list: { Node }, incoming: { Node }): { Node }
     local tail = slots[#slots] or #kept
     for i, tree in incoming do
         local first = leaves(tree)[1]
-        local key = fresh_key(previous[first] or first, kept)
+        local prior = previous[first]
+        local key = fresh_key(if prior and holds(tree, prior) then prior else first, kept)
         table.insert(kept, (slots[i] or tail) + i, keyed(tree, key))
     end
     return kept

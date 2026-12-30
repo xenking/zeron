@@ -13,11 +13,12 @@ from socketserver import BaseRequestHandler, ThreadingUnixStreamServer
 import sys
 import tempfile
 import time
-from threading import Thread
+from threading import Barrier, Lock, Thread
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jcode_pair import Pair
 from paired_workspace import connect
+from stream_live import LoopbackServer, Model
 
 SPACE = "zeron-tabs"
 
@@ -49,7 +50,7 @@ class Bridge(BaseRequestHandler):
                                 self.server.lookups.append(frame["session_ids"])
                             elif frame["req"] == "list_sessions":
                                 self.server.limits.append(frame.get("limit"))
-                            phase = next((stage for stage in ("concurrent", "choose", "opened", "resume", "pause", "bulk", "single")
+                            phase = next((stage for stage in ("concurrent", "streaming", "choose", "opened", "resume", "pause", "bulk", "single")
                                           if (self.server.base / stage).exists()), "connect")
                             self.server.calls.append((phase, frame["req"], frame.get("session_id"), frame.get("space")))
                         elif frame.get("ev") in ("desktop_state", "desktop_state_changed"):
@@ -67,14 +68,45 @@ def tabs(docs, *, final=False):
         assert docs["draft/" + slots[0]]["text"] == "Offline changes on laptop"
     for key, panel in docs.items():
         if key.startswith("panel/"):
-            assert panel == dict(v=1, kind="session", session_id=panel["session_id"])
+            if panel["kind"] == "compose":
+                assert panel == dict(v=1, kind="compose") and not final
+            else:
+                assert panel == dict(v=1, kind="session", session_id=panel["session_id"])
         if key.startswith("draft/"):
             assert set(panel) <= {"v", "text", "cursor", "model", "reasoning_effort", "attachments"}
     assert "upload-" not in json.dumps(docs)
-    return [panel["session_id"] for panel in panels]
+    return [panel.get("session_id") for panel in panels]
 
 
-def verify(stack, pair, count, reconnect, restore, newer):
+def local_stream(stack, base):
+    server = stack.enter_context(LoopbackServer(("127.0.0.1", 0), Model))
+    server.ready, server.lock = Barrier(1), Lock()
+    server.stamps, server.posts = {}, 0
+    server.chunks, server.interval = 40, .06
+    Thread(target=server.serve_forever, daemon=True).start()
+    stack.callback(server.shutdown)
+    (base / "stream").touch()
+    return server
+
+
+def check_stream(stream, peer, sid, query):
+    sends = [(phase, name, session) for phase, name, session, _ in peer.calls
+             if name.startswith("send_") or name in ("create_session", "queue_prompt")]
+    assert sends == ([("streaming", "send_message", sid)] if stream else []), sends
+    if not stream:
+        return
+    assert stream.posts == 1 and len(stream.stamps[0]) == stream.chunks
+    expected = " ".join(f"S{i:04}ж" for i in range(stream.chunks))
+    # Read the stored snapshot and journal without attaching a third chat window.
+    saved = query("peek_session", session_id=sid, limit=12)
+    assert saved["ev"] == "history" and saved["session_id"] == sid
+    turns = [(row["role"], row["content"]) for row in saved["messages"]]
+    assert turns == [("user", "stream test"), ("assistant", expected)], "Unexpected B history"
+
+
+def verify(stack, pair, count, reconnect, restore, newer, layout, media, stream=None):
+    if media:
+        (pair.base / "media").touch()
     pair.start(stack, embedded_bridge=True)
     query, caps = connect(stack, pair.api)
     assert "desktop_state_v1" in caps
@@ -94,6 +126,9 @@ def verify(stack, pair, count, reconnect, restore, newer):
         (pair.base / "restore").touch()
 
     (pair.base / "count").write_text(str(count))
+    if layout:
+        assert "desktop_splits_v1" in caps
+        (pair.base / "layout").touch()
     if reconnect:
         (pair.base / "reconnect").touch()
     for side in ("owner", "viewer"):
@@ -133,20 +168,20 @@ def verify(stack, pair, count, reconnect, restore, newer):
         assert (pair.base / side / "passed").exists()
 
     totals = Counter((phase, name) for phase, name, _, _ in peer.calls)
-    expected = [("single", ids[0]), ("choose", ids[1]), ("concurrent", ids[1])]
+    expected = [("single", ids[0]), ("opened" if layout else "choose", ids[1]), ("concurrent", ids[1])]
     if reconnect:
         expected.insert(1, ("resume", ids[0]))
     actual = [(phase, sid) for phase, name, sid, _ in peer.calls if name == "attach_session"]
     assert actual == expected, (actual, expected)
     writes = [space for _, name, _, space in peer.calls if name == "desktop_state_put"]
-    assert writes == [SPACE] * 3, (writes, totals)
-    assert not any(name.startswith("send_") or name in ("create_session", "queue_prompt")
-                   for _, name, _, _ in peer.calls)
+    assert writes == [SPACE] * (3 + int(layout) + (2 if media else 0) + (2 if stream else 0)), (writes, totals)
+    check_stream(stream, peer, ids[1], query)
     assert any(name == "desktop_state_subscribe" and space == SPACE for _, name, _, space in peer.calls)
     assert totals["bulk", "hello"] == 0
-    for phase in ("connect", "single", "bulk", "resume", "choose", "concurrent"):
+    for phase in ("connect", "single", "bulk", "resume", "opened", "choose", "streaming", "concurrent"):
         histories = totals[phase, "get_history_page"] + totals[phase, "get_history"]
-        assert histories == totals[phase, "attach_session"]
+        # TurnDone refreshes the transcript exactly once after the live deltas.
+        assert histories == totals[phase, "attach_session"] + int(stream is not None and phase == "streaming")
     assert not reconnect or totals["resume", "hello"] == 2  # focused chat and the state channel
     if "resolve_sessions_v1" in caps:
         assert peer.lookups and all(set(batch) <= set(ids) for batch in peer.lookups)
@@ -154,7 +189,7 @@ def verify(stack, pair, count, reconnect, restore, newer):
     else:
         assert not peer.lookups and 256 in peer.limits
     print("Iroh calls", sorted(totals.items()), flush=True)
-    docs, snapshots = {}, []
+    docs, snapshots, attachments = {}, [], []
     for event in peer.states:
         assert event["space"] == SPACE
         if event["ev"] == "desktop_state":
@@ -165,12 +200,21 @@ def verify(stack, pair, count, reconnect, restore, newer):
             else:
                 docs[entry["key"]] = entry["value"]
         snapshots.append(tabs(docs))
+        for key, value in docs.items():
+            if key.startswith("draft/") and value.get("attachments"):
+                assert media and "/private/tmp" not in json.dumps(value)
+                assert len(value["attachments"]) == 2
+                assert value["attachments"][1]["label"] == "details.md"
+                attachments.append(value["text"])
+    if media:
+        assert set(attachments) == {"Before [#image 1][#file 1] after" + suffix for suffix in ("", "!")}
     assert ids in snapshots and snapshots[-1] == ids[1:], [len(s) for s in snapshots]
     final = query("desktop_state_get", space=SPACE)
     assert tabs({e["key"]: e["value"] for e in final["entries"]}, final=True) == ids[1:]
     assert query("desktop_state_get", space="desktop")["rev"] == 0
     assert sorted(s["session_id"] for s in query("list_sessions", limit=count + len(hidden))["sessions"]) == sorted(ids + hidden)
-    print(f"PASS Iroh: {count} shared, {len(expected)} attaches, {count - 1} left, bidirectional drafts, conflict after restart, no prompts")
+    delivery = "one Iroh send, two live views, exact history" if stream else "no prompts"
+    print(f"PASS Iroh: {count} shared, {len(expected)} attaches, {count - 1} left, bidirectional drafts, conflict after restart, {delivery}")
 
 
 if __name__ == "__main__":
@@ -178,15 +222,23 @@ if __name__ == "__main__":
         raise SystemExit("Requires macOS with assertions enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jcode", type=Path)
+    parser.add_argument("--stream", action="store_true", help="Send from the viewer and stream a local SSE reply on both clients")
     parser.add_argument("--tabs", type=int, default=2, help="Share 2 to 99 tabs, plus one unshared control")
     parser.add_argument("--reconnect", action="store_true", help="Disconnect and connect before choosing B")
     parser.add_argument("--restore", action="store_true", help="Restart the owner with a larger session catalog")
     parser.add_argument("--newer", type=int, default=16, help="Total unshared chats on restart, e.g. 164 with resolve_sessions_v1")
+    parser.add_argument("--layout", action="store_true", help="Drag the split divider from both clients")
+    parser.add_argument("--media", action="store_true", help="Share an unsent inline PNG and file between private profiles")
     args = parser.parse_args()
+    if args.layout and args.tabs != 2:
+        parser.error("--layout requires two tabs")
     if not 2 <= args.tabs <= 99:
         parser.error("--tabs must be between 2 and 99")
     if not 1 <= args.newer <= 256 or (args.newer != 16 and not args.restore):
         parser.error("--newer accepts 1 to 256 with --restore")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="zj-tabs-") as folder, ExitStack() as stack:
-        verify(stack, Pair(Path(folder), [args.jcode.resolve(strict=True)]), args.tabs, args.reconnect, args.restore, args.newer)
+        base = Path(folder)
+        stream = local_stream(stack, base) if args.stream else None
+        pair = Pair(base, [args.jcode.resolve(strict=True)], provider=stream.server_port if stream else None)
+        verify(stack, pair, args.tabs, args.reconnect, args.restore, args.newer, args.layout, args.media, stream)

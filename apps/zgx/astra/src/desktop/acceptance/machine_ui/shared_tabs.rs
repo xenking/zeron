@@ -14,6 +14,214 @@ fn checkpoint(ui: &mut Window, count: usize) {
     });
 }
 
+// Neither process has read permission to the other's staging directory.
+fn preview() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut png = png::Encoder::new(&mut bytes, 48, 32);
+    png.set_color(png::ColorType::Rgba);
+    let pixels = (0..32)
+        .flat_map(|y| {
+            (0..48).flat_map(move |x| {
+                if (x + 2 * y) % 20 < 5 {
+                    [222, 212, 255, 255]
+                } else {
+                    [90, 69, 156, 255]
+                }
+            })
+        })
+        .collect::<Vec<u8>>();
+    png.write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
+    bytes
+}
+fn check_files(ui: &Window, edited: bool) -> String {
+    use crate::desktop::media::marker;
+    let d = ui.desk.borrow();
+    let t = d.tab();
+    assert!(t.target.is_none() && t.draft.inline);
+    let files = &t.draft.files;
+    assert_eq!(files.len(), 2);
+    assert!(files.iter().all(|p| p.starts_with(d.store.directory())));
+    assert_eq!(fs::read(&files[0]).unwrap(), preview());
+    assert_eq!(files[1].file_name().unwrap(), "details.md");
+    assert_eq!(fs::read(&files[1]).unwrap(), b"Two lines\nof detail.");
+    let body = format!(
+        "Before {}{} after{}",
+        marker(&files[0]),
+        marker(&files[1]),
+        if edited { "!" } else { "" }
+    );
+    assert_eq!(t.draft.text, body);
+    body
+}
+
+fn share_media(ui: &mut Window, base: &Path, b: &str, count: usize, viewer: bool) {
+    if !base.join("media").exists() {
+        return;
+    }
+    let active = ui.desk.borrow().tab().id;
+    assert_eq!(ui.desk.borrow().tab().target.as_deref(), Some(b));
+    if viewer {
+        let (new_chat, home) = {
+            let d = ui.desk.borrow();
+            (
+                d.tabs.iter().find(|t| t.target.is_none()).unwrap().id,
+                d.store.directory(),
+            )
+        };
+        let img = home.join("preview.png");
+        let file = home.join("details.md");
+        fs::write(&img, preview()).unwrap();
+        fs::write(&file, b"Two lines\nof detail.").unwrap();
+        ui.app.click(&format!("#jcode-tab-{new_chat}"));
+        ui.settle(|d| d.tab().id == new_chat && d.tab().harness.view.online);
+        ui.app.frames(16);
+        let text = "Before  after";
+        ui.app.fill("#draft", text);
+        act(
+            ui,
+            "attach",
+            json!({"paths":[img,file],"selection":{"text":text,"start":7,"end":7}}),
+        );
+        ui.settle(|d| d.tab().edited.is_none());
+        checkpoint(ui, count + 1);
+        check_files(ui, false);
+        ui.capture("iroh-viewer-media");
+        ui.settle(|d| d.tab().draft.text.ends_with("after!"));
+        check_files(ui, true);
+        ui.app.frames(24);
+        let pane = ui.desk.borrow().tab().pane.clone();
+        ui.app.click(&format!("#jcode-tab-{active}"));
+        ui.settle(|d| d.tab().id == active);
+        act(ui, "close_panes", json!({"ids":[pane]}));
+        checkpoint(ui, count);
+        wait(&base.join("media-closed"), || ui.settle(|_| true));
+    } else {
+        ui.settle(|d| {
+            d.machine_info()["shared_tabs"]
+                .as_array()
+                .is_some_and(|rows| {
+                    rows.iter()
+                        .any(|row| row["compose"] == true && row["title"] == "Before  after")
+                })
+        });
+        assert_eq!(ui.desk.borrow().tab().id, active);
+        let rows = ui.desk.borrow().machine_info()["shared_tabs"].clone();
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["compose"] == true)
+            .unwrap();
+        ui.app.frames(22);
+        ui.app
+            .click(&format!("#remote-tab-{}", row["id"].as_str().unwrap()));
+        ui.settle(|d| d.tab().target.is_none() && d.tab().draft.files.len() == 2);
+        ui.app.frames(24);
+        let text = check_files(ui, false);
+        ui.settle(|d| d.tab().harness.view.online);
+        ui.app.frames(24);
+        ui.capture("iroh-owner-media");
+        act(ui, "draft", json!({"text":text+"!"}));
+        checkpoint(ui, count + 1);
+        ui.settle(|d| {
+            d.state()["draft"]["shared_note"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("Closed on"))
+        });
+        check_files(ui, true);
+        let pane = ui.desk.borrow().tab().pane.clone();
+        ui.app.click(&format!("#jcode-tab-{active}"));
+        ui.settle(|d| d.tab().id == active);
+        act(ui, "close_panes", json!({"ids":[pane]}));
+        checkpoint(ui, count);
+        fs::write(base.join("media-closed"), "").unwrap();
+    }
+    ui.app.frames(24);
+    assert_eq!(ui.app.text("#draft"), VIEWER);
+}
+
+fn stream_text() -> String {
+    (0..40)
+        .map(|i| format!("S{i:04}ж"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// Once both windows have B's text-only draft, only the remote viewer clicks Send.
+fn stream_reply(ui: &mut Window, base: &Path, id: &str, count: usize, viewer: bool) {
+    if !base.join("stream").exists() {
+        return;
+    }
+    let prompt = "stream test";
+    if viewer {
+        fs::write(base.join("streaming"), "").unwrap();
+        ui.app.fill("#draft", prompt);
+    }
+    ui.settle(|d| d.tab().draft.text == prompt);
+    checkpoint(ui, count);
+    assert!(ui.desk.borrow().tab().draft.files.is_empty());
+    assert_eq!(ui.app.text("#draft"), prompt);
+    if viewer {
+        wait(&base.join("stream-ready"), || ui.settle(|_| true));
+        ui.app.click("#send");
+    } else {
+        fs::write(base.join("stream-ready"), "").unwrap();
+    }
+
+    let answer = stream_text();
+    let seen = std::cell::Cell::new(0);
+    for partial in [true, false] {
+        ui.settle(|d| {
+            let tab = d.tab();
+            let view = &tab.harness.view;
+            assert_eq!(view.session_id.as_deref(), Some(id));
+            assert!(view.online && view.error.is_none());
+            let mut rows = view
+                .rows
+                .iter()
+                .filter(|r| matches!(r.role.as_str(), "user" | "assistant"));
+            let Some(user) = rows.next() else {
+                return false;
+            };
+            assert_eq!((user.role.as_str(), user.text.as_str()), ("user", prompt));
+            let Some(reply) = rows.next() else {
+                return false;
+            };
+            assert!(rows.next().is_none() && reply.role == "assistant");
+            let text = reply.text.as_str();
+            assert!(answer.starts_with(text) && text.len() >= seen.get());
+            seen.set(text.len());
+            if partial {
+                assert_ne!(text, answer, "missed the live stream");
+                view.running && text.contains("S0006ж")
+            } else {
+                !view.running && text == answer && tab.draft.text.is_empty()
+            }
+        });
+        ui.wait_text(if partial { "S0000ж" } else { "S0039ж" });
+        if partial {
+            // Capture during the reply after the initial text fade-in.
+            ui.wait_text("S0006ж");
+            ui.app.frames(15);
+            ui.capture(if viewer {
+                "iroh-viewer-stream"
+            } else {
+                "iroh-owner-stream"
+            });
+        }
+    }
+    checkpoint(ui, count);
+    ui.app.frames(24);
+    let editor = ui.app.text("#draft");
+    assert!(
+        editor.is_empty() || editor.starts_with("Ask anything"),
+        "editor {editor:?}, viewer {viewer}"
+    );
+}
+
 #[test]
 #[ignore = "run via astra/fixtures/iroh_tabs.py with a private Jcode executable"]
 fn isolated_iroh_tabs() {
@@ -136,6 +344,93 @@ fn wait(path: &Path, mut poll: impl FnMut()) {
     }
 }
 
+fn lanes(ui: &Window, a: &str, b: &str) -> [String; 2] {
+    let d = ui.desk.borrow();
+    [a, b].map(|id| {
+        d.tabs
+            .iter()
+            .find(|t| t.target.as_deref() == Some(id))
+            .unwrap()
+            .pane
+            .clone()
+    })
+}
+
+fn move_split(ui: &mut Window, left: &str, dx: f32) -> f32 {
+    use zgx_script::driver::{drag_between, middle};
+    let lane = format!("#split-lane-{left}");
+    let start = ui.app.bounds(&lane).width;
+    let (x, y) = middle(ui.app.bounds("#split-divider-row:/1"));
+    drag_between(&mut ui.app.ui, (x, y), (x + dx, y));
+    ui.app.frames(40);
+    let width = ui.app.bounds(&lane).width;
+    assert!((width - start - dx).abs() < 3., "{start} -> {width}");
+    width
+}
+
+fn split_owner(base: &Path, ui: &mut Window, a: &str, b: &str) {
+    use zgx_script::driver::{middle, right_click_at};
+    let panes = lanes(ui, a, b);
+    let id = ui
+        .desk
+        .borrow()
+        .tabs
+        .iter()
+        .find(|t| t.pane == panes[0])
+        .unwrap()
+        .id;
+    let t = ui.app.bounds(&format!("#jcode-tab-{id}"));
+    right_click_at(&mut ui.app.ui, middle(t));
+    ui.app.frames(26);
+    ui.app.click(r#"role:menuitem "Open to the left""#);
+    ui.app.frames(50);
+    ui.settle(|d| d.visible == panes);
+    ui.app.frames(26);
+    let width = move_split(ui, &panes[0], -68.);
+    checkpoint(ui, 2);
+    fs::write(base.join("left"), width.to_string()).unwrap();
+    wait(&base.join("moved"), || ui.settle(|_| true));
+    let mut ok = false;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(6) {
+        ui.settle(|_| true);
+        if (ui.app.bounds(&format!("#split-lane-{}", panes[0])).width - width - 98.).abs() < 3. {
+            ok = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    assert!(ok, "viewer resize did not reach owner");
+    assert_eq!(ui.desk.borrow().tab().target.as_deref(), Some(b));
+    ui.capture("iroh-owner-split");
+}
+
+fn split_viewer(base: &Path, ui: &mut Window, a: &str, b: &str) {
+    wait(&base.join("left"), || ui.settle(|_| true));
+    let width = fs::read_to_string(base.join("left"))
+        .unwrap()
+        .parse::<f32>()
+        .unwrap();
+    let panes = lanes(ui, a, b);
+    ui.settle(|d| {
+        d.visible == panes
+            && d.tabs
+                .iter()
+                .any(|t| t.harness.view.session_id.as_deref() == Some(b))
+    });
+    ui.app.frames(26);
+    let actual = ui.app.bounds(&format!("#split-lane-{}", panes[0])).width;
+    assert!(
+        (actual - width).abs() < 3.,
+        "owner resize {width} != {actual}"
+    );
+    assert_eq!(ui.desk.borrow().tab().target.as_deref(), Some(a));
+    ui.capture("iroh-viewer-split");
+    move_split(ui, &panes[0], 98.);
+    checkpoint(ui, 2);
+    fs::write(base.join("moved"), "").unwrap();
+}
+
 fn owner(base: &Path, home: &Path, count: usize) {
     let mut ui = connect(home, "This Mac", count);
     let id = |title: &str| {
@@ -248,6 +543,9 @@ fn owner(base: &Path, home: &Path, count: usize) {
             .iter()
             .any(|t| t.target.as_ref() == Some(&a) && t.draft.text == LOCAL)
     });
+    if base.join("layout").exists() {
+        split_owner(base, &mut ui, &a, &b);
+    }
     assert_eq!(ui.desk.borrow().tab().draft.text, DRAFT);
     ui.app.fill("#draft", UPDATED);
     ui.settle(|d| d.tab().draft.text == UPDATED);
@@ -268,6 +566,8 @@ fn owner(base: &Path, home: &Path, count: usize) {
     assert_eq!(ui.app.text("#draft"), VIEWER);
     ui.capture("iroh-owner-received");
     fs::write(base.join("returned"), "").unwrap();
+    share_media(&mut ui, base, &b, count - 1, false);
+    stream_reply(&mut ui, base, &b, count - 1, false);
     wait(&base.join("offline"), || ui.settle(|_| true));
     ui.app.fill("#draft", CONCURRENT);
     ui.settle(|d| d.tab().draft.text == CONCURRENT);
@@ -452,6 +752,9 @@ fn viewer(base: &Path, home: &Path, count: usize, guest: Option<std::net::Ipv4Ad
     ui.settle(|d| d.tab().draft.text == LOCAL);
     checkpoint(&mut ui, count);
     fs::write(base.join("opened"), "").unwrap();
+    if base.join("layout").exists() {
+        split_viewer(base, &mut ui, &a, &b);
+    }
     ui.settle(|d| {
         let m = d.machine_info();
         let rows = &m["shared_tabs"];
@@ -461,6 +764,10 @@ fn viewer(base: &Path, home: &Path, count: usize, guest: Option<std::net::Ipv4Ad
         ui.desk.borrow().tab().harness.view.session_id.as_ref(),
         Some(&a)
     );
+    if base.join("layout").exists() {
+        ui.settle(|d| d.visible.is_empty());
+        ui.app.frames(28);
+    }
     fs::write(base.join("choose"), "").unwrap();
     ui.app.click(&format!("#jcode-tab-{tab}"));
     ui.settle(|d| d.tab().harness.view.session_id.as_ref() == Some(&b));
@@ -484,6 +791,8 @@ fn viewer(base: &Path, home: &Path, count: usize, guest: Option<std::net::Ipv4Ad
         ui.settle(|d| d.tab().draft.text == VIEWER);
         checkpoint(&mut ui, count - 1);
         wait(&base.join("returned"), || ui.settle(|_| true));
+        share_media(&mut ui, base, &b, count - 1, true);
+        stream_reply(&mut ui, base, &b, count - 1, true);
         act(&ui, "disconnect", json!({}));
         ui.settle(|d| d.tabs.iter().all(|t| !t.harness.view.online));
         ui.app.fill("#draft", OFFLINE);
@@ -511,6 +820,19 @@ fn viewer(base: &Path, home: &Path, count: usize, guest: Option<std::net::Ipv4Ad
             ui.desk.borrow().state()["draft"]["shared_conflict"]["preview"],
             CONCURRENT
         );
+        if base.join("stream").exists() {
+            let d = ui.desk.borrow();
+            let mut messages = d
+                .tab()
+                .harness
+                .view
+                .rows
+                .iter()
+                .filter(|r| matches!(r.role.as_str(), "user" | "assistant"));
+            assert_eq!(messages.next().unwrap().text, "stream test");
+            assert_eq!(messages.next().unwrap().text, stream_text());
+            assert!(messages.next().is_none());
+        }
         ui.capture("iroh-conflict");
         let stale = json!({"token":ui.desk.borrow().tab().token(),"op":"shared_draft","arg":{"choice":"shared","version":"0"}});
         assert!(ui.desk.borrow_mut().act(stale).is_err());
