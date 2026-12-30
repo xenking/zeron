@@ -57,6 +57,27 @@ fn check_files(ui: &Window, edited: bool) -> String {
     body
 }
 
+// A new compose tab scrolls the tab strip to its end. Bring the original
+// chat back into view before sending a real pointer event to its tab.
+fn return_to_chat(ui: &mut Window, active: u64) {
+    use zgx_script::driver::middle;
+    let tab = format!("#jcode-tab-{active}");
+    let view = ui.app.bounds("#session-tabs-scroll");
+    let (x, y) = middle(view);
+    let (target, _) = middle(ui.app.bounds(&tab));
+    if !(view.x..view.x + view.width).contains(&target) {
+        ui.app.ui.dispatch(zgx::input::InputEvent::Scroll {
+            x,
+            y,
+            delta_x: target - x,
+            delta_y: 0.,
+        });
+        ui.app.frames(30);
+    }
+    ui.app.click(&tab);
+    ui.settle(|d| d.tab().id == active);
+}
+
 fn share_media(ui: &mut Window, base: &Path, b: &str, count: usize, viewer: bool) {
     if !base.join("media").exists() {
         return;
@@ -94,8 +115,7 @@ fn share_media(ui: &mut Window, base: &Path, b: &str, count: usize, viewer: bool
         check_files(ui, true);
         ui.app.frames(24);
         let pane = ui.desk.borrow().tab().pane.clone();
-        ui.app.click(&format!("#jcode-tab-{active}"));
-        ui.settle(|d| d.tab().id == active);
+        return_to_chat(ui, active);
         act(ui, "close_panes", json!({"ids":[pane]}));
         checkpoint(ui, count);
         wait(&base.join("media-returned"), || ui.settle(|_| true));
@@ -180,8 +200,7 @@ fn share_media(ui: &mut Window, base: &Path, b: &str, count: usize, viewer: bool
         fs::write(base.join("media-returned"), "").unwrap();
         wait(&base.join("reshared"), || ui.settle(|_| true));
         let pane = ui.desk.borrow().tab().pane.clone();
-        ui.app.click(&format!("#jcode-tab-{active}"));
-        ui.settle(|d| d.tab().id == active);
+        return_to_chat(ui, active);
         act(ui, "close_panes", json!({"ids":[pane]}));
         checkpoint(ui, count);
         fs::write(base.join("media-closed"), "").unwrap();

@@ -62,7 +62,9 @@ class Bridge(BaseRequestHandler):
                                     if time.monotonic() > deadline:
                                         raise TimeoutError("Owner did not stream the expected prefix")
                                     time.sleep(0.005)
-                        elif frame.get("ev") in ("desktop_state", "desktop_state_changed"):
+                        # The writer receives an acknowledgement, not its own change broadcast.
+                        # A later peer snapshot may already contain the next edit.
+                        elif frame.get("ev") in ("desktop_state", "desktop_state_changed", "desktop_state_applied"):
                             self.server.states.append(frame)
                         elif frame.get("ev") == "desktop_state_activity" and frame.get("reply_to") is None:
                             self.server.pushes.append((frame["active"], frame["revision"], len(self.server.calls)))
@@ -116,7 +118,9 @@ def check_stream(stream, peer, sid, query, wake):
     saved = query("peek_session", session_id=sid, limit=12)
     assert saved["ev"] == "history" and saved["session_id"] == sid
     turns = [(row["role"], row["content"]) for row in saved["messages"]]
-    assert turns == [("user", "stream test"), ("assistant", expected)], "Unexpected B history"
+    assert turns == [("user", "stream test"), ("assistant", expected)], (
+        "Unexpected B history", [(role, len(text)) for role, text in turns]
+    )
 
 
 def check_wake(peer, ids):
