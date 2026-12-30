@@ -48,6 +48,11 @@ impl Desktop {
     }
     pub(super) fn poll_places(&mut self) -> bool {
         let mail = self.rig_mail.poll();
+        if mail && let Some(key) = self.rig_mail.sent_key() {
+            for tab in &mut self.tabs {
+                tab.replies.clear_key("rig", key);
+            }
+        }
         let files = self.rig_files.poll();
         let press = self.rig_press.poll();
         if self.diagnostics.enabled() {
@@ -98,7 +103,7 @@ impl Desktop {
                 {
                     return Err("Finish or cancel dictation first.".into());
                 }
-                self.rig_mail.act(&self.studio, arg)
+                self.rig_mail_action(arg)
             }
             "rig_files" if self.rig_place == "Files" => {
                 self.rig_files.act(self.rig.local_origin()?, arg)

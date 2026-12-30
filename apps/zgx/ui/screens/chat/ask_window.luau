@@ -4,6 +4,7 @@ local ds = require("@ds")
 local Details = require("@app/screens/chat/ask_details")
 local Resize = require("@ds/resize_edge")
 local Voice = require("@app/screens/chat/feedback_voice")
+local Media = require("@app/screens/chat/feedback_media")
 local Form = require("@app/screens/chat/ask_form")
 
 local function trimmed(text)
@@ -82,7 +83,7 @@ local function answerState(p, i, q)
     end
     function a.hasOtherImage()
         for _, image in ipairs(p.now:get().images or {}) do
-            if image.question == i and not image.label and a.includes(image) then return true end
+            if not image.inline and image.question == i and not image.label and a.includes(image) then return true end
         end
         return false
     end
@@ -168,11 +169,11 @@ return ui.component(function(p)
         return a.landing or 1
     end
     local cursor = ui.use_state(landing(tab:peek()))
-    local rows, frame, body = {}, ui.ref(), ui.ref()
+    local rows, frame, body, footer = {}, ui.ref(), ui.ref(), ui.ref()
     local edge = Resize.new {
         id = "ask-resize", label = "Resize question", min = 94, value = ceiling,
         initial = function() return windowHeight() * 0.37 end,
-        max = function() return windowHeight() * 0.6 - 92 end,
+        max = function() return math.max(94, windowHeight() * 0.6 - 92 - math.max(0,(footer.height or 0)-34)) end,
         content = function() return body.height or 0 end,
     }
     local cap = edge.limit
@@ -186,7 +187,7 @@ return ui.component(function(p)
 
     local function live()
         local state = c.state:get()
-        if state.token ~= owner or c.panel:get() ~= "Decision" or state.managed
+        if state.token ~= owner or not require("@app/screens/shell/view").inline_answer() and c.panel:get() ~= "Decision" or state.managed
             or not state.j.online or state.j.read_only then return false end
         local current = p.now:get()
         return current.stamp == d.stamp and current.source == d.source and not current.blocked
@@ -317,19 +318,12 @@ return ui.component(function(p)
         else return false end
         return true
     end
-    local function attach(i, k, label)
-        if not d.can_attach or #d.fields > 0 then return nil end
-        return ds.IconButton { id = "ask-attach-" .. i .. "-" .. k, icon = "paperclip", label = "Add image", size = "sm", tone = "quiet",
-            disabled = waiting, on_click = function()
-                if live() and not waiting() then p.invoke({kind="answer_image",stamp=d.stamp,question=i,label=label}) end
-            end }
-    end
     local function images()
         local visible = ui.computed(function()
             local list = {}
             for _, image in ipairs(p.now:get().images or {}) do
                 local answer = answers[image.question]
-                if answer and (tab:get() <= count or answer.includes(image)) then table.insert(list, image) end
+                if not image.inline and answer and (tab:get() <= count or answer.includes(image)) then table.insert(list, image) end
             end
             return list
         end)
@@ -459,9 +453,8 @@ return ui.component(function(p)
                 return ui.row { w_full = true, min_w = 0, px = "$space.2", pb = "$space.2", gap = "$space.1", items = "start",
                     ui.column { grow = 1, min_w = 0, basis = 0,
                         p.comment(c,d,entry.text,"Add a comment",id,{
-                            ref=entry.ref,sensitive=entry.sensitive,autofocus=editing and not p.pending(),on_key=function(e)return inputKey(e,nil)end,
+                            reply=Media.ask(d,i,k,o.label),ref=entry.ref,sensitive=entry.sensitive,autofocus=editing and not p.pending(),on_key=function(e)return inputKey(e,nil)end,
                         }) },
-                    attach(i,k,o.label),
                 }
             end),
             if stacked and o.description and o.description ~= "" then
@@ -507,7 +500,7 @@ return ui.component(function(p)
                     table.insert(out, if note then label .. " · " .. note else label)
                 end
                 if answer.other then table.insert(out, answer.other) end
-                if #out > 0 then return table.concat(out, "\n") end
+                if #out > 0 then return Media.summary(table.concat(out, "\n"), p.now:get().images) end
                 return if a.hasOtherImage() then "Image attached" else "Unanswered"
             end
             rows[i] = ui.ref()
@@ -534,12 +527,11 @@ return ui.component(function(p)
         return ui.row { min_w = 0, w_full = true, gap = "$space.1", items = "center",
             ui.row { min_w = 0, grow = 1, basis = 0, rounded = "$radius.md", border = 1, border_over = true,
                 border_color = function()return if showRow(i,#q.options+1) then "$accent" else "#00000000" end,
-                Voice.field({ input_id="ask-other-"..i, input_ref=a.ownRef, name="Other answer",
+                Voice.field({ reply=Media.ask(d,i,"other"),input_id="ask-other-"..i, input_ref=a.ownRef, name="Other answer",
                     placeholder="Other answer",value=a.own,size="sm",grow=1,
                     on_focus_change=function(here)if here then cursor:set(#q.options+1) end end,
                     on_key=function(e)return inputKey(e,a)end },
-                    "answer-"..d.stamp.."-"..i,false,nil,{decision=d.stamp,source=d.source,sensitive=a.sensitive}) },
-            attach(i,"other",nil),
+                    "answer-"..d.stamp.."-"..i,false,function()return sent:get() end,{decision=d.stamp,source=d.source,sensitive=a.sensitive}) },
         }
     end
     local function pageKey()
@@ -603,16 +595,17 @@ return ui.component(function(p)
                 images(),
             },
         },
-        ui.row {id="ask-reply-row",w_full=true,items="center",gap="$space.1",min_w=0,flex_wrap=true,justify="end",
+        ui.row {id="ask-reply-row",ref=footer,w_full=true,items="center",gap="$space.1",min_w=0,flex_wrap=true,justify="end",
             ui.presence(function()
                 local i = tab:get()
                 return if questions[i] and questions[i].allow_other then tostring(i) else nil
-            end,function(i) return own(tonumber(i)) end,{grow=1,basis=140,min_w=0}),
+            end,function(i) return own(tonumber(i)) end,{grow=1,basis=258,min_w=0}),
             ui.show(function()
                 local q = questions[tab:get()]
                 return q and q.multi_select and not q.allow_other
             end,function()return ds.Text {"Select any",style="caption",tone="secondary"}end),
             ui.div {grow=if count==0 then 1 else 0},
+            ui.row {items="center",justify="end",gap="$space.1",shrink=0,
             ds.Button {"Discard",id="ask-decline",size="sm",tone="ghost",disabled=waiting,on_click=function()submit(true)end},
             ui.show(function()return tab:get()>1 end,function()
                 return ds.Button {"Back",id="ask-back",size="sm",tone="secondary",disabled=waiting,
@@ -624,6 +617,7 @@ return ui.component(function(p)
             end,function()
                 return ds.Button {"Next",id="ask-next",size="sm",tone="primary",disabled=waiting,on_click=advance}
             end),
+            },
         },
         edge.handle,
     }

@@ -392,7 +392,7 @@ fn queue_worker(root: &Path, link: &QueueLink, host: &str) -> Worker {
             let mut p = peer.lock().unwrap();
             let mut reply = match req["req"].as_str().unwrap() {
                 "hello" => {
-                    json!({"ev":"hello_ok","version":1,"server":"fixture","capabilities":["sessions","streaming","queued_prompts","queued_prompt_mutations_v1","history_row_ids","bounded_history_v1"]})
+                    json!({"ev":"hello_ok","version":1,"server":"fixture","capabilities":["sessions","streaming","queued_prompts","queued_prompt_mutations_v1","file_attachments_v1","history_row_ids","bounded_history_v1"]})
                 }
                 "attach_session" => {
                     json!({"ev":"attached","session":{"session_id":"s","title":"Synthetic","status":"idle","working_dir":"/project"}})
@@ -416,6 +416,18 @@ fn queue_worker(root: &Path, link: &QueueLink, host: &str) -> Worker {
                         continue;
                     }
                     json!({"ev":"ok"})
+                }
+                "edit_queued_prompt" => {
+                    p.sends.push(req.clone());
+                    let item = p
+                        .queue
+                        .iter_mut()
+                        .find(|p| p["client_id"] == req["prompt_id"])
+                        .unwrap();
+                    for key in ["content", "attachments", "images"] {
+                        item[key] = req[key].clone();
+                    }
+                    json!({"ev":"queued_prompt_edited","session_id":"s","prompt_id":req["prompt_id"],"outcome":"edited"})
                 }
                 "remove_queued_prompt" => {
                     json!({"ev":"queued_prompt_removed","session_id":"s","prompt_id":req["prompt_id"],"outcome":"removed"})
@@ -490,6 +502,83 @@ fn settle_ack(w: &mut Worker, ready: impl Fn(&Worker) -> bool) {
 
 fn replayed(id: &str) -> Value {
     json!({"client_id":id,"content":"message","mode":"after_yield"})
+}
+
+#[test]
+fn queue_reply_files_retain_existing_media_and_pastes_without_number_collisions() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let link = QueueLink::default();
+    let literal = "Show [#reply 1] as text";
+    assert_eq!(
+        input::append_reply_files(literal.into(), vec![], "[#reply ", &mut vec![], &mut vec![])
+            .unwrap(),
+        literal
+    );
+    let mut prompt = replayed("editing");
+    prompt["content"] = json!("Old [#file 1] [#image 1] [video 1] [#paste 7]");
+    prompt["images"] = json!([["image/png", "b2xk"], ["video/mp4", "b2xk"]]);
+    prompt["attachments"] = json!([
+        {"type":"file","name":"old.txt","mime":"text/plain","size":3,"data":"b2xk"},
+        {"type":"pasted_text","anchor":7,"text":"old paste"}
+    ]);
+    link.lock().unwrap().queue.push(prompt.clone());
+    let mut w = queue_worker(tmp.path(), &link, "first");
+    let file = |name: &str, bytes: &[u8]| ReplyFile {
+        id: Uuid::new_v4().to_string(),
+        name: name.into(),
+        bytes: bytes.into(),
+    };
+    let png = b"\x89PNG\r\n\x1a\n";
+    let edit = |text: &str| Command::Edit {
+        id: "editing".into(),
+        text: text.into(),
+        files: vec![
+            file("new.md", b"note"),
+            file("clip.mov", b"mov"),
+            file("paste.png", png),
+        ],
+    };
+    for invalid in [
+        "[#reply 1]",
+        "[#reply 2][#reply 1][#reply 3]",
+        "[#reply 1][#reply 2][#reply 4]",
+    ] {
+        assert!(w.command(edit(invalid)).is_err());
+    }
+    w.command(edit(
+        "[#reply 1] Old [#file 1] [#image 1] [video 1] [#paste 7] [#reply 2] [#reply 3] [#reply 1]",
+    ))
+    .unwrap();
+    let peer = link.lock().unwrap();
+    assert_eq!(peer.ordinary, 0);
+    let [wire] = peer.sends.as_slice() else {
+        panic!("expected exactly one edit")
+    };
+    assert_eq!(wire["req"], "edit_queued_prompt");
+    assert_eq!(wire["prompt_id"], "editing");
+    assert_eq!(
+        wire["content"],
+        "[#file 2] Old [#file 1] [#image 1] [video 1] [#paste 7] [video 2] [#image 2] [#file 2]"
+    );
+    assert_eq!(
+        wire["images"],
+        json!([
+            ["image/png", "b2xk"],
+            ["video/mp4", "b2xk"],
+            ["video/quicktime", STANDARD.encode(b"mov")],
+            ["image/png", STANDARD.encode(png)]
+        ])
+    );
+    assert_eq!(
+        wire["attachments"],
+        json!([
+            prompt["attachments"][0],prompt["attachments"][1],
+            {"type":"file","name":"new.md","mime":"text/markdown","size":4,"data":STANDARD.encode(b"note")}
+        ])
+    );
+    assert_eq!(w.view.queue[0].text, wire["content"]);
+    assert_eq!(w.view.queue[0].attachments, 7);
 }
 
 #[test]

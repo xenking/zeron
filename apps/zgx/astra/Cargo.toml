@@ -9,17 +9,17 @@ publish = false
 beta = []
 
 [dependencies]
-jcode-applet-types = { git = "https://github.com/xenking/jcode", rev = "915f8564c7976ce3836e0db8e1e22650a9abafd2" }
-jcode-base = { git = "https://github.com/xenking/jcode", rev = "915f8564c7976ce3836e0db8e1e22650a9abafd2", default-features = false }
+jcode-applet-types = { git = "https://github.com/xenking/jcode", rev = "3c9254337e001a13aef5851687a3251ebbabf7c4" }
+jcode-base = { git = "https://github.com/xenking/jcode", rev = "3c9254337e001a13aef5851687a3251ebbabf7c4", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "io-util"] }
 pulldown-cmark = { version = "0.12", default-features = false }
 zgx = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa" }
 zgx-terminal = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa" }
 zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", features = ["mimalloc"] }
 zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", features = ["i18n", "scene3d"] }
-jcode-build-support = { git = "https://github.com/xenking/jcode", rev = "915f8564c7976ce3836e0db8e1e22650a9abafd2" }
-jcode-sdk = { git = "https://github.com/xenking/jcode", rev = "915f8564c7976ce3836e0db8e1e22650a9abafd2", default-features = false, features = ["iroh", "local-bridge"] }
-jcode-session-types = { git = "https://github.com/xenking/jcode", rev = "915f8564c7976ce3836e0db8e1e22650a9abafd2" }
+jcode-build-support = { git = "https://github.com/xenking/jcode", rev = "3c9254337e001a13aef5851687a3251ebbabf7c4" }
+jcode-sdk = { git = "https://github.com/xenking/jcode", rev = "3c9254337e001a13aef5851687a3251ebbabf7c4", default-features = false, features = ["iroh", "local-bridge"] }
+jcode-session-types = { git = "https://github.com/xenking/jcode", rev = "3c9254337e001a13aef5851687a3251ebbabf7c4" }
 jcode-desktop-openrig = { path = "vendor/jcode-desktop-openrig" }
 anyhow = "1"
 base64 = "0.22"

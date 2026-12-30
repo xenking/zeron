@@ -251,6 +251,133 @@ fn other_enter_advances_only_for_an_active_photo_on_that_answer() {
 }
 
 #[test]
+fn inline_other_and_comment_keep_caret_files_and_place_controls_at_the_right_edge() {
+    use zgx_script::Value as Lua;
+    fn contents(app: &mut TestApp, name: &str) -> String {
+        let id = app.find(name).unwrap();
+        app.ui
+            .editor(id)
+            .unwrap()
+            .editor
+            .borrow()
+            .text()
+            .to_string()
+    }
+    window(|app, state, trace| {
+        app.host.async_action("astra.feedback_media", move |_| async {
+            Ok(Lua::record([("svg", Lua::from(r##"<svg xmlns="http://www.w3.org/2000/svg" width="156" height="96"><rect width="156" height="96" fill="#25252e"/><path d="M20 24h98M20 48h60M20 72h80" stroke="#b79bea" stroke-width="6"/></svg>"##))]))
+        });
+        let mut d = request();
+        d["can_attach"] = json!(true);
+        d["reply_files"] = json!(true);
+        state["j"]["decisions"] = json!([d]);
+        state["j"]["capabilities"] = json!(["transcribe_v1", "reply_attachments_v1"]);
+        state["draft"]["text"] = json!("Existing main draft");
+        publish(app, state);
+        click(app, "#ask-comment-1-2");
+        let note = "#comment-q-1-2";
+        let own = "#ask-other-1";
+        let plus = "#ask-attach-1-other";
+        let mic = "#dictate-answer-q-1";
+        app.fill(own, "Compare  with the reference");
+        app.frames(24);
+        assert_eq!(
+            contents(app, own),
+            "Compare  with the reference",
+            "{}",
+            app.tree()
+        );
+        let a = app.bounds(plus);
+        let b = app.bounds(mic);
+        let box_ = app.bounds(own);
+        assert!(
+            a.x > box_.x + box_.width * 0.7 && a.x + a.width <= b.x + 1. && (a.y - b.y).abs() <= 1.,
+            "plus={a:?}, mic={b:?}, input={box_:?}"
+        );
+        crate::ui_tests::capture(app, "19-inline-single", 1320, 846);
+        app.fill(own,"An ordinary sentence without hard breaks should still move the two controls into a stack when the question is too narrow for all the words.");
+        app.frames(32);
+        let top = app.bounds(plus);
+        let bottom = app.bounds(mic);
+        assert!(
+            (top.x - bottom.x).abs() <= 1. && top.y + top.height <= bottom.y + 1.,
+            "wrapped: plus={top:?} mic={bottom:?}"
+        );
+        crate::ui_tests::capture(app, "19-inline-wrap", 1320, 846);
+        app.fill(own, "Compare  with the reference");
+        app.frames(32);
+        assert!((app.bounds(plus).y - app.bounds(mic).y).abs() <= 1.);
+        app.ui.focused_editor().unwrap().set_selection(8, 8);
+        click(app, plus);
+        assert_eq!(
+            contents(app, own),
+            "Compare  with the reference",
+            "{}",
+            app.tree()
+        );
+        let image = "b2aa050f1049479081662a22a333d833";
+        let file = "868f04d0b7d8477685641762fd747a21";
+        d["images"] =
+            json!([{"id":image,"name":"layout.png","question":1,"inline":true,"mime":"image/png"}]);
+        state["j"]["decisions"] = json!([d]);
+        publish(app, state);
+        app.frames(25);
+        assert_eq!(
+            contents(app, own),
+            "Compare \u{fffc} with the reference",
+            "{}",
+            app.tree()
+        );
+        app.fill(note,"Check both the short input and a long comment.\nKeep the recording controls inside the field.");
+        app.frames(32);
+        let top = app.bounds("#ask-attach-1-2");
+        let bottom = app.bounds("#record-q-1-2");
+        assert!(
+            top.x > app.bounds(note).x + app.bounds(note).width * 0.7
+                && (top.x - bottom.x).abs() < 1.
+                && top.y + top.height <= bottom.y + 1.,
+            "plus={top:?} mic={bottom:?}"
+        );
+        click(app, "#ask-attach-1-2");
+        d["images"].as_array_mut().unwrap().push(json!({"id":file,"name":"AGENTS.md","question":1,"label":"Integration tests","inline":true,"mime":"text/markdown"}));
+        state["j"]["decisions"] = json!([d]);
+        publish(app, state);
+        app.frames(28);
+        assert!(contents(app, note).contains("AGENTS.md"));
+        assert!(!app.tree().contains("[#draft-"));
+        crate::ui_tests::capture(app, "19-inline-comments", 1320, 846);
+        app.ui.scene.borrow_mut().resize(740., 760.);
+        app.frames(32);
+        crate::ui_tests::capture(app, "19-inline-comments-narrow", 740, 760);
+        assert!(!visible(app, "#draft"));
+        click(app, "#ask-next");
+        click(app, "#ask-option-2-1");
+        click(app, "#ask-next");
+        assert!(!app.tree().contains("[#draft-"));
+        crate::ui_tests::capture(app, "19-inline-review", 740, 760);
+        assert!(app.texts().iter().any(|s| s.contains("[layout.png]")));
+        click(app, "#ask-review-row-1");
+        assert_eq!(contents(app, own), "Compare \u{fffc} with the reference");
+        assert!(contents(app, note).contains("AGENTS.md"));
+        click(app, "#ask-tab-3");
+        click(app, "#submit-q");
+        let calls = trace.borrow();
+        let answer = &vote(&calls)["answers"][0];
+        assert_eq!(
+            answer["other"],
+            format!("Compare [#draft-{image}] with the reference")
+        );
+        assert!(
+            answer["comments"]["Integration tests"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("[#draft-{file}]"))
+        );
+        assert!(calls.iter().all(|e| e["op"] != "send"));
+    });
+}
+
+#[test]
 fn compact_card_switches_to_stacked_options_and_retains_per_question_attachments() {
     window(|app, state, trace| {
         app.ui.scene.borrow_mut().resize(820., 740.);

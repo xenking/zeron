@@ -2,6 +2,8 @@
 //! automation, network, credentials, or real computer-control implementation.
 #[path = "decision_draft_tests.rs"]
 mod drafts;
+#[path = "decision_file_tests.rs"]
+mod files;
 #[path = "decision_layout_tests.rs"]
 mod layout;
 
@@ -12,6 +14,10 @@ use std::{
 };
 
 fn fixture(local: bool, test: impl FnOnce(&mut Worker)) -> Vec<Value> {
+    fixture_with_files(local, false, test)
+}
+
+fn fixture_with_files(local: bool, files: bool, test: impl FnOnce(&mut Worker)) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("decisions");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -23,8 +29,22 @@ fn fixture(local: bool, test: impl FnOnce(&mut Worker)) -> Vec<Value> {
             let Ok(line) = line else { break };
             let req: Value = serde_json::from_str(&line).unwrap();
             let mut event = match req["req"].as_str().unwrap() {
-                "hello" => json!({"ev":"hello_ok","version":1,"server":"decisions",
-                    "capabilities":["sessions","routing_v1","worker_budget_v1","ask_response_images","ask_live_cards","todo_state"]}),
+                "hello" => {
+                    let mut caps = vec![
+                        "sessions",
+                        "routing_v1",
+                        "worker_budget_v1",
+                        "ask_live_cards",
+                        "todo_state",
+                    ];
+                    caps.push(if files {
+                        api::REPLY_ATTACHMENTS_CAPABILITY
+                    } else {
+                        "ask_response_images"
+                    });
+                    json!({"ev":"hello_ok","version":1,"server":"decisions","capabilities":caps})
+                }
+                "reply_with_attachments" if files => json!({"ev":"ok"}),
                 "runtime_command" => {
                     json!({"ev":"runtime_command_result","session_id":req["session_id"],
                     "command":req["command"],"data":{"budget":{"tool_calls":{"used":5,"limit":9}}},"message":"Budget updated"})

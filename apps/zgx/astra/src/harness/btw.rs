@@ -20,6 +20,7 @@ pub enum Action {
         id: String,
         turn: usize,
         question: String,
+        files: Vec<ReplyFile>,
     },
     Dismiss {
         id: String,
@@ -199,18 +200,17 @@ impl Worker {
                 let mut images = vec![];
                 let mut other = vec![];
                 input::attach_files(&mut images, &mut other, files)?;
-                if !other.is_empty() || images.iter().any(|(mime, _)| !mime.starts_with("image/")) {
-                    return Err("Side questions accept images only.".into());
-                }
+                input::check_documents(&other)?;
                 let _ = pastes::to_wire(&question, pastes.clone())?;
                 let text = pastes::expand(&question, &pastes);
-                self.ask(profile, None, text, images)?;
+                self.ask(profile, None, text, images, other)?;
             }
             Action::Follow {
                 profile,
                 id,
                 turn,
                 question,
+                files,
             } => {
                 if !self
                     .view
@@ -220,8 +220,17 @@ impl Worker {
                 {
                     return Err("Side question changed.".into());
                 }
+                let mut images = Vec::new();
+                let mut attachments = Vec::new();
+                let text = input::append_reply_files(
+                    question,
+                    files,
+                    "[#file ",
+                    &mut images,
+                    &mut attachments,
+                )?;
                 self.verify_topic(&parent, &id)?;
-                self.ask(profile, Some(id), question, vec![])?;
+                self.ask(profile, Some(id), text, images, attachments)?;
             }
         }
         Ok(())
@@ -233,7 +242,11 @@ impl Worker {
         existing: Option<String>,
         question: String,
         images: Vec<(String, String)>,
+        attachments: Vec<api::Attachment>,
     ) -> Result {
+        if !attachments.is_empty() {
+            self.supports(api::FILE_ATTACHMENTS_CAPABILITY)?;
+        }
         if question.trim().is_empty() || question.trim_start().starts_with('/') {
             return Err("Enter a side question, without slash commands.".into());
         }
@@ -257,6 +270,7 @@ impl Worker {
         if client.openrig_self_host_id() != self.client.openrig_self_host_id()
             || client.runtime_identity != self.client.runtime_identity
             || !client.supports(sdk::SIDE_QUESTIONS_CAPABILITY)
+            || (!attachments.is_empty() && !client.supports(api::FILE_ATTACHMENTS_CAPABILITY))
         {
             return Err("The selected server changed. Reconnect first.".into());
         }
@@ -285,7 +299,15 @@ impl Worker {
         self.active()?;
         let events = client.events(Some(&id));
         client
-            .send_message_with_reminder(&id, &question, images, Some(REMINDER), None)
+            .notify(ApiRequest::SendMessage {
+                session_id: id.clone(),
+                content: question.clone(),
+                images,
+                attachments,
+                system_reminder: Some(REMINDER.into()),
+                no_reply: false,
+                resume_cache_pause: false,
+            })
             .map_err(reason)?;
         if initial {
             self.detach_side();

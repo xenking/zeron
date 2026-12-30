@@ -153,6 +153,15 @@ function M.append_review(owner, session, path, line, body)
 	local s = desktop:peek()
 	if submitting or not previous or not editable(s) or not s.j.online
 		or s.token ~= owner or s.j.session_id ~= session or body == "" then return false end
+	if body:find("[#draft-",1,true) then
+		M.sync()
+		local updated = ui.call_sync("astra.adopt_review", {
+			token = owner, session = session, path = path, line = line, body = body, before = words(),
+		})
+		if not updated then return false end
+		draft({token=owner, draft=updated})
+		return true
+	end
 	local before = M.text:peek()
 	local separator = if before == "" then "" else "\n\n"
 	M.text:set(before .. separator .. "Review " .. path .. ":" .. tostring(line) .. "\n" .. body)
@@ -675,7 +684,7 @@ function M.controls(session_id, model_open, slide)
             end),
             ui.show(function()
                 local s = desktop:get()
-                return s.j and s.j.online and writable(s) and panel:get() ~= "Decision"
+                return s.j and s.j.online and writable(s) and panel:get() ~= "Decision" and not require("@app/screens/shell/view").inline_answer()
                     and s.j.decisions and s.j.decisions[1] ~= nil
             end,function()
                 return ui.row {w_full=true,items="center",px="$space.3",py="$space.2",gap="$space.2",

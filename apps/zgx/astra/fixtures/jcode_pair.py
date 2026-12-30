@@ -91,6 +91,9 @@ class Pair:
             "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "CARGO_HOME", "SDKROOT", "ASTRA_TEST_RENDER",
             "CARGO_TARGET_DIR", "CARGO_INCREMENTAL", "CARGO_PROFILE_TEST_DEBUG", "JUSTRUST_TEST_PARALLEL",
         ) if k in os.environ}
+        # A test may redirect HOME for Jcode. Keep the compiler wrapper path
+        # stable so the build cache survives the temporary profile.
+        tool_env["JUSTRUST_HOME"] = os.environ.get("JUSTRUST_HOME", str(Path.home() / ".justrust"))
         tool_env.update({k: v for k, v in self.env.items() if k.startswith("JCODE_")})
         tool_env.update(CARGO_NET_OFFLINE="true", ASTRA_PROFILE=str(self.base / "profile"),
                         OPENRIG_HOME=str(self.base / "openrig"), JCODE_HOME=str(self.base / "client"),

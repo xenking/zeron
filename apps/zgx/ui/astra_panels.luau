@@ -190,7 +190,7 @@ local QueueItem=ui.component(function(p)
     return card(title(label..(if item.attachments>0 then " · "..item.attachments.." attached" else "")),
         if item.skill then line(item.skill) else nil,
         if item.media then line(table.concat(item.media," · ")) else nil,
-        feedback.field({value=body,rows=2,max_rows=6,w_full=true},slot,true,nil,{queue=item.id}),
+        feedback.field({value=body,reply={scope="queue",key=item.id,button="queue-attach-"..item.id},rows=2,max_rows=6,w_full=true},slot,true,nil,{queue=item.id}),
         Pastes.previews(c,body,function()return item.pastes end),
         row(c.button("Save",function()action("edit",{text=body:peek()})end,"secondary","queue-save-"..item.id,pending),
             c.button(if item.editing then "Resume" else "Hold",function()action("hold",{editing=not item.editing})end,nil,nil,pending),

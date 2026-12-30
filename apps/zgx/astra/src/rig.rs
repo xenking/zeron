@@ -82,6 +82,8 @@ pub struct Button {
 pub struct Prompt {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub attach: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub inline: Option<String>,
     pub title: String,
     pub effect: String,
@@ -232,8 +234,12 @@ impl Operation {
             ),
             _ => return None,
         };
+        let id = next_id();
         Some(Prompt {
-            id: next_id(),
+            attach: matches!(self, Self::Message(seat, recipient)
+                if seat.endpoint.is_none() && seat.target.is_local_machine() && recipient.can_attach())
+                .then(|| format!("rig-seat-{id}")),
+            id,
             inline: None,
             title: panel::safe(&title),
             effect: panel::safe(&effect),
@@ -246,6 +252,7 @@ impl Operation {
         self,
         base: &str,
         text: &str,
+        files: &[crate::harness::ReplyFile],
         valid: &AtomicBool,
         routes: &[Executor],
     ) -> Result<String, String> {
@@ -311,7 +318,13 @@ impl Operation {
                     return Err("Conversation binding or send permission changed.".into());
                 }
                 check()?;
-                recipient.send(text)?;
+                if files.is_empty() {
+                    recipient.send(text)?;
+                } else {
+                    let payload = crate::harness::ReplyFile::rig_packets(files)?;
+                    check()?;
+                    recipient.send_with_files(text, payload)?;
+                }
                 Ok("Core confirmed delivery.".into())
             }
             Self::Model(seat, choice) => {
@@ -846,7 +859,7 @@ impl Rig {
             Operation::Preview(host, entry) => self.detail = Detail::Preview(host, entry),
             Operation::Back => self.detail = Detail::List,
             Operation::Decision { .. } if card.is_some_and(|c| c.direct) => {
-                self.submit(op, String::new());
+                self.submit(op, String::new(), Vec::new());
                 return;
             }
             _ => {
@@ -866,7 +879,27 @@ impl Rig {
     }
 
     pub fn confirm(&mut self, id: &str, text: &str) {
+        self.confirm_with_files(id, text, Vec::new());
+    }
+
+    pub fn confirm_with_files(
+        &mut self,
+        id: &str,
+        text: &str,
+        files: Vec<crate::harness::ReplyFile>,
+    ) {
         if self.view.busy || !self.view.prompt.as_ref().is_some_and(|p| p.id == id) {
+            return;
+        }
+        if !files.is_empty()
+            && self
+                .view
+                .prompt
+                .as_ref()
+                .and_then(|p| p.attach.as_ref())
+                .is_none()
+        {
+            self.view.notice = "This request cannot receive attachments.".into();
             return;
         }
         if text.len() > 65_536
@@ -883,10 +916,10 @@ impl Rig {
         let Some(op) = self.prompt.take() else {
             return;
         };
-        self.submit(op, text.to_owned());
+        self.submit(op, text.to_owned(), files);
     }
 
-    fn submit(&mut self, op: Operation, input: String) {
+    fn submit(&mut self, op: Operation, input: String, files: Vec<crate::harness::ReplyFile>) {
         self.view.prompt = None;
         self.actions.clear();
         // Keep the now-disabled row in place while Core verifies the revision.
@@ -896,7 +929,7 @@ impl Rig {
         self.view.notice.clear();
         let routes = self.routes.clone();
         self.start(true, true, move |base, valid| {
-            Reply::Write(op.execute(&base, &input, valid, &routes))
+            Reply::Write(op.execute(&base, &input, &files, valid, &routes))
         });
     }
 

@@ -21,6 +21,7 @@ M.Confirmation = ui.component(function(props)
 		props.fire("rig", { action = "cancel", id = prompt.id })
 	end
 	local field, pending = feedback.role(prompt, answer, {
+		reply = if prompt.attach then { scope = "rig", key = prompt.attach, button = "rig-seat-attach" } else nil,
 		input_id = "role-feedback", value = answer, label = prompt.input, rows = 2, max_rows = 5, w_full = true,
 		autofocus = true, dictation = false,
 		on_key = function(e)

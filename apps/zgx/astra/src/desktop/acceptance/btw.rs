@@ -1,6 +1,14 @@
 use super::*;
 
 fn start(dir: &std::path::Path, fault: Option<&str>) -> (Peer, Window, PathBuf) {
+    start_with_files(dir, fault, false)
+}
+
+fn start_with_files(
+    dir: &std::path::Path,
+    fault: Option<&str>,
+    files: bool,
+) -> (Peer, Window, PathBuf) {
     let sock = dir.join("api.sock");
     let trace = dir.join("side.jsonl");
     let mut settings = vec![
@@ -9,6 +17,9 @@ fn start(dir: &std::path::Path, fault: Option<&str>) -> (Peer, Window, PathBuf) 
         "--side-trace",
         trace.to_str().unwrap(),
     ];
+    if files {
+        settings.push("--attachments");
+    }
     if let Some(error) = fault {
         settings.extend(["--side-fault", error]);
     }
@@ -26,6 +37,84 @@ fn start(dir: &std::path::Path, fault: Option<&str>) -> (Peer, Window, PathBuf) 
     ui.settle(|d| d.tab().harness.view.session_id.as_deref() == Some("session_1"));
     ui.app.frames(25);
     (harness, ui, trace)
+}
+
+#[test]
+fn btw_reply_files_are_scoped_to_the_active_side_topic() {
+    use crate::harness::btw::Action;
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (_harness, mut ui, trace) = start_with_files(dir.path(), None, true);
+    let path = dir.path().join("one.txt");
+    std::fs::write(&path, b"note").unwrap();
+    {
+        let mut d = ui.desk.borrow_mut();
+        let active = d.active;
+        let tab = &mut d.tabs[active];
+        tab.harness
+            .dispatch(Command::Side(Action::Start {
+                profile: tab.host.profile.clone(),
+                question: "Check [#file 1]".into(),
+                files: vec![path.clone()],
+                pastes: vec![],
+            }))
+            .unwrap();
+    }
+    let done = |d: &Desktop, n| {
+        let v = &d.tab().harness.view;
+        assert!(v.error.is_none(), "{:?}", v.error);
+        v.side
+            .as_ref()
+            .is_some_and(|c| !c.running && c.turns.len() == n)
+    };
+    ui.settle(|d| done(d, 1));
+    ui.app.fill("#draft", "Keep this parent draft");
+    ui.settle(|d| d.tab().draft.text == "Keep this parent draft");
+    {
+        let mut desk = ui.desk.borrow_mut();
+        let Desktop {
+            tabs, active, rig, ..
+        } = &mut *desk;
+        for (id, turn) in [("other", 1), ("side-1", 0)] {
+            let args = json!({"action":"follow","id":id,"turn":turn,"text":"Do not send"});
+            assert!(tabs[*active].side_action(&args, rig).is_err());
+        }
+    }
+    {
+        let mut desk = ui.desk.borrow_mut();
+        let pixel = zgx::image::ImageData::new(1, 1, vec![40, 105, 219, 255]).unwrap();
+        let target = json!({"scope":"side","key":"side-1","paths":[path]});
+        desk.reply_file(&target, None).unwrap();
+        std::fs::remove_file(path).unwrap();
+        desk.reply_file(&target, Some(&pixel)).unwrap();
+        let entries = desk.tab().replies.view();
+        assert_eq!(entries.len(), 2);
+        let text = format!(
+            "Compare [#draft-{}] and [#draft-{}]",
+            entries[1]["id"].as_str().unwrap(),
+            entries[0]["id"].as_str().unwrap()
+        );
+        let Desktop {
+            tabs, active, rig, ..
+        } = &mut *desk;
+        let args = json!({"action":"follow","id":"side-1","turn":1,"text":text});
+        tabs[*active].side_action(&args, rig).unwrap();
+    }
+    ui.settle(|d| done(d, 2));
+    let desk = ui.desk.borrow();
+    let tab = desk.tab();
+    let history = tab
+        .harness
+        .client()
+        .unwrap()
+        .get_side_question_history("side-1")
+        .unwrap();
+    assert_eq!(history[0].content, "Check [#file 1]");
+    assert_eq!(history[2].content, "Compare [#image 1] and [#file 1]");
+    assert_eq!(tab.draft.text, "Keep this parent draft");
+    assert!(tab.harness.view.queue.is_empty());
+    let ops = std::fs::read_to_string(trace).unwrap();
+    assert_eq!(ops.matches("send_message").count(), 2);
+    assert!(!ops.contains("queue_prompt"));
 }
 
 #[test]

@@ -341,6 +341,7 @@ impl Peer {
                 13 => json!({"ok":true,"seat":{"nodeId":"operator"},"to":"test","changed":true}),
                 10 => json!({"entry":{"outboxId":"message-1"},"effect":"Retired"}),
                 11 => json!({"unknown":true,"delivered":false}),
+                17 => json!({"delivered":true,"files":1}),
                 12 => {
                     thread::sleep(Duration::from_millis(150));
                     self.closed.store(true, Ordering::SeqCst);
@@ -406,7 +407,7 @@ impl Peer {
                 }
                 "/api/jcode-conversations/operator%40kernel" => {
                     json!({"binding":"c".repeat(64),"state":if mode==6{"detached"}else{"working"},"model":"effective",
-                    "messages":[{"role":"user","text":"transient history"}],"canSend":self.can_send.load(Ordering::SeqCst)})
+                    "messages":[{"role":"user","text":"transient history"}],"canAttach":mode==17,"canSend":self.can_send.load(Ordering::SeqCst)})
                 }
                 r if r.starts_with("/api/queue/list?tag=") && mode == 4 => {
                     json!([{"qitemId":"perm","state":"pending",
@@ -659,6 +660,7 @@ fn synthetic_core_checks_action_identity_refresh_failure_and_single_delivery() {
     rig.read(true);
     settle(&mut rig);
     click(&mut rig, "Message");
+    assert!(rig.view.prompt.as_ref().unwrap().attach.is_none());
     state.can_send.store(false, Ordering::SeqCst);
     decide(&mut rig);
     assert_eq!(state.writes.lock().unwrap().len(), 4);
@@ -754,4 +756,51 @@ fn synthetic_core_checks_action_identity_refresh_failure_and_single_delivery() {
     assert!(!rig.poll());
     assert!(rig.job.is_none() && rig.events.is_none());
     assert_eq!(before, state.gets.load(Ordering::SeqCst));
+    check_managed_files(&fixture.base, state);
+}
+
+fn check_managed_files(base: &str, state: &Peer) {
+    let mut rig = Rig::new(base).unwrap();
+    state.mode.store(17, Ordering::SeqCst);
+    state.can_send.store(true, Ordering::SeqCst);
+    rig.show("Fleet");
+    settle(&mut rig);
+    click(&mut rig, "Conversation");
+    settle(&mut rig);
+    let before = state.writes.lock().unwrap().len();
+    for revoked in [true, false] {
+        state.mode.store(17, Ordering::SeqCst);
+        rig.read(true);
+        settle(&mut rig);
+        click(&mut rig, "Message");
+        let prompt = rig.view.prompt.as_ref().unwrap();
+        let id = prompt.id.clone();
+        assert_eq!(prompt.attach, Some(format!("rig-seat-{id}")));
+        if revoked {
+            state.mode.store(0, Ordering::SeqCst);
+        }
+        let file = crate::harness::ReplyFile {
+            id: "opaque".into(),
+            name: "notes.txt".into(),
+            bytes: Arc::from(&b"abc"[..]),
+        };
+        rig.confirm_with_files(&id, "Check [#file 1]", vec![file]);
+        rig.confirm(&id, "duplicate");
+        settle(&mut rig);
+        assert_eq!(
+            state.writes.lock().unwrap().len(),
+            before + usize::from(!revoked)
+        );
+    }
+    let writes = state.writes.lock().unwrap();
+    let (path, body) = writes.last().unwrap();
+    assert_eq!(
+        path,
+        "/api/jcode-conversations/operator%40kernel/with-files"
+    );
+    assert_eq!(
+        *body,
+        json!({"binding":"c".repeat(64),"text":"Check [#file 1]",
+        "files":[{"name":"notes.txt","mime":"text/plain","data":"YWJj"}]})
+    );
 }

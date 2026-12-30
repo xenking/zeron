@@ -36,6 +36,57 @@ fn draft(ui: &mut Window) -> String {
 }
 
 #[test]
+fn studio_mail_files_stay_with_the_local_ask_until_confirmed_or_cancelled() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let journal = dir.path().join("writes");
+    let file = dir.path().join("notes.txt");
+    fs::write(&file, b"abc").unwrap();
+    let (_studio, address) = peer(
+        "studio_mail.py",
+        &[journal.to_str().unwrap(), "--attachments"],
+    );
+    let mut d = Desktop::new(Store::open(dir.path().join("profile")).unwrap()).unwrap();
+    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.studio = address;
+    let mut ui = Window::make(d, true);
+    assert!(ui.app.host.run_command("mail"));
+    wait(&mut ui, "current");
+    click(&mut ui, "#rig-mail-discussion");
+    wait(&mut ui, "current");
+    for cancel in [true, false] {
+        click(&mut ui, "#rig-mail-ask");
+        assert!(ui.app.find("#rig-mail-attach").is_some());
+        ui.app.fill("#rig-mail-field", "Check ");
+        let node = ui.app.find("#rig-mail-field").unwrap();
+        let editor = ui.app.ui.editor(node).unwrap();
+        ui.app
+            .desktop
+            .as_ref()
+            .unwrap()
+            .copy_files(vec![file.clone()]);
+        ui.app.ui.paste_into(&editor, Some("notes.txt"));
+        ui.settle(|d| d.tab().replies.view().len() == 1);
+        ui.app.frames(20);
+        assert_eq!(editor.editor.borrow().atoms().len(), 1);
+        assert!(!journal.exists());
+        if cancel {
+            click(&mut ui, "#rig-mail-cancel");
+            assert!(ui.desk.borrow().tab().replies.view().is_empty());
+        }
+    }
+    ui.capture("studio-mail-local-file");
+    fs::remove_file(file).unwrap();
+    click(&mut ui, "#rig-mail-send");
+    let mail = wait(&mut ui, "current");
+    assert_eq!(mail["receipt"]["action"], "ask");
+    assert_eq!(
+        fs::read_to_string(&journal).unwrap().trim(),
+        "send-with-files"
+    );
+    assert!(ui.desk.borrow().tab().replies.view().is_empty());
+}
+
+#[test]
 fn studio_mail_search_draft_reply_and_network_thread() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let journal = dir.path().join("writes");
@@ -67,6 +118,7 @@ fn studio_mail_search_draft_reply_and_network_thread() {
     ui.app.fill("#rig-mail-field", "Only this answer.");
     click(&mut ui, "#rig-mail-cancel");
     click(&mut ui, "#rig-mail-reply");
+    assert!(ui.app.find("#rig-mail-attach").is_none());
     assert!(draft(&mut ui).is_empty());
     assert!(ui.app.find("#role-voice-choose").is_some());
     ui.app.fill("#rig-mail-field", "Keep both tests.");

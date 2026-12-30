@@ -288,7 +288,7 @@ fn isolated_window(voice: bool, scope: &str) -> (Window, PathBuf, Value) {
     desk.tabs[0].host = desk.hosts[0].clone();
     desk.tabs[0].target = Some(SESSION.into());
     desk.tabs[0].connect();
-    let mut w = Window::new(desk);
+    let mut w = Window::make(desk, dialog["sample"].is_string());
     observe(&mut w, &base, |view| {
         assert!(dialog["resume_answer"] == true || view.decisions.is_empty());
         view.online && view.session_id.as_deref() == Some(SESSION)
@@ -300,6 +300,84 @@ fn isolated_window(voice: bool, scope: &str) -> (Window, PathBuf, Value) {
         assert!(client.supports("transcribe_v1"));
     }
     (w, base, dialog)
+}
+
+const REVIEW_NOTE: &str = r#"role:textbox "Review note""#;
+
+fn review_file(w: &mut Window, base: &Path, dialog: &Value) {
+    use zgx::input::{InputEvent, PointerButton};
+    let draft = dialog["draft"].as_str().unwrap();
+    let sample = dialog["sample"].as_str().unwrap();
+    let file = base.join("workspace/review.txt");
+    fs::write(&file, sample).unwrap();
+    // Pin the same live form after typing, then replace the selected character with a file.
+    w.app.type_text(REVIEW_NOTE, "See X");
+    w.app.frames(12);
+    click(w, r#"role:button "Pin report""#);
+    w.app.frames(38);
+    assert!(w.app.find("#pinned-surface").is_some());
+    let node = w.app.find(REVIEW_NOTE).unwrap();
+    let editor = w.app.ui.editor(node).unwrap();
+    assert_eq!(editor.editor.borrow().text(), "See X");
+    editor.set_selection(4, 5);
+    w.app
+        .desktop
+        .as_ref()
+        .unwrap()
+        .copy_files(vec![file.clone()]);
+    w.app.ui.paste_into(&editor, Some("review.txt"));
+    w.settle(|d| {
+        matches!(d.tab().replies.view().as_slice(), [f]
+        if f["scope"] == "report" && f["name"] == "review.txt")
+    });
+    // Both the preview and the later action must now use the staged bytes.
+    fs::remove_file(&file).unwrap();
+    w.app.frames(24);
+    assert_eq!(editor.editor.borrow().text(), "See review.txt");
+    assert_eq!(editor.editor.borrow().atoms().len(), 1);
+    drop(editor);
+    assert_eq!(w.app.text("#draft"), draft);
+    w.capture("surface-live-pinned-file");
+
+    let b = w.app.bounds(REVIEW_NOTE);
+    let (x, y) = (b.x + 46., b.y + 10.);
+    let button = PointerButton::Primary;
+    w.app.ui.dispatch(InputEvent::PointerMove { x, y });
+    w.app.frames(3);
+    w.app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    w.app.ui.dispatch(InputEvent::PointerUp { x, y, button });
+    w.app.frames(32);
+    assert!(w.app.find("#media-preview").is_some());
+    assert!(
+        w.app
+            .wait_until(|app| app.texts().iter().any(|text| text.contains(sample)))
+    );
+    w.capture("surface-live-file-preview");
+    click(w, r#"role:button "Close preview""#);
+    w.app.frames(20);
+    assert!(w.app.find("#media-preview").is_none());
+    assert!(w.app.find("#pinned-surface").is_some());
+    let node = w.app.find(REVIEW_NOTE).unwrap();
+    let editor = w.app.ui.editor(node).unwrap();
+    assert_eq!(editor.editor.borrow().text(), "See review.txt");
+    assert_eq!(editor.editor.borrow().atoms().len(), 1);
+    w.app.click(REVIEW_NOTE);
+    let end = editor.editor.borrow().text().len();
+    editor.set_selection(end, end);
+    w.app
+        .ui
+        .dispatch(InputEvent::Text(" before reconnecting.".into()));
+    w.app.frames(18);
+    assert_eq!(
+        editor.editor.borrow().text(),
+        dialog["note"].as_str().unwrap()
+    );
+    assert_eq!(editor.editor.borrow().atoms().len(), 1);
+    click(w, r#"role:button "Return report to chat""#);
+    w.app.frames(38);
+    assert!(w.app.find("#pinned-surface").is_none());
+    assert_eq!(w.app.text("#draft"), draft);
+    assert!(!w.app.tree().contains("[#draft-"));
 }
 
 fn review(voice: bool) {
@@ -323,7 +401,7 @@ fn review(voice: bool) {
     w.capture("surface-live-expand");
     click(&mut w, r#"role:button "Close report""#);
     click(&mut w, r#"role:button "Request changes""#);
-    let field = r#"role:textbox "Review note""#;
+    let field = REVIEW_NOTE;
     if voice {
         synthetic_take(&mut w, 1000, "surface/");
         // Unmount before the next desktop poll can deliver this result.
@@ -347,11 +425,22 @@ fn review(voice: bool) {
         });
         assert_eq!(w.app.text("#draft"), draft);
         assert_eq!(w.desk.borrow().tab().draft.text, draft);
+    } else if client.supports(jcode_sdk::api::REPLY_ATTACHMENTS_CAPABILITY) {
+        review_file(&mut w, &base, &dialog);
     } else {
+        assert!(dialog["sample"].is_null());
         w.app.type_text(field, dialog["note"].as_str().unwrap());
     }
     w.app.frames(12);
-    assert_eq!(w.app.text(field), dialog["note"].as_str().unwrap());
+    let node = w.app.find(field).unwrap();
+    let editor = w.app.ui.editor(node).unwrap();
+    assert_eq!(
+        editor.editor.borrow().text(),
+        dialog["note"].as_str().unwrap()
+    );
+    if dialog["sample"].is_string() {
+        assert_eq!(editor.editor.borrow().atoms().len(), 1);
+    }
     assert!(!base.join("received").exists());
     w.capture("surface-live-note");
     assert_eq!(
@@ -377,6 +466,7 @@ fn review(voice: bool) {
     );
     assert!(w.app.find(r#"role:button "Request changes""#).is_none());
     assert_eq!(w.desk.borrow().tab().draft.text, draft);
+    assert!(w.desk.borrow().tab().replies.view().is_empty());
     w.capture("surface-live-saved");
 
     // Ask for a withdrawal on the same connection without replacing the unsent draft.

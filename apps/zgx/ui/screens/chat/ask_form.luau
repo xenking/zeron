@@ -60,6 +60,7 @@ return function(_c, d, inputs, first, inputState)
 			w_full = true, autofocus = first and f == d.fields[1], dictation = false,
 		}
 		if f.kind ~= "number" and not Voice.sensitive(f.id .. " " .. f.label .. " " .. props.placeholder) then
+			props.reply = require("@app/screens/chat/feedback_media").ask(d, 0, id, nil, f.id)
 			return Voice.field(props, id, multiline, nil, { decision = d.stamp, source = d.source })
 		end
 		return if multiline then ds.TextArea(props) else ds.TextField(props)

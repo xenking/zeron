@@ -124,6 +124,104 @@ pub(super) fn attach_files(
             });
         }
     }
+    check_documents(attachments)
+}
+
+// New chips arrive in reading order. Queue drafts use a separate prefix so
+// the ordinals of retained files, images, videos and pastes stay untouched.
+pub(super) fn append_reply_files(
+    text: String,
+    files: Vec<ReplyFile>,
+    prefix: &str,
+    images: &mut Vec<(String, String)>,
+    attachments: &mut Vec<api::Attachment>,
+) -> Result<String> {
+    if files.is_empty() {
+        return Ok(text);
+    }
+    if files.len() > 8 || files.iter().map(|f| f.bytes.len()).sum::<usize>() > 20 << 20 {
+        return Err("Choose up to eight files and 20 MiB together".into());
+    }
+    let mut video = images
+        .iter()
+        .filter(|(mime, _)| mime.starts_with("video/"))
+        .count();
+    let mut image = images
+        .iter()
+        .filter(|(mime, _)| mime.starts_with("image/"))
+        .count();
+    let mut documents = attachments
+        .iter()
+        .filter(|a| matches!(a, api::Attachment::File { .. }))
+        .count();
+    let mut labels = Vec::with_capacity(files.len());
+    for file in files {
+        let mime = file.mime(true)?;
+        let data = STANDARD.encode(&file.bytes);
+        labels.push(if mime.starts_with("image/") {
+            image += 1;
+            images.push((mime.into(), data));
+            format!("[#image {image}]")
+        } else if mime.starts_with("video/") {
+            video += 1;
+            images.push((mime.into(), data));
+            format!("[video {video}]")
+        } else {
+            documents += 1;
+            attachments.push(api::Attachment::File {
+                name: file.name,
+                mime: mime.into(),
+                size: file.bytes.len() as u64,
+                data: Some(data),
+                path: None,
+            });
+            format!("[#file {documents}]")
+        });
+    }
+    check_documents(attachments)?;
+    // Resolve once, never replace inside a label generated in this pass.
+    let mut next = 1;
+    let mut tail = text.as_str();
+    let mut out = String::with_capacity(text.len());
+    const INVALID: &str = "Attachment order changed. Check the draft.";
+    while let Some((before, rest)) = tail.split_once(prefix) {
+        let (number, after) = rest.split_once(']').ok_or(INVALID)?;
+        let n = number
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n != 0 && *n <= next && *n <= labels.len())
+            .ok_or(INVALID)?;
+        if n == next {
+            next += 1;
+        }
+        out.push_str(before);
+        out.push_str(&labels[n - 1]);
+        tail = after;
+    }
+    if next != labels.len() + 1 {
+        return Err(INVALID.into());
+    }
+    out.push_str(tail);
+    Ok(out)
+}
+
+// The daemon counts the original pasted text toward its document budget.
+pub(super) fn check_documents(attachments: &[api::Attachment]) -> Result {
+    let mut bytes = 0;
+    for part in attachments {
+        let size = match part {
+            api::Attachment::File { size, .. } if *size > 10 << 20 => {
+                return Err("File exceeds 10 MiB".into());
+            }
+            api::Attachment::File { size, .. } => *size,
+            api::Attachment::PastedText { text, .. } => text.len() as u64,
+            api::Attachment::Unknown => continue,
+        };
+        bytes += size;
+        if bytes > 20 << 20 {
+            return Err("Files and pasted text exceed 20 MiB together".into());
+        }
+    }
     Ok(())
 }
 
@@ -583,10 +681,18 @@ impl Worker {
                     .set_queued_prompt_editing(&session, &key(), &id, editing)
                     .map_err(reason)?;
             }
-            Edit { id, text } => {
+            Edit { id, text, files } => {
                 self.supports("queued_prompt_mutations_v1")?;
                 let p = known(&id)?;
-                let attachments = pastes::edited(&text, &p.attachments)?;
+                let mut images = p.images.clone();
+                let mut attachments = pastes::edited(&text, &p.attachments)?;
+                let retained = attachments.len();
+                let text =
+                    append_reply_files(text, files, "[#reply ", &mut images, &mut attachments)?;
+                if attachments.len() > retained {
+                    self.supports(api::FILE_ATTACHMENTS_CAPABILITY)?;
+                }
+                self.active()?;
                 let outcome = self
                     .client
                     .edit_queued_prompt_with_attachments(
@@ -594,7 +700,7 @@ impl Worker {
                         &key(),
                         &id,
                         text,
-                        p.images.clone(),
+                        images,
                         attachments,
                     )
                     .map_err(reason)?;

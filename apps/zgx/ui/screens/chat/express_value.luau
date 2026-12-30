@@ -16,7 +16,8 @@ return function(f, raw)
 		return n
 	end
 	if kind == "text" or kind == "multiline" then
-		local length = utf8.len(raw)
+		-- A file reference counts as its submitted label, never as its private ID.
+		local length = utf8.len((raw:gsub("%[#draft%-%x+%]", "[#file 1]")))
 		if not length then return nil, "Enter valid text" end
 		if kind == "text" and raw:find("[\n\r]") then return nil, "Enter one line" end
 		if f.min_length and length < f.min_length then return nil, "At least " .. f.min_length .. " characters" end

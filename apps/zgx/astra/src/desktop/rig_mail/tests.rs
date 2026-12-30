@@ -170,6 +170,50 @@ fn revision_or_perspective_change_cancels_before_write() {
 }
 
 #[test]
+fn files_are_not_posted_after_a_binding_or_capability_change() {
+    const THREAD: &str = "GET /api/studio/agents/review%40private-rig/conversation";
+    let original = json!({"canSend":true,"canAttach":true,"binding":"a".repeat(64),"messages":[]});
+    for (binding, enabled) in [("b", true), ("a", false)] {
+        let next =
+            json!({"canSend":true,"canAttach":enabled,"binding":binding.repeat(64),"messages":[]});
+        let peer = studio(vec![
+            (INBOX, need()),
+            (THREAD, original.clone()),
+            (INBOX, need()),
+            (THREAD, next),
+        ]);
+        let mut mail = open_mail(&peer, "current");
+        let id = mail.view()["items"][0]["id"].clone();
+        mail.act(&peer.url, &json!({"action":"messages","id":id}))
+            .unwrap();
+        settle(&mut mail);
+        let view = mail.view();
+        let key = format!(
+            "rig-mail-tab-a-{}",
+            view["items"][0]["attach"].as_str().unwrap()
+        );
+        assert!(mail.owns_attachment("tab-a", id.as_str(), &key));
+        assert!(!mail.owns_attachment("tab-b", id.as_str(), &key));
+        assert!(!mail.owns_attachment("tab-a", Some("other"), &key));
+        let file = ReplyFile {
+            id: "opaque".into(),
+            name: "notes.txt".into(),
+            bytes: Arc::from(&b"abc"[..]),
+        };
+        mail.act_with_files(
+            &peer.url,
+            &json!({"action":"ask","id":id,"text":"Check [#file 1]","reply_key":key}),
+            vec![file],
+        )
+        .unwrap();
+        settle(&mut mail);
+        assert_eq!(mail.view()["notice"], CHANGED);
+        assert!(mail.sent_key().is_none());
+        assert!(peer.calls.join().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn press_finds_local_request_and_asks_only_in_its_conversation() {
     const THREAD: &str = "GET /api/studio/agents/review%40private-rig/conversation";
     let binding = "a".repeat(64);
@@ -205,6 +249,7 @@ fn press_finds_local_request_and_asks_only_in_its_conversation() {
     settle(&mut mail);
     let view = mail.view();
     assert!(!view.to_string().contains(&binding));
+    assert!(view["items"][0]["attach"].is_null());
     assert!(!view.to_string().contains("Elsewhere"));
     assert_eq!(view["items"][0]["thread"][1]["text"], "This answer");
     mail.act(

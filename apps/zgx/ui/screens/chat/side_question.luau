@@ -40,6 +40,7 @@ return ui.component(function(p)
                 local c=card()
                 if #c.turns>last then
                     last=#c.turns
+                    require("@app/screens/chat/feedback_media").discard(p.state:peek().token,"side",id)
                     body:set("")
                     offset:set(1000000)
                     writing:set(false)
@@ -90,7 +91,7 @@ return ui.component(function(p)
                 ui.show(function()return ready() and not card().unconfirmed end,function()
                     return ui.show(writing,function()
                         return ui.row {w_full=true,items="center",gap="$space.2",
-                            voice.field({input_id="side-question",name="Follow-up",placeholder="Ask a follow-up",
+                            voice.field({input_id="side-question",reply={scope="side",key=id,button="side-attach"},name="Follow-up",placeholder="Ask a follow-up",
                                 grow=1,value=body,size="sm",autofocus=true,on_key=function(e)
                                     if e.key=="Enter" and not e.shift then follow() return true end
                                     if e.key=="Escape" then writing:set(false) return true end

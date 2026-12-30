@@ -140,6 +140,60 @@ fn guide_follows_visible_range_jumps_back_and_appends_review_to_draft() {
 }
 
 #[test]
+fn comment_with_file_and_bitmap_moves_into_the_matching_local_draft_once() {
+    let (_tmp, _peer, mut ui, root) = checkout_window(true);
+    fs::write(root.join("desktop.rs"), sample()).unwrap();
+    ui.app.fill("#draft", "Keep this draft.");
+    reveal(&mut ui, "desktop.rs", 274, 278, true);
+    ui.app.click("#code-guide-comment");
+    ui.app.frames(32);
+    let id = "#code-review-body";
+    let clipboard = ui.app.desktop.clone().unwrap();
+    ui.app.fill(id, "Compare  here.");
+    let node = ui.app.find(id).unwrap();
+    let editor = ui.app.ui.editor(node).unwrap();
+    editor.set_selection(8, 8);
+    let file = root.join("AGENTS.md");
+    fs::write(&file, b"Before edit.").unwrap();
+    clipboard.copy_files(vec![file.clone()]);
+    ui.app.ui.paste_into(&editor, Some("Never paste a path"));
+    ui.settle(|d| !d.tab().replies.view().is_empty());
+    ui.app.frames(16);
+    assert_eq!(editor.editor.borrow().text(), "Compare AGENTS.md here.");
+    fs::remove_file(file).unwrap();
+    let rgba = [80, 14, 110, 255, 109, 112, 255, 255];
+    clipboard.copy_files(vec![]);
+    clipboard.copy_image(2, 1, rgba.to_vec());
+    ui.app.ui.paste_into(&editor, None);
+    ui.settle(|d| d.tab().replies.view().len() == 2);
+    ui.app.frames(42);
+    assert_eq!(
+        editor.editor.borrow().text(),
+        "Compare AGENTS.md\u{fffc} here."
+    );
+    assert_eq!(ui.desk.borrow().tab().draft.text, "Keep this draft.");
+    assert!(ui.desk.borrow().tab().draft.files.is_empty());
+    ui.capture("19-review-attachments");
+    ui.app.click("#code-review-add");
+    ui.app.frames(24);
+    assert_eq!(ui.app.error(), None);
+    let d = ui.desk.borrow();
+    assert!(d.notice.is_empty(), "{}", d.notice);
+    assert!(d.tab().replies.view().is_empty());
+    let draft = d.store.load(&d.tab().key()).unwrap();
+    let (wire, files) = crate::desktop::media::wire(&draft).unwrap();
+    assert_eq!(
+        wire,
+        "Keep this draft.\n\nReview desktop.rs:274\nCompare [#file 1][#image 1] here."
+    );
+    assert_eq!(files.len(), 2);
+    assert_eq!(fs::read(&files[0]).unwrap(), b"Before edit.");
+    let image = zgx_gpu::assets::decode_image(&fs::read(&files[1]).unwrap()).unwrap();
+    assert_eq!(image.pixels(), rgba);
+    assert!(!d.tab().harness.view.running);
+}
+
+#[test]
 fn guide_cannot_replace_an_unsaved_editor_or_force_a_save() {
     let (_tmp, _peer, mut ui, root) = checkout();
     let file = root.join("desktop.rs");

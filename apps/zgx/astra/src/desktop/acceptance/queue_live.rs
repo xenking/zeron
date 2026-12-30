@@ -102,6 +102,7 @@ fn isolated_queue_survives_detach_and_file_deletion() {
         Command::Edit {
             id: first.clone(),
             text: "edited [#paste 7]".into(),
+            files: vec![],
         },
     );
     wait(&mut ui, |v| {

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 #[path = "decision_forms.rs"]
 mod forms;
+pub(crate) use forms::AnswerAttachment;
 #[cfg(test)]
 #[path = "decision_tests.rs"]
 pub(super) mod tests;
@@ -15,7 +16,6 @@ pub(super) struct Ask {
     revision: Option<u64>,
     human: bool,
     body: Option<Box<jcode_applet_types::View>>,
-    images: Vec<forms::Image>,
 }
 
 pub(super) enum Card {
@@ -44,7 +44,7 @@ pub struct Vote {
 }
 
 enum Reply {
-    Ask(String, AskResponse),
+    Ask(String, AskResponse, Vec<api::ReplyAttachment>),
     Gate(String, Choice),
 }
 
@@ -124,6 +124,83 @@ fn routes(options: Vec<Offer>) -> (Vec<String>, Vec<Choice>) {
         .unzip()
 }
 
+// Jcode expands a reply attachment to an opaque session URI plus a quoted
+// name and a byte count. Keep the original record for history and the model.
+// This display label never grants file access, even if typed by hand.
+fn reply_label(tail: &str) -> Option<(String, &str)> {
+    let (id, tail) = tail.split_at_checked(32)?;
+    if !id.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let tail = tail.strip_prefix('.')?;
+    let ext = tail
+        .bytes()
+        .take(13)
+        .take_while(u8::is_ascii_alphanumeric)
+        .count();
+    if !(1..=12).contains(&ext) {
+        return None;
+    }
+    // The server uses Rust Debug quoting, including \u{...} for combining
+    // marks, plus \u005b for a literal marker. It rejects path separators.
+    let tail = tail[ext..].strip_prefix(" (\"")?;
+    let end = tail
+        .as_bytes()
+        .windows(2)
+        .take(255 * 6)
+        .position(|b| b[0] != b'\\' && b[1] == b'"')?
+        + 1;
+    let mut chunks = tail[..end].split("\\u{");
+    let mut name = chunks.next()?.to_owned();
+    for chunk in chunks {
+        let (hex, next) = chunk.split_once('}')?;
+        name.push(char::from_u32(u32::from_str_radix(hex, 16).ok()?)?);
+        name.push_str(next);
+    }
+    let name = name
+        .replace("\\\"", "\"")
+        .replace("\\u005b#file ", "[#file ");
+    if name.is_empty()
+        || name.len() > 255
+        || name.contains(['/', '\\'])
+        || matches!(name.as_str(), "." | "..")
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        return None;
+    }
+    let canonical = format!("{name:?}").replace("[#file ", "\\u005b#file ");
+    if canonical[1..canonical.len() - 1] != tail[..end] {
+        return None;
+    }
+    let tail = tail[end..].strip_prefix("\", ")?;
+    let digits = tail.bytes().take(9).take_while(u8::is_ascii_digit).count();
+    if tail[..digits].parse::<u32>().ok()? > 10 << 20 {
+        return None;
+    }
+    Some((name, tail[digits..].strip_prefix(" bytes)")?))
+}
+
+fn reply_text(mut text: &str) -> String {
+    const PREFIX: &str = "session-file://";
+    let mut out = String::new();
+    while let Some((before, tail)) = text.split_once(PREFIX) {
+        out.push_str(before);
+        if let Some((name, rest)) = reply_label(tail) {
+            out.push('[');
+            out.push_str(&name);
+            out.push(']');
+            text = rest;
+        } else {
+            out.push_str(PREFIX);
+            text = tail;
+        }
+    }
+    out.push_str(text);
+    out
+}
+
 // This is intentionally independent of prose in the model's output.
 pub(super) fn settlement(record: &Value) -> String {
     let mut lines = Vec::new();
@@ -135,7 +212,10 @@ pub(super) fn settlement(record: &Value) -> String {
     } else {
         lines.push("Answered".into());
     }
-    if let Some(by) = record["answered_by"].as_str() {
+    if let Some(by) = record["answered_by"]
+        .as_str()
+        .filter(|by| *by != "client astra-zgx")
+    {
         lines[0].push_str(&format!(" · {by}"));
     }
     for (i, q) in record["questions"]
@@ -155,18 +235,18 @@ pub(super) fn settlement(record: &Value) -> String {
             .filter_map(Value::as_str)
         {
             lines.push(match a["comments"][label].as_str() {
-                Some(note) => format!("{label} · {note}"),
+                Some(note) => format!("{label} · {}", reply_text(note)),
                 None => label.to_string(),
             });
         }
         if let Some(text) = a["other"].as_str() {
-            lines.push(text.into());
+            lines.push(reply_text(text));
         }
     }
     for (k, v) in response["fields"].as_object().into_iter().flatten() {
         lines.push(format!(
             "{k} · {}",
-            v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+            v.as_str().map_or_else(|| v.to_string(), reply_text)
         ));
     }
     lines.join("\n")
@@ -234,7 +314,7 @@ impl Worker {
             return;
         };
         let mut opener = None;
-        let (mut decision, mut card) = match event {
+        let (mut decision, card) = match event {
             ApiEvent::AskRequest {
                 session_id,
                 request_id,
@@ -356,6 +436,7 @@ impl Worker {
                     fields,
                     layout,
                     images: Vec::new(),
+                    attachments: Vec::new(),
                     draft: None,
                     groupable,
                 };
@@ -367,7 +448,6 @@ impl Worker {
                         revision,
                         human: kind.is_human_approval(),
                         body,
-                        images: Vec::new(),
                     }),
                 )
             }
@@ -451,6 +531,7 @@ impl Worker {
                     fields: Vec::new(),
                     layout: None,
                     images: Vec::new(),
+                    attachments: Vec::new(),
                     draft: None,
                     groupable: false,
                 };
@@ -513,7 +594,7 @@ impl Worker {
             _ => return,
         };
         self.drop_card(&decision.id);
-        if let Card::Ask(ask) = &mut card
+        if let Card::Ask(ask) = &card
             && let Err(e) = self.restore_answer_draft(&mut decision, ask, opener)
         {
             self.view.decision_notice = Some(e);
@@ -591,7 +672,13 @@ impl Worker {
                 Reply::Gate(gate_id.clone(), options[idx].clone())
             }
             Card::Ask(ask) => {
-                Reply::Ask(ask.request_id.clone(), forms::response(offer, ask, vote)?)
+                let (response, parts) = forms::response(
+                    offer,
+                    ask,
+                    vote,
+                    self.client.supports(api::REPLY_ATTACHMENTS_CAPABILITY),
+                )?;
+                Reply::Ask(ask.request_id.clone(), response, parts)
             }
         };
         Ok((offer.id.clone(), reply))
@@ -652,14 +739,15 @@ impl Worker {
                         wait,
                     )
                 }
-                Reply::Ask(request, response) => {
+                Reply::Ask(request, response, parts) => {
                     let notice = if response.is_declined() {
                         "Declined"
                     } else {
                         "Answer delivered"
                     };
                     (
-                        self.client.respond_to_ask(&session, &request, response),
+                        self.client
+                            .respond_to_ask_with_attachments(&session, &request, response, parts),
                         notice,
                         false,
                     )

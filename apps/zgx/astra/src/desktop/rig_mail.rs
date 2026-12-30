@@ -1,5 +1,6 @@
 //! Studio's user-facing mail API. The UI receives opaque, single-snapshot handles.
 //! Neither a seat name displayed in a card nor a path from a message is a route.
+use crate::harness::ReplyFile;
 use serde_json::{Value, json};
 use std::{
     io::Read,
@@ -126,7 +127,7 @@ fn studio_bytes(
         matches!(
             pieces.as_slice(),
             ["", "api", "places", "needs", "answer" | "reply" | "layer"]
-                | ["", "api", "studio", "agents", _, "send"]
+                | ["", "api", "studio", "agents", _, "send" | "send-with-files"]
                 | ["", "api", "studio", "network", _, "requests"]
         )
     } else {
@@ -299,6 +300,20 @@ impl Mail {
         self.page.cards.iter().any(|r| r.ui["id"] == id)
     }
 
+    pub(super) fn owns_attachment(&self, owner: &str, id: Option<&str>, key: &str) -> bool {
+        let Some(hash) = key.strip_prefix(&format!("rig-mail-{owner}-")) else {
+            return false;
+        };
+        self.page
+            .cards
+            .iter()
+            .any(|r| id.is_none_or(|v| r.ui["id"] == v) && r.ui["attach"] == hash)
+    }
+
+    pub(super) fn sent_key(&self) -> Option<&str> {
+        self.receipt.as_ref()?["reply_key"].as_str()
+    }
+
     pub(super) fn view(&self) -> Value {
         let p = &self.page;
         json!({
@@ -310,6 +325,18 @@ impl Mail {
     }
 
     pub(super) fn act(&mut self, studio: &str, arg: &Value) -> Result<(), String> {
+        self.act_with_files(studio, arg, Vec::new())
+    }
+
+    pub(super) fn act_with_files(
+        &mut self,
+        studio: &str,
+        arg: &Value,
+        files: Vec<ReplyFile>,
+    ) -> Result<(), String> {
+        if !files.is_empty() && arg["action"] != "ask" {
+            return Err(CHANGED.into());
+        }
         let action = string(&arg["action"]);
         if self.busy() && (action != "load" || self.job.as_ref().is_some_and(|j| j.writing)) {
             return Err("Wait for OpenRig Studio.".into());
@@ -372,7 +399,12 @@ impl Mail {
             if action == "messages" && row.ui["messages"] == true {
                 Action::Thread(row.clone())
             } else {
-                Action::Write(row.clone(), row.prepare(arg)?)
+                Action::Write(
+                    row.clone(),
+                    row.prepare(arg)?,
+                    files,
+                    arg["reply_key"].as_str().map(str::to_owned),
+                )
             }
         };
         self.ready = true;
@@ -444,7 +476,7 @@ impl Mail {
 enum Action {
     Read(String),
     Thread(Card),
-    Write(Card, Write),
+    Write(Card, Write, Vec<ReplyFile>, Option<String>),
 }
 
 struct Write {
@@ -461,7 +493,7 @@ impl Action {
                 let notice = row.conversation(host)?;
                 Ok(Update::Thread(row, notice))
             }
-            Self::Write(row, write) => {
+            Self::Write(row, mut write, files, key) => {
                 // Refresh the exact view and verified recipient before a side effect.
                 // Studio checks viewKey and revision again on answer/reply.
                 let current = load(host, layer, "")?;
@@ -472,6 +504,19 @@ impl Action {
                     .collect::<Vec<_>>();
                 if matching.len() != 1 || !matching[0].still_permitted(&write.action, &row) {
                     return Err(CHANGED.into());
+                }
+                if !files.is_empty() {
+                    let mut fresh = matching[0].clone();
+                    fresh.conversation(host)?;
+                    if write.action != "ask"
+                        || row.ui["attach"].is_null()
+                        || fresh.ui["attach"] != row.ui["attach"]
+                        || fresh.binding != row.binding
+                    {
+                        return Err(CHANGED.into());
+                    }
+                    write.route.push_str("-with-files");
+                    write.body["files"] = Value::Array(ReplyFile::rig_packets(&files)?);
                 }
                 if cancel.load(Ordering::Acquire) {
                     return Err(CHANGED.into());
@@ -487,15 +532,21 @@ impl Action {
                     }
                     "reply" => reply["ok"] == true && reply["outcome"] == "sent",
                     "request" => reply["ok"] == true && !string(&reply["id"]).is_empty(),
-                    "ask" => reply["delivered"] == true,
+                    "ask" => {
+                        reply["delivered"] == true
+                            && (files.is_empty() || reply["files"] == files.len())
+                    }
                     "layer" => reply["ok"] == true,
                     _ => false,
                 };
                 if !confirmed || reply["unknown"] == true {
                     return Err(UNKNOWN.into());
                 }
-                let receipt =
+                let mut receipt =
                     json!({"id":row.ui["id"],"action":write.action,"draft":row.ui["draft"]});
+                if let Some(key) = key {
+                    receipt["reply_key"] = json!(key);
+                }
                 let refreshed = load(host, layer, "").map(|mut p| {
                     let mut note = None;
                     if let Some(next) = p.cards.iter_mut().find(|r| r.same_item(&row)) {

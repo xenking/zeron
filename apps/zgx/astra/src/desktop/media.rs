@@ -228,7 +228,7 @@ fn lookup(desk: &Desktop, args: &Value) -> Option<PathBuf> {
     Some(path.clone())
 }
 
-fn read(path: &Path) -> Option<Vec<u8>> {
+pub(super) fn read(path: &Path) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     profile::open_private(path)
         .ok()?
@@ -236,6 +236,28 @@ fn read(path: &Path) -> Option<Vec<u8>> {
         .read_to_end(&mut bytes)
         .ok()?;
     (bytes.len() <= 16 << 20).then_some(bytes)
+}
+
+pub(super) fn preview(
+    bytes: Vec<u8>,
+    picture: bool,
+    thumb: bool,
+) -> Option<(Value, Option<std::sync::Arc<zgx::image::ImageData>>)> {
+    if picture {
+        crate::workspace::image_type(&bytes)?;
+        let image = zgx_gpu::assets::decode_image_kept(bytes.into()).ok()?;
+        if thumb {
+            return Some((json!({"svg":thumbnail(&image)?}), None));
+        }
+        return Some((json!({}), Some(image)));
+    }
+    if bytes.len() <= 1 << 20
+        && !bytes.contains(&0)
+        && let Ok(text) = std::str::from_utf8(&bytes)
+    {
+        return Some((json!({"text":text}), None));
+    }
+    Some((json!({"size":bytes.len()}), None))
 }
 
 pub(super) fn install(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
@@ -255,21 +277,8 @@ pub(super) fn install(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
             std::thread::Builder::new()
                 .name("astra-attachment".into())
                 .spawn(move || {
-                    let result = read(&input).and_then(|bytes| {
-                        if kind(&input) == "image" {
-                            crate::workspace::image_type(&bytes)?;
-                            let image = zgx_gpu::assets::decode_image_kept(bytes.into()).ok()?;
-                            if thumb {
-                                Some((json!({"svg":thumbnail(&image)?}), None))
-                            } else {
-                                Some((json!({}), Some(image)))
-                            }
-                        } else if bytes.len() <= 1 << 20 && !bytes.contains(&0) {
-                            Some((json!({"text":String::from_utf8(bytes).ok()?}), None))
-                        } else {
-                            Some((json!({"size":bytes.len()}), None))
-                        }
-                    });
+                    let result = read(&input)
+                        .and_then(|bytes| preview(bytes, kind(&input) == "image", thumb));
                     tx.send(result);
                 })
                 .map_err(|_| GONE)?;

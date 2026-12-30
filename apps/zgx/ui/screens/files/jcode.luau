@@ -223,6 +223,9 @@ local function comment(target, view, draft, value, context)
 		return not may_comment(target) or not current or current.path ~= path or not doc or doc.path ~= path
 	end
 	local function clear()
+		if value:peek():find("[#draft-",1,true) and desktop:peek().token == target.device then
+			ui.invoke("astra",{token=target.device,op="reply_file",arg={scope="review",key=path,discard=true}})
+		end
 		draft:set(nil)
 		value:set("")
 	end
@@ -240,7 +243,7 @@ local function comment(target, view, draft, value, context)
 			local note = draft:get()
 			return if note then note.path .. ":" .. tostring(note.line) else ""
 		end, literal = true, style = "caption", tone = "secondary", truncate = true },
-		voice.field({ id = "code-review-body", value = value, placeholder = "Review comment",
+		voice.field({ input_id = "code-review-body", reply={scope="review",key=path,button="code-review-attach"}, value = value, placeholder = "Review comment",
 			rows = 2, max_rows = 5, w_full = true, size = "sm", disabled = locked, dictation = false },
 			slot, true, locked),
 		ui.row { items = "center", justify = "end", gap = "$space.1",

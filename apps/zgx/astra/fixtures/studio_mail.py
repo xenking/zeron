@@ -6,6 +6,7 @@ import sys
 from urllib.parse import urlsplit, parse_qs
 
 journal = Path(sys.argv[1])
+attachments = "--attachments" in sys.argv[2:]
 needs = "/api/places/needs/"
 network = "/api/studio/network"
 review_id = "qitem-abcdefgh1234"
@@ -63,7 +64,7 @@ class Studio(BaseHTTPRequestHandler):
             return self.emit(dict(available=True, messages=[{
                 "from": "Reviewer", "to": "Design lead", "text": "Check the smaller size.", "at": stamp}]))
         if path == "/api/studio/agents/review%40rig/conversation":
-            return self.emit(dict(canSend=True, messages=[
+            return self.emit(dict(canSend=True, canAttach=attachments, binding="a" * 64 if attachments else None, messages=[
                 {"from": "me", "about": {"item": review_id}, "text": "Does this change existing chats?", "at": stamp},
                 {"from": "agent", "text": "No. Only the first message in a new chat.", "at": stamp}]))
         self.emit({}, 404)
@@ -73,6 +74,12 @@ class Studio(BaseHTTPRequestHandler):
         op = self.path.rsplit("/", 1)[-1]
         with journal.open("a") as log:
             print(op, file=log)
+        if attachments and self.path == "/api/studio/agents/review%40rig/send-with-files":
+            if (data.get("binding") == "a" * 64 and data.get("about", {}).get("item") == review_id
+                    and data.get("text", "").strip() == "Check [#file 1]"
+                    and data.get("files") == [dict(name="notes.txt", mime="text/plain", data="YWJj")]):
+                return self.emit(dict(delivered=True, files=1))
+            return self.emit({}, 409)
         if self.path == network + "/a1/requests" and data == {"text": "Check dark mode."}:
             requests.append(dict(id="s2", text=data["text"], direction="sent", at=stamp))
             return self.emit(dict(ok=True, id="s2"))

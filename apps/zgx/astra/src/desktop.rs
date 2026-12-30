@@ -22,12 +22,14 @@ mod chat_image;
 mod citations;
 mod diagnostics;
 mod display;
+mod feedback;
 mod folders;
 mod layout;
 mod machine_state;
 mod machines;
 mod media;
 mod recovery;
+mod rig_feedback;
 mod rig_files;
 mod rig_mail;
 mod rig_press;
@@ -57,6 +59,7 @@ pub(crate) fn model_preference_keys(scope: &str, routes: &mut [Value]) {
 struct Tab {
     activity: diagnostics::Activity,
     feedback: Option<voice::Field>,
+    replies: feedback::Files,
     pane: String,
     recovery: Option<recovery::Recovery>,
     trace: tracing::Pane,
@@ -528,6 +531,7 @@ impl Desktop {
         let mut tab = Tab {
             activity: Default::default(),
             feedback: None,
+            replies: feedback::Files::default(),
             pane,
             recovery: None,
             trace: Default::default(),
@@ -601,6 +605,9 @@ impl Desktop {
         dirty |= self.poll_places();
         let rig_changed = self.rig.poll();
         dirty |= rig_changed;
+        if dirty {
+            self.prune_rig_files();
+        }
         if rig_changed {
             let current = self.rig_origin.as_deref() == Some(&self.tab().token())
                 && self.active_flow().is_some();
@@ -658,6 +665,7 @@ impl Desktop {
             let workspace_changed = tab.workspace.poll();
             dirty |= workspace_changed;
             if changed || rig_changed || workspace_changed {
+                tab.prune_replies();
                 tab.observe(&self.diagnostics, &self.rig);
             }
             dirty |= tab.poll_folders(i == self.active || self.visible.contains(&tab.pane));
@@ -784,6 +792,13 @@ impl Desktop {
     }
 
     fn decision_action(&mut self, arg: &Value) -> Result<(), String> {
+        self.decision_with_image(arg, None)
+    }
+    fn decision_with_image(
+        &mut self,
+        arg: &Value,
+        image: Option<&zgx::image::ImageData>,
+    ) -> Result<(), String> {
         if arg["kind"] != "ask_draft"
             && self
                 .tab()
@@ -838,17 +853,39 @@ impl Desktop {
                 .ok_or("Question changed")?;
             let question = arg["question"].as_u64().ok_or("Select a question")? as usize;
             let label = arg["label"].as_str().map(str::to_owned);
-            let Some(path) = rfd::FileDialog::new()
-                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
-                .pick_file()
-            else {
-                return Ok(());
-            };
-            Command::AnswerImage {
-                stamp: stamp.into(),
-                question,
-                label,
-                path,
+            if arg["inline"] == true {
+                let modern = view
+                    .capabilities
+                    .iter()
+                    .any(|c| c == jcode_sdk::api::REPLY_ATTACHMENTS_CAPABILITY);
+                if !modern && !view.capabilities.iter().any(|c| c == "ask_response_images") {
+                    return Err("This server cannot receive reply attachments.".into());
+                }
+                let files = feedback::select(&self.store, arg, image, modern)?;
+                if files.is_empty() {
+                    return Ok(());
+                }
+                Command::AnswerFiles {
+                    stamp: stamp.into(),
+                    question,
+                    label,
+                    field: arg["field"].as_str().map(str::to_owned),
+                    files,
+                    retired: feedback::retired(arg),
+                }
+            } else {
+                let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                    .pick_file()
+                else {
+                    return Ok(());
+                };
+                Command::AnswerImage {
+                    stamp: stamp.into(),
+                    question,
+                    label,
+                    path,
+                }
             }
         } else {
             let command: Command =
@@ -1010,14 +1047,13 @@ impl Desktop {
                         card["route_owner"] = json!({"model":owner.model,"routes":owner.routes,"routing":owner.routing});
                     }
                     card["issue"] = json!(source.harness.view.error);
-                    card["can_attach"] = json!(
-                        source
-                            .harness
-                            .view
-                            .capabilities
-                            .iter()
-                            .any(|c| c == "ask_response_images")
-                    );
+                    let caps = &source.harness.view.capabilities;
+                    let modern = caps
+                        .iter()
+                        .any(|c| c == jcode_sdk::api::REPLY_ATTACHMENTS_CAPABILITY);
+                    card["reply_files"] = json!(modern);
+                    card["can_attach"] =
+                        json!(modern || caps.iter().any(|c| c == "ask_response_images"));
                     visible.push(card);
                 }
             }
@@ -1061,7 +1097,7 @@ impl Desktop {
             "imported_rows":self.imported_rows,"machine_list":self.machine_list(),"hosts":self.hosts.iter().map(|h|&h.name).collect::<Vec<_>>(),"j":harness,
             "new_draft":tab.target.is_none() && tab.harness.view.session_id.is_none(),
             "reveal_memory":tab.reveal_memory,"can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":draft,"rig":self.rig.view(),"workspace":tab.workspace.view,
-            "rig_mail":self.mail_view(),"rig_press":self.press_view(),"rig_files":self.files_view(),
+            "reply_files":tab.replies.view(),"rig_mail":self.mail_view(),"rig_press":self.press_view(),"rig_files":self.files_view(),
             "notice":self.notice,"recording":self.recording.is_some(),"voice_live":self.voice_live(tab),"voice_feedback":tab.feedback.is_some(),"rig_voice":self.role_voice_view(),"jump":self.jump})
     }
     fn invoke(&mut self, payload: &Lua) -> Result<(), String> {
@@ -1108,7 +1144,12 @@ impl Desktop {
         if op == "decision" {
             self.notice.clear();
             self.dirty = true;
-            return self.decision_action(&event["arg"]);
+            return self.decision_with_image(&event["arg"], image);
+        }
+        if op == "reply_file" {
+            self.notice.clear();
+            self.dirty = true;
+            return self.reply_file(&event["arg"], image);
         }
         if matches!(op, "rig_place" | "rig_files" | "rig_mail" | "rig_press") {
             self.dirty = true;
@@ -1682,7 +1723,7 @@ impl Desktop {
                     .map_err(|_| "Unsupported Jcode operation")?;
                 // Native inspectors send Details. Resolve a draft catalog on
                 // the active host in the same project as the slash picker.
-                let command = match command {
+                let mut command = match command {
                     Command::Details { panel }
                         if matches!(panel.as_str(), "skills" | "mode")
                             && tab.harness.view.session_id.is_none() =>
@@ -1699,6 +1740,7 @@ impl Desktop {
                         | Command::Form { .. }
                         | Command::Decline { .. }
                         | Command::Decide { .. }
+                        | Command::AnswerFiles { .. }
                         | Command::AnswerImage { .. }
                         | Command::RemoveAnswerImage { .. }
                 ) {
@@ -1724,6 +1766,12 @@ impl Desktop {
                     )
                 {
                     return Err("Use OpenRig for managed seats.".into());
+                }
+                if let Command::Edit { id, text, files } = &mut command {
+                    (*text, *files) = tab.replies.take("queue", id, text)?;
+                }
+                if let Command::Surface(intent) = &mut command {
+                    intent.attach(|key, text| tab.replies.take("report", key, text))?;
                 }
                 let invalidate = matches!(&command, Command::Remove { .. } | Command::Compact);
                 tab.harness.dispatch(command)?;
@@ -1777,7 +1825,7 @@ impl Desktop {
                     {
                         return Err("Finish or cancel dictation before confirming.".into());
                     }
-                    self.rig.confirm(text("id"), text("value"));
+                    self.confirm_rig(text("id"), text("value"))?;
                 }
                 "cancel" => {
                     if self
@@ -1788,6 +1836,7 @@ impl Desktop {
                         .is_some_and(|p| p.id == text("id"))
                     {
                         self.clear_role_voice();
+                        self.clear_rig_prompt_files();
                         self.rig.cancel();
                     }
                 }
@@ -1868,6 +1917,7 @@ mod tool_diff;
 
 fn install_history_images(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
     media::install(host, app);
+    feedback::install(host, app);
     chat_image::install(host, app);
     tool_diff::install(host, app);
     display::results::install(host, app);
@@ -2058,6 +2108,7 @@ mod guard_tests {
                     fields: vec![],
                     layout: None,
                     images: vec![],
+                    attachments: vec![],
                     draft: None,
                     groupable: false,
                 });

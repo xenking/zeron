@@ -494,6 +494,7 @@ fn native_shell_home() {
 }
 mod files;
 
+mod ask_files_live;
 mod attachments;
 mod btw;
 mod commands;

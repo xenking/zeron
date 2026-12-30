@@ -1187,12 +1187,16 @@ local function reply(
 			group = `reply:{m.id}`,
 			track = if view and view.blocks then track(view.blocks, m.id) else nil,
 		},
-		if (m :: any).trace_owner and view and view.shown_pictures then ui.presence(function()
-			local media = (now() :: any).history
-			return if media then media.key else nil
-		end, function()
-			return require("@app/screens/chat/history_media").gallery((row:peek() :: any).history, view.shown_pictures)
-		end, { w_full = true, min_w = 0 }) else nil,
+		if (m :: any).trace_owner and view and view.shown_pictures then ui.column {
+			w_full = true, min_w = 0, mt = ui.raw(-12, "an empty media slot must not space out compact tool rows"),
+			ui.presence(function()
+				local media = (now() :: any).history
+				return if media then media.key else nil
+			end, function()
+				return ui.column { w_full = true, min_w = 0, pt = "$space.3",
+					require("@app/screens/chat/history_media").gallery((row:peek() :: any).history, view.shown_pictures) }
+			end, { w_full = true, min_w = 0 }),
+		} else nil,
 		if m.blocks and m.blocks[1] and m.blocks[1].kind == "jcode_tool" then nil else ui.overlay {
 			w_full = true,
 			h = LANE,

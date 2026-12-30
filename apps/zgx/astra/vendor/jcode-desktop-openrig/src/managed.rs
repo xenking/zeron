@@ -18,6 +18,8 @@ pub struct Conversation {
     pub messages: Vec<Message>,
     binding: String,
     can_send: bool,
+    #[serde(default)]
+    can_attach: bool,
     pub why: Option<String>,
 }
 
@@ -26,6 +28,7 @@ pub struct Recipient {
     target: HostTarget,
     path: String,
     binding: String,
+    can_attach: bool,
 }
 
 fn route(machine: &str, seat: &str) -> Result<String, String> {
@@ -75,6 +78,10 @@ pub fn conversation(
             .bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
     .then(|| Recipient {
+        can_attach: conversation.can_attach
+            && conversation.endpoint.is_none()
+            && machine == "local"
+            && target.is_local_machine(),
         target,
         path,
         binding: conversation.binding.clone(),
@@ -83,7 +90,15 @@ pub fn conversation(
 }
 
 impl Recipient {
+    pub fn can_attach(&self) -> bool {
+        self.can_attach
+    }
+
     pub fn send(self, text: &str) -> Result<(), String> {
+        self.send_with_files(text, Vec::new())
+    }
+
+    pub fn send_with_files(self, text: &str, files: Vec<Value>) -> Result<(), String> {
         if text.trim().is_empty()
             || text.trim() == "/abort"
             || text.contains('\0')
@@ -91,21 +106,30 @@ impl Recipient {
         {
             return Err("Enter a message up to 4,000 characters, without seat commands.".into());
         }
-        let reply = request_typed(
-            &self.target,
-            &self.path,
-            Some(json!({"text":text,"binding":self.binding})),
-            false,
-            20,
-        )
-        .map_err(|e| {
+        let count = files.len();
+        let mut path = self.path;
+        let mut body = json!({"text":text,"binding":self.binding});
+        if count > 0 {
+            if !self.can_attach {
+                return Err("This seat cannot receive attachments.".into());
+            }
+            path.push_str("/with-files");
+            body["files"] = Value::Array(files);
+        }
+        let reply = request_typed(&self.target, &path, Some(body), false, 20).map_err(|e| {
             if e.status == Some(409) {
                 "Seat changed or refused the prompt. Reopen the conversation.".to_owned()
+            } else if count > 0 {
+                "Delivery unconfirmed. Check the conversation.".to_owned()
             } else {
                 e.error
             }
         })?;
-        if reply["delivered"] == true && reply["unknown"] != true && reply["ok"] != false {
+        if reply["delivered"] == true
+            && reply["unknown"] != true
+            && reply["ok"] != false
+            && (count == 0 || reply["files"] == count)
+        {
             Ok(())
         } else {
             Err("Delivery is unconfirmed. Check the conversation before sending again.".into())

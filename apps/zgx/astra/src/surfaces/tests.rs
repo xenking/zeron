@@ -73,6 +73,7 @@ fn approval(card: &Card) -> Intent {
         revision: card.revision.clone(),
         control: control.into(),
         values: Value::Null,
+        files: Vec::new(),
     }
 }
 

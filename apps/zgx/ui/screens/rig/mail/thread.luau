@@ -22,13 +22,22 @@ end
 
 local function editor(c, mode, title, placeholder)
 	local item = c.item
-	local slot = "astra.mail." .. (item.draft or item.id) .. "." .. mode
+	local owner = c.p.state:peek().token
+	local binding = if mode == "ask" then c.current:get().attach else nil
+	local key = if binding then "rig-mail-" .. owner .. "-" .. binding else nil
+	local slot = "astra.mail." .. (key or item.draft or item.id) .. "." .. mode
 	local text = ui.shared(slot, "")
 	local limit = if mode == "withdrawn" then 300 else 4000
 	local function cancel()
-		if not c.disabled() then c.writing:set("") end
+		if c.disabled() then return end
+		if key and c.p.state:peek().token == owner then
+			c.p.fire("reply_file", { scope = "rig", key = key, discard = true })
+			text:set((text:peek():gsub("%[#draft%-%x+%]", "")))
+		end
+		c.writing:set("")
 	end
 	local field, pending = c.p.voice(item.id, text, {
+		reply = if key then { scope = "rig", key = key, button = "rig-mail-attach" } else nil,
 		value = text, input_id = "rig-mail-field", name = title, placeholder = placeholder,
 		rows = 2, max_rows = 7, autofocus = true, dictation = false, w_full = true,
 		on_key = function(e)
@@ -48,12 +57,13 @@ local function editor(c, mode, title, placeholder)
 		return false
 	end
 	local function disabled()
+		if key and (c.current:get().attach ~= binding or c.p.state:get().token ~= owner) then return true end
 		return c.disabled() or pending() or overflow() or not string.find(text:get(), "%S")
 	end
 	local function send()
 		if disabled() then return end
 		local action = if mode == "withdrawn" then "layer" else mode
-		local arg = { action = action, text = text:peek() }
+		local arg = { action = action, text = text:peek(), reply_key = key }
 		if mode == "withdrawn" then arg.layer = "withdrawn" end
 		c.send(arg, text)
 	end

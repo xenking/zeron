@@ -261,6 +261,23 @@ impl Store {
             Ok(())
         })
     }
+    pub(crate) fn stage_reply(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        existing: &[PathBuf],
+    ) -> Result<PathBuf> {
+        ensure!(
+            Path::new(name).file_name().and_then(|s| s.to_str()) == Some(name)
+                && !name.contains('\\'),
+            "Invalid attachment name"
+        );
+        self.upload(name.as_ref(), existing, |file, limit| {
+            ensure!(bytes.len() as u64 <= limit, "Attachment budget exceeded");
+            file.write_all(bytes)?;
+            Ok(())
+        })
+    }
     fn upload(
         &self,
         name: &std::ffi::OsStr,

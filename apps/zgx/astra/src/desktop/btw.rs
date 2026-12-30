@@ -56,12 +56,34 @@ impl Tab {
             Some("open") => Action::Open { id },
             Some("dismiss") => Action::Dismiss { id },
             Some("promote") => Action::Promote { id },
-            Some("follow") => Action::Follow {
-                id,
-                turn: arg["turn"].as_u64().ok_or("Side question changed.")? as usize,
-                question: arg["text"].as_str().unwrap_or("").trim().into(),
-                profile: self.host.profile.clone(),
-            },
+            Some("follow") => {
+                let turn = arg["turn"].as_u64().ok_or("Side question changed.")? as usize;
+                let parent = v.session_id.as_ref().ok_or("Open a personal chat first.")?;
+                self.check_direct_route(rig, parent)?;
+                if !v.online
+                    || !v.side.as_ref().is_some_and(|c| {
+                        c.id == id && c.turns.len() == turn && !c.running && !c.unconfirmed
+                    })
+                    || v.host_id.as_ref().is_some_and(|host| {
+                        rig.is_checking(host)
+                            || rig.managed().contains(&(host.clone(), parent.clone()))
+                    })
+                {
+                    return Err("Side question changed.".into());
+                }
+                let text = arg["text"].as_str().ok_or("Enter a side question.")?;
+                if text.trim().is_empty() || text.trim_start().starts_with('/') {
+                    return Err("Enter a side question, without slash commands.".into());
+                }
+                let (question, files) = self.replies.take("side", &id, text)?;
+                Action::Follow {
+                    id,
+                    turn,
+                    question: question.trim().into(),
+                    files,
+                    profile: self.host.profile.clone(),
+                }
+            }
             _ => return Err("Unknown side question action.".into()),
         };
         self.harness.dispatch(Command::Side(action))

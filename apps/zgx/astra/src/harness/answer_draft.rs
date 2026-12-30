@@ -10,7 +10,8 @@ use std::{
 use tempfile::NamedTempFile;
 
 const TEXT_LIMIT: u64 = 512 * 1024;
-const IMAGE_LIMIT: u64 = 23 * 1024 * 1024;
+// Up to 20 MiB of file data, encoded with base64, plus the target indexes.
+const IMAGE_LIMIT: u64 = 27 * 1024 * 1024;
 const ERROR: &str = "Could not save the local answer draft";
 type Inputs = BTreeMap<String, Value>;
 
@@ -188,6 +189,73 @@ impl Draft {
     }
 }
 
+// Native commands and restored drafts must enforce the same exclusions as
+// feedback_voice.luau. The build checks the shared data file is a literal list.
+pub(crate) fn sensitive(labels: &[&str]) -> bool {
+    let key = labels.join(" ").to_lowercase();
+    if [
+        "password",
+        "passcode",
+        "passphrase",
+        "secret",
+        "private key",
+        "api key",
+        "api_key",
+        "api-key",
+        "apikey",
+        "credential",
+        "access token",
+        "access_token",
+        "authorization",
+    ]
+    .iter()
+    .any(|term| key.contains(term))
+    {
+        return true;
+    }
+    if key.contains("token") {
+        let words = key
+            .replace('_', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        return !words
+            .replace("max tokens", "")
+            .replace("token count", "")
+            .trim()
+            .is_empty();
+    }
+    if key.is_ascii() {
+        return false;
+    }
+    let normalized = key.replace('\u{451}', "\u{435}");
+    let words = normalized
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let phrase = format!(" {words} ");
+    include_str!("../../../ui/screens/chat/sensitive_terms.luau")
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .any(|term| phrase.contains(&format!(" {term} ")))
+}
+
+pub(super) fn private_field(field: &Value) -> bool {
+    sensitive(&[
+        field["id"].as_str().unwrap_or_default(),
+        field["label"].as_str().unwrap_or_default(),
+        field["placeholder"].as_str().unwrap_or_default(),
+    ])
+}
+
+pub(super) fn private_question(q: &sdk::AskQuestion, option: Option<&sdk::AskOption>) -> bool {
+    sensitive(&[&q.question, q.header.as_deref().unwrap_or_default()])
+        || option
+            .is_some_and(|o| sensitive(&[&o.label, o.description.as_deref().unwrap_or_default()]))
+}
+
 fn valid(d: &Decision, key: &str, value: &Value) -> bool {
     let index = |s: &str| s.parse::<usize>().ok()?.checked_sub(1);
     let text = || {
@@ -220,7 +288,7 @@ fn valid(d: &Decision, key: &str, value: &Value) -> bool {
             Some("choice") => number(value).is_some_and(|n| n <= len),
             Some("multiple") => multiple(len, false),
             Some("toggle") => value.is_boolean(),
-            Some("text" | "number" | "multiline") => text(),
+            Some("text" | "number" | "multiline") => !private_field(field) && text(),
             _ => false,
         };
     }
@@ -229,12 +297,12 @@ fn valid(d: &Decision, key: &str, value: &Value) -> bool {
         return multiple(q.options.len(), !q.multi_select);
     }
     if let Some(q) = key.strip_prefix('o').and_then(question) {
-        return q.allow_other && text();
+        return q.allow_other && !private_question(q, None) && text();
     }
     if let Some((q, option)) = key.strip_prefix('n').and_then(|s| s.split_once('-')) {
         return question(q)
-            .and_then(|q| q.options.get(index(option)?))
-            .is_some()
+            .and_then(|q| Some((q, q.options.get(index(option)?)?)))
+            .is_some_and(|(q, opt)| !private_question(q, Some(opt)))
             && text();
     }
     false

@@ -1,5 +1,4 @@
--- Jcode decisions are immutable snapshots scoped to one attachment. Only
--- the native picker can bind image data, and no answer is persisted.
+-- Question drafts and media stay with the original Jcode session and offer.
 local ds = require("@ds")
 local M = {}
 local function title(text)
@@ -67,9 +66,12 @@ local function commentField(c,d,text,label,slot,editor)
         size=if editor then "sm" else "md",on_key=editor and editor.on_key,
         input_ref=editor and editor.ref,autofocus=editor and editor.autofocus}
     if editor and editor.sensitive then return ds.TextField(props) end
+    if editor and editor.reply then
+        require("@app/screens/chat/feedback_media").prepare(props,editor.reply,false,function() return pending(c,d) end)
+    end
     local function matches()
         local s=c.state:get()
-        if token~=s.token or c.panel:get()~="Decision" then return false end
+        if token~=s.token or (c.panel:get()~="Decision" and not require("@app/screens/shell/view").inline_answer()) then return false end
         for _,item in ipairs(s.j.decisions or {}) do
             if item.stamp==d.stamp and item.source==d.source and not item.blocked then return true end
         end
@@ -127,7 +129,7 @@ local function commentField(c,d,text,label,slot,editor)
         end
     end)
     binding.receive(active,c.cmd)
-    return ds.TextField(props)
+    return if props.media then ds.TextArea(props) else ds.TextField(props)
 end
 
 -- An editable question can have a private local draft. Permissions and

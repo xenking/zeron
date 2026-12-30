@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 
 fn line(author: &str, text: &str, at: &str) -> Value {
     json!({"author":clip(author,160),"text":clip(text,4000),"at":clip(at,48)})
@@ -50,6 +51,19 @@ impl Card {
                 _ => return Err(BAD_DATA.into()),
             };
             self.ui["ask"] = json!(self.ui["reply"] == true && response["canSend"] == true);
+            self.ui["attach"] = Value::Null;
+            if self.local
+                && self.ui["ask"] == true
+                && response["canAttach"] == true
+                && response["endpoint"].is_null()
+                && let Some(binding) = &self.binding
+            {
+                let owner = json!([self.ui["draft"], binding]);
+                self.ui["attach"] = json!(format!(
+                    "{:x}",
+                    Sha256::digest(owner.to_string().as_bytes())
+                ));
+            }
             discussion(messages, &self.id, &name)
         } else if let Some(network) = &self.network {
             let route = format!("{NETWORK}/{network}");

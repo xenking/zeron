@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 mod account_usage;
 mod answer_draft;
+pub(crate) use answer_draft::sensitive as private_labels;
 mod approvals;
 pub(crate) mod btw;
 mod commands;
@@ -43,6 +44,13 @@ mod transport;
 pub use transport::Profile;
 
 type Result<T = ()> = std::result::Result<T, String>;
+
+#[derive(Clone)]
+pub(crate) struct ReplyFile {
+    pub id: String,
+    pub name: String,
+    pub bytes: Arc<[u8]>,
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -102,6 +110,15 @@ pub enum Command {
         label: Option<String>,
         path: PathBuf,
     },
+    #[serde(skip)]
+    AnswerFiles {
+        stamp: String,
+        question: usize,
+        label: Option<String>,
+        field: Option<String>,
+        files: Vec<ReplyFile>,
+        retired: Vec<String>,
+    },
     RemoveAnswerImage {
         stamp: String,
         image: String,
@@ -138,6 +155,8 @@ pub enum Command {
     Edit {
         id: String,
         text: String,
+        #[serde(skip)]
+        files: Vec<ReplyFile>,
     },
     Hold {
         id: String,
@@ -333,6 +352,8 @@ pub struct Decision {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<Value>,
     pub images: Vec<Value>,
+    #[serde(skip)]
+    pub(crate) attachments: Vec<decisions::AnswerAttachment>,
     // Projected only for a verified editable decision, never in a passive snapshot.
     #[serde(skip)]
     pub(crate) draft: Option<answer_draft::Draft>,

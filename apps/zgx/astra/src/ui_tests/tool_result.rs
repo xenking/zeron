@@ -40,7 +40,8 @@ fn compact_file_rows_use_only_safe_arguments_and_complete_receipts() {
     let check = app.bounds("#tool-result-check");
     for (above, below) in [(file, edit), (edit, check)] {
         assert!(above.height >= 24. && below.height >= 24.);
-        assert!((0.0..=6.0).contains(&(below.y - above.y - above.height)));
+        let gap = below.y - above.y - above.height;
+        assert!((0.0..=6.0).contains(&gap), "Unexpected tool gap: {gap}");
     }
     app.click("#tool-result-check");
     app.frames(20);

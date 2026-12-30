@@ -6,6 +6,7 @@ local desktop = ui.shared("astra", {})
 local panel = ui.shared("astra.panel", "")
 local revision = ui.state("chat.media.preview", 0)
 local current
+local answer = ui.shared("chat.preview.answer", false)
 local M = {}
 
 local function close()
@@ -21,6 +22,7 @@ local function selectItem(items, index, back)
     if item.valid and not item.valid(s) then return end
     current = { items = items, index = index, back = back, token = s.token }
     ui.batch(function()
+        answer:set(back == "Decision")
         revision:add(1)
         panel:set("Preview")
     end)
@@ -29,7 +31,7 @@ end
 function M.open(items, index)
     local back = panel:peek()
     if back == "Preview" then back = current and current.back or "" end
-    if back ~= "Decision" and back ~= "Files" and back ~= "Git" then back = "" end
+    if back ~= "Decision" and back ~= "Files" and back ~= "Git" and back ~= "Report" and back ~= "Queue" then back = "" end
     selectItem(items, index or 1, back)
 end
 
@@ -37,7 +39,7 @@ function M.install()
     ui.effect(function()
         revision:get()
         local s = desktop:get()
-        if panel:get() ~= "Preview" then current = nil return end
+        if panel:get() ~= "Preview" then current = nil answer:set(false) return end
         if not current or current.token ~= s.token then current = nil close() return end
         local item = current.items[current.index]
         if item.valid and not item.valid(s) then close() end

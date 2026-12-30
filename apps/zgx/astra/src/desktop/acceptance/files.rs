@@ -54,6 +54,9 @@ mod guide;
 mod remote;
 
 fn checkout() -> (tempfile::TempDir, Peer, Window, PathBuf) {
+    checkout_window(false)
+}
+fn checkout_window(clipboard: bool) -> (tempfile::TempDir, Peer, Window, PathBuf) {
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
     let socket = tmp.path().join("files.sock");
     let (peer, _) = peer(
@@ -72,7 +75,7 @@ fn checkout() -> (tempfile::TempDir, Peer, Window, PathBuf) {
     desktop.hosts[0].profile = Profile::Local { socket };
     desktop.hosts[0].self_host_id = Some("workspace-test".into());
     desktop.tabs[0].host = desktop.hosts[0].clone();
-    let mut ui = Window::new(desktop);
+    let mut ui = Window::make(desktop, clipboard);
     ui.app.click("#connect");
     ui.settle(|d| !d.tab().harness.view.catalog.is_empty() && !d.rig.is_checking("workspace-test"));
     {

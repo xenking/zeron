@@ -1,9 +1,11 @@
 //! Jcode owns the applet. Only its validated visual projection enters ZGX.
 //! A click names a control in the current projection, never an arbitrary action.
+use crate::harness::ReplyFile;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use jcode_applet_types::{
     Action, AgentApplets, Anchor, Instance, Placement, Scope, agent, view::host_action,
 };
-use jcode_sdk::JcodeClient;
+use jcode_sdk::{JcodeClient, api};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
@@ -42,6 +44,33 @@ pub struct Intent {
     control: String,
     #[serde(default)]
     values: Value,
+    #[serde(skip)]
+    files: Vec<(String, ReplyFile)>,
+}
+
+impl Intent {
+    pub(crate) fn attach(
+        &mut self,
+        resolve: impl Fn(&str, &str) -> Result<(String, Vec<ReplyFile>), String>,
+    ) -> Result<(), String> {
+        let Some(fields) = self.values.as_object_mut() else {
+            return Ok(());
+        };
+        for (bind, v) in fields {
+            let Value::String(text) = v else { continue };
+            if !text.contains("[#draft-") {
+                continue;
+            }
+            let (wire, parts) = resolve(
+                &format!("surface/{}/{}/{bind}", self.card, self.revision),
+                text,
+            )?;
+            *text = wire;
+            self.files
+                .extend(parts.into_iter().map(|p| (bind.clone(), p)));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -59,6 +88,34 @@ pub struct Card {
 }
 
 impl Card {
+    pub(crate) fn has_input(&self, key: &str) -> bool {
+        if self.disabled || self.forwarded {
+            return false;
+        }
+        let Some(bind) = key.strip_prefix(&format!("surface/{}/{}/", self.id, self.revision))
+        else {
+            return false;
+        };
+        fn contains(v: &Value, bind: &str) -> bool {
+            match v {
+                Value::Object(o) => {
+                    (v["kind"] == "input"
+                        && v["mode"] != "number"
+                        && v["bind"] == bind
+                        && !crate::harness::private_labels(&[
+                            bind,
+                            v["caption"].as_str().unwrap_or_default(),
+                            v["placeholder"].as_str().unwrap_or_default(),
+                        ]))
+                        || o.values().any(|child| contains(child, bind))
+                }
+                Value::Array(a) => a.iter().any(|child| contains(child, bind)),
+                _ => false,
+            }
+        }
+        contains(&self.view, bind)
+    }
+
     pub(crate) fn desktop_label(&self) -> Value {
         serde_json::json!({"id": self.id,"title":crate::trace::safe(&self.title,96)})
     }
@@ -209,12 +266,40 @@ impl Session {
         let result = if close {
             client.close_applet(owner, &mount.instance.id)
         } else {
-            client.applet_action(
+            if !intent.files.is_empty() && !client.supports(api::REPLY_ATTACHMENTS_CAPABILITY) {
+                return Err("This server cannot receive reply attachments.".into());
+            }
+            let mut parts = Vec::new();
+            for (bind, file) in intent.files {
+                if !mount.card.has_input(&format!(
+                    "surface/{}/{}/{bind}",
+                    mount.card.id, mount.card.revision
+                )) {
+                    return Err(STALE.into());
+                }
+                let mime = file.mime(true)?;
+                parts.push(api::ReplyAttachment {
+                    target: api::ReplyTarget::Field { bind },
+                    file: api::Attachment::File {
+                        name: file.name,
+                        mime: mime.into(),
+                        size: file.bytes.len() as u64,
+                        data: Some(STANDARD.encode(&file.bytes)),
+                        path: None,
+                    },
+                });
+            }
+            if !parts.is_empty() {
+                api::ReplyAttachment::validate_batch(&parts)?;
+            }
+            client.applet_action_with_attachments(
                 owner,
                 &mount.instance.id,
+                mount.instance.document.revision,
                 control.action.clone(),
                 state.clone(),
                 control.key.clone(),
+                parts,
             )
         };
         if result.is_err() {

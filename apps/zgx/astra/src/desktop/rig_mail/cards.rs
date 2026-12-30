@@ -43,6 +43,7 @@ pub(super) struct Card {
     pub agent: Option<String>,
     pub network: Option<String>,
     pub binding: Option<String>,
+    pub local: bool,
     questions: Vec<Value>,
 }
 
@@ -217,6 +218,7 @@ impl Card {
             agent: None,
             network: None,
             binding: None,
+            local: false,
             questions: vec![],
             ui: json!({
                 "id":Uuid::new_v4().to_string(),"title":clip(string(&row["title"]),240),
@@ -402,6 +404,7 @@ impl Card {
                     }
                 }
                 if result.machine.is_none() && row["network"].is_null() && !permission {
+                    result.local = true;
                     local_files(ui, string(&row["evidence"]));
                 }
                 result.agent = local_agent(row);

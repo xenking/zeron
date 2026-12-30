@@ -6,6 +6,7 @@ local desktop = ui.shared("astra", {})
 local destinations = ui.shared("astra.voice.comments", {})
 local Capture = require("@app/screens/chat/voice_capture")
 local sensitiveTerms = require("@app/screens/chat/sensitive_terms")
+local Media = require("@app/screens/chat/feedback_media")
 local M = {}
 local serial = 0
 
@@ -152,12 +153,12 @@ local function button(p)
 end
 
 function M.field(props, slot, multiline, disabled, context)
-	local field = if multiline then ds.TextArea else ds.TextField
 	if multiline then props.dictation = false end
 	if not (context and context.sensitive) then
+		Media.prepare(props, props.reply, multiline, disabled or props.disabled)
 		props.trailing = button { props = props, slot = slot, disabled = disabled or props.disabled, context = context }
 	end
-	return field(props)
+	return if multiline or props.media then ds.TextArea(props) else ds.TextField(props)
 end
 
 -- Core can be displaying a different seat or a managed attachment. Require
@@ -202,6 +203,7 @@ function M.role(prompt, answer, props)
 	local function discard() act("cancel") end
 	local function finish() act("finish") end
 	local function choose() if not pending() then choosing:toggle() end end
+	Media.prepare(props, props.reply, true, props.disabled)
 	local binding = Capture.bind(props, field, recording, waiting, function()
 		if recording() then finish() else choose() end
 	end, discard)

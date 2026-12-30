@@ -279,6 +279,16 @@ impl Worker {
             } => {
                 self.answer_image(&stamp, question, label, &path)?;
             }
+            AnswerFiles {
+                stamp,
+                question,
+                label,
+                field,
+                files,
+                retired,
+            } => {
+                self.answer_files(&stamp, question, label, field, files, &retired)?;
+            }
             RemoveAnswerImage { stamp, image } => self.remove_answer_image(&stamp, &image)?,
             Answer {
                 id,

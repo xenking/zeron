@@ -33,7 +33,7 @@ function M.install()
 	local route = require("@app/screens/shell/route")
 	ui.effect(function()
 		if selected:get() == "" or not pinned then return end
-		if inspector:get() ~= "Report" or not pinned.current(desktop:get())
+		if (inspector:get() ~= "Report" and inspector:get() ~= "Preview") or not pinned.current(desktop:get())
 			or route.current:get().name == "settings" or not fit.current:get().right then dock(nil) end
 	end)
 end
@@ -291,6 +291,9 @@ local function content(node, ctx)
 		local editor = { value = value, label = if node.required then node.caption .. " *" else node.caption, placeholder = node.placeholder,
 			rows = 2, max_rows = 5, size = "sm", w_full = true, disabled = ctx.locked }
 		if node.mode == "number" then return ds.TextField(editor) end
+		if not ctx.locked and not ctx.forwarded and table.find((desktop:peek().j or {}).capabilities or {}, "reply_attachments_v1") then
+			editor.reply = {scope="report", key=ctx.id .. "/" .. node.bind, button="attach-" .. ctx.voice[node.bind]}
+		end
 		return Voice.field(editor, ctx.voice[node.bind], node.multiline, function()
 			local s = desktop:get()
 			return ctx.locked or s.token ~= ctx.token or not s.j or s.j.session_id ~= ctx.session
@@ -323,7 +326,7 @@ local function report(block)
 	local attempted = ui.use_state(false)
 	local sent = ui.use_state(card.notice == "Sent to Jcode")
 	local sending = ui.use_state(false)
-	local ctx = { locked = first.passive or card.disabled, values = {}, fields = {}, voice = {},
+	local ctx = { forwarded = card.forwarded, locked = first.passive or card.disabled, values = {}, fields = {}, voice = {},
 		token = first.token, session = first.session, id = "surface/" .. card.id .. "/" .. card.revision }
 	function ctx.tasks()
 		if owner == pinned then return (desktop:get().j.todos or {}).todos end
@@ -465,6 +468,7 @@ local function report(block)
 				return ui.column { w_full = true, gap = "$space.2", ctx.render(note),
 					ui.row { w_full = true, items = "center", justify = "end", flex_wrap = true, gap = "$space.2",
 						ui.div { grow = 1 }, button("Cancel", "ghost", function()
+							require("@app/screens/chat/feedback_media").discard(ctx.token, "report", ctx.id .. "/note")
 							ctx.values.note:set("")
 							comment:set(false)
 						end), ctx.action(changes, nil, "primary") } }
