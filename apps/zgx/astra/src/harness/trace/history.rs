@@ -140,6 +140,10 @@ impl Worker {
         let mut unkeyed_attempts = HashSet::new();
         let mut new_totals = false;
         for (index, row) in rows.iter().enumerate().filter(|(_, r)| !r.live) {
+            // A standalone image is a display boundary, not a new model answer.
+            if row.id.starts_with("inline:jcode:") && !row.images.is_empty() {
+                continue;
+            }
             tracker.next = (index as u64 + 1).saturating_mul(1024);
             if row.id.starts_with("local:") {
                 next.gap("Some history rows have no stable server ID");
@@ -545,6 +549,32 @@ mod tests {
     fn answer(id: &str) -> Value {
         json!({"id":id,"role":"assistant","content":"Result",
             "response_stats":{"prompt_tokens":10,"output_tokens":3,"metered_cost_nanos":"2000"}})
+    }
+
+    #[test]
+    fn a_trailing_history_image_does_not_steal_the_answer_trace() {
+        exercise(|w| {
+            page(
+                w,
+                &[
+                    json!({"id":"prompt","role":"user","content":"Inspect"}),
+                    answer("answer"),
+                ],
+            );
+            let image = serde_json::from_value(json!({
+                "source":{"kind":"other","role":"assistant"},
+                "media_type":"image/png","data":"fixture","history_message_index":0
+            }))
+            .unwrap();
+            let (_, mut boundaries) = history_images::by_row(&[], vec![image]);
+            w.view.rows.push(history_images::standalone(
+                boundaries.remove(&0).unwrap(),
+                false,
+            ));
+            w.trace_history();
+            assert!(w.view.rows[1].trace.is_some());
+            assert!(w.view.rows[2].trace.is_none());
+        });
     }
 
     #[test]
