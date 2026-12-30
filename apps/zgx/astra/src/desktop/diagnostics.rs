@@ -26,6 +26,7 @@ fn classify(event: &Value) -> Option<Tag> {
             _ => return None,
         },
         "connect" => ("host", "connect"),
+        "start_jcode" => ("host", "start"),
         "disconnect" => ("host", "disconnect"),
         "reconnect" => ("host", "reconnect"),
         "host" | "default_host" | "forget_host" | "iroh" | "ssh" => ("host", "change"),

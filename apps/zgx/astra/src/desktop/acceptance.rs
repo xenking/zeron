@@ -379,6 +379,7 @@ fn child_and_parent_share_a_tab_only_on_their_own_host() {
     assert_eq!(v["tabs"][2]["name"], "Other");
 }
 mod ade_live;
+mod local_start;
 mod machine_ui;
 mod multihost;
 mod navigation;

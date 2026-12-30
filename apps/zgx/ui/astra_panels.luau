@@ -83,7 +83,10 @@ local function hosts(c)
             return row(c.button("Reconnect",function()c.fire("reconnect")end,"secondary"),
                 c.button("Disconnect",function()c.fire("disconnect")end))
         end,function()
-            return row(c.button("Connect",function()c.fire("connect")end,"secondary"))
+            return row(c.button("Connect",function()c.fire("connect")end,"secondary"),
+                ui.show(function()return c.j().can_start_jcode and c.j().status=="Offline"end,function()
+                    return c.button("Start Jcode",function()c.fire("start_jcode")end,"primary","start-jcode")
+                end))
         end),
         ui.show(function()return (c.j().machine or {}).can_restore end,function()
             return ui.show(function()return (c.j().machine or {}).restoring end,function()

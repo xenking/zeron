@@ -127,12 +127,18 @@ impl Tab {
         self.folders = folders::Folders::default();
     }
     fn connect(&mut self) {
+        self.connect_with_start(false);
+    }
+    fn connect_with_start(&mut self, start: bool) {
         self.activity.connecting();
         self.recovery = None;
         self.end_connection();
         self.pending = self.target.is_some();
         self.harness.restore_draft_route(&self.draft.route);
-        if self.host.self_host_id.is_some() || self.managed {
+        if start {
+            self.harness
+                .start_jcode(self.host.profile.clone(), self.host.self_host_id.clone());
+        } else if self.host.self_host_id.is_some() || self.managed {
             self.harness.connect_bound(
                 self.host.profile.clone(),
                 self.host.self_host_id.clone(),
@@ -1194,6 +1200,19 @@ impl Desktop {
                     .take(6)
                     .filter_map(|id| id.as_str().map(str::to_owned))
                     .collect();
+            }
+            "start_jcode" => {
+                let view = &tab.harness.view;
+                if !matches!(tab.host.profile, Profile::ThisMac { .. })
+                    || tab.managed
+                    || view.read_only
+                    || view.online
+                    || !view.can_start_jcode
+                    || view.status != "Offline"
+                {
+                    return Err("Start Jcode is only available on This Mac while offline.".into());
+                }
+                tab.connect_with_start(true);
             }
             "connect" | "reconnect" | "disconnect" => {
                 self.recording = None;

@@ -1,6 +1,6 @@
 # Zeron Jcode 0.6.4 for macOS
 
-This fork runs Zeron's desktop interface against an existing Jcode Server.
+This fork runs Zeron's desktop interface against Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
 and renders the standard shell, tab strip, sidebar, composer and work panels.
 OpenRig Studio opens in the same tab strip. Jcode details, Git, project
@@ -48,13 +48,23 @@ peer. It covers revised words before Stop, cancel, a delayed result discarded
 before a new recording, insertion, Undo and the one-minute limit in a restored
 feedback card. Test builds cannot open the physical microphone.
 
+Run `python3 -BI astra/fixtures/local_start.py /path/to/jcode` from
+`apps/zgx` to test an explicit local start, reconnect and reuse of a
+running daemon in a disposable macOS sandbox with no network access.
+
 ## Connect
 
-Choose **Connect to Jcode** in the lower left. The client uses the SDK socket
-or a compatible, already running Jcode app bridge. An explicit socket has
-no fallback. It will not launch services. Use **Jcode → Connections** to
-choose another profile, enter an existing session ID, or connect to a
-trusted Iroh endpoint using your Jcode identity and relay policy.
+Choose **Connect to Jcode** in the lower left. It checks the SDK socket
+or a compatible, running Jcode app bridge. If neither is present on
+**This Mac**, choose **Start Jcode** to open a private local API. It
+reuses a running Jcode daemon or starts one with the installed Jcode
+executable. Connection retries and tab restoration never start services.
+
+Zeron looks for the Jcode launcher in `~/.local/bin`, Jcode.app,
+`/opt/homebrew/bin` and `/usr/local/bin`. Explicit sockets have no fallback.
+Use **Jcode → Connections** to choose another profile, enter an existing
+session ID, or connect to a trusted Iroh endpoint using your Jcode identity
+and relay policy.
 
 For SSH, use an existing alias or `user@host`. The Jcode SDK uses
 non-interactive SSH with strict host-key checking. Configure authentication

@@ -366,6 +366,7 @@ pub struct DraftRoute {
 #[derive(Clone, Default, Serialize)]
 pub struct View {
     pub online: bool,
+    pub can_start_jcode: bool,
     pub generation: u64,
     pub server: String,
     pub revision: Option<String>,
@@ -594,6 +595,20 @@ impl Harness {
         expected_host: Option<String>,
         managed: bool,
     ) {
+        self.connect_worker(profile, expected_host, managed, false);
+    }
+
+    pub fn start_jcode(&mut self, profile: Profile, expected_host: Option<String>) {
+        self.connect_worker(profile, expected_host, false, true);
+    }
+
+    fn connect_worker(
+        &mut self,
+        profile: Profile,
+        expected_host: Option<String>,
+        managed: bool,
+        start: bool,
+    ) {
         self.disconnect();
         let route = mem::take(&mut self.restoring);
         let full_history = self.full_history;
@@ -618,7 +633,13 @@ impl Harness {
                         *slot = Some(view);
                     }
                 };
-                match profile.dial_with_applets(!managed) {
+                let dial = || {
+                    if start {
+                        profile.start_jcode(|| current.load(Ordering::Acquire) == generation)?;
+                    }
+                    profile.dial_with_applets(!managed)
+                };
+                match dial() {
                     Ok(connection) => {
                         if current.load(Ordering::Acquire) != generation {
                             return;
@@ -659,7 +680,14 @@ impl Harness {
                             *slot = None;
                         }
                     }
-                    Err(message) => publish(offline(generation, message)),
+                    Err(message) => {
+                        let mut view = offline(generation, message);
+                        view.can_start_jcode = !managed && profile.can_start_jcode();
+                        if view.can_start_jcode && !start {
+                            view.error = Some("Local Jcode API is offline.".into());
+                        }
+                        publish(view);
+                    }
                 }
             })
         {

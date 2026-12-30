@@ -3,6 +3,8 @@ use jcode_build_support::runtime_generation as generation;
 use sdk::{ConnectOptions, Transport};
 use std::io::{self, BufRead, BufReader, Read, Write};
 
+mod local_start;
+
 #[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Profile {
@@ -152,39 +154,45 @@ impl Profile {
         let client = match self {
             Self::ThisMac { socket } | Self::Local { socket } => {
                 let bundle = if matches!(self, Self::ThisMac { .. }) && can_discover(socket) {
-                    Some(bundle_endpoint(
-                        socket,
-                        Path::new("/Applications/Jcode.app/Contents/MacOS/jcode"),
-                    )?)
+                    Some(local_start::endpoint(socket)?)
                 } else {
                     None
                 };
-                let socket = bundle.as_ref().map_or(socket, |(path, _)| path);
+                let socket = bundle.as_ref().map_or(socket, |endpoint| &endpoint.socket);
                 let identity = owned_socket(socket)?;
-                if let Some((_, target)) = &bundle {
+                if let Some(endpoint) = &bundle {
+                    if endpoint.owner.is_some_and(|(_, inode)| inode != identity) {
+                        return Err("Local bridge socket changed.".into());
+                    }
                     // SDK verifies the OS peer PID, required capabilities and bridge identity.
                     sdk::bundle_bridge::verify_bundle_bridge(
                         socket,
-                        target,
+                        &endpoint.target,
                         Duration::from_secs(2),
                     )
-                    .map_err(reason)?;
+                    .map_err(|_| "Could not verify the Jcode API bridge.")?;
                     if owned_socket(socket)? != identity {
                         return Err("Harness socket changed".into());
                     }
                 }
                 options.socket_path = Some(socket.clone());
                 let stream = sdk::UnixTransport::connect(socket).map_err(reason)?;
+                let peer = stream.local_socket().and_then(generation::socket_peer_pid);
+                if let Some((pid, _)) = bundle.as_ref().and_then(|endpoint| endpoint.owner)
+                    && peer != Some(pid)
+                {
+                    return Err("Local bridge process changed.".into());
+                }
                 let c = JcodeClient::connect_with(Box::new(Versioned(stream)), options)
                     .map_err(reason)?;
                 if owned_socket(socket)? != identity {
                     return Err("Harness socket changed".into());
                 }
-                if let Some((_, target)) = &bundle {
+                if let Some(endpoint) = &bundle {
                     // The SDK probe uses its own connection. Validate the actual Hello too.
                     if !matches!(
-                        generation::assess_serving_target(target, c.runtime_identity.as_ref()),
-                        generation::GenerationVerdict::Ready(_)
+                        generation::assess_serving_target(&endpoint.target, c.runtime_identity.as_ref()),
+                        generation::GenerationVerdict::Ready(id) if peer.is_none_or(|pid| id.pid == pid)
                     ) || !sdk::bundle_bridge::BUNDLE_BRIDGE_CAPABILITIES
                         .iter()
                         .all(|capability| c.supports(capability))
@@ -337,13 +345,27 @@ fn paired_origin(origin: &str, debug: bool) -> bool {
         && (parsed.scheme() == "https" || (debug && parsed.scheme() == "http" && loopback))
 }
 
-fn can_discover(socket: &Path) -> bool {
+fn default_route(socket: &Path) -> bool {
+    #[cfg(test)]
+    if local_start::fixture_route(socket) {
+        return true;
+    }
     cfg!(target_os = "macos")
         && socket == sdk::api_socket_path()
-        && ["JCODE_HOME", "JCODE_API_SOCKET", "JCODE_SOCKET", "JCODE_RUNTIME_DIR", "XDG_RUNTIME_DIR"]
-            .iter().all(|key| std::env::var_os(key).is_none())
-        // Never bypass a stale socket, a dangling symlink or a permission failure.
-        && socket.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        && [
+            "JCODE_HOME",
+            "JCODE_API_SOCKET",
+            "JCODE_SOCKET",
+            "JCODE_RUNTIME_DIR",
+            "XDG_RUNTIME_DIR",
+        ]
+        .iter()
+        .all(|key| std::env::var_os(key).is_none())
+}
+
+fn can_discover(socket: &Path) -> bool {
+    // Never bypass a stale socket, a dangling symlink or a permission failure.
+    default_route(socket) && local_start::missing(socket)
 }
 
 const SDK_REVISION: &str = "915f8564c7976ce3836e0db8e1e22650a9abafd2";

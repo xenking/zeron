@@ -324,12 +324,20 @@ function M.install()
     end)
 end
 function M.connection()
+    local function start()return j().can_start_jcode and j().status=="Offline"end
+    local function label()return if start() then "Start Jcode" else "Connect to Jcode"end
     return ui.row {w_full=true,h=30,shrink=0,pl="$space.2",pr="$space.1",gap="$zeron.space.tight",items="center",
         rounded="$radius.lg",bg=function()return if j().online then "$zeron.secondary.bg" else "$zeron.tone.accent.wash" end,color=function()return if j().online then "$text.secondary" else "$zeron.tone.accent.ink" end,
         ds.Icon {name="remote-server",size=13},
-        ui.button {id="connect",label="Connect to Jcode",grow=1,min_w=0,h_full=true,cursor="pointer",items="center",
-            on_click=function()if j().online then show("Hosts") else fire("connect")end end,
-            ui.text {function()local s=state:get() return if s.j.online then "Jcode · "..s.name elseif s.j.status=="Recovering" then "Reconnecting…" elseif s.j.status=="Connecting" then "Connecting…" else "Connect to Jcode" end,
+        ui.button {id="connect",label=label,grow=1,min_w=0,h_full=true,cursor="pointer",items="center",
+            on_click=function(e)
+                if j().online then show("Hosts")
+                elseif start() then
+                    -- A second click on Connect must not start a process.
+                    if not e or (e.clicks or 1)==1 then fire("start_jcode")end
+                elseif j().status~="Connecting" then fire("connect")end
+            end,
+            ui.text {function()local s=state:get() return if s.j.online then "Jcode · "..s.name elseif s.j.status=="Recovering" then "Reconnecting…" elseif s.j.status=="Connecting" then "Connecting…" else label() end,
               text_size="$font.size.xs",weight="$font.weight.medium",grow=1,min_w=0,truncate=true}},
         ds.IconButton {icon="list",label="Choose host",size="sm",tone="quiet",on_click=function()show("Hosts")end}}
 end
