@@ -63,7 +63,8 @@ fn isolated_desktop_restore() {
     let b = w.app.bounds(&right).width;
     assert!((a / (a + b) - 0.4).abs() < 0.01);
     w.capture("desktop-import");
-    w.app.click("#connect");
+    w.app
+        .click(r##"#jcode-inspector >> role:button "Connect""##);
     w.settle(|d| {
         d.tab()
             .harness
@@ -80,7 +81,8 @@ fn isolated_desktop_restore() {
     w.settle(|d| d.tab().pane == d.tabs[1].pane);
     w.app.frames(28);
     if !w.desk.borrow().tab().harness.view.online {
-        w.app.click("#connect");
+        w.app
+            .click(r##"#jcode-inspector >> role:button "Connect""##);
     }
     w.settle(|d| !d.tab().harness.view.models.is_empty());
     w.app.frames(36);

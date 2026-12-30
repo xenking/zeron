@@ -12,19 +12,28 @@ fn other_answer(w: &mut Window, base: &Path, dialog: &Value) {
     let draft = dialog["draft"].as_str().unwrap();
     w.app.fill("#draft", dialog["review"].as_str().unwrap());
     click(w, "#send");
+    // Type before Ask replaces the editor, just as in a busy live turn.
+    settle(w, base, |v| v.running);
+    w.app.fill("#draft", draft);
+    w.settle(|d| d.tab().draft.text == draft && d.tab().edited.is_none());
+    fs::write(base.join("draft-ready"), b"").unwrap();
     observe(w, base, |v| v.decisions.len() == 1);
+    assert!(
+        !w.app
+            .find("#draft")
+            .is_some_and(|node| w.app.ui.scene.borrow().layout_visible(node))
+    );
     let field = r#"role:textbox "Other answer""#;
     let stamp = w.desk.borrow().tab().harness.view.decisions[0]
         .stamp
         .clone();
     let submit = format!("#submit-{stamp}");
-    w.app.fill("#draft", draft);
     w.app.fill(field, "Run");
     synthetic_take(w, 1000, "answer-");
     click(w, &submit);
     inserted(w, base, 1);
     assert_eq!(w.app.text(field), dialog["answer"].as_str().unwrap());
-    assert_eq!(w.app.text("#draft"), draft);
+    assert_eq!(w.desk.borrow().tab().draft.text, draft);
     assert_eq!(w.desk.borrow().tab().harness.view.decisions.len(), 1);
     assert!(!base.join("answered").exists());
     w.capture("voice-live-other");
@@ -32,6 +41,7 @@ fn other_answer(w: &mut Window, base: &Path, dialog: &Value) {
     observe(w, base, |v| {
         base.join("answered").is_file() && !v.running && v.decisions.is_empty()
     });
+    assert_eq!(w.app.text("#draft"), draft);
     assert_eq!(w.desk.borrow().tab().draft.text, draft);
 }
 

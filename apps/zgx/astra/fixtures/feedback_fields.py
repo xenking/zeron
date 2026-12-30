@@ -1,6 +1,7 @@
 """Script the decision and side-question turns in applet.py --feedback-fields."""
 
 import json
+import time
 
 from desktop_control import text_of
 
@@ -34,6 +35,10 @@ def answer(server, request):
         return dict(content="Review recorded.")
     assert not server.calls
     server.calls.append("ask")
+    deadline = time.monotonic() + 12
+    while not (server.base / "draft-ready").exists():
+        assert time.monotonic() < deadline, "No draft before the question"
+        time.sleep(0.01)
     question = dict(question="Which checks should run?", allow_other=True,
                     options=[dict(label="Smoke test"), dict(label="Formatting")])
     args = dict(intent="Confirm the requested checks", questions=[question])

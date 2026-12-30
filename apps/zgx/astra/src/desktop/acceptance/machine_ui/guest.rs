@@ -168,5 +168,118 @@ fn guest_connections_and_trace() {
             assert!(ui.app.texts().iter().any(|s| s == "No visible changes"));
             ui.capture("lan-iroh-restored");
         }
+        // A separate fixture marker opts in to the held queue exercise.
+        if root.join("allow-guest-queue").exists() {
+            assert_eq!(read("allow-guest-queue"), work);
+            held_queue(&mut ui, &root, &mode, &work);
+        }
+    }
+}
+
+// SSH writes once. A fresh app on Iroh reads back the server-owned bytes
+// after the Mac sources are gone, then removes the item without sending it.
+fn held_queue(ui: &mut Window, root: &Path, mode: &str, work: &str) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use jcode_sdk::api::Attachment;
+
+    const TEXT: &str = "Review [#file 1] [video 1] [#image 1]";
+    const PROBE: &[u8] = b"\x00guest\xff\n";
+    let receipt = root.join("queue-receipt");
+    assert_eq!(env::var("JCODE_TEST_SESSION").unwrap(), "1");
+    let token = work
+        .strip_prefix("/run/ztest-")
+        .unwrap()
+        .strip_suffix("/workspace")
+        .unwrap();
+    assert!(token.len() == 18 && token.bytes().all(|b| b.is_ascii_hexdigit()));
+    let client = {
+        let d = ui.desk.borrow();
+        let t = d.tab();
+        let v = &t.harness.view;
+        assert_eq!(v.session_id.as_deref(), Some(SESSION));
+        assert_eq!(v.working_dir.as_deref(), Some(work));
+        assert!(!v.local_owner && !v.read_only && !v.running && v.online);
+        assert!(matches!(
+            (mode, &t.host.profile),
+            ("ssh", Profile::Ssh { .. }) | ("iroh", Profile::Iroh { .. })
+        ));
+        t.harness.client().unwrap()
+    };
+    let dispatch = |ui: &Window, cmd| {
+        let mut d = ui.desk.borrow_mut();
+        let idx = d.active;
+        d.tabs[idx].harness.dispatch(cmd).unwrap();
+    };
+    if mode == "ssh" {
+        assert!(!receipt.exists() && client.get_queued_prompts(SESSION).unwrap().is_empty());
+        let source = tempfile::tempdir_in(root.join("tmp")).unwrap();
+        let files = ["probe.bin", "clip.mp4", "still.png"].map(|name| source.path().join(name));
+        for (path, bytes) in files.iter().zip([PROBE, b"clip", b"still"]) {
+            fs::write(path, bytes).unwrap();
+        }
+        dispatch(
+            ui,
+            Command::Compose {
+                text: TEXT.into(),
+                mode: "after_yield".into(),
+                skill: None,
+                pinned: false,
+                files: files.to_vec(),
+                pastes: vec![],
+                context_folders: Default::default(),
+                working_dir: None,
+            },
+        );
+        ui.settle(|d| {
+            let v = &d.tab().harness.view;
+            assert!(v.error.is_none() && !v.running);
+            v.queue.len() == 1 && v.unconfirmed_id.is_none()
+        });
+        source.close().unwrap();
+        assert!(files.iter().all(|f| !f.exists()));
+        fs::write(&receipt, &ui.desk.borrow().tab().harness.view.queue[0].id).unwrap();
+    }
+    let id = fs::read_to_string(receipt).unwrap();
+    assert!(!id.is_empty());
+    ui.settle(|d| {
+        let v = &d.tab().harness.view;
+        assert!(v.error.is_none() && !v.running);
+        v.queue.len() == 1
+            && v.queue[0].id == id
+            && v.queue[0].text == TEXT
+            && v.queue[0].attachments == 3
+    });
+    let rows = client.get_queued_prompts(SESSION).unwrap();
+    let [row] = rows.as_slice() else {
+        panic!("Expected one held item")
+    };
+    assert_eq!(row.client_id, id);
+    assert_eq!(row.content, TEXT);
+    assert_eq!(
+        row.images,
+        [
+            ("video/mp4".into(), STANDARD.encode(b"clip")),
+            ("image/png".into(), STANDARD.encode(b"still")),
+        ]
+    );
+    assert_eq!(
+        row.attachments,
+        [Attachment::File {
+            name: "probe.bin".into(),
+            mime: "application/octet-stream".into(),
+            size: PROBE.len() as u64,
+            data: Some(STANDARD.encode(PROBE)),
+            path: None,
+        }]
+    );
+    ui.capture(&format!("lan-{mode}-queue"));
+    if mode == "iroh" {
+        dispatch(ui, Command::Remove { id });
+        ui.settle(|d| {
+            let v = &d.tab().harness.view;
+            assert!(v.error.is_none() && !v.running);
+            v.queue.is_empty()
+        });
+        assert!(client.get_queued_prompts(SESSION).unwrap().is_empty());
     }
 }
