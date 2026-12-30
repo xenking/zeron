@@ -75,7 +75,9 @@ local function levels(c)
 	end)
 end
 
-local function sources(current, starred, models, input)
+-- The sources column uses the space beside the effort controls too.
+local SIDE_EXTRA = 26
+local function sources(current, starred, models, input, limit, height)
 	local search, focused, cursor = ui.use_state(""), ui.use_state(false), ui.use_state(nil)
 	local refs = {}
 	local catalog = require("@app/screens/chat/store").catalog
@@ -140,7 +142,7 @@ local function sources(current, starred, models, input)
 				end
 			end,
 			clearable = true, escape_clears = true, w_full = true, size = "sm" },
-		ui.scroll { w_full = true, max_h = 246, fade = {8, 8}, fade_overflow = true,
+		ui.scroll { w_full = true, max_h = function() return limit() + SIDE_EXTRA end, fade = {8, 8}, fade_overflow = true,
 			ui.each(matching, function(initial, _, item)
 				local ref = ui.ref()
 				refs[initial.id] = ref
@@ -166,7 +168,8 @@ local function sources(current, starred, models, input)
 					ui.text { function() return Accounts.percent(left()) end, color = function() return Accounts.tone(left()) end,
 						text_size = "$font.size.sm", shrink = 0 },
 				}
-			end, { key = function(v) return v.id end, gap = 2, w_full = true }),
+			end, { key = function(v) return v.id end, gap = 2, w_full = true, shrink = 0,
+				on_resize = function(size) height:set(size.h) end }),
 		},
 	}
 end
@@ -183,6 +186,7 @@ local function account_route(j, id, source)
 end
 
 function M.browser(c)
+	local source_height = ui.use_state(0)
 	local preferences = ui.computed(function() return Routes.preferences(c.state:get()) end)
 	local function preference(id, source)
 		local group = preferences:get()[id]
@@ -211,6 +215,8 @@ function M.browser(c)
 		return (not j.route_pin or j.model == id) and Routes.supports_pending(j,id)
 	end
 	return {
+		resize = { id = "model-resize", label = "Resize model list", chrome = 130,
+			side_height = function() return source_height:get() - SIDE_EXTRA end },
 		width = function()
 			local size = ui.window and ui.window.size and ui.window.size:get()
 			return math.min(564, (size and size.width or 760) - 24)
@@ -235,10 +241,10 @@ function M.browser(c)
 			if r then c.cmd("route", Accounts.request(j, r)) end
 			return true
 		end,
-		frame = function(list, source, starred, close, models, input)
+		frame = function(list, source, starred, close, models, input, limit)
 			return ui.column { w_full = true,
 				ui.row { w_full = true, items = "stretch",
-					sources(source, starred, models, input),
+					sources(source, starred, models, input, limit, source_height),
 					ui.div { w = 1, bg = "$border.subtle", shrink = 0 },
 					ui.column { grow = 1, min_w = 0, basis = 0, list,
 						ui.show(function() return selected(source:get()) end, function() return levels(c) end) },

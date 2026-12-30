@@ -1,4 +1,4 @@
-# Zeron Jcode 0.6.3 for macOS
+# Zeron Jcode 0.6.4 for macOS
 
 This fork runs Zeron's desktop interface against an existing Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -145,6 +145,8 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   keyboard follows the selected pane. A narrow window shows one pane
   until there is room for the group. Relaunch restores the local layout
   offline. Connect to load the sessions and their pending questions.
+* Hover over the edge of a scrollable panel above the editor and drag
+  the grip to change its height. Double-click the grip to reset it.
 * Answer questions above the draft. Short choices share a row when there
   is room. Longer descriptions and narrow windows use a list. Choose
   several options when allowed, add a comment to a choice or type your
@@ -203,8 +205,8 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   to recent speech peaks. Audio samples pass through at the original level.
   Stop finishes the recording, and the small spinner indicates
   that Jcode is completing the transcript. Escape cancels dictation.
-  The composer and decision comments offer Insert. Other feedback fields
-  receive a single editable insertion at the caret. Use ⌘Z to undo it.
+  The final words replace the selection in the original draft or feedback
+  field in one edit. Use ⌘Z to undo it. The × beside Stop cancels capture.
   Sending a message or answering a question remains a separate action.
 * **Settings → Voice → Live dictation** applies to This Mac when the Jcode
   executable's built-in API bridge advertises `transcribe_stream_v1`

@@ -48,6 +48,7 @@ return function(c, chip)
 	return ui.show(c.can_route, function()
 		return Dropdown {
 			label = "Routing & limits", value = ui.use_state(nil), items = choices, search = false,
+			resize = { id = "routing-resize", label = "Resize routing list", chrome = 56 },
 			width = 440, placement = c.place, open_with = c.open_routes,
 			trigger = function(menu)
 				return chip("composer-routing", label, menu.toggle,

@@ -134,7 +134,7 @@ local function button(p)
 		local t = field(s)
 		if not t or not supported(s) or not s.j.transcript or consumed == t.clip then return end
 		consumed = t.clip
-		binding.insert(s.j.transcript, false, function()
+		binding.insert(s.j.transcript, function()
 			local now = desktop:peek()
 			return now.token == s.token and field(now) and supported(now) and now.j.transcript_id == t.clip
 		end, function()
@@ -215,7 +215,7 @@ function M.role(prompt, answer, props)
 		local clip = view().clip
 		if not clip or clip.field ~= field or clip.status ~= "ready" or clip.id == consumed or not clip.text then return end
 		consumed = clip.id
-		binding.insert(clip.text, false, function()
+		binding.insert(clip.text, function()
 			local now = view().clip
 			return now and now.field == field and now.id == clip.id and now.status == "ready"
 		end, function() act("dismiss") end)

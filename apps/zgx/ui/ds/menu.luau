@@ -307,7 +307,7 @@ function M.list_height(lines: { string }, rows: number, row: number): number
 	return h
 end
 
-function M.reveal(offset: State<number>, lines: { string }, at: number, rows: number, row: number)
+function M.reveal(offset: State<number>, lines: { string }, at: number, rows: number, row: number, height: number?)
 	if not lines[at] then
 		return
 	end
@@ -323,7 +323,7 @@ function M.reveal(offset: State<number>, lines: { string }, at: number, rows: nu
 		end
 		y += line_height(lines[i], i, row)
 	end
-	local view = M.list_height(lines, rows, row)
+	local view = height or M.list_height(lines, rows, row)
 	top = math.max(top, y - view)
 	local o = offset:peek()
 	if top < o then

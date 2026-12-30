@@ -52,12 +52,15 @@ fn recorded_comment_is_explicit_stays_with_one_worker_and_never_becomes_a_prompt
         state["j"]["transcript_id"] = json!(1);
         state["j"]["transcript"] = json!("check the dates and the new screenshots first.");
         publish(app, state);
-        assert_eq!(app.tree().matches("#voice-preview").count(), 1);
-        assert_eq!(app.tree().matches("#voice-append").count(), 1);
-        assert!(app.tree().contains("Insert into comment"));
+        publish(app, state);
+        assert!(app.find("#voice-preview").is_none());
+        assert!(app.find("#voice-append").is_none());
+        assert!(!app.tree().contains("Insert into comment"));
+        assert_eq!(
+            app.ui.focused_editor().unwrap().value().get(),
+            "Please check the dates and the new screenshots first."
+        );
         crate::ui_tests::capture(app, "16-worker-comment", 1320, 846);
-        app.click("#voice-append");
-        app.frames(6);
         assert!(
             !trace
                 .borrow()
@@ -115,12 +118,21 @@ fn replacing_the_question_never_reassigns_its_recording_to_another_answer() {
         publish(app, state);
         app.click("#finish-a-1-1");
         state["recording"] = json!(false);
+        state["j"]["transcribing"] = json!(true);
+        publish(app, state);
+        state["j"]["decisions"] = json!([item("b", "Check the translation?", "Team › Translator")]);
+        publish(app, state);
+        state["j"]["transcribing"] = json!(false);
         state["j"]["transcript_id"] = json!(1);
         state["j"]["transcript"] = json!("This message belongs only to the review group.");
         publish(app, state);
-        assert_eq!(app.tree().matches("#voice-append").count(), 1);
-        state["j"]["decisions"] = json!([item("b", "Check the translation?", "Team › Translator")]);
-        publish(app, state);
+        assert!(!app.tree().contains("This message belongs"));
+        assert!(!trace.borrow().iter().any(|v| {
+            v["op"] == "draft"
+                && v["arg"]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("review group"))
+        }));
         assert!(app.find("#voice-append").is_none());
         assert!(app.find("#select-b-1-2").is_none());
         assert!(app.find("#discard-voice-comment").is_some());
@@ -149,27 +161,42 @@ fn existing_dictation_needs_an_explicit_target_and_survives_panel_navigation() {
             item("b", "Review the labels?", "Team › Copy")
         ]);
         state["j"]["capabilities"] = json!(["transcribe_v1"]);
-        state["j"]["transcript_id"] = json!(8);
-        state["j"]["transcript"] = json!("Prefer the shorter heading.");
         publish(app, state);
-        assert!(!app.tree().contains("Insert into comment"));
-        assert_eq!(app.tree().matches("#voice-append").count(), 1);
         app.click("#ask-next-request");
         app.frames(5);
         app.click("#ask-comment-1-2");
         app.frames(5);
-        app.click("#select-b-1-2");
-        app.frames(5);
-        assert_eq!(app.tree().matches("#voice-append").count(), 1);
-        assert!(app.tree().contains("Insert into comment"));
+        app.click("#record-b-1-2");
+        state["recording"] = json!(true);
+        publish(app, state);
+        app.click("#finish-b-1-2");
+        state["recording"] = json!(false);
+        state["j"]["transcribing"] = json!(true);
+        publish(app, state);
         assert!(app.host.run_command("dismiss"));
         app.frames(6);
+        // The original comment is hidden. The result must stay out of the prompt.
+        state["j"]["transcribing"] = json!(false);
+        state["j"]["transcript_id"] = json!(1);
+        state["j"]["transcript"] = json!("Prefer the shorter heading.");
+        publish(app, state);
         assert!(app.find("#voice-append").is_none());
         assert!(app.find("#review-voice-comment").is_some());
+        assert!(
+            !trace
+                .borrow()
+                .iter()
+                .any(|v| v["arg"]["kind"] == "dismiss_transcript")
+        );
         app.click("#review-voice-comment");
-        app.frames(5);
-        assert_eq!(app.tree().matches("#voice-append").count(), 1);
-        app.click("#voice-append");
+        app.frames(6);
+        assert!(app.find("#voice-append").is_none());
+        assert!(
+            trace
+                .borrow()
+                .iter()
+                .any(|v| v["arg"]["kind"] == "dismiss_transcript")
+        );
         state["j"]["transcript"] = Value::Null;
         publish(app, state);
         app.click("#submit-b");
@@ -182,14 +209,13 @@ fn existing_dictation_needs_an_explicit_target_and_survives_panel_navigation() {
             votes[0]["arg"]["votes"][0]["answers"][0]["comments"]["Publish later"],
             "Prefer the shorter heading."
         );
-        assert!(
-            !sent
-                .iter()
-                .any(|v| v["op"] == "send" || (v["op"] == "voice" && v["arg"]["action"] != "claim"))
-        );
-        assert!(sent.iter().any(|v| v["op"] == "voice"
-            && v["arg"]["action"] == "claim"
-            && v["arg"]["decision"] == "b"));
+        assert!(!sent.iter().any(|v| {
+            v["op"] == "send"
+                || (v["op"] == "draft"
+                    && v["arg"]["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("shorter heading")))
+        }));
         drop(sent);
         state["j"]["decisions"] = json!([]);
         state["j"]["transcribing"] = json!(true);
@@ -705,13 +731,25 @@ fn live_composer_uses_the_caret_and_retains_explicit_review() {
         state["j"]["transcript_id"] = json!(1);
         state["j"]["transcript"] = json!("the final changes");
         publish(app, state);
-        assert_eq!(editor.value().get(), "Review for Friday");
-        app.click("#voice-append");
-        // A second click can land before the server snapshot drops the preview.
-        app.click("#voice-append");
-        app.frames(6);
+        assert!(app.find("#voice-append").is_none());
+        assert!(app.find("#voice-preview").is_none());
+        // A stale publication before the acknowledgement must not paste twice.
+        publish(app, state);
+        assert_eq!(
+            trace
+                .borrow()
+                .iter()
+                .filter(|e| e["arg"]["kind"] == "dismiss_transcript")
+                .count(),
+            1
+        );
         assert_eq!(editor.value().get(), "Review the final changes for Friday");
         assert_eq!(app.ui.focused_editor().unwrap().node, editor.node);
+        crate::ui_tests::capture(app, "voice-64-composer-final", 1320, 846);
+        assert!(editor.undo());
+        assert_eq!(editor.value().get(), "Review for Friday");
+        publish(app, state);
+        assert_eq!(editor.value().get(), "Review for Friday");
         assert!(!trace.borrow().iter().any(|v| v["op"] == "send"));
     });
 }

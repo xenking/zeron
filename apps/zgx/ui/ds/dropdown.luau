@@ -14,6 +14,7 @@ local Skeleton = require("@self/skeleton")
 local control = require("@self/control")
 local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
+local Resize = require("@self/resize_edge")
 
 export type Item = {
 	value: string,
@@ -46,6 +47,7 @@ export type Menu = {
 export type Action = { label: string | Message | () -> string, icon: Icon.Name, on_click: (() -> ())?, shown: (() -> boolean)? }
 export type Empty = { title: string | Message, hint: (string | Message)? }
 export type Tone = "filled" | "ghost" | "chip"
+export type ResizeSpec = { id: string, label: string, chrome: number?, side_height: (() -> number)? }
 export type Props = {
 	value: State<string?>,
 	items: { Item } | State<{ Item }> | () -> { Item },
@@ -81,7 +83,8 @@ export type Props = {
 	head: Node?,
 	extra: Node?,
 	width: (number | () -> number)?,
-	frame: ((list: Node, close: () -> ()) -> Node)?,
+	resize: ResizeSpec?,
+	frame: ((list: Node, close: () -> (), limit: () -> number) -> Node)?,
 	description_item: ((item: Item) -> Node?)?,
 	trigger: ((menu: Menu) -> Node)?,
 	submenu: boolean?,
@@ -485,21 +488,60 @@ return ui.component(function(props: Props): Node
 		remeasured:get()
 		return extent(shown:get())
 	end)
+	local resize = props.resize
+	-- A centered new chat requests "bottom", but ZGX can flip it above the button.
+	local anchor = if resize and not up then ui.ref() else nil
+	local panel_ref = if anchor then ui.ref() else nil
+	local below = if anchor then ui.use_state(true) else nil
+	if anchor and panel_ref and below then
+		ui.effect(function()
+			if not open:get() or not panel_ref.height then return end
+			ui.window.size:get()
+			ui.after(0, function()
+				local a, p = anchor:peek(), panel_ref:peek()
+				if a and p and a.y and p.y then below:set(p.y > a.y) end
+			end)
+		end)
+	end
+	local function lower(): boolean
+		return if below then below:get() else false
+	end
+	local edge = if resize then Resize.new {
+		id = resize.id, label = resize.label, min = 94,
+		initial = function() return if props.search == false then 260 else VIEW end,
+		max = function() return Resize.maxHeight(resize.chrome or (if props.search == false then 24 else 60)) end,
+		content = function()
+			return math.max(whole:get(), if resize.side_height then resize.side_height() else 0)
+		end,
+		enabled = function()
+			return open:get() and (not props.expanded or props.expanded()) and (not props.list_when or props.list_when())
+		end,
+		lower = lower,
+	} else nil
+	local viewport = if edge then ui.computed(edge.limit) else nil
+	local function limit(): number
+		return if viewport then viewport:get() else VIEW
+	end
 	local function list_height(): number
+		if edge and props.expanded and props.expanded() then
+			-- Keep the search field in place while filtering an expanded model list.
+			return math.min(limit(), math.max(EMPTY_H, list_h(#items()), whole:get()))
+		end
 		if #shown:get() == 0 then
 			return EMPTY_H
 		end
-		return math.min(VIEW, whole:get())
+		return math.min(limit(), whole:get())
 	end
 	local function reveal(i: number)
 		local list = shown:peek()
 		local top, h = row_at(list, i)
 		local o = offset:peek()
-		local most = math.max(0, extent(list) - VIEW)
+		local height = if viewport then viewport:peek() or VIEW else VIEW
+		local most = math.max(0, extent(list) - height)
 		if top - GUTTER < o then
 			offset:set(math.max(0, top - GUTTER))
-		elseif top + h + GUTTER > o + VIEW then
-			offset:set(math.min(most, top + h + GUTTER - VIEW))
+		elseif top + h + GUTTER > o + height then
+			offset:set(math.min(most, top + h + GUTTER - height))
 		end
 	end
 	local actions: { Action } = props.actions or {}
@@ -990,7 +1032,7 @@ return ui.component(function(props: Props): Node
 	local panel = Menu.panel {
 		class = "dropdown-panel",
 		open = open,
-		anchor = trigger,
+		anchor = if anchor then ui.div { ref = anchor, trigger } else trigger,
 		placement = props.placement or { side = "bottom", align = "start", offset = 6 },
 		w = props.width or "$zeron.menu.width",
 		build = function()
@@ -1333,7 +1375,7 @@ return ui.component(function(props: Props): Node
 					}
 				end
 				if listless then
-				elseif props.search == false then
+				elseif props.search == false and not edge then
 					local items: { Node } = {
 						ui.show(
 							function(): boolean
@@ -1349,7 +1391,7 @@ return ui.component(function(props: Props): Node
 					end
 					table.insert(rows, gated(ui.column { w_full = true, p = "$space.1", gap = "$zeron.list.gap", table.unpack(items) }))
 				else
-					local h = if props.expanded then view_h else list_height
+					local h = if props.expanded and not edge then view_h else list_height
 					local list = ui.show(
 						function(): boolean
 							return #shown:get() > 0
@@ -1510,10 +1552,12 @@ return ui.component(function(props: Props): Node
 					end
 				end
 				local list = ui.column(col)
-				if props.frame then
-					return props.frame(list, function() open:set(false) end)
+				local body = if props.frame then props.frame(list, function() open:set(false) end, limit) else list
+				if edge then
+					return ui.column { ref = panel_ref, relative = true, w_full = true, body,
+						if anchor then ui.presence(lower, function() return edge.handle end) else edge.handle }
 				end
-				return list
+				return body
 			end
 			if props.search == false then
 				return finish {

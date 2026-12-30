@@ -191,7 +191,7 @@ impl Desktop {
             return Err("Finish the OpenRig dictation first.".into());
         }
         let action = arg["action"].as_str().unwrap_or_default();
-        let field = if matches!(action, "record" | "claim") {
+        let field = if action == "record" {
             self.field(arg)?
         } else {
             None
@@ -219,14 +219,6 @@ impl Desktop {
                     && view.transcript.is_none() =>
             {
                 self.recording = Some(self.begin_recording(tab, arg)?);
-                self.tabs[self.active].feedback = field;
-            }
-            "claim"
-                if view.transcript.is_some()
-                    && tab.feedback.is_none()
-                    && arg["clip"] == view.transcript_id
-                    && field.as_ref().is_some_and(|f| f.decision.is_some()) =>
-            {
                 self.tabs[self.active].feedback = field;
             }
             "finish" if owner && self.recording_target_valid() => {

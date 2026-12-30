@@ -35,6 +35,7 @@ local function effort(c)
 	return ui.show(function() return not Routes.blocked(c.j()) and #choices() > 0 end, function()
 		local value = ui.use_state(nil)
 		return Dropdown {
+			resize = { id = "effort-resize", label = "Resize effort and speed" },
 			label = "Effort & speed", value = value, items = choices, search = false, width = 195,
 			placement = c.place, keep_open = true,
 			trigger = function(menu)

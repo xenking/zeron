@@ -2,6 +2,7 @@ local Icon = require("@self/icon")
 local FileIcon = require("@self/file_icons")
 local FadeText = require("@self/fade_text")
 local Menu = require("@self/menu")
+local Resize = require("@self/resize_edge")
 local Skeleton = require("@self/skeleton")
 local Launcher = require("@self/mention_launcher")
 
@@ -175,6 +176,16 @@ function M.use(opts: Use)
 		return t ~= nil and away_from() ~= t.from and live()
 	end
 	local offset = ui.use_state(0)
+	local function lineHeight(n: number): number
+		return Menu.list_height(table.create(n, "row"), n, ROW)
+	end
+	local edge = Resize.new {
+		id = "mention-resize", label = "Resize suggestions", min = 96,
+		initial = function() return lineHeight(ROWS) end,
+		max = function() return Resize.maxHeight(46) end,
+		content = function() return lineHeight(#(shown:get() or EMPTY_ITEMS)) end,
+		enabled = function() return open() and not sections_of(token:get()) end,
+	}
 	local function reveal(i: number)
 		local t = token:peek()
 		local list = shown:peek() or EMPTY_ITEMS
@@ -186,7 +197,7 @@ function M.use(opts: Use)
 		for _ = 1, #list do
 			table.insert(lines, "row")
 		end
-		Menu.reveal(offset, lines, i, ROWS, ROW)
+		Menu.reveal(offset, lines, i, ROWS, ROW, edge.limit())
 	end
 	ui.effect(function()
 		token:get()
@@ -454,6 +465,7 @@ function M.use(opts: Use)
 				choose = choose,
 			}, ui.column {
 				id = "mention-panel",
+				relative = true,
 				focus_on_press = false,
 				w_full = true,
 				gap = 0,
@@ -474,16 +486,13 @@ function M.use(opts: Use)
 					},
 					lines = rows,
 					h = function(): number
-						local lines = {}
-						for _ = 1, #(shown:get() or EMPTY_ITEMS) do
-							table.insert(lines, "row")
-						end
-						return Menu.list_height(lines, ROWS, ROW)
+						return math.min(lineHeight(#(shown:get() or EMPTY_ITEMS)), edge.limit())
 					end,
 					offset = offset,
 					role = "listbox",
 					label = title,
 				},
+				edge.handle,
 			}),
 		}
 	end

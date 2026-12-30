@@ -341,18 +341,33 @@ fn long_content_is_capped_and_resizable_without_colliding_with_the_editor() {
         crate::ui_tests::capture(app, "ask-long", 1320, 846);
         let h = app.bounds("#ask-scroll").height;
         assert!(h > 180. && h < 340.);
-        let grip = app.bounds("#ask-resize");
-        let (x, y) = (grip.x + grip.width * 0.5, grip.y + grip.height * 0.5);
-        app.ui.dispatch(InputEvent::PointerMove { x, y });
-        app.frames(2);
+        let card = app.bounds("#ask-card");
+        let edge = app.bounds("#ask-resize");
+        let (x, y) = (edge.x + edge.width * 0.5, edge.y + edge.height * 0.5);
+        assert!((edge.y - card.y).abs() <= 1., "{edge:?} {card:?}");
+        assert!(app.find("#ask-resize-grip").is_none());
+        app.hover("#ask-resize");
+        app.frames(8);
+        let grip = app.bounds("#ask-resize-grip");
+        assert!(
+            (grip.x + grip.width * 0.5 - card.x - card.width * 0.5).abs() <= 1.
+                && grip.y >= card.y
+                && grip.y + grip.height <= app.bounds("#ask-tab-1").y,
+            "grip {grip:?}, card {card:?}"
+        );
+        assert_eq!(app.bounds("#ask-scroll").height, h);
+        crate::ui_tests::capture(app, "ask-resize-hover", 1320, 846);
         app.ui.dispatch(InputEvent::PointerDown {
             x,
             y,
             button: PointerButton::Primary,
         });
         app.frames(2);
+        // Keep the grip while dragging beyond the card, then hide it on release.
+        let x = card.x - 16.;
         app.ui.dispatch(InputEvent::PointerMove { x, y: y + 100. });
-        app.frames(2);
+        app.frames(6);
+        assert!(app.find("#ask-resize-grip").is_some());
         app.ui.dispatch(InputEvent::PointerUp {
             x,
             y: y + 100.,
@@ -361,6 +376,7 @@ fn long_content_is_capped_and_resizable_without_colliding_with_the_editor() {
         app.frames(12);
         let shrunken = app.bounds("#ask-scroll").height;
         assert!(shrunken < h - 40., "height {h} -> {shrunken}");
+        assert!(app.find("#ask-resize-grip").is_none());
         click(app, "#ask-tab-1");
         keys(app, &["ArrowDown"; 5]);
         crate::ui_tests::capture(app, "ask-scrolled", 1320, 846);
@@ -374,6 +390,16 @@ fn long_content_is_capped_and_resizable_without_colliding_with_the_editor() {
         keys(app, &["Enter"]);
         let end = app.bounds("#ask-option-2-4");
         assert!(app.bounds("#ask-reply-row").y - end.y - end.height < 20.);
+        assert!(app.find("#ask-resize").is_none());
+        assert!(app.find("#ask-resize-grip").is_none());
+        click(app, "#ask-tab-1");
+        assert!((app.bounds("#ask-scroll").height - shrunken).abs() <= 1.);
+        app.double_click("#ask-resize");
+        app.frames(12);
+        assert_eq!(app.error(), None);
+        assert!((app.bounds("#ask-scroll").height - h).abs() <= 1.);
+        app.hover("#draft");
+        assert!(app.find("#ask-resize-grip").is_none());
         assert!(!trace.borrow().iter().any(|e| e["op"] == "decision"));
     });
 }

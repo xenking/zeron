@@ -46,7 +46,8 @@ export type Account = {
 export type AccountGroup = { name: string, add: string?, on_add: (() -> ())? }
 export type Browser = {
 	width: () -> number,
-	frame: (list: Node, source: State<string?>, starred: string, close: () -> (), models: Ref, sources: Ref) -> Node,
+	resize: Dropdown.ResizeSpec?,
+	frame: (list: Node, source: State<string?>, starred: string, close: () -> (), models: Ref, sources: Ref, limit: () -> number) -> Node,
 	starred: (model: string, source: string) -> boolean,
 	toggle_star: (model: string, source: string) -> (),
 	visible: (model: string, source: string) -> boolean,
@@ -913,8 +914,9 @@ return ui.component(function(props: Props): Node
 			return false
 		end,
 		width = if browser then browser.width else 300,
-		frame = if browser then function(list, close)
-			return browser.frame(list, tab, STARRED, close, model_ref :: Ref, source_ref :: Ref)
+		resize = if browser then browser.resize else nil,
+		frame = if browser then function(list, close, limit)
+			return browser.frame(list, tab, STARRED, close, model_ref :: Ref, source_ref :: Ref, limit)
 		end else nil,
 		open_with = props.open_with,
 		showing = props.showing,

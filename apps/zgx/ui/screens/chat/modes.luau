@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local Menu = require("@ds/menu")
 local Dropdown = require("@ds/dropdown")
+local Resize = require("@ds/resize_edge")
 local Skills = require("@app/screens/chat/skills")
 
 local function query(text)
@@ -50,6 +51,12 @@ return function(c,allowed)
     end)
     local function visible() return filter:get()~=nil end
     local rows = ui.computed(function()return if visible() then items(c,filter:get()) else {} end)
+    local listBody = ui.ref()
+    local edge = Resize.new {
+        id="mode-resize", label="Resize mode picker", min=84,
+        initial=function() return 258 end, max=function() return Resize.maxHeight(40) end,
+        content=function() return listBody.height or 0 end, enabled=visible,
+    }
     local changed = false
     ui.effect(function()
         filter:get()
@@ -92,7 +99,7 @@ return function(c,allowed)
                     table.insert(lines,"row")
                     if i==rowIndex then at=#lines end
                 end
-                Menu.reveal(offset,lines,at,7,ui.theme.get("zeron.menu.row") or 28)
+                Menu.reveal(offset,lines,at,7,ui.theme.get("zeron.menu.row") or 28,edge.limit())
             end
         else
             return false
@@ -100,8 +107,9 @@ return function(c,allowed)
         return true
     end
     local picker = ui.show(visible,function()
-        return ui.column {id="mode-picker",w_full=true,px="$space.2",pt="$space.2",focus_on_press=false,
-            ui.scroll {w_full=true,max_h=258,offset=offset,
+        return ui.column {id="mode-picker",relative=true,w_full=true,px="$space.2",pt="$space.2",focus_on_press=false,
+            ui.scroll {id="mode-scroll",w_full=true,max_h=edge.limit,offset=offset,
+              ui.column {ref=listBody,w_full=true,shrink=0,
                 ui.each(rows,function(row)
                     local i=row.index
                     local function active()return row.name==choice:get() or (choice:get()=="" and i==1)end
@@ -114,8 +122,9 @@ return function(c,allowed)
                 end,{w_full=true,gap="$zeron.list.gap",key=function(r)return r.owner.."/"..r.group.."/"..r.name.."/"..r.index end}),
                 ui.show(function()return #rows:get()==0 end,function()
                     return ds.Text {"No matching modes",style="caption",tone="secondary"}
-                end)},
-            ui.div {w_full=true,h=1,bg="$zeron.composer.edge"}}
+                end)}},
+            ui.div {w_full=true,h=1,bg="$zeron.composer.edge"},
+            edge.handle}
     end)
     local function has_skill()
         return c.skill:get() ~= "" and not c.pinned:get()
@@ -183,6 +192,7 @@ return function(c,allowed)
                 end
             end
             return Dropdown {
+                resize={id="skills-resize",label="Resize skills"},
                 label="Mode & skills", search="Find a skill", value=value, width=300, placement=view.place,
                 keep_open=true,
                 trigger=function(state)

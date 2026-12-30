@@ -115,8 +115,35 @@ fn window(voice: bool) -> (Window, PathBuf, Value) {
 fn isolated_live_dictation() {
     let (mut w, base, _) = isolated_window(true, "synthetic-live-only");
     assert!(w.desk.borrow().state()["voice_live"] == true);
+    crate::ui_tests::prepare_text(&mut w.app, 1320, 846);
     w.app.fill("#draft", "Please");
     let editor = w.app.ui.focused_editor().unwrap();
+    let check_draft = |w: &mut Window, clip: u64, expected: &str| {
+        // Wait for the editor's dismiss_transcript to round-trip. Neither a
+        // provider revision nor an undelivered preview counts as insertion.
+        settle(w, &base, |v| {
+            assert!(!v.running && v.queue.is_empty());
+            assert!(!v.rows.iter().any(|row| row.role == "user"));
+            v.transcript_id == clip && v.transcript.is_none() && !v.transcribing
+        });
+        let d = w.desk.borrow();
+        assert!(d.recording.is_none() && d.tab().sending.is_none());
+        assert_eq!(d.tab().draft.text, expected);
+        drop(d);
+        assert_eq!(editor.value().get(), expected);
+        assert_eq!(editor.editor.borrow().text(), expected);
+        assert!(editor.editor.borrow().preedit().is_none());
+        assert!(w.app.find("#voice-discard-pending").is_none());
+        assert!(w.app.find("#voice-preview").is_none());
+        assert!(w.app.find("#voice-append").is_none());
+        assert!(w.app.find("#voice-discard").is_none());
+        assert!(
+            !w.app
+                .texts()
+                .iter()
+                .any(|s| s == "Dictation" || s == "Insert")
+        );
+    };
     for scenario in ["cancel", "discard", "finish"] {
         click(&mut w, "#voice-start");
         w.settle(|d| {
@@ -156,35 +183,36 @@ fn isolated_live_dictation() {
         );
         if scenario == "cancel" {
             click(&mut w, r#"role:button "Cancel dictation""#);
-            w.settle(|d| d.recording.is_none());
-            assert!(editor.editor.borrow().preedit().is_none());
-            assert_eq!(editor.value().get(), "Please");
+            check_draft(&mut w, 0, "Please");
             continue;
         }
         if scenario == "finish" {
+            w.app.frames(8);
             w.capture("voice-live-words");
+            let wave = w.app.bounds("#voice-wave");
+            let caret = editor.input_method_area();
+            let gap = wave.x - caret.x - caret.width;
+            assert!(
+                (3.0..=10.0).contains(&gap),
+                "gap {gap}, wave {wave:?}, caret {caret:?}"
+            );
         }
         click(&mut w, "#voice-finish");
         w.settle(|d| d.recording.is_none() && d.tab().harness.view.transcribing);
         assert!(w.app.find("#voice-discard-pending").is_some());
+        assert_eq!(editor.value().get(), "Please");
+        assert_eq!(w.desk.borrow().tab().draft.text, "Please");
         if scenario == "discard" {
             click(&mut w, "#voice-discard-pending");
-            settle(&mut w, &base, |v| !v.transcribing && v.transcript.is_none());
-            assert_eq!(editor.value().get(), "Please");
+            check_draft(&mut w, 0, "Please");
             continue;
         }
         w.capture("voice-live-wait");
-        settle(&mut w, &base, |v| {
-            v.transcript.as_deref() == Some("Check the draft.")
-        });
-        assert_eq!(editor.value().get(), "Please");
-        click(&mut w, "#voice-append");
-        settle(&mut w, &base, |v| {
-            v.transcript_id == 1 && v.transcript.is_none()
-        });
-        assert_eq!(editor.value().get(), "Please Check the draft.");
+        check_draft(&mut w, 1, "Please Check the draft.");
+        assert_eq!(w.app.ui.focused_editor().unwrap().node, editor.node);
+        w.capture("voice-live-inserted");
         assert!(editor.undo());
-        assert_eq!(editor.value().get(), "Please");
+        check_draft(&mut w, 1, "Please");
     }
     // A one-minute live recording must finish in its original field before
     // the provider times out. No actual device or wall-clock minute needed.

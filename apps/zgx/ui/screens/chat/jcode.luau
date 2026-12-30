@@ -534,13 +534,13 @@ function M.controls(session_id, model_open, slide)
 	local modes = require("@app/screens/chat/modes")(skillAdapter, allowed)
 	local function mainClip()
 		local s = desktop:get()
-		return not voiceTargets:get()[s.token] and not (s.rig_voice and s.rig_voice.clip)
+		return not s.voice_feedback and not voiceTargets:get()[s.token] and not (s.rig_voice and s.rig_voice.clip)
 	end
 	local function recording() return desktop:get().recording == true and mainClip() end
 	local function waiting() return desktop:get().j.transcribing == true and mainClip() end
 	local function cancel()
 		if recording() then fire("voice", { action = "cancel" })
-		elseif waiting() then command("dismiss_transcript") end
+		elseif waiting() then Capture.discard(desktop:peek(), command) end
 	end
 	local voice
 	local function dictate()
@@ -558,6 +558,9 @@ function M.controls(session_id, model_open, slide)
 		fire("voice", { action = "record", live = Capture.live(s) })
 	end
 	voice = Capture.bind({ value = M.text }, "", recording, waiting, dictate, cancel)
+	voice.receive(function()
+		return mainClip() and desktop:get().j.session_id == session_id:get() and allowed()
+	end, command)
 	voice.waiting = waiting
 	voice.spinner = function() return Capture.spinner("voice-discard-pending", cancel) end
 	voice.tooltip = function() return if Capture.live(desktop:get()) then "Dictate live with Soniox" else "Dictate" end
@@ -662,7 +665,7 @@ function M.controls(session_id, model_open, slide)
                 state=desktop,command=command,show=M.show,open=function(id) fire("open",{id=id}) end,
             },
             require("@app/screens/chat/voice_preview") {
-                state = desktop, editor = voice, command = command, active = allowed, panel = panel,
+                state = desktop, command = command, active = allowed, panel = panel,
             },
         },
 		on_dictate = dictate,

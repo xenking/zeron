@@ -1040,7 +1040,7 @@ impl Desktop {
             "new_draft":tab.target.is_none() && tab.harness.view.session_id.is_none(),
             "reveal_memory":tab.reveal_memory,"can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":draft,"rig":self.rig.view(),"workspace":tab.workspace.view,
             "rig_mail":self.mail_view(),"rig_press":self.press_view(),"rig_files":self.files_view(),
-            "notice":self.notice,"recording":self.recording.is_some(),"voice_live":self.voice_live(tab),"rig_voice":self.role_voice_view(),"jump":self.jump})
+            "notice":self.notice,"recording":self.recording.is_some(),"voice_live":self.voice_live(tab),"voice_feedback":tab.feedback.is_some(),"rig_voice":self.role_voice_view(),"jump":self.jump})
     }
     fn invoke(&mut self, payload: &Lua) -> Result<(), String> {
         // Bitmap userdata is opaque to JSON. Keep it in memory for this action only.

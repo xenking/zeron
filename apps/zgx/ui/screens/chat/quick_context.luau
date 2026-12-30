@@ -1,6 +1,7 @@
 local ds = require("@ds")
 local Usage = require("@ds/context_usage")
 local Menu = require("@ds/menu")
+local Resize = require("@ds/resize_edge")
 
 return function(c, chip)
 	local function usage()
@@ -73,8 +74,16 @@ return function(c, chip)
 				.. (if d.kind == "preview" then " tokens could be released" else " tokens saved") .. text else ""
 		end
 		local function build()
-			return ui.scroll { w_full = true, max_h = 400, p = "$space.3",
-				ui.column { w_full = true, gap = "$space.2",
+			local body = ui.ref()
+			local edge = Resize.new {
+				id = "context-resize", label = "Resize context", min = 108,
+				initial = function() return 400 end, max = function() return Resize.maxHeight(24) end,
+				content = function() return (body.height or 0) + 2 * (ui.theme.get("space.3") or 12) end,
+				lower = function() return c.place.side == "bottom" end,
+			}
+			return ui.column { w_full = true, relative = true,
+			  ui.scroll { id = "context-scroll", w_full = true, max_h = edge.limit, p = "$space.3",
+				ui.column { ref = body, shrink = 0, w_full = true, gap = "$space.2",
 					ds.Text { hint, weight = "$font.weight.semibold" },
 					ds.Text { function() return (Usage.lines(usage())) end, style = "caption", tone = "secondary" },
 					ui.show(function() return details().categories ~= nil end, function()
@@ -101,6 +110,8 @@ return function(c, chip)
 							on_click = function() if can_edit() then open:set(false) c.cmd("compact") end end }),
 					},
 				},
+			  },
+			  edge.handle,
 			}
 		end
 		return ui.popover(Menu.panel {

@@ -285,6 +285,8 @@ fn native_markers_follow_message_ids_across_page_and_profile_changes() {
 
 mod layout;
 mod rail;
+mod resize_dock;
+mod resize_model;
 mod skills;
 
 // Caret placement depends on shaped text, so install the same metrics as

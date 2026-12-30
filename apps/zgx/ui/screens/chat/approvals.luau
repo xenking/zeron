@@ -48,10 +48,9 @@ local function actions(c,d)
     return invoke,submit
 end
 
--- Only explicit comment recording or selection claims a clip. The shared
+-- Only recording inside this comment assigns a clip to it. The shared
 -- destination has no transcript or question text, and is never persisted.
 local Capture = require("@app/screens/chat/voice_capture")
-local VoicePreview = require("@app/screens/chat/voice_preview")
 local function destination(s)
     local t=destinations:get()[s.token]
     if not t or not s.j then return nil end
@@ -99,7 +98,7 @@ local function commentField(c,d,text,label,slot,editor)
     local function recording() return active() and c.state:get().recording==true end
     local function waiting() return active() and c.state:get().j.transcribing==true end
     local function cancel()
-        if waiting() then c.cmd("dismiss_transcript") return end
+        if waiting() then Capture.discard(c.state:peek(),c.cmd) return end
         if not recording() then return end
         c.fire("voice",{action="cancel",field=fieldId})
         assign(nil)
@@ -127,23 +126,8 @@ local function commentField(c,d,text,label,slot,editor)
             assign(nil)
         end
     end)
-    return column(
-        ds.TextField(props),
-        ui.show(function()
-            local s=c.state:get()
-            return supported() and s.j.transcript~=nil and destination(s)==nil
-        end,function()
-            return c.button("Review dictation here",function()
-                local s=c.state:peek()
-                if supported() and s.j.transcript and not destination(s) then
-                    assign(s.j.transcript_id)
-                    c.fire("voice",{action="claim",field=fieldId,decision=d.stamp,source=d.source,clip=s.j.transcript_id})
-                end
-            end,"ghost","select-"..id)
-        end),
-        ui.show(active,function()
-            return VoicePreview {state=c.state,editor=binding,command=c.cmd,active=active}
-        end))
+    binding.receive(active,c.cmd)
+    return ds.TextField(props)
 end
 
 -- An editable question can have a private local draft. Permissions and

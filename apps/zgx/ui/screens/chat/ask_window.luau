@@ -2,6 +2,7 @@
 -- a row edits a local answer. Only Submit (or its keyboard equivalent) sends.
 local ds = require("@ds")
 local Markdown = require("@ds/markdown")
+local Resize = require("@ds/resize_edge")
 local Voice = require("@app/screens/chat/feedback_voice")
 local Form = require("@app/screens/chat/ask_form")
 
@@ -118,29 +119,9 @@ local function mark(multi, checked)
     }
 end
 
--- A narrow window should not lose access to the footer. The drag handle
--- caps long lists, without stretching the short ones to the same height.
 local ceiling = ui.state("jcode.ask.height", 0)
-local function cap()
-    local h = (ui.window.size:get() or {}).height or 720
-    local wanted = ceiling:get()
-    return math.clamp(if wanted > 0 then wanted else h * 0.37, 94, math.max(94, h * 0.6 - 92))
-end
-local function handle(content)
-    local drag
-    return ui.div {
-        id = "ask-resize", h = 9, w_full = true, shrink = 0, cursor = "row_resize",
-        label = "Resize question", items = "center", justify = "center",
-        on_press = function(e)
-            if e.clicks == 2 then ceiling:set(0) return end
-            drag = { y = e.y, h = content.height or cap() }
-        end,
-        on_pointer_move = function(e)
-            if drag then ceiling:set(math.max(94, drag.h + drag.y - e.y)) end
-        end,
-        on_release = function() drag = nil end,
-        ui.div { w = 32, h = 3, rounded = "$radius.full", bg = "$border.strong", pointer_events = "none" },
-    }
+local function windowHeight()
+    return (ui.window.size:get() or {}).height or 720
 end
 
 return ui.component(function(p)
@@ -177,7 +158,14 @@ return ui.component(function(p)
         return a.landing or 1
     end
     local cursor = ui.use_state(landing(tab:peek()))
-    local rows, content, frame, body = {}, ui.ref(), ui.ref(), ui.ref()
+    local rows, frame, body = {}, ui.ref(), ui.ref()
+    local edge = Resize.new {
+        id = "ask-resize", label = "Resize question", min = 94, value = ceiling,
+        initial = function() return windowHeight() * 0.37 end,
+        max = function() return windowHeight() * 0.6 - 92 end,
+        content = function() return body.height or 0 end,
+    }
+    local cap = edge.limit
     local offset, focused = ui.use_state(0), ui.use_state(false)
     local sent = ui.use_state(false)
     local form, collect
@@ -529,19 +517,18 @@ return ui.component(function(p)
         }
     end
     return ui.column {
-        id = "ask-card", w_full = true, min_w = 0, ref = frame, focusable = true,
-        px = "$space.3", pb = "$space.2", gap = "$space.1", focus = { outline = 0 },
+        id = "ask-card", w_full = true, min_w = 0, ref = frame, focusable = true, relative = true,
+        px = "$space.3", pt = 9, pb = "$space.2", gap = "$space.1", focus = { outline = 0 },
         bg = if p.pager then nil else "$surface.overlay", rounded = "$radius.lg",
         on_mount = if count > 0 and p.first then function(el) el:focus() end else nil,
         on_focus = function()focused:set(true)end,
         on_blur = function()focused:set(false)end,
         on_key = key,
-        handle(content),
         header(),
         ui.show(function() return p.now:get().issue~=nil and d.source~=c.state:get().token end, function()
             return ds.Text {function() return p.now:get().issue or "" end, tone="danger",style="caption",wrap=true}
         end),
-        ui.scroll { id="ask-scroll", ref=content, w_full=true, offset=offset, max_h=cap,
+        ui.scroll { id="ask-scroll", w_full=true, offset=offset, max_h=cap,
             fade={6,10}, fade_overflow=true,
             -- The answer can grow on a page change or while typing. Reflow the
             -- outer composer even when the scroll's upper bound did not change.
@@ -582,5 +569,6 @@ return ui.component(function(p)
             end),
         },
         if p.pager then ui.div { w_full=true, h=1, bg="$border.subtle", mt="$space.1" } else nil,
+        edge.handle,
     }
 end)

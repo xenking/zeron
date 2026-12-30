@@ -11,6 +11,9 @@ local BARS = 8
 local M = {}
 local focused
 local serial = 0
+-- Keep only the sequence number until the host acknowledges the edit. An
+-- editor can remount while it is still seeing the same final transcript.
+local delivered = {}
 
 function M.live(source)
 	return (source.voice_live == true or source.live == true) and prefs.jcode_live_voice:get()
@@ -18,6 +21,12 @@ end
 
 function M.shortcut()
 	if focused then focused.toggle() end
+end
+
+function M.discard(s, command)
+	-- Stop a queued final snapshot from winning a race with Cancel.
+	delivered[s.token] = (s.j.transcript_id or 0) + (if s.j.transcript then 0 else 1)
+	command("dismiss_transcript")
 end
 
 local function insertion(el, value, words)
@@ -146,18 +155,46 @@ function M.bind(props, field, recording, waiting, toggle, cancel)
 	end)
 	-- One native paste, one Undo. A late result may update only the original
 	-- editor and must never pull keyboard focus back from another field.
-	function owner.insert(words, manual, valid, done)
+	function owner.insert(words, valid, done)
 		if closed or not valid() then return end
 		clear()
 		local el = ref:peek()
 		if not el then return end
-		if manual then owner.focus() end
 		if focused == owner and ui.call_sync("jcode.composing") then
-			ui.after(100, function() owner.insert(words, false, valid, done) end)
+			ui.after(100, function() owner.insert(words, valid, done) end)
 			return
 		end
 		local text = insertion(el, value:peek(), words)
 		if el:replace_selection(text) then done() end
+	end
+	function owner.receive(eligible, command)
+		local pending
+		ui.effect(function()
+			local s = desktop:get()
+			if not s.j or not s.token then return end
+			if not s.j.transcript then
+				if not s.j.transcribing then delivered[s.token] = nil end
+				pending = nil
+				return
+			end
+			local clip = s.j.transcript_id or 0
+			local function valid()
+				local current = desktop:get()
+				return current.token == s.token and current.j and current.j.transcript == s.j.transcript
+					and (current.j.transcript_id or 0) == clip and delivered[s.token] ~= clip and eligible()
+			end
+			if not valid() or not ref:get() then pending = nil return end
+			if pending and pending.token == s.token and pending.clip == clip then return end
+			local attempt = { token = s.token, clip = clip }
+			pending = attempt
+			-- Let the original draft and selection settle on a tab change.
+			ui.after(0, function()
+				owner.insert(s.j.transcript, function() return pending == attempt and valid() end, function()
+					delivered[s.token] = clip
+					command("dismiss_transcript")
+				end)
+			end)
+		end)
 	end
 	return owner
 end

@@ -63,6 +63,96 @@ fn show(app: &mut TestApp, name: &str) {
     assert_eq!(app.error(), None);
 }
 
+fn resize(app: &mut TestApp, surface: &str, list: &str) {
+    use zgx::input::{InputEvent, PointerButton};
+    let id = format!("#{surface}-resize");
+    let grip = format!("{id}-grip");
+    app.frames(20);
+    let h = app.bounds(list).height;
+    assert!(app.find(&grip).is_none());
+    app.hover(&id);
+    app.frames(5);
+    let (x, y) = zgx_script::driver::middle(app.bounds(&grip));
+    capture(app, &format!("{surface}-resize"), 1320, 840);
+    let button = PointerButton::Primary;
+    app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    app.frames(2);
+    app.ui.dispatch(InputEvent::PointerMove { x, y: y + 54. });
+    app.frames(4);
+    app.ui.dispatch(InputEvent::PointerUp {
+        x,
+        y: y + 54.,
+        button,
+    });
+    app.frames(32);
+    assert_eq!(app.error(), None);
+    let after = app.bounds(list).height;
+    assert!((h - after - 54.).abs() < 2., "{id}: {h} -> {after}");
+}
+
+#[test]
+fn scrollable_suggestions_and_modes_keep_the_draft_and_keyboard_after_drag() {
+    let (mut app, mut state, events) = fixture(1320.);
+    prepare_text(&mut app, 1320, 840);
+    state["j"]["skills"] = json!(
+        (0..30)
+            .map(|i| json!({"name":format!("topic{i:02}"),"mode":true}))
+            .collect::<Vec<_>>()
+    );
+    apply(&mut app, &state);
+    app.fill("#draft", "/topic");
+    let editor = app.ui.focused_editor().unwrap();
+    assert_eq!(editor.value().get(), "/topic");
+    resize(&mut app, "mention", "#mention-list");
+    assert_eq!(editor.value().get(), "/topic", "{:?}", events.borrow());
+    assert_eq!(app.ui.focused_editor().unwrap().node, editor.node);
+    app.fill("#draft", "/topic07");
+    app.frames(12);
+    assert!(app.find("#mention-resize").is_none());
+    app.fill("#draft", "/mode ");
+    resize(&mut app, "mode", "#mode-scroll");
+    for _ in 0..14 {
+        app.keys("ArrowDown");
+    }
+    app.frames(8);
+    let scroll = app.find("#mode-scroll").unwrap();
+    assert!(app.ui.scroll_report(scroll).unwrap().0 > 0.);
+    app.keys("Escape");
+    app.frames(8);
+    assert!(app.find("#mode-picker").is_none());
+    assert!(!events.borrow().iter().any(|e| e["op"] == "send"));
+}
+
+#[test]
+fn side_reply_and_context_show_the_grip_only_for_overflow() {
+    let (mut app, mut state, events) = fixture(1320.);
+    prepare_text(&mut app, 1320, 840);
+    state["draft"]["text"] = json!("Unsent review");
+    state["j"]["side"] =
+        json!({"id":"side","turns":[{"question":"Where?","answer":"In the new project."}]});
+    apply(&mut app, &state);
+    assert!(app.find("#side-scroll").is_some() && app.find("#side-resize").is_none());
+    state["j"]["side"]["turns"][0]["answer"] =
+        json!("Follow the highlighted changes.\n".repeat(24));
+    apply(&mut app, &state);
+    resize(&mut app, "side", "#side-scroll");
+    state["j"]["side"] = Json::Null;
+    state["j"]["budget"] = json!(16384);
+    state["j"]["prompt_tokens"] = json!(7024);
+    state["j"]["details"] = json!({"categories":(0..25).map(|i|json!({"kind":format!("tool_{i}"),"tokens":100})).collect::<Vec<_>>()});
+    apply(&mut app, &state);
+    app.click("#composer-context");
+    resize(&mut app, "context", "#context-scroll");
+    app.keys("Escape");
+    assert_eq!(app.text("#draft"), "Unsent review");
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|e| e["op"] == "send" || e["arg"]["kind"] == "side")
+    );
+}
+
 #[test]
 fn native_slash_enter_selects_a_next_prompt_skill_without_sending_or_losing_pins() {
     let (mut app, _, events) = fixture(832.);
@@ -186,24 +276,30 @@ fn changing_voice_provider_requires_confirmation_and_discard_preserves_draft() {
         && e["arg"]["expected"] == "auto"));
     app.keys("Escape");
     app.frames(18);
+    events.borrow_mut().clear();
+    state["j"]["transcribing"] = json!(true);
+    apply(&mut app, &state);
+    app.click("#voice-discard-pending");
+    state["j"]["transcribing"] = json!(false);
+    // A result already in the host's queue must not beat the cancel gesture.
     state["j"]["transcript_id"] = json!(1);
     state["j"]["transcript"] = json!("Do not append this");
     apply(&mut app, &state);
-    app.click("#voice-discard");
-    app.frames(6);
-    assert!(
+    assert_eq!(app.text("#draft"), "Keep these words");
+    state["j"]["transcript"] = Json::Null;
+    apply(&mut app, &state);
+    assert_eq!(
         events
             .borrow()
             .iter()
-            .any(|e| e["arg"]["kind"] == "dismiss_transcript")
+            .filter(|e| e["arg"]["kind"] == "dismiss_transcript")
+            .count(),
+        1
     );
-    assert!(!events.borrow().iter().any(|e| {
-        e["op"] == "send"
-            || e["arg"]["text"]
-                .as_str()
-                .is_some_and(|s| s.contains("append this"))
-    }));
-    assert!(app.tree().contains("Keep these words"));
+    assert!(!events.borrow().iter().any(
+        |e| e["op"] == "send" || (e["op"] == "draft" && e["arg"]["text"] != "Keep these words")
+    ));
+    assert_eq!(app.text("#draft"), "Keep these words");
     assert_eq!(app.error(), None);
 }
 
@@ -287,14 +383,9 @@ fn dictation_blocks_enter_and_queue_shortcut_only_in_its_own_tab() {
     // The same session ID can exist on two different machines.
     other["token"] = json!("skill-b");
     other["j"]["queue"][0]["id"] = json!("second");
-    for phase in ["recording", "transcribing", "preview"] {
+    for phase in ["recording", "transcribing"] {
         state["recording"] = json!(phase == "recording");
         state["j"]["transcribing"] = json!(phase == "transcribing");
-        state["j"]["transcript"] = if phase == "preview" {
-            json!("Spoken")
-        } else {
-            Json::Null
-        };
         state["draft"]["text"] = json!("Keep this draft");
         apply(&mut app, &state);
         app.fill("#draft", "Keep this draft");
@@ -333,40 +424,102 @@ fn dictation_blocks_enter_and_queue_shortcut_only_in_its_own_tab() {
 fn native_disclosure_keeps_the_full_dictation_draft_and_position_per_tab() {
     let (mut app, mut state, events) = fixture(1320.);
     let text = "Long recorded sentence. ".repeat(160) + "last word";
-    state["draft"]["text"] = json!("Unsent edits");
+    let prefix = "Unsent edits";
+    let expected = format!("{prefix} {text}");
+    state["draft"]["text"] = json!(prefix);
+    apply(&mut app, &state);
+    app.click("#draft");
+    let editor = app.ui.focused_editor().unwrap();
+    editor.set_selection(prefix.len(), prefix.len());
     state["j"]["transcript"] = json!(text);
     state["j"]["transcript_id"] = json!(7);
     apply(&mut app, &state);
-    assert!(!app.tree().contains("Dictation ready"));
-    app.scroll("#voice-preview", 460.);
-    app.frames(12);
-    let position = app.host.shared("astra.voice.offset.skill-a.7", Value::Nil);
-    let before = position.get().to_json();
-    assert!(before.parse::<f64>().unwrap() > 0., "{before}");
-    app.click("#voice-expand");
-    app.frames(8);
-    let mut other = state.clone();
-    other["token"] = json!("skill-b");
-    other["j"]["transcript"] = Json::Null;
-    other["draft"]["text"] = json!("Other edits");
-    apply(&mut app, &other);
-    assert!(!app.tree().contains("#voice-preview"));
+    assert_eq!(app.text("#draft"), expected);
+    assert_eq!(editor.selection(), (expected.len(), expected.len()));
+    // The server may publish another snapshot before acknowledging dismissal.
+    state["j"]["prompt_tokens"] = json!(123);
     apply(&mut app, &state);
-    app.click("#voice-expand");
-    app.frames(8);
-    assert_eq!(position.get().to_json(), before);
-    assert!(app.tree().contains("Unsent edits"));
-    app.click("#voice-append");
-    app.frames(12);
-    let expected = format!("Unsent edits {text}");
+    assert_eq!(app.text("#draft"), expected);
+    assert_eq!(
+        events
+            .borrow()
+            .iter()
+            .filter(|e| e["arg"]["kind"] == "dismiss_transcript")
+            .count(),
+        1
+    );
     assert!(
         events
             .borrow()
             .iter()
-            .any(|e| e["op"] == "draft" && e["arg"]["text"] == expected)
+            .any(|e| e["op"] == "draft" && e["token"] == "skill-a" && e["arg"]["text"] == expected)
     );
+    state["draft"]["text"] = json!(expected);
+    state["j"]["transcript"] = Json::Null;
+    apply(&mut app, &state);
+    let mut other = state.clone();
+    other["token"] = json!("skill-b");
+    other["j"]["transcript_id"] = json!(6);
+    other["draft"]["text"] = json!("Other edits");
+    apply(&mut app, &other);
+    assert_eq!(app.text("#draft"), "Other edits");
+    // IDs are scoped to their owner even on two hosts with the same session ID.
+    other["j"]["transcript_id"] = json!(7);
+    other["j"]["transcript"] = json!("Second clip");
+    apply(&mut app, &other);
+    assert_eq!(app.text("#draft"), "Other edits Second clip");
+    apply(&mut app, &state);
+    assert_eq!(app.text("#draft"), expected);
+    assert!(events.borrow().iter().any(|e| e["op"] == "draft"
+        && e["token"] == "skill-b"
+        && e["arg"]["text"] == "Other edits Second clip"));
     assert!(!events.borrow().iter().any(|e| e["op"] == "send"));
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn dictation_replaces_the_selection_once_and_undo_survives_a_late_snapshot() {
+    let (mut app, mut state, events) = fixture(1320.);
+    let before = "Review old for Friday";
+    state["draft"]["text"] = json!(before);
+    apply(&mut app, &state);
+    app.click("#draft");
+    let editor = app.ui.focused_editor().unwrap();
+    let start = before.find("old").unwrap();
+    editor.set_selection(start, start + 3);
+    assert!(app.host.run_command("shell.dictate"));
+    state["recording"] = json!(true);
+    apply(&mut app, &state);
+    app.click("#voice-cancel");
+    state["recording"] = json!(false);
+    apply(&mut app, &state);
+    assert_eq!(app.text("#draft"), before);
+    assert_eq!(editor.selection(), (start, start + 3));
+    assert!(app.host.run_command("shell.dictate"));
+    state["recording"] = json!(true);
+    apply(&mut app, &state);
+    assert!(app.host.run_command("shell.dictate"));
+    assert_eq!(
+        events
+            .borrow()
+            .iter()
+            .filter(|e| e["op"] == "voice")
+            .map(|e| e["arg"]["action"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["record", "cancel", "record", "finish"]
+    );
+    state["recording"] = json!(false);
+    state["j"]["transcript_id"] = json!(1);
+    state["j"]["transcript"] = json!("the changes");
+    apply(&mut app, &state);
+    assert_eq!(app.text("#draft"), "Review the changes for Friday");
+    assert_eq!(app.ui.focused_editor().unwrap().node, editor.node);
+    app.keys("cmd+z");
+    assert_eq!(app.text("#draft"), before);
+    state["j"]["prompt_tokens"] = json!(456);
+    apply(&mut app, &state);
+    assert_eq!(app.text("#draft"), before);
+    assert!(!events.borrow().iter().any(|e| e["op"] == "send"));
 }
 
 #[test]
@@ -376,9 +529,40 @@ fn dictation_is_inline_and_never_opens_or_shrinks_the_chat() {
         state["j"]["session_id"] = Json::Null;
         state["j"]["catalog"] = json!([]);
         state["j"]["skill_context"]["pinned"] = json!([]);
+        state["draft"]["cwd"] = json!("/tmp/Workspace");
+        apply(&mut app, &state);
+        app.click("#voice-start");
+        state["recording"] = json!(true);
+        apply(&mut app, &state);
+        capture(&mut app, &format!("voice-64-recording-{width}"), width, 840);
+        let wave = app.bounds("#voice-wave");
+        let cancel = app.bounds("#voice-cancel");
+        let stop = app.bounds("#voice-finish");
+        let send = app.bounds("#send");
+        assert!(
+            wave.x + wave.width < cancel.x
+                && (stop.x - cancel.x - cancel.width - 8.).abs() <= 1.
+                && (cancel.y - stop.y).abs() <= 1.
+                && stop.x + stop.width <= send.x,
+            "{width}: wave {wave:?}, cancel {cancel:?}, stop {stop:?}, send {send:?}"
+        );
+        for button in [cancel, stop] {
+            assert!(
+                (button.width - 28.).abs() <= 1. && (button.height - 28.).abs() <= 1.,
+                "{button:?}"
+            );
+        }
+        app.click("#voice-finish");
+        state["recording"] = json!(false);
+        state["j"]["transcribing"] = json!(true);
+        apply(&mut app, &state);
+        assert!(app.find("#voice-discard-pending").is_some());
+        assert!(app.find("#voice-cancel").is_none());
+        assert!(app.find("#voice-finish").is_none());
+        assert_eq!(app.ui.focused_editor().unwrap().value().get(), "");
+        state["j"]["transcribing"] = json!(false);
         state["j"]["transcript_id"] = json!(2);
         state["j"]["transcript"] = json!("Check the release notes before publishing.");
-        state["draft"]["cwd"] = json!("/tmp/Workspace");
         apply(&mut app, &state);
         app.frames(40);
         assert_eq!(
@@ -387,6 +571,10 @@ fn dictation_is_inline_and_never_opens_or_shrinks_the_chat() {
         );
         let tree = app.tree();
         for duplicate in [
+            "#voice-preview",
+            "#voice-expand",
+            "#voice-append",
+            "#voice-discard",
             "Dictation ready",
             "Check local voice settings",
             "Alerts",
@@ -395,10 +583,11 @@ fn dictation_is_inline_and_never_opens_or_shrinks_the_chat() {
         ] {
             assert!(!tree.contains(duplicate), "{tree}");
         }
-        assert!(tree.contains("Check the release notes"), "{tree}");
+        assert_eq!(
+            app.text("#draft"),
+            "Check the release notes before publishing."
+        );
         capture(&mut app, &format!("14-dictation-{width}"), width, 840);
-        app.click("#voice-append");
-        app.frames(12);
         assert!(
             events
                 .borrow()

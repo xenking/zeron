@@ -12,36 +12,50 @@ fn long_dictation_toggles_and_tab_return_keep_the_chat_anchor_and_draft() {
     other["draft"]["text"] = json!("Other draft");
     state["bookmark_key"] = json!("fixture:current");
     let text = "Keep this paragraph visible. ".repeat(160) + "Last recorded word.";
-    state["j"]["transcript"] = json!(text);
-    state["j"]["transcript_id"] = json!(3);
+    let before = "Keep this draft";
+    let expected = format!("{before} {text}");
+    state["j"]["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("transcribe_v1"));
     state["j"]["rows"] = Json::Array((0..30).flat_map(|i| [
         json!({"id":format!("u{i}"),"role":"user","text":format!("Question {i}")}),
         json!({"id":format!("a{i}"),"role":"assistant","text":format!("Stable answer {i}")}),
     ]).collect());
     publish(&mut app, &state);
+    app.click("#draft");
+    app.ui
+        .focused_editor()
+        .unwrap()
+        .set_selection(before.len(), before.len());
     app.scroll("#transcript", -1100.);
     app.frames(40);
     assert!(app.find("#pinned-dictation").is_none());
     let row = r#"~"Stable answer 21""#;
     let y = app.bounds(row).y;
-    let keep = |app: &mut TestApp| {
+    let keep = |app: &mut TestApp, draft: &str| {
         app.frames(40);
         let now = app.bounds(row).y;
         assert!((now - y).abs() < 3., "Answer moved from {y} to {now}");
-        assert_eq!(app.text("#draft"), "Keep this draft");
+        assert_eq!(app.text("#draft"), draft);
+        assert!(app.find("#voice-preview").is_none());
     };
-    app.click("#voice-expand");
-    keep(&mut app);
-    assert!(app.find("#voice-preview").is_none());
+    state["j"]["transcribing"] = json!(true);
+    publish(&mut app, &state);
+    keep(&mut app, before);
+    state["j"]["transcribing"] = json!(false);
+    state["j"]["transcript"] = json!(text);
+    state["j"]["transcript_id"] = json!(3);
+    publish(&mut app, &state);
+    keep(&mut app, &expected);
+    state["draft"]["text"] = json!(expected);
+    state["j"]["transcript"] = Json::Null;
+    publish(&mut app, &state);
+    keep(&mut app, &expected);
     publish(&mut app, &other);
     assert_eq!(app.text("#draft"), "Other draft");
     publish(&mut app, &state);
-    keep(&mut app);
-    app.click("#voice-expand");
-    keep(&mut app);
-    app.click("#voice-append");
-    app.frames(12);
-    assert_eq!(app.text("#draft"), format!("Keep this draft {text}"));
+    keep(&mut app, &expected);
     assert!(!actions.borrow().iter().any(|e| e["op"] == "send"));
     assert_eq!(app.error(), None);
 }

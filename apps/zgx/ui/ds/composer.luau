@@ -849,6 +849,7 @@ return ui.component(function(props: Props): Node
 	local value = props.value
 	local running = props.running
 	local spoken = props.dictation
+	local inline_wave = spoken and spoken.wave
 	if spoken then
 		props.dictating, props.on_cancel_dictation = spoken.dictating, spoken.cancel
 	end
@@ -1056,7 +1057,8 @@ return ui.component(function(props: Props): Node
 			expanded = read(props.expanded) == true,
 			cargo = has_cargo(),
 			asking = asking(),
-			dictating = dictating(),
+			-- Only the full-width recording track needs an extra row.
+			dictating = dictating() and not inline_wave,
 			multiline = Draft.multiline(value),
 		}
 	end
@@ -1121,7 +1123,8 @@ return ui.component(function(props: Props): Node
 		return if on then "bottom" else "top"
 	end
 	local context_trigger = props.context_trigger
-	local attach = ui.show(dictating, Button {
+	local cancel_dictation = Button {
+		id = if inline_wave then "voice-cancel" else nil,
 		tone = "secondary",
 		shape = "pill",
 		size = "sm",
@@ -1130,18 +1133,23 @@ return ui.component(function(props: Props): Node
 		focus_on_press = false,
 		on_click = props.on_cancel_dictation,
 		Icon { name = "close", size = 16 },
-	}, if context_trigger then ui.presence(side, function(at: string): Node
-		return context_trigger(disabled, at)
+	}
+	local function attach_disabled()
+		return disabled() or dictating()
+	end
+	local attach_button = if context_trigger then ui.presence(side, function(at: string): Node
+		return context_trigger(attach_disabled, at)
 	end) else Button {
 		tone = "secondary",
 		shape = "pill",
 		size = "sm",
 		icon = true,
 		label = locale.t("ds.composer.attach"),
-		disabled = disabled,
+		disabled = attach_disabled,
 		on_click = props.on_attach,
 		Icon { name = "plus", size = 18 },
-	})
+	}
+	local attach = if inline_wave then attach_button else ui.show(dictating, cancel_dictation, attach_button)
 	local function left_fold(lv: number): number
 		return math.clamp(lv - 1, 0, 3)
 	end
@@ -1498,7 +1506,7 @@ return ui.component(function(props: Props): Node
 	local function voice_limit(): boolean
 		return spoken ~= nil and spoken.phase ~= nil and spoken.phase:get() == "limit"
 	end
-	if props.dictating and not (spoken and spoken.wave) then
+	if props.dictating and not inline_wave then
 		local since = 0
 		local stop: (() -> ())? = nil
 		ui.effect(function()
@@ -1691,7 +1699,7 @@ return ui.component(function(props: Props): Node
 	}
 
 	local function placeholder(): string
-		if spoken and spoken.wave and dictating() then return "" end
+		if inline_wave and dictating() then return "" end
 		if question() then
 			return locale.s(if picked() > 0 then "ds.composer.placeholder.answer_picked" else "ds.composer.placeholder.answer")
 		elseif approval() then
@@ -2034,7 +2042,7 @@ return ui.component(function(props: Props): Node
 				return not asking()
 			end, attach),
 		},
-		if spoken and spoken.wave then nil else voice_track(),
+		if inline_wave then nil else voice_track(),
 		ui.row {
 			on_resize = measure(trailing_seen, "w"),
 			absolute = true,
@@ -2049,7 +2057,8 @@ return ui.component(function(props: Props): Node
 			end, ui.row {
 				items = "center",
 				gap = "$space.2",
-				if spoken and spoken.wave then ui.show(dictating, spoken.wave) else nil,
+				if inline_wave then ui.show(dictating, inline_wave) else nil,
+				if inline_wave then ui.show(dictating, cancel_dictation) else nil,
 				if spoken and spoken.mic then spoken.mic() else mic,
 				ui.show(stopping, stop_button),
 				ui.show(function()

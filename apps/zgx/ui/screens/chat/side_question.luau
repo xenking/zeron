@@ -1,6 +1,7 @@
 -- Only the active parent gets this inline card. Its text field never writes
 -- through to the main composer's draft or queue.
 local ds = require("@ds")
+local Resize = require("@ds/resize_edge")
 local voice = require("@app/screens/chat/feedback_voice")
 
 return ui.component(function(p)
@@ -56,7 +57,13 @@ return ui.component(function(p)
                 local t=turns()
                 return if #t>0 then t[#t].answer else ""
             end
-            return ui.column {id="side-card",w_full=true,px="$space.4",pt="$space.3",gap="$space.2",
+            local history = ui.ref()
+            local edge = Resize.new {
+                id="side-resize", label="Resize side question", min=76,
+                initial=function() return 172 end, max=function() return Resize.maxHeight(100) end,
+                content=function() return history.height or 0 end,
+            }
+            return ui.column {id="side-card",relative=true,w_full=true,px="$space.4",pt="$space.3",gap="$space.2",
                 ui.row {w_full=true,items="center",gap="$space.1",
                     ds.Text {"Side question",style="caption",tone="secondary",grow=1},
                     ds.Button {"History",id="side-history",size="sm",tone="ghost",on_click=function()
@@ -69,12 +76,13 @@ return ui.component(function(p)
                     ds.IconButton {id="side-dismiss",icon="close",label="Dismiss side question",size="sm",tone="quiet",
                         disabled=function()return not ready() end,on_click=function()act("dismiss")end},
                 },
-                ui.scroll {w_full=true,max_h=172,offset=offset,
+                ui.scroll {id="side-scroll",w_full=true,max_h=edge.limit,offset=offset,
+                  ui.column {ref=history,w_full=true,shrink=0,
                     ui.each(ui.computed(turns),function(_,_,now)
                         return ui.column {w_full=true,gap="$space.1",
                             ds.Text {function()return now:get().question end,style="body",weight="$font.weight.semibold",w_full=true,wrap=true,selectable=true},
                             ds.Text {function()return now:get().answer end,style="body",w_full=true,wrap=true,selectable=true}}
-                    end,{w_full=true,gap="$space.2"})},
+                    end,{w_full=true,gap="$space.2"})}},
                 ui.show(function()local c=card() return c and (c.error or c.running) end,function()
                     return ds.Text {function()local c=card() return c and (c.error or "Answering…") or "" end,
                         style="caption",tone="secondary",wrap=true}
@@ -102,7 +110,8 @@ return ui.component(function(p)
                             end}}
                     end)
                 end),
-                ui.div {w_full=true,h=1,bg="$zeron.composer.edge"}}
+                ui.div {w_full=true,h=1,bg="$zeron.composer.edge"},
+                edge.handle}
         end),
     }
 end)
