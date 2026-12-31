@@ -6,7 +6,10 @@ import sys
 from urllib.parse import urlsplit, parse_qs
 
 journal = Path(sys.argv[1])
-attachments = "--attachments" in sys.argv[2:]
+paired = "--paired-files" in sys.argv[2:]
+attachments = paired or "--attachments" in sys.argv[2:]
+agent = "/api/studio" + ("/machines/office" if paired else "") + "/agents/review%40rig"
+conversation = agent + ("/current" if paired else "/conversation")
 needs = "/api/places/needs/"
 network = "/api/studio/network"
 review_id = "qitem-abcdefgh1234"
@@ -17,6 +20,8 @@ review = dict(id=review_id, open=True, title="Keep the proposed edit?",
               ask=dict(intent="decision", questions=[dict(id="edit", question="Keep the proposed edit?",
                       options=[dict(id="discard", label="Discard"), dict(id="keep", label="Keep edit", recommended=True)])]))
 review["from"] = dict(kind="agent", address="review@rig", name="Reviewer")
+if paired:
+    review.update(machine="office", machineName="Office Mac")
 release = dict(id="qitem-release321", open=True, title="Check the release package",
                body="Compare release notes with the signed build.", machine="peer1",
                machineName="Build server", revision="r2", at="2026-12-29T10:36:00Z",
@@ -63,8 +68,9 @@ class Studio(BaseHTTPRequestHandler):
         if path == network + "/a1/messages":
             return self.emit(dict(available=True, messages=[{
                 "from": "Reviewer", "to": "Design lead", "text": "Check the smaller size.", "at": stamp}]))
-        if path == "/api/studio/agents/review%40rig/conversation":
-            return self.emit(dict(canSend=True, canAttach=attachments, binding="a" * 64 if attachments else None, messages=[
+        if path == conversation:
+            target = dict(machine="office", seat="review@rig", endpoint="compute-2", attachmentBinding="b" * 64) if paired else {}
+            return self.emit(dict(**target, canSend=True, canAttach=attachments, binding="a" * 64 if attachments else None, messages=[
                 {"from": "me", "about": {"item": review_id}, "text": "Does this change existing chats?", "at": stamp},
                 {"from": "agent", "text": "No. Only the first message in a new chat.", "at": stamp}]))
         self.emit({}, 404)
@@ -74,8 +80,10 @@ class Studio(BaseHTTPRequestHandler):
         op = self.path.rsplit("/", 1)[-1]
         with journal.open("a") as log:
             print(op, file=log)
-        if attachments and self.path == "/api/studio/agents/review%40rig/send-with-files":
+        if attachments and self.path == agent + "/send-with-files":
             if (data.get("binding") == "a" * 64 and data.get("about", {}).get("item") == review_id
+                    and data.get("endpoint") == ("compute-2" if paired else None)
+                    and data.get("attachmentBinding") == ("b" * 64 if paired else None)
                     and data.get("text", "").strip() == "Check [#file 1]"
                     and data.get("files") == [dict(name="notes.txt", mime="text/plain", data="YWJj")]):
                 return self.emit(dict(delivered=True, files=1))

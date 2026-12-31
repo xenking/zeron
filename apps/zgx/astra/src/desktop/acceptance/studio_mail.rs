@@ -37,14 +37,25 @@ fn draft(ui: &mut Window) -> String {
 
 #[test]
 fn studio_mail_files_stay_with_the_local_ask_until_confirmed_or_cancelled() {
+    ask_with_file(false);
+}
+
+#[test]
+fn studio_mail_files_follow_the_selected_paired_agent_and_endpoint() {
+    ask_with_file(true);
+}
+
+fn ask_with_file(paired: bool) {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let journal = dir.path().join("writes");
     let file = dir.path().join("notes.txt");
     fs::write(&file, b"abc").unwrap();
-    let (_studio, address) = peer(
-        "studio_mail.py",
-        &[journal.to_str().unwrap(), "--attachments"],
-    );
+    let mode = if paired {
+        "--paired-files"
+    } else {
+        "--attachments"
+    };
+    let (_studio, address) = peer("studio_mail.py", &[journal.to_str().unwrap(), mode]);
     let mut d = Desktop::new(Store::open(dir.path().join("profile")).unwrap()).unwrap();
     d.rig = Rig::new("http://127.0.0.1:1").unwrap();
     d.studio = address;
@@ -74,7 +85,11 @@ fn studio_mail_files_stay_with_the_local_ask_until_confirmed_or_cancelled() {
             assert!(ui.desk.borrow().tab().replies.view().is_empty());
         }
     }
-    ui.capture("studio-mail-local-file");
+    ui.capture(if paired {
+        "studio-mail-paired-file"
+    } else {
+        "studio-mail-local-file"
+    });
     fs::remove_file(file).unwrap();
     click(&mut ui, "#rig-mail-send");
     let mail = wait(&mut ui, "current");
