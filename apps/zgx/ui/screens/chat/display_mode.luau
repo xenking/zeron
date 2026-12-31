@@ -17,14 +17,44 @@ function M.enabled(j, scope)
 	return if mode == nil then prefs.clean_chat:get() else mode
 end
 
+-- Jcode history wraps reasoning lines in emphasis with invisible delimiters.
+-- Leave normal Markdown, fenced samples and the original Full rows intact.
+local marker = utf8.char(0x2063)
+local reasoning = "^%s*%*" .. marker .. ".*" .. marker .. "%*%s*$"
+local function publicReply(text)
+	if not text or not string.find(text, "*" .. marker, 1, true) then return nil end
+	local kept, fence, changed = {}, nil, false
+	for _, line in ipairs(string.split(text, "\n")) do
+		local edge = line:match("^%s*(```+)") or line:match("^%s*(~~~+)")
+		if not fence and line:match(reasoning) then
+			changed = true
+			continue
+		end
+		if edge then
+			if not fence then fence = edge
+			elseif edge:sub(1, #fence) == fence and line:match("^%s*" .. edge .. "%s*$") then fence = nil end
+		end
+		table.insert(kept, line)
+	end
+	if changed then return (table.concat(kept, "\n"):gsub("^[ \t\r\n]*\n", "")) end
+	return nil
+end
+
 function M.visible(row)
 	local role = string.lower(row.role)
 	local detail = row.detail or {}
 	-- Jcode also uses the system role for a person's settled Ask response.
 	-- Filter by metadata so quoted examples in ordinary messages survive.
-	if role == "system" then return detail.ask ~= nil end
+	if role == "system" or role:match("^wake:%d+$") then return detail.ask ~= nil end
 	if role == "compaction" or role == "file_activity" or role == "background_task"
 		or role == "memory" or detail.memory or detail.hidden then return false end
+	if role == "assistant" then
+		local body = publicReply(row.text)
+		if body ~= nil then
+			return body:find("%S") ~= nil or (row.images and #row.images > 0)
+				or (detail.files and #detail.files > 0) or row.trace ~= nil, body
+		end
+	end
 	if role ~= "tool" or row.html_report or (row.images and #row.images > 0)
 		or (detail.files and #detail.files > 0) then return true end
 	local tool = detail.tool or {}
@@ -43,7 +73,14 @@ function M.rows(j, scope)
 	if not M.enabled(j, scope) then return rows, false end
 	local result = {}
 	for _, row in ipairs(rows) do
-		if M.visible(row) then table.insert(result, row) end
+		local visible, body = M.visible(row)
+		if visible then
+			if body ~= nil then
+				row = table.clone(row)
+				row.text = body
+			end
+			table.insert(result, row)
+		end
 	end
 	return result, true
 end

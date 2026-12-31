@@ -285,13 +285,13 @@ function M.messages(j, owner, scope, passive)
 				return if #hash == 32 then "[Image]" else nil
 			end)
 		end
-		if role == "system" and detail.ask then
+		if (role == "system" or role:match("^wake:%d+$")) and detail.ask then
 			-- A settled client question already identifies its outcome.
 			body = body:gsub("^Answered\n", "✓  "):gsub("\n", "\n\n", 1)
 		elseif not mine and role ~= "assistant" and role ~= "tool" and role ~= "compaction" then
 			body = "**" .. row.role .. "**\n\n" .. body
 		end
-		local streaming = j.running and row == j.rows[#j.rows] and role == "assistant" and not (history and body == "")
+		local streaming = j.running and row.id == j.rows[#j.rows].id and role == "assistant" and not (history and body == "")
 		if streaming then live = { id = row.id, text = body } end
 		if role == "tool" or role == "compaction" then
 			tool = tool or require("@app/screens/chat/tool_result")

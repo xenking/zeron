@@ -117,6 +117,33 @@ fn clean_hides_system_and_compaction_but_keeps_answers_and_tightens_turns() {
 }
 
 #[test]
+fn clean_skips_wakes_and_marked_reasoning_without_hiding_the_answer() {
+    let Shell { mut app, .. } = shell(1320.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    state["bookmark_key"] = json!("local:wake");
+    state["j"]["rows"] = json!([
+        {"id":"u","role":"user","text":"Explain wake:16 and *\u{2063}a sample\u{2063}*."},
+        {"id":"w","role":"wake:16","text":"Internal worker digest"},
+        {"id":"a","role":"assistant","text":"*\u{2063}Hidden step\u{2063}*  \n*\u{2063}\u{2063}\u{2063}\u{2063}*  \n"},
+        {"id":"b","role":"assistant","text":"*\u{2063}Private detail\u{2063}*  \n\nPublic answer.\n\n```text\n*\u{2063}Sample code\u{2063}*\n```"}
+    ]);
+    publish(&mut app, &state);
+    app.click("#transcript-clean");
+    app.frames(24);
+    let tree = app.tree();
+    assert!(tree.contains("Explain wake:16") && tree.contains("a sample"));
+    assert!(!tree.contains("Internal worker digest") && !tree.contains("Hidden step"));
+    assert!(!tree.contains("Private detail") && tree.contains("Public answer."));
+    assert!(app.texts().join(" ").contains("Sample code") || tree.contains("Sample code"));
+    app.click("#transcript-full");
+    app.frames(24);
+    let tree = app.tree();
+    assert!(tree.contains("Internal worker digest") && tree.contains("Hidden step"));
+    assert!(tree.contains("Private detail") && tree.contains("Public answer."));
+}
+
+#[test]
 fn user_rail_projects_prompts_and_bookmarks_jump_to_rows_and_the_tail() {
     let Shell { mut app, actions } = shell(1320.);
     let signal = app.host.shared("astra", Value::Nil);
