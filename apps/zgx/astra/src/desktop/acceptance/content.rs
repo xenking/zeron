@@ -38,6 +38,19 @@ fn wait(ui: &mut Window, word: &str) {
     }
 }
 
+// TestApp has no AppKit menu loop. Use the same selection-copy path as
+// Command-C with the window's isolated desktop and clipboard.
+fn copy_message_selection(ui: &mut Window, selector: &str) -> String {
+    let node = ui.app.target(selector).unwrap();
+    assert!(ui.app.ui.select_all_text(node), "{selector} should select");
+    let selection = ui.app.ui.selected_text();
+    let clipboard = ui.app.desktop.as_ref().unwrap();
+    let platform = zgx::platform::PlatformService(clipboard.clone());
+    assert!(ui.app.ui.copy_selection(&platform));
+    assert_eq!(clipboard.clipboard(), selection);
+    selection
+}
+
 #[test]
 fn native_diagram_source_lightbox_zoom_and_theme_roundtrip() {
     let graph = "flowchart LR\n A[Пример] --> B[Ответ]";
@@ -241,14 +254,14 @@ fn copy_message_uses_only_the_visible_text_of_a_chat_reply_or_prompt() {
         ui.app.frames(24);
         ui.app.hover(r##"#transcript >> "Visible text""##);
         ui.app.frames(24);
-        assert_eq!(
-            ui.app.tree().matches("button \"Copy message\"").count(),
-            1,
-            "{}",
-            ui.app.tree()
-        );
-        ui.app.click(r#"role:button "Copy message""#);
-        assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), "Visible text");
+        assert!(ui.app.find(r#"role:button "Copy message""#).is_none());
+        assert!(ui.app.find("#transcript >> .message-actions").is_none());
+        let selector = if role == "assistant" {
+            "#transcript >> .message-assistant"
+        } else {
+            "#transcript >> .message-user"
+        };
+        assert_eq!(copy_message_selection(&mut ui, selector), "Visible text");
         assert_eq!(ui.app.error(), None);
     }
 }
@@ -265,10 +278,14 @@ fn copy_message_is_absent_on_commands_memory_and_empty_replies() {
         ),
         ("assistant", "  ", Value::Null),
     ] {
+        let private = !detail["memory"].is_null();
         let mut ui = content(text, role, detail);
         ui.app.frames(24);
         if text.trim().is_empty() {
             assert!(ui.app.find("#transcript >> .message-assistant").is_none());
+        } else if private {
+            // Clean may omit it. Full may retain a masked memory event.
+            assert!(!ui.app.texts().iter().any(|s| s.contains(text)));
         } else {
             ui.app.hover("#transcript >> .message-assistant");
             ui.app.frames(24);

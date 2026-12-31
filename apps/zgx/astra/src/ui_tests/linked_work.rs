@@ -214,7 +214,7 @@ fn reply_turn_diff_is_unique_on_hover_and_waits_for_the_recorded_comparison() {
     };
     assert_eq!(visible("button \"Turn diff\""), 1, "{tree}");
     assert_eq!(visible("#swarm-status "), 1);
-    assert_eq!(visible("button \"Copy message\""), 1, "{tree}");
+    assert_eq!(visible("button \"Copy message\""), 0, "{tree}");
     capture(&mut app, "turn-hover", 1440, HEIGHT as u32);
     app.click("#reply-turn-diff");
     app.frames(10);

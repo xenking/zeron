@@ -176,6 +176,9 @@ fn picker_sources_keyboard_filters_without_committing_a_route() {
         assert!(focused(&app.tree()), "{}", app.tree());
         app.fill("#model-sources", "OpenAI");
         app.frames(6);
+        // The first hit is the provider, followed by Team and Personal.
+        app.keys("ArrowDown");
+        app.frames(6);
         app.keys("ArrowDown");
         app.frames(6);
         assert!(app.find(r#"role:option "Opus 5.6""#).is_some());
@@ -558,7 +561,7 @@ fn paid_tier_has_an_explicit_reset_when_the_provider_withdraws_its_offer() {
 }
 
 #[test]
-fn filtering_to_anonymous_api_never_shows_the_oauth_ladder_or_sends_a_bare_model() {
+fn provider_heading_includes_account_models_and_uses_the_serving_effort_ladder() {
     window(|app, state, trace| {
         sample(state);
         state["j"]["routes"].as_array_mut().unwrap().push(json!({
@@ -573,13 +576,11 @@ fn filtering_to_anonymous_api_never_shows_the_oauth_ladder_or_sends_a_bare_model
         app.frames(16);
         app.click(r#"role:tab "OpenAI""#);
         app.frames(26);
-        capture(app, "source-key-filter", 1320, 846);
-        assert!(
-            !app.shown(r#"role:radio "Effort · High""#),
-            "{}",
-            app.tree()
-        );
-        assert!(!app.shown("#model-picker-fast"));
+        capture(app, "source-openai", 1320, 846);
+        assert!(app.shown(r#"role:radio "Effort · High""#), "{}", app.tree());
+        assert!(app.shown("#model-picker-fast"));
+        assert!(app.shown(r#"role:option "GPT-5.3 Codex""#));
+        assert!(!app.shown(r#"role:option "Opus 5.6""#));
         let model = r#"role:option "GPT-5.4""#;
         assert!(app.shown(model));
         app.click(model);
@@ -588,7 +589,112 @@ fn filtering_to_anonymous_api_never_shows_the_oauth_ladder_or_sends_a_bare_model
             v["arg"]["kind"].as_str(),
             Some("set_model" | "route" | "speed" | "effort")
         )));
+        app.click(r#"role:option "GPT-5.3 Codex""#);
+        app.frames(12);
+        let events = trace.borrow();
+        let request = events
+            .iter()
+            .find(|v| v["arg"]["kind"] == "set_model")
+            .unwrap();
+        assert_eq!(request["arg"]["model"], "gpt-5.3-codex");
+        assert!(events.iter().all(|v| v["arg"]["kind"] != "route"));
     })
+}
+
+#[test]
+fn provider_alias_unions_available_accounts_and_keeps_exact_picks() {
+    window(|app, state, trace| {
+        sample(state);
+        let routes = state["j"]["routes"].as_array_mut().unwrap();
+        for route in routes.iter_mut() {
+            if route["account"] == "claude:Studio" {
+                route["provider"] = json!("Claude");
+            }
+        }
+        // An anonymous entry arrives first, then working named credentials.
+        routes.insert(
+            0,
+            json!({
+                "provider":"Anthropic","model":"claude-opus-5-6",
+                "api_method":"anthropic-api-key","available":false,"detail":"Missing key"
+            }),
+        );
+        crate::desktop::model_preference_keys("host", routes);
+        publish(app, state);
+        app.click("#composer-model");
+        app.frames(28);
+        app.fill("#model-sources", "claude");
+        app.frames(8);
+        assert!(!app.shown(r#"role:tab "OpenAI""#));
+        assert!(!app.shown(r#"role:tab "Claude""#));
+        app.click(r#"role:tab "Anthropic""#);
+        app.frames(18);
+        capture(app, "source-anthropic", 1320, 846);
+        let opus = r#"role:option "Opus 5.6""#;
+        assert!(app.shown(opus), "{}", app.tree());
+        assert!(app.shown(r#"role:option "Sonnet 4.6""#));
+        assert!(!app.shown(r#"role:option "GPT-5.4""#));
+        assert!(!app.shown(r#"role:radio "Effort · High""#));
+        app.click(r#"role:option "Opus 5.6" >> role:button "Star""#);
+        app.frames(8);
+        app.click(r#"role:tab "Research""#);
+        app.frames(8);
+        assert!(!app.shown(opus));
+        app.click(r#"role:tab "Studio""#);
+        app.frames(8);
+        assert!(app.shown(r#"role:option "Opus 5.6" >> role:button "Unstar""#));
+        assert!(
+            trace
+                .borrow()
+                .iter()
+                .all(|v| !matches!(v["arg"]["kind"].as_str(), Some("route" | "set_model")))
+        );
+        app.click(opus);
+        app.frames(12);
+        let events = trace.borrow();
+        let request = events.iter().find(|v| v["arg"]["kind"] == "route").unwrap();
+        let arg = &request["arg"];
+        assert_eq!(arg["model"], "claude-opus-5-6");
+        assert_eq!(arg["account"], "claude:Studio");
+        assert_eq!(arg["provider"], "Claude");
+        assert_eq!(arg["api_method"], "native");
+        assert!(events.iter().all(|v| v["arg"]["kind"] != "set_model"));
+    });
+}
+
+#[test]
+fn provider_filter_cannot_route_an_ambiguous_model_to_a_different_provider() {
+    window(|app, state, trace| {
+        sample(state);
+        state["j"]["routes"].as_array_mut().unwrap().push(json!({
+            "model":"gpt-5.3-codex","provider":"Proxy","api_method":"proxy","available":true
+        }));
+        publish(app, state);
+        app.click("#composer-model");
+        app.frames(26);
+        app.fill("#model-sources", "openai");
+        app.frames(8);
+        app.click(r#"role:tab "OpenAI""#);
+        app.frames(8);
+        app.click(r#"role:option "GPT-5.3 Codex""#);
+        app.frames(8);
+        assert!(
+            trace
+                .borrow()
+                .iter()
+                .all(|v| !matches!(v["arg"]["kind"].as_str(), Some("route" | "set_model")))
+        );
+        app.click(r#"role:tab "Team""#);
+        app.frames(8);
+        app.click(r#"role:option "GPT-5.3 Codex""#);
+        app.frames(8);
+        assert!(
+            trace
+                .borrow()
+                .iter()
+                .any(|v| v["arg"]["kind"] == "route" && v["arg"]["account"] == "openai:Team")
+        );
+    });
 }
 
 #[test]

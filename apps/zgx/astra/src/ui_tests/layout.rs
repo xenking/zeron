@@ -762,7 +762,7 @@ fn default_clean_setting_and_per_host_full_override_survive_a_restart() {
             signal.set(Value::from_json(&state.to_string()).unwrap());
             app.frames(32);
             assert_eq!(app.error(), None);
-            assert!(app.find("#tool-result-failure").is_some());
+            assert_eq!(app.find("#tool-result-failure").is_some(), name == "alpha");
         };
         select(&mut app, &mut s, "alpha");
         assert!(app.find("#tool-result-success").is_some());
@@ -772,6 +772,7 @@ fn default_clean_setting_and_per_host_full_override_survive_a_restart() {
                 .unwrap();
             app.frames(28);
             assert!(app.find("#tool-result-success").is_none());
+            assert!(app.find("#tool-result-failure").is_none());
             app.click("#transcript-full");
             app.frames(22);
             assert!(app.find("#tool-result-success").is_some());

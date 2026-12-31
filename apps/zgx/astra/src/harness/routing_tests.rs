@@ -681,8 +681,7 @@ mod native {
             }
             app.click("#jcode-composer-menu");
             app.frames(20);
-            app.click(r#"role:option "Modes /mode""#);
-            app.frames(20);
+            assert!(!app.shown(r#"role:option "Modes /mode""#));
             crate::ui_tests::capture(app, "mode-pending", 1260, 846);
             app.click(r#"role:option "review Cancel pending""#);
             app.frames(12);

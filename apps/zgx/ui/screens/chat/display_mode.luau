@@ -48,15 +48,15 @@ local function toolState(detail)
 	local tool = detail.tool or {}
 	local receipt = detail.receipts or tool
 	local name = detail.name or tool.name
-	if detail.ask or tool.ask or name == "ask" or detail.complete == false
-		or receipt.codemode_status == "running" then return "visible" end
+	if detail.ask or tool.ask then return "visible" end
+	local running = detail.complete == false or receipt.codemode_status == "running"
 	local failed = detail.failed or detail.error or tool.is_error or receipt.codemode_status == "error"
 		or receipt.codemode_status == "failed" or receipt.codemode_status == "interrupted"
 	for _, call in ipairs(receipt.codemode_calls or {}) do
-		if call.status == "running" then return "visible" end
+		if call.status == "running" then running = true end
 		if call.status == "error" or call.status == "interrupted" or call.status == "failed" then failed = true end
 	end
-	return if failed then "failed" else "ok"
+	return if failed then "failed" elseif running or name == "ask" then "visible" else "ok"
 end
 
 function M.visible(row)
@@ -77,7 +77,7 @@ function M.visible(row)
 	end
 	if role ~= "tool" or row.html_report or (row.images and #row.images > 0)
 		or (detail.files and #detail.files > 0) then return true end
-	return toolState(detail) ~= "ok"
+	return toolState(detail) == "visible"
 end
 
 function M.toggle_work(key)
@@ -94,6 +94,23 @@ local function publicRows(j, clean)
 	local result = {}
 	for _, row in ipairs(j.rows or {}) do
 		local role, d = string.lower(row.role), row.detail or {}
+		-- A wait receipt can be on another page than its settled opener.
+		if role == "tool" and (d.tool or {}).ask_receipt then continue end
+		-- Interactive Ask lives in the composer until the settlement arrives.
+		if role == "tool" and (d.name or (d.tool or {}).name) == "ask"
+			and not (d.ask or (d.tool or {}).ask) and d.complete == false then continue end
+		-- Remove failed receipts before folding so unfolding a clean turn cannot
+		-- reveal one. Retain independent artifacts and the original Full record.
+		if clean and role == "tool" and toolState(d) == "failed" and not row.html_report then
+			if not ((row.images and #row.images > 0) or (d.files and #d.files > 0)) then continue end
+			row = {id=row.id, role="media", text="", images=row.images, detail={files=d.files}}
+			role, d = row.role, row.detail
+		end
+		if clean and row.trace and (row.trace.failures or 0) > 0 then
+			row = table.clone(row)
+			row.trace = table.clone(row.trace)
+			row.trace.failures = 0
+		end
 		if role == "compaction" or role == "background_task" or role == "file_activity" then continue end
 		if (role == "system" or role:match("^wake:%d+$")) and not d.ask then continue end
 		if d.hidden or d.memory or role == "memory" or role:match("^memory ") then

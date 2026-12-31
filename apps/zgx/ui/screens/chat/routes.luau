@@ -115,7 +115,7 @@ end
 
 function M.mark(provider, model)
     if not provider then return nil end
-    local key=string.lower(provider)
+    local key=Accounts.provider_key(provider)
     if key=="anthropic" and compact[model] and string.match(model,"^claude%-") then return "claude" end
     return marks[key]
 end
@@ -170,16 +170,16 @@ end
 
 function M.catalog(j)
     local models, sources, providers, seen = {}, {}, {}, {}
+    local accounts, used = {}, {}
+    local names = {anthropic="Anthropic", openai="OpenAI"}
     local current = j.pending_model or j.model
     local efforts = M.efforts(j)
     local routes = {}
     for _, route in ipairs(j.routes or {}) do
         local group = routes[route.model] or {sources={}}
         routes[route.model] = group
-        if group.provider == nil then group.provider=route.provider
-        elseif group.provider ~= route.provider then group.provider=false end
         if route.available then
-            if not group.available then group.sources={} end
+            if not group.available then group.sources,group.provider={},nil end
             group.available=true
         elseif group.available then
             continue
@@ -187,15 +187,30 @@ function M.catalog(j)
             group.reason=Accounts.mask(route.detail)
         end
         if not route.provider then continue end
+        -- Provider tabs are unions, including when an unavailable anonymous
+        -- route is superseded by a working account route for the same model.
+        local provider = Accounts.provider_source(route.provider)
+        if not providers[provider] then
+            local label = names[Accounts.provider_key(route.provider)] or route.provider
+            providers[provider] = {id=provider, label=label, mark=M.mark(label), tab_label=label, provider=label}
+            table.insert(sources, providers[provider])
+            accounts[provider] = {}
+        end
+        local label = providers[provider].label
+        if group.provider == nil then group.provider=label
+        elseif group.provider ~= label then group.provider=false end
+        if not table.find(group.sources, provider) then table.insert(group.sources, provider) end
         local key = Accounts.source(j,route)
-        if not table.find(group.sources, key) then table.insert(group.sources, key) end
-        if not providers[key] then
-            local account = if Accounts.exact(j) then route.account else nil
-            local name = if account then Accounts.short(account) else route.provider
-            providers[key] = {id=key, label=name, mark=M.mark(route.provider), tab_label=name,
-                account=account, provider=route.provider, method=route.api_method,
-                left=if account then Accounts.remaining(meterData(j,account)) else nil}
-            table.insert(sources, providers[key])
+        if key ~= provider then
+            if not table.find(group.sources, key) then table.insert(group.sources, key) end
+            if not providers[key] then
+                local name = Accounts.short(route.account)
+                if string.lower(name)==string.lower(label) then name ..= " · Account" end
+                providers[key] = {id=key, label=name, mark=M.mark(label), tab_label=name,
+                    account=route.account, provider=label, method=route.api_method,
+                    left=Accounts.remaining(meterData(j,route.account))}
+                table.insert(accounts[provider], providers[key])
+            end
         end
     end
     local ids = j.models or {}
@@ -213,7 +228,7 @@ function M.catalog(j)
             item.disabled, item.reason = true, (group and group.reason) or blocked or "Model unavailable"
         end
         local provider = if group then group.provider else nil
-        if #item.sources == 1 then provider = providers[item.sources[1]].provider end
+        for _, key in ipairs(item.sources) do used[key]=true end
         if provider then
             item.provider = {id=provider, name=provider}
             item.mark = M.mark(provider,id)
@@ -232,9 +247,14 @@ function M.catalog(j)
         table.insert(models, item)
     end
     local harnesses = {{id="jcode", label="Jcode", auto=false, tab_label="All"}}
-    if #sources > 1 or (sources[1] and sources[1].account) then
-        for _, source in ipairs(sources) do table.insert(harnesses, source) end
+    for _, source in ipairs(sources) do
+        if not used[source.id] then continue end
+        table.insert(harnesses, source)
+        for _, account in ipairs(accounts[source.id]) do
+            if used[account.id] then table.insert(harnesses, account) end
+        end
     end
+    if #harnesses == 2 then table.remove(harnesses) end
     return {state="ready", complete=true, models=models, harnesses=harnesses}
 end
 
@@ -441,8 +461,8 @@ function M.preferences(s)
         elseif not r.available and offered[id] then return end
         local pref=preference(s,r)
         if pref.hidden and not selected(j,r) then return end
-        local source=Accounts.source(j,r)
-        for _,key in ipairs({"jcode",source}) do
+        local source,provider=Accounts.source(j,r),Accounts.provider_source(r.provider)
+        for _,key in ipairs({"jcode",provider,if source~=provider then source else nil}) do
             local row=variants[key] or {keys={},starred=false}
             variants[key]=row
             row.starred=row.starred or pref.starred

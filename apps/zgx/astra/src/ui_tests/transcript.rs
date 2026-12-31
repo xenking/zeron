@@ -17,7 +17,7 @@ fn publish(app: &mut TestApp, state: &Json) {
 }
 
 #[test]
-fn local_clean_keeps_live_text_errors_answers_and_expanded_results_in_their_chat() {
+fn local_clean_keeps_live_text_answers_and_expanded_results_in_their_chat() {
     let Shell { mut app, actions } = shell(1320.);
     let signal = app.host.shared("astra", Value::Nil);
     let mut state: Json = serde_json::from_str(&signal.get().to_json()).unwrap();
@@ -41,9 +41,10 @@ fn local_clean_keeps_live_text_errors_answers_and_expanded_results_in_their_chat
     app.frames(24);
     assert!(app.find("#tool-result-complete").is_none());
     capture(&mut app, "transcript-clean", 1320, HEIGHT as u32);
-    for id in ["bad", "question", "pending"] {
-        assert!(app.find(&format!("#tool-result-{id}")).is_some(), "{id}");
-    }
+    assert!(app.find("#tool-result-bad").is_none());
+    assert!(app.find("#tool-result-question").is_none());
+    assert!(app.shown("#decision-history-question"));
+    assert!(app.shown("#tool-result-pending"));
     state["j"]["rows"][5]["text"] = json!("A live answer with the next chunk");
     publish(&mut app, &state);
     assert!(app.tree().contains("next chunk"));
@@ -353,4 +354,71 @@ fn legacy_server_clean_waits_for_explicit_restore_and_only_on_supported_hosts() 
     state["j"]["error"] = json!("Cannot load full history");
     publish(&mut app, &state);
     assert_eq!(requests(), 1);
+}
+
+#[test]
+fn decisions_in_clean_chat_are_readable_records_without_tool_controls() {
+    for width in [1320, 760] {
+        let Shell { mut app, .. } = shell(width as f32);
+        let mut state: Json =
+            serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+        state["bookmark_key"] = json!("fixture:decisions");
+        state["j"]["running"] = json!(false);
+        let settled = crate::harness::Row::replay_for_test(json!({
+            "id":"ask","role":"tool","timestamp_ms":1735689630000_i64,"content":"Do not render this raw result",
+            "tool":{"name":"ask","id":"a1","ask":{
+                "questions":[{"question":"Which checks should run?","options":[]},{"question":"Where should the report go?","options":[]}],
+                "response":{"answers":[{"selected":["Unit tests","Integration tests"],"comments":{"Integration tests":"Include offline operation."}},{"other":"Save the report beside the build."}]}
+            }}
+        }));
+        state["j"]["rows"] = json!([
+            {"id":"request","role":"user","text":"Prepare a release build.","timestamp_ms":1735689600000_i64},
+            settled,
+            {"id":"receipt","role":"tool","text":"Duplicate wait receipt","detail":{"tool":{"ask_receipt":true,"name":"ask","id":"a2"}}},
+            {"id":"legacy","role":"tool","text":"Keep all files.","detail":{"tool":{"name":"ask","input":{"question":"Keep the artifacts?"}}}},
+            {"id":"declined","role":"system","text":"Declined","detail":{"ask":{"questions":[{"question":"Publish the package?"}],"response":{}}}},
+            {"id":"broken","role":"tool","text":"bad receipt","detail":{"receipts":{"codemode_calls":[{"status":"failed"}]}}},
+            {"id":"end","role":"assistant","text":"The local build is ready.","timestamp_ms":1735689670000_i64}
+        ]);
+        publish(&mut app, &state);
+        assert!(app.host.run_command("clean"));
+        app.frames(36);
+        for id in ["ask", "legacy", "declined"] {
+            assert!(
+                app.find(&format!("#decision-history-{id}")).is_some(),
+                "{id}"
+            );
+            assert!(app.find(&format!("#tool-result-{id}")).is_none());
+        }
+        assert!(app.find("#tool-result-broken").is_none());
+        for label in [
+            "Which checks should run?",
+            "Unit tests",
+            "Integration tests",
+            "Include offline operation.",
+            "Where should the report go?",
+            "Save the report beside the build.",
+            "Keep the artifacts?",
+            "Keep all files.",
+            "Declined",
+            "Publish the package?",
+        ] {
+            assert!(app.texts().iter().any(|t| t == label), "{label}");
+        }
+        assert!(app.find("#message-time-ask").is_some());
+        assert!(app.find("#decision-history-receipt").is_none());
+        assert!(!app.tree().contains("Do not render this raw result"));
+        assert!(!app.tree().contains("Duplicate wait receipt"));
+        capture(
+            &mut app,
+            if width == 1320 {
+                "decisions-chat"
+            } else {
+                "decisions-narrow"
+            },
+            width,
+            HEIGHT as u32,
+        );
+        assert_eq!(app.error(), None);
+    }
 }

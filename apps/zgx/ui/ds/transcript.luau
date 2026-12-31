@@ -28,6 +28,7 @@ export type Message = {
 	at: string?,
 	turn_label: string?,
 	tight: boolean?,
+	decision: boolean?,
 	work: any?,
 	full_only: boolean?,
 	copy: string?,
@@ -163,13 +164,12 @@ local function trace(what: string, ...: any)
 end
 
 local LANE = 32
-local COMPACT_LANE = 18
 
 -- Keep the full action hit area on hover without moving the next message.
 local function lane_height(m: Message): number
 	if not m.tight or m.streaming then return LANE end
 	if m.reply_owner then return 24 end
-	return if m.copy or m.at or m.turn_label then COMPACT_LANE else 0
+	return 0
 end
 
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
@@ -213,7 +213,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ac
 		end, action) else nil,
 		ui.presence(function(): string?
 			local now = row:get()
-			return if hovered() and (now.at or now.copy or now.turn_label) and not now.streaming then "shown" else nil
+			return if not now.tight and hovered() and (now.at or now.copy or now.turn_label) and not now.streaming then "shown" else nil
 		end, function(): Node
 			return ui.row {
 				class = "message-actions",
@@ -240,7 +240,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ac
 						shrink = 0,
 						tooltip = locale.s("ds.transcript.copy_message"),
 						w = 24,
-						h = if m.tight then COMPACT_LANE else 24,
+						h = 24,
 						p = 0,
 						items = "center",
 						justify = "center",
@@ -2221,6 +2221,7 @@ local function Transcript(props: Props): Node
 	local function top_gap(i: number, m: Message): number
 		if m.role == "wake" then return 0 end
 		if m.blocks and m.blocks[1] and m.blocks[1].kind == "rig_decision" then return 8 end
+		if m.decision then return 6 end
 		if i == 1 then return if m.tight then 8 else TURN_GAP end
 		local prev = messages:at(i - 1)
 		if m.role == "user" and prev and prev.role == "switch" then return SEAM_GAP end
@@ -2229,6 +2230,8 @@ local function Transcript(props: Props): Node
 			if disclosure(m) then return 0 end
 			if m.tight then return 8 end
 		end
+		-- Give a change of speaker more separation than two related notes.
+		if m.tight and prev and m.role ~= prev.role then return 8 end
 		return if m.tight then 4 else TURN_GAP
 	end
 
@@ -2349,53 +2352,74 @@ local function Transcript(props: Props): Node
 			end,
 			relative = true,
 			min_h = need,
-			ui.column {
-				ref = inner,
-				on_resize = if mine
-					then function(size: { w: number, h: number })
-						if index:peek() >= count:peek() - 1 then
-							local prev = pin:peek()
-							if prev.id ~= m.id or math.abs(prev.h - size.h) >= 0.5 then
-								pin:set { id = m.id, h = size.h }
+			ui.row {
+				w_full = true, max_w = measure, min_w = 0, items = "start",
+				ui.column {
+					ref = inner,
+					on_resize = if mine
+						then function(size: { w: number, h: number })
+							if index:peek() >= count:peek() - 1 then
+								local prev = pin:peek()
+								if prev.id ~= m.id or math.abs(prev.h - size.h) >= 0.5 then
+									pin:set { id = m.id, h = size.h }
+								end
 							end
 						end
-					end
-					else nil,
-				w_full = true,
-				max_w = measure,
-				min_w = 0,
-				on_hover = if m.role == "switch"
-					then nil
-					else function(inside: boolean)
-						if inside then
-							set_hover(m.id)
-						elseif hover:peek() == m.id then
-							set_hover("")
-						end
-					end,
-				if not mine and (m :: any).trace_owner then require("@app/screens/chat/trace/view").row(state) else nil,
-				if m.work then nil elseif m.role == "switch" then seam(m)
-					elseif m.role == "wake" then ui.column {
-						w_full = true,
-						provide = { message = m.id },
-						waiting_line(state, nil, props.turn_state),
+						else nil,
+					w_full = true,
+					grow = 1,
+					min_w = 0,
+					on_hover = if m.role == "switch"
+						then nil
+						else function(inside: boolean)
+							if inside then
+								set_hover(m.id)
+							elseif hover:peek() == m.id then
+								set_hover("")
+							end
+						end,
+					if not mine and (m :: any).trace_owner then require("@app/screens/chat/trace/view").row(state) else nil,
+					if m.work then nil elseif m.role == "switch" then seam(m)
+						elseif m.role == "wake" then ui.column {
+							w_full = true,
+							provide = { message = m.id },
+							waiting_line(state, nil, props.turn_state),
+						}
+						elseif mine then ui.column {
+							hook = "chat.message.prompt",
+							class = "message message-user",
+							provide = { message = m.id },
+							w_full = true,
+							if m.sender then sender_line(m, props) else nil,
+							-- A live prompt can receive its image references after the text.
+							if (m :: any).trace_owner then ui.presence(function(): string
+								local media = (state:get() :: any).history
+								return if media then media.key else "text"
+							end, prompt, { w_full = true }) else prompt(),
+							strip(m, state, hovered, nil),
+							waiting_line(state, props.on_retry, props.turn_state),
+							if (m :: any).trace_owner then require("@app/screens/chat/trace/view").row(state) else nil,
+						}
+						else reply(m, state, props.draft, hovered, props.compact, { blocks = blocks, reply_action = props.reply_action, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+				},
+				ui.show(function(): boolean
+					local now = state:get()
+					return now.tight == true and (now.at ~= nil or now.decision == true)
+				end, function(): Node
+					return ui.column {
+						w = 44, shrink = 0, items = "end", pt = if mine then ui.raw(14, "bubble padding and first baseline") else "$space.1",
+						ui.text {
+							function(): string return state:get().at or "" end,
+							id = "message-time-" .. m.id, class = "message-time", tabular = true,
+							text_size = "$font.size.xs", color = "$text.secondary",
+							selectable = false, opacity = ui.raw(0.76, "quiet message clock"),
+							tooltip = require("@ds/tooltip").of(function(): string
+								local now = state:get()
+								return now.turn_label or now.at or ""
+							end),
+						},
 					}
-					elseif mine then ui.column {
-						hook = "chat.message.prompt",
-						class = "message message-user",
-						provide = { message = m.id },
-						w_full = true,
-						if m.sender then sender_line(m, props) else nil,
-						-- A live prompt can receive its image references after the text.
-						if (m :: any).trace_owner then ui.presence(function(): string
-							local media = (state:get() :: any).history
-							return if media then media.key else "text"
-						end, prompt, { w_full = true }) else prompt(),
-						strip(m, state, hovered, nil),
-						waiting_line(state, props.on_retry, props.turn_state),
-						if (m :: any).trace_owner then require("@app/screens/chat/trace/view").row(state) else nil,
-					}
-					else reply(m, state, props.draft, hovered, props.compact, { blocks = blocks, reply_action = props.reply_action, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+				end),
 			},
 		}
 	end

@@ -42,6 +42,46 @@ impl Catalog {
 }
 
 impl Desktop {
+    // An OpenRig seat can expose only its own row. Navigation still belongs
+    // to the verified personal connection. Never use a different machine's
+    // catalog, and never grant the seat a writable session or a search result.
+    pub(super) fn navigation_owner(&self, seat: &Tab) -> Option<&Tab> {
+        if !seat.managed {
+            return None;
+        }
+        let private = matches!(seat.host.profile, Profile::Private { .. });
+        let host = seat
+            .host
+            .self_host_id
+            .as_deref()
+            .filter(|h| !h.is_empty())?;
+        let view = &seat.harness.view;
+        if view.host_id.as_deref().is_some_and(|id| id != host) {
+            return None;
+        }
+        self.tabs
+            .iter()
+            .filter(|t| {
+                let v = &t.harness.view;
+                let same_route = if private {
+                    seat.return_to == Some(t.id)
+                } else {
+                    t.host.key() == seat.host.key()
+                };
+                same_route
+                    && !t.managed
+                    && !t.pending
+                    && !v.read_only
+                    && v.online
+                    && !matches!(t.host.profile, Profile::Private { .. })
+                    && t.target == v.session_id
+                    && v.host_id.as_deref() == Some(host)
+                    && v.host_id == t.host.self_host_id
+                    && !v.catalog.is_empty()
+            })
+            .max_by_key(|t| (seat.return_to == Some(t.id), t.harness.view.catalog.len()))
+    }
+
     // A short catalog can omit a parent still known to the coordinator.
     // Fill only gaps on the focused path, without importing sibling sessions.
     pub(super) fn project_ancestors(&self, tab: &Tab, catalog: &mut Value) {
@@ -101,7 +141,9 @@ impl Desktop {
     }
 
     fn collection_file(&self) -> Option<PathBuf> {
-        let tab = self.tab();
+        let tab = self
+            .navigation_owner(self.tab())
+            .unwrap_or_else(|| self.tab());
         let v = &tab.harness.view;
         (v.online
             && !tab.managed
@@ -160,6 +202,9 @@ impl Desktop {
     }
 
     pub(super) fn catalog_action(&mut self, op: &str, arg: &Value) -> Result<(), String> {
+        if self.tab().managed {
+            return Err("Connect a writable profile first.".into());
+        }
         let path = self
             .collection_file()
             .ok_or("Connect a writable profile first.")?;

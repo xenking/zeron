@@ -94,7 +94,7 @@ fn actual_replay_rows_fold_only_the_finished_turn_and_keep_the_active_request() 
 }
 
 #[test]
-fn restored_failure_requires_an_exposed_error_count_to_fold() {
+fn restored_failure_is_only_disclosed_in_full_even_when_unfolded() {
     let Shell { mut app, .. } = shell(1320.);
     let mut state: Json =
         serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
@@ -111,15 +111,22 @@ fn restored_failure_requires_an_exposed_error_count_to_fold() {
     for mode in ["#transcript-full", "#transcript-clean"] {
         app.click(mode);
         app.frames(30);
-        assert!(app.shown("#trace-failed-finished"));
+        assert_eq!(
+            app.find("#trace-failed-finished").is_some(),
+            mode == "#transcript-full"
+        );
         assert!(app.find("#tool-result-failed").is_none());
         assert!(app.texts().iter().any(|s| s == "One check failed."));
         app.click("#turn-work-finished");
         app.frames(20);
-        assert!(app.shown("#tool-result-failed"));
+        assert_eq!(
+            app.find("#tool-result-failed").is_some(),
+            mode == "#transcript-full"
+        );
         app.click("#turn-work-finished");
         app.frames(20);
     }
+    app.click("#transcript-full");
     state["j"]["rows"][3]["trace"]["failures"] = json!(0);
     publish(&mut app, &state);
     assert!(app.shown("#tool-result-failed"));

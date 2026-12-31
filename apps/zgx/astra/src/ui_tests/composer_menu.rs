@@ -17,7 +17,7 @@ fn open(app: &mut TestApp, anchor: &str) {
 }
 
 #[test]
-fn composer_root_uses_both_anchors_and_never_nests_another_mcp_picker() {
+fn composer_plus_keeps_all_actions_and_never_nests_another_mcp_picker() {
     let (mut app, mut state, events) = fixture(1320.);
     prepare_text(&mut app, 1320, 840);
     state["j"]["skills"] = json!([
@@ -39,12 +39,12 @@ fn composer_root_uses_both_anchors_and_never_nests_another_mcp_picker() {
         assert!(app.shown(&format!("#mode-icon-{n}")));
     }
     assert!(!app.shown("#mode-label"));
-    for (anchor, action, frame) in [
-        ("#composer-attach", MODES, "composer-modes"),
-        ("#jcode-composer-menu", SKILLS, "composer-skills"),
-        ("#jcode-composer-menu", MCP, "composer-mcp"),
+    for (action, frame) in [
+        (MODES, "composer-modes"),
+        (SKILLS, "composer-skills"),
+        (MCP, "composer-mcp"),
     ] {
-        open(&mut app, anchor);
+        open(&mut app, "#composer-attach");
         if action == MODES {
             capture(&mut app, "composer-add", 1320, 840);
         }
@@ -91,6 +91,35 @@ fn composer_root_uses_both_anchors_and_never_nests_another_mcp_picker() {
 }
 
 #[test]
+fn pinned_icons_open_modes_directly_and_the_unpinned_plus_still_opens_add() {
+    let (mut app, mut state, events) = fixture(1320.);
+    prepare_text(&mut app, 1320, 840);
+    app.fill("#draft", "Keep this text");
+    for icon in ["#mode-icon-1", "#mode-icon-2"] {
+        app.click(icon);
+        app.frames(24);
+        assert!(app.shown(r#"role:textbox "Find a mode""#), "{}", app.tree());
+        assert!(app.shown(r#"role:option "plan""#));
+        assert!(!app.shown(FILE) && !app.shown(MODES) && !app.shown(SKILLS));
+        if icon == "#mode-icon-2" {
+            capture(&mut app, "composer-pinned-modes", 1320, 840);
+        }
+        app.keys("Escape");
+        app.frames(24);
+        assert_eq!(app.text("#draft"), "Keep this text");
+    }
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .all(|event| event["op"] != "send" && event["arg"]["kind"] != "pin_skill")
+    );
+    state["j"]["skill_context"]["pinned"] = json!([]);
+    apply(&mut app, &state);
+    open(&mut app, "#jcode-composer-menu");
+}
+
+#[test]
 fn composer_root_only_labels_one_fitting_mode_and_drops_the_old_tab_menu() {
     for (width, name, show) in [
         (1320., "Plan", true),
@@ -114,9 +143,10 @@ fn composer_root_only_labels_one_fitting_mode_and_drops_the_old_tab_menu() {
         }
         app.click("#jcode-composer-menu");
         app.frames(18);
-        assert!(app.shown(MODES));
+        assert!(app.shown(r#"role:textbox "Find a mode""#));
+        assert!(!app.shown(MODES));
         state["token"] = json!("skill-b");
         apply(&mut app, &state);
-        assert!(!app.shown(MODES));
+        assert!(!app.shown(r#"role:textbox "Find a mode""#));
     }
 }

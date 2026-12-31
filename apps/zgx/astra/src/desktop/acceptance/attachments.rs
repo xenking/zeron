@@ -736,9 +736,9 @@ fn history_file_names_open_only_the_bound_journal_entry_on_click() {
     assert!(ui.app.tree().contains("Reviewed version"));
     ui.app.click(r#"role:button "Close preview""#);
     ui.app.frames(24);
-    ui.app.click("#tool-result-reply");
-    ui.app.frames(24);
-    assert!(ui.app.tree().contains("Keep [diagram.png]"));
+    assert!(ui.app.find("#tool-result-reply").is_none());
+    assert!(ui.app.find("#decision-history-reply").is_some());
+    assert!(ui.app.texts().iter().any(|t| t == "Keep"));
     ui.app.click(r#"role:button "Open diagram.png""#);
     ui.app.frames(24);
     assert!(ui.app.find("#preview-fit").is_some());

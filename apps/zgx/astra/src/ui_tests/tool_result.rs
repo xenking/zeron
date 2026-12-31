@@ -23,7 +23,13 @@ fn compact_file_rows_use_only_safe_arguments_and_complete_receipts() {
     };
     publish(&mut app, &state);
     let tree = app.tree();
-    for text in ["read config.rs", "edit app.rs", "exec · failed", "+3", "−2"] {
+    for text in [
+        "Read config.rs",
+        "Edited app.rs",
+        "exec · failed",
+        "+3",
+        "−2",
+    ] {
         assert!(tree.contains(text), "missing {text}");
     }
     for text in [

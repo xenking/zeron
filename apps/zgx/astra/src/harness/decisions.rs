@@ -327,6 +327,7 @@ impl Worker {
         if let Some(row) = self.view.rows.iter_mut().find(|r| {
             r.detail["tool"]["id"].as_str() == Some(tool) || r.id == format!("tool:{tool}")
         }) {
+            row.timestamp_ms = row.timestamp_ms.or_else(super::transcript::observed_ms);
             row.detail["ask"] = record;
             // Live tool IDs can change when the completed turn is stored.
             row.files = files.project(&mut row.detail, None);

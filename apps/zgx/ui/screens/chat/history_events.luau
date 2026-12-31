@@ -4,6 +4,7 @@ local ds = require("@ds")
 local Quote = require("@ds/quote")
 local Accounts = require("@app/screens/chat/accounts")
 local expanded = ui.state("chat.jcode.expanded_events", {})
+local Decisions = require("@app/screens/chat/decision_history")
 local M = {}
 
 local function preview(text)
@@ -78,7 +79,7 @@ function M.project(rows, clean)
 			if clean then i += 1 continue end
 			event, i = settings(rows, i)
 		else
-			event = notice(role, row.text or "")
+			event = Decisions.project(row) or notice(role, row.text or "")
 			i += 1
 		end
 		if event then
@@ -97,6 +98,7 @@ end
 
 function M.render(block)
 	local first = block:peek()
+	if first.row.event.decision then return Decisions.render(block) end
 	local key, id = first.id, first.row.id
 	local function event() return block:get().row.event end
 	local function open() return expanded:get()[key] == true end

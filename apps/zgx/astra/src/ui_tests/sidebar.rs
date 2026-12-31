@@ -1,6 +1,9 @@
 //! Exercise role names, focus and routing in the same native sidebar as the application.
 use super::*;
 
+#[path = "tab_identity.rs"]
+mod tab_identity;
+
 const REVIEW: &str = r#"#shell-sidebar >> role:button "Review API changes""#;
 const BUILD: &str = r#"#shell-sidebar >> role:button "Update sidebar""#;
 
@@ -372,4 +375,86 @@ fn project_fold_and_remote_folder_dialog_preserve_host_identity() {
     assert!(app.find("#sidebar-add-project").is_none());
     assert_eq!(switches().len(), 1);
     assert!(app.bounds(CURRENT).height <= 32.);
+}
+
+#[test]
+fn managed_tab_keeps_personal_projects_and_routes_back_on_the_active_token() {
+    let Shell { mut app, actions } = shell(1380.);
+    let mut personal: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    personal["name"] = json!("This Mac");
+    personal["new_draft"] = json!(false);
+    personal["j"]["working_dir"] = json!("/fixture/zeron");
+    personal["j"]["catalog"] = json!([
+        {"id":"current","title":"Current work","working_dir":"/fixture/zeron"},
+        {"id":"review","title":"Review API changes","working_dir":"/fixture/openrig"},
+        {"id":"build","title":"Update sidebar","working_dir":"/fixture/jcode"}
+    ]);
+    personal["seat_by_session"] = json!({"review":{"seat":"reviewer@lab","role":"advisor"}});
+    personal["tabs"] = json!([
+        {"id":personal["id"],"pane":personal["pane"],"session":"current","here":true,"online":true,
+            "title":"Current work","name":"This Mac","cwd":"/fixture/zeron","waiting":0,"running":false},
+        {"id":102,"pane":"review-pane","session":"review","here":true,"online":true,"managed":true,
+            "title":"Review API changes","name":"This Mac","waiting":0,"running":false},
+        {"id":103,"pane":"other-pane","session":"other","here":false,"online":true,
+            "title":"Other machine","name":"Remote","cwd":"/remote/project","waiting":0,"running":false}
+    ]);
+    let mut seat = personal.clone();
+    seat["id"] = json!(102);
+    seat["token"] = json!("102-1");
+    seat["pane"] = json!("review-pane");
+    seat["managed"] = json!(true);
+    seat["draft"]["text"] = json!("");
+    seat["j"]["session_id"] = json!("review");
+    seat["j"]["read_only"] = json!(true);
+    seat["j"]["working_dir"] = json!("/fixture/openrig");
+    seat["j"]["rows"] = json!([{"id":"summary","role":"assistant","text":"Review in progress"}]);
+    // One project is present only in the live personal tab, another only in
+    // the navigation catalog. The read-only seat itself has a single row.
+    seat["j"]["sidebar_catalog"] = json!([personal["j"]["catalog"][2]]);
+    seat["j"]["catalog"] = json!([personal["j"]["catalog"][1]]);
+    let check = |app: &mut TestApp, state: &Json| {
+        publish(app, state);
+        for selector in [CURRENT, REVIEW, BUILD] {
+            let node = app
+                .find(selector)
+                .unwrap_or_else(|| panic!("Missing {selector}"));
+            assert!(
+                app.ui.scene.borrow().visible_bounds(node).is_some(),
+                "{selector}"
+            );
+        }
+        assert!(!app.shown(r#"#shell-sidebar >> role:button "Other machine""#));
+    };
+    check(&mut app, &personal);
+    app.click("#jcode-tab-102");
+    app.frames(10);
+    assert!(
+        actions
+            .borrow()
+            .iter()
+            .any(|e| e["op"] == "tab" && e["token"] == personal["token"] && e["arg"]["id"] == 102)
+    );
+    check(&mut app, &seat);
+    capture(&mut app, "sidebar-managed-projects", 1380, HEIGHT as u32);
+    app.click(&format!("#jcode-tab-{}", personal["id"]));
+    app.frames(10);
+    assert!(actions.borrow().iter().any(|e| e["op"] == "tab"
+        && e["token"] == seat["token"]
+        && e["arg"]["id"] == personal["id"]));
+    check(&mut app, &personal);
+    assert_eq!(app.text("#draft"), "Keep this draft");
+    capture(&mut app, "sidebar-personal-projects", 1380, HEIGHT as u32);
+    app.click("#jcode-tab-102");
+    app.frames(10);
+    check(&mut app, &seat);
+    app.click(BUILD);
+    app.frames(12);
+    assert!(
+        actions
+            .borrow()
+            .iter()
+            .any(|e| e["op"] == "open" && e["token"] == seat["token"] && e["arg"]["id"] == "build")
+    );
+    assert!(!actions.borrow().iter().any(|e| e["op"] == "send"));
 }

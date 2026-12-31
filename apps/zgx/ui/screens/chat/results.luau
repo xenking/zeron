@@ -104,7 +104,7 @@ local icons = {
     exec = "terminal", test = "action-test", bash = "terminal", shell = "terminal", run = "terminal",
     node_repl = "terminal", codemode = "file-code", batch = "list", bg = "clock-circle",
     mcp = "plug-circle", mcp_call = "plug-circle", mcp_search = "plug-circle",
-    swarm = "users-group-rounded", todo = "checklist", ask = "chat-round-line",
+    agent = "bot", subagent = "bot", swarm = "users-group-rounded", todo = "checklist", ask = "chat-round-line",
     send_message = "chat-round-line", memory = "lightbulb-minimalistic", skill_manage = "widget",
     schedule = "calendar", schedule_ambient = "calendar", panel = "split-columns", side_panel = "split-columns",
     imagegen = "gallery", image_gen = "gallery", ["image_gen.imagegen"] = "gallery",
@@ -159,17 +159,32 @@ local function subject(name, args)
         local command = args.command or args.cmd
         if type(command) == "string" then
             local exe = string.match(command, "^%s*([%l][%l%d%.+%-]*)%s") or string.match(command, "^([%l][%l%d%.+%-]*)$")
-            if exe and #exe <= 32 then return exe end
+            if exe and #exe <= 32 then
+                return exe .. (if string.match(command, "^%s*%S+%s+%S") then " …" else "")
+            end
         end
     end
     return nil
 end
 
-local function title(name, args)
+local function title(name, args, running, requested)
     if type(args) ~= "table" then return "" end
-    local label, target = intent(args.intent), subject(name, args)
-    if label and target and not string.find(label, target, 1, true) then return label .. " · " .. target end
-    return label or target or intent(args.action) or ""
+    local label = intent(args.intent)
+    if label then return label end
+    local target = subject(name, args)
+    if not target then return intent(args.action) or "" end
+    if name == "read_result" then return target end
+    local icon = icons[name]
+    if icon == "terminal" or name == "test" then
+        return (if requested then "Run " elseif running then "Running " else "Ran ") .. target
+    elseif icon == "pen" or icon == "file-diff" then
+        return (if requested then "Edit " elseif running then "Editing " else "Edited ") .. target
+    elseif name == "write" then
+        return (if requested then "Write " elseif running then "Writing " else "Wrote ") .. target
+    elseif icon == "folder" then
+        return (if requested then "List " elseif running then "Listing " else "Listed ") .. target
+    end
+    return (if running then "Reading " else "Read ") .. target
 end
 
 -- A hint for legacy wrappers with no intent and no recorded steps. These
@@ -187,15 +202,37 @@ local function scriptLabel(args)
     return if #names > 0 then table.concat(names, " + ") else "Run script"
 end
 
+-- Batch inputs predate the receipt extension. List these as requests only,
+-- without attributing a duration, outcome or result to an unrecorded call.
+local function requestedCalls(args)
+    local items = {}
+    if type(args) ~= "table" or type(args.tool_calls) ~= "table" then return items end
+    for i, req in ipairs(args.tool_calls) do
+        if i > 10 then break end
+        if type(req) ~= "table" or type(req.tool) ~= "string" or not icons[nameOf(req.tool)] then continue end
+        local fields = if type(req.parameters) == "table" then req.parameters else req
+        local step = {tool=req.tool, requested=true, intent=req.intent or fields.intent}
+        for _, key in ipairs({"file_path", "path", "command", "cmd"}) do
+            if type(fields[key]) == "string" then
+                step.subject = {key=key, value=fields[key]}
+                break
+            end
+        end
+        table.insert(items, step)
+    end
+    return items
+end
+
 local function receipt(step)
     local name = nameOf(step.tool)
     local args = {intent = step.intent, action = step.action}
     local field = step.subject or {}
     if field.key then args[field.key] = field.value
     elseif name == "bash" then args.command = step.preview end
-    local label = title(name, args)
+    local label = title(name, args, step.status == "running", step.requested or failed(step))
     if label == "" then label = intent(step.target) or "" end
     return {name = name, icon = iconOf(name), title = label, failed = failed(step),
+        state = if step.requested then "requested" else nil,
         running = step.status == "running", ms = step.duration_ms, start = step.started_at_ms}
 end
 
@@ -203,7 +240,7 @@ function M.presentation(row, tasks)
     local d = row.detail or {}
     local tool, info = d.tool or {}, calls(row)
     local name, args = nameOf(d.name or tool.name), input(row)
-    local label, icon = title(name, args), iconOf(name)
+    local icon = iconOf(name)
     local path = if type(args) == "table" then args.file_path or args.path else nil
     if name == "read" and type(path) == "string" and string.match(path, "[/\\]$") then icon = "folder" end
     local steps, failures = info.codemode_calls or {}, 0
@@ -215,9 +252,11 @@ function M.presentation(row, tasks)
     local error = failures > 0 or d.failed or d.error ~= nil or tool.is_error
         or info.codemode_status == "error" or info.codemode_status == "interrupted"
     local count = #steps + (info.codemode_calls_omitted or 0)
+    local label = title(name, args, running, error)
     if label == "" and #steps > 0 then
         local first = receipt(steps[1])
-        label = first.name .. (if first.title == "" then "" else " " .. first.title)
+        label = if first.title ~= "" then first.title else first.name
+        if count > 1 then label ..= " + " .. (count - 1) .. " more" end
     elseif label == "" and (name == "exec" or name == "codemode") then
         label = scriptLabel(args)
     end
@@ -247,11 +286,18 @@ local function metric(id, value)
     end)
 end
 
--- Both top-level calls and receipts use the same compact identity and clocks.
-function M.header(id, item, toggle, open, extra)
+-- Keep the icon, title and chevron in one keyboard and pointer target.
+-- The spare space before the clocks belongs to transcript selection.
+function M.header(id, item, toggle, open, extra, hasDetail)
     local function ink()
         local x = item:get()
-        return if x.failed then "$danger" elseif x.running then "$accent" else "$success"
+        return if x.failed then "$danger" elseif x.running then "$accent" else "$text.secondary"
+    end
+    local function titleText()
+        local x = item:get()
+        if x.title ~= "" then return x.title end
+        if x.name == "exec" or x.name == "bash" or x.name == "shell" then return "Command" end
+        return (string.gsub(x.name, "^%l", string.upper))
     end
     local function label()
         local x = item:get()
@@ -259,27 +305,26 @@ function M.header(id, item, toggle, open, extra)
             .. (if x.title == "" then "" else " " .. x.title)
             .. (if x.state and x.state ~= "" then " · " .. x.state else "")
     end
-    return ui.row {w_full = true, min_w = 0, items = "center", gap = "$space.2", shrink = 0,
-        ui.button {id = "tool-result-" .. id, h = 26, min_w = 0, max_w = 148, px = 0, py = 0,
-            items = "center", cursor = "pointer", gap = "$space.1", bg = "#00000000", hover = {bg = "$hover"},
-            label = label, expanded = open, on_click = toggle,
+    local function identity(expandable)
+        local props = {id = "tool-result-" .. id, h = 26, min_w = 0, px = 0, py = 0,
+            items = "center", gap = "$space.2",
+            ui.row {id = "tool-icon-" .. id, shrink = 0,
+                ds.Icon {name = function() return item:get().icon end, size = 15, color = ink}},
+            ui.text {titleText, id = "tool-title-" .. id, literal = true, text_size = "$font.size.md",
+                min_w = 0, truncate = true, color = if hasDetail then "$text.secondary" else "$text.primary"},
+        }
+        if not expandable then return ui.row(props) end
+        props.rounded, props.bg, props.hover = "$radius.sm", "#00000000", {bg = "$hover"}
+        props.cursor, props.label, props.expanded, props.on_click = "pointer", label, open, toggle
+        table.insert(props, ui.row {id = "tool-chevron-" .. id, shrink = 0,
             ds.Icon {name = function() return if open() then "alt-arrow-down" else "alt-arrow-right" end,
-                size = 12, color = "$text.secondary"},
-            ui.row {h = 20, min_w = 0, px = "$space.2", gap = "$space.1", items = "center",
-                rounded = "$radius.lg", bg = "$zeron.secondary.bg",
-                ds.Icon {name = function() return item:get().icon end, size = 13, color = "$text.secondary"},
-                ds.Icon {name = function()
-                    local x = item:get()
-                    return if x.failed then "close" elseif x.running then "status-working" else "check"
-                end, size = 11, color = ink},
-                ui.text {function() return item:get().name end, font = "$font.mono", text_size = "$font.size.xs",
-                    min_w = 0, truncate = true, literal = true, color = "$text.secondary"},
-            },
-        },
-        ui.row {grow = 1, basis = 0, min_w = 0, items = "center", cursor = "pointer", on_click = toggle,
-            ui.text {function() return item:get().title end, literal = true, text_size = "$font.size.sm",
-                min_w = 0, truncate = true, color = "$text.primary"},
-        },
+                size = 12, color = "$text.secondary"}})
+        return ui.button(props)
+    end
+    return ui.row {w_full = true, min_w = 0, items = "center", gap = "$space.2", shrink = 0,
+        if hasDetail then ui.show(hasDetail, function() return identity(true) end, function() return identity(false) end)
+            else identity(true),
+        ui.div {grow = 1, min_w = 0, basis = 0},
         extra,
         ui.show(function() return (item:get().state or "") ~= "" end, function()
             return ui.text {function() return item:get().state or "" end, text_size = "$font.size.xs",
@@ -301,7 +346,7 @@ end
 
 local function receipts(now, report)
     local id = now:peek().id
-    return ui.each(ui.computed(function()
+    local rows = ui.each(ui.computed(function()
         return report:get().calls
     end), function(_, index, item)
         local info = ui.computed(function() return receipt(item:get()) end)
@@ -318,11 +363,19 @@ local function receipts(now, report)
             return if msg and not string.find(now:get().text or "", msg, 1, true) then msg else ""
         end
         return ui.column {w_full=true, shrink=0,
-            M.header(id .. "-call-" .. index, info, function() open:toggle() end, function() return open:get() end),
+            M.header(id .. "-call-" .. index, info, function() open:toggle() end, function() return open:get() end,
+                nil, function() return detail() ~= "" end),
             ui.show(function() return diagnostic() ~= "" end, function() return text(diagnostic, "danger") end),
             ui.show(function() return open:get() and detail() ~= "" end, function() return mono(detail) end),
         }
     end, {w_full=true})
+    return ui.show(function() return #report:get().calls > 0 end, function()
+        return ui.column {w_full=true, min_w=0, shrink=0, pl="$space.5",
+            ui.div {id="tool-guide-" .. id, absolute=true, left=7, top=0, bottom=0, w=1,
+                bg="$border.strong", pointer_events="none"},
+            rows,
+        }
+    end)
 end
 
 local function actions(id, copy, link, source, toggle, raw)
@@ -407,6 +460,7 @@ function M.detail(c, now, turn, inline)
     end
     local id = now:peek().id
     local arguments = ui.use_state(false)
+    local offset = ui.use_state(0)
     local args = ui.computed(function() return input(now:get()) end)
     local function source()
         local value = args:get()
@@ -439,10 +493,10 @@ function M.detail(c, now, turn, inline)
             local function label() return if source() ~= "" then "Source" else "Arguments" end
             return ui.button {id="tool-arguments-" .. id, label=label, expanded=arguments,
                 h=22, px="$space.1", gap="$space.1", items="center", cursor="pointer",
-                bg="#00000000", hover={bg="$hover"}, rounded="$radius.sm", on_click=function() arguments:toggle() end,
+                bg="#00000000", hover={bg="$hover"}, rounded="$radius.sm", on_click=function() offset:set(0) arguments:toggle() end,
+                ui.text {label, text_size="$font.size.xs", color="$text.secondary"},
                 ds.Icon {name=function() return if arguments:get() then "alt-arrow-down" else "alt-arrow-right" end,
                     size=12, color="$text.secondary"},
-                ui.text {label, text_size="$font.size.xs", color="$text.secondary"},
             }
         end)
     end
@@ -450,7 +504,12 @@ function M.detail(c, now, turn, inline)
         local report = ui.computed(function()
             local row = now:get()
             local d = row.detail or {}
-            return Report.display(row, nameOf(d.name or (d.tool or {}).name), (expanded() or {}).text)
+            local name = nameOf(d.name or (d.tool or {}).name)
+            local result = Report.display(row, name, (expanded() or {}).text)
+            if name == "batch" and #result.calls == 0 and (calls(row).codemode_calls_omitted or 0) == 0 then
+                result.calls = requestedCalls(args:get())
+            end
+            return result
         end)
         local function displayed()
             return if full:get() then output(now:get()) else report:get().text
@@ -474,7 +533,6 @@ function M.detail(c, now, turn, inline)
         end
         local body = ui.column {w_full=true, min_w=0, shrink=0, gap="$space.1",
             ui.show(arguments, function() return mono(fields) end),
-            receipts(now, report),
             ui.show(function() return (calls(now:get()).codemode_calls_omitted or 0) > 0 end,function()
                 return text(function() return "Call details omitted by Jcode · " .. (calls(now:get()).codemode_calls_omitted or 0) end)
             end),
@@ -496,12 +554,18 @@ function M.detail(c, now, turn, inline)
             end),
             ui.show(function() return metadata() ~= "" end,function() return text(metadata, "tertiary") end),
         }
-        if not inline then return body end
-        -- Leave controls outside the scroll view. The content must retain its
-        -- intrinsic height so a long result scrolls instead of shrinking its siblings.
-        return ui.scroll {id="tool-output-" .. id, w_full=true, min_w=0, shrink=0, max_h=280, fade={8, 10}, fade_overflow=true, body}
+        if not inline then return ui.column {w_full=true, receipts(now, report), body} end
+        -- Keep the controls reachable for long reports. A child list shares
+        -- the bounded scroll with the output, directly below its parent.
+        return ui.scroll {id="tool-output-" .. id, w_full=true, min_w=0, offset=offset, shrink=0,
+            max_h=280, fade={8, 10}, fade_overflow=true,
+            ui.column {w_full=true, min_w=0, shrink=0, gap="$space.1",
+                receipts(now, report),
+                ui.column {w_full=true, min_w=0, shrink=0, pl="$space.5", body},
+            },
+        }
     end
-    return ui.column {w_full=true, min_w=0, gap="$space.1", pl=if inline then "$space.4" else nil,
+    return ui.column {w_full=true, min_w=0, gap="$space.1",
         if inline then nil else ui.show(tool, function()
             return ui.column {w_full=true, gap="$space.1",
                 text(function() return M.summary(now:get(), (c.j().background or {}).tasks, open:get()) end, "primary"),
@@ -515,7 +579,8 @@ function M.detail(c, now, turn, inline)
                 end),
             }
         end),
-        ui.row {w_full=true, gap="$space.1", flex_wrap=true, items="center", shrink=0,
+        if inline then content() else nil,
+        ui.row {w_full=true, gap="$space.1", flex_wrap=true, items="center", shrink=0, pl=if inline then "$space.5" else nil,
             if inline then disclosure() else ui.show(tool,function()
                 return c.button(function() return if open:get() then "Collapse" else "Show result" end,
                     function() open:toggle() arguments:set(false) full:set(false) stored:set(nil) end, "secondary")
@@ -551,11 +616,11 @@ function M.detail(c, now, turn, inline)
             if inline then ui.div {grow=1, min_w=0} else nil,
             if inline then actions(id, copy, link, source, toggleRaw, full) else nil,
         },
-        ui.show(function() return not tool() or open:get() end, function()
+        if inline then nil else ui.show(function() return not tool() or open:get() end, function()
             if not tool() then return text(function() return output(now:get()) end, "primary") end
             return ui.column {w_full=true, min_w=0, shrink=0, gap="$space.1",
                 content(),
-                if inline then nil else ui.show(function() return args:get() ~= nil end, function()
+                ui.show(function() return args:get() ~= nil end, function()
                     return ui.row {w_full=true, gap="$space.1", flex_wrap=true,
                         ui.show(function()return source() ~= "" end,function()
                             return c.button("Copy source",function() ui.clipboard.write(source()) end)

@@ -928,6 +928,18 @@ fn restored_idle_tab_uses_its_own_verified_machine_catalog_without_connecting() 
         d.tabs[0].host.self_host_id = Some("DraftResume".into());
         d.tabs[0].managed = true;
         assert_eq!(title(&d), "Offline");
+        d.focus(0);
+        assert_eq!(
+            d.state()["j"]["sidebar_catalog"].as_array().unwrap().len(),
+            2
+        );
+        assert!(d.tab().harness.view.catalog.is_empty());
+        d.tabs[0].host.self_host_id = Some("other".into());
+        assert!(d.state()["j"]["sidebar_catalog"].is_null());
+        d.tabs[0].host.self_host_id = Some("DraftResume".into());
+        d.tabs[1].harness.view.read_only = true;
+        assert!(d.state()["j"]["sidebar_catalog"].is_null());
+        d.focus(1);
         d.tabs[0].managed = false;
         d.tabs[1].harness.view.read_only = true;
         assert_eq!(title(&d), "Offline");

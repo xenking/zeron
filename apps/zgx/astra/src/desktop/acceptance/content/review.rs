@@ -12,23 +12,95 @@ fn publish(ui: &mut Window, state: &Value) {
 }
 
 #[test]
+fn message_times_share_a_compact_right_column_for_prompt_and_reply() {
+    let mut ui = content("Check the package.", "user", Value::Null);
+    let mut state = ui.desk.borrow().state();
+    state["j"]["rows"] = json!([
+        {"id":"sent","role":"user","text":"Check the package.","timestamp_ms":1_735_689_600_000_i64},
+        {"id":"received","role":"assistant","text":"The package is ready.","timestamp_ms":1_735_690_020_000_i64}
+    ]);
+    publish(&mut ui, &state);
+    ui.capture("message-times");
+    let mut times = Vec::new();
+    let mut right_edges = Vec::new();
+    for (id, class) in [("sent", "user"), ("received", "assistant")] {
+        let clock = format!("#message-time-{id}");
+        let label = ui.app.text(&clock);
+        let (hour, minute) = label.split_once(':').expect("HH:MM");
+        assert_eq!((hour.len(), minute.len()), (2, 2));
+        let (hour, minute) = (hour.parse::<u32>().unwrap(), minute.parse::<u32>().unwrap());
+        assert!(hour < 24 && minute < 60);
+        times.push(hour * 60 + minute);
+        let body = format!("#transcript >> .message-{class}");
+        let message = ui.app.bounds(&body);
+        let time = ui.app.bounds(&clock);
+        assert!(
+            (15.0..=44.0).contains(&time.width) && (8.0..=20.0).contains(&time.height),
+            "{time:?}"
+        );
+        let gap = time.x - (message.x + message.width);
+        assert!((-1.0..=30.0).contains(&gap), "{message:?} {time:?}");
+        assert!(
+            time.y >= message.y - 1.
+                && time.y + time.height / 2. <= message.y + message.height + 1.,
+            "{message:?} {time:?}"
+        );
+        right_edges.push(time.x + time.width);
+        ui.app.hover(&body);
+        ui.app.frames(24);
+        assert_eq!(ui.app.bounds(&clock), time);
+        assert_eq!(ui.app.bounds(&body), message);
+        assert!(ui.app.find(r#"role:button "Copy message""#).is_none());
+        assert!(ui.app.find("#transcript >> .message-actions").is_none());
+    }
+    // Don't assume the machine's time zone.
+    assert_eq!((times[1] + 1440 - times[0]) % 1440, 7);
+    assert!((right_edges[0] - right_edges[1]).abs() <= 1.);
+    state["j"]["rows"][0]["timestamp_ms"] = Value::Null;
+    state["j"]["rows"][1]["timestamp_ms"] = json!(0);
+    publish(&mut ui, &state);
+    assert!(ui.app.find("#message-time-sent").is_none());
+    assert!(ui.app.find("#message-time-received").is_none());
+}
+
+#[test]
 fn whole_turn_time_is_separate_from_tool_time_and_not_copied() {
     let row = Row::replay_for_test(json!({"role":"assistant","content":"All tests pass.",
         "response_stats":{"duration_secs":12.5,"tool_calls":3}}));
     let mut ui = content(&row.text, &row.role, row.detail);
     let mut state = ui.desk.borrow().state();
+    state["j"]["rows"][0]["timestamp_ms"] = json!(1_735_689_600_000_i64);
+    publish(&mut ui, &state);
+    let clock = "#message-time-row-1";
+    let time = ui.app.text(clock);
+    assert_eq!(time.len(), 5);
     ui.app.hover("#transcript >> .message-assistant");
+    ui.app.frames(48);
+    assert!(!ui.app.tree().contains("Turn 12.5 s"));
+    assert!(ui.app.find(r#"role:button "Copy message""#).is_none());
+    ui.app.hover(clock);
     wait(&mut ui, "Turn 12.5 s · 3 tool calls");
-    ui.app.frames(24);
+    assert_eq!(ui.app.text(clock), time);
+    if std::env::var_os("ASTRA_TEST_RENDER").is_some() {
+        let since = Instant::now();
+        assert!(ui.app.wait_until(|_| since.elapsed().as_millis() >= 180));
+    }
     ui.capture("turn-time");
-    ui.app.click(r#"role:button "Copy message""#);
-    assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), row.text);
+    assert_eq!(
+        copy_message_selection(&mut ui, "#transcript >> .message-assistant"),
+        row.text
+    );
+    ui.app.hover("#draft");
+    ui.app.frames(24);
     state["j"]["rows"][0]["detail"] = json!({"observed_turn_secs":13.8});
     publish(&mut ui, &state);
-    ui.app.hover("#transcript >> .message-assistant");
+    ui.app.hover(clock);
     wait(&mut ui, "Observed 13.8 s");
+    ui.app.hover("#draft");
+    ui.app.frames(24);
     state["j"]["rows"][0]["detail"] = json!({"stats":{"tool_calls":1}});
     publish(&mut ui, &state);
+    ui.app.hover(clock);
     wait(&mut ui, "1 tool call");
     let tree = ui.app.tree();
     assert!(!tree.contains("Observed ") && !tree.contains("Turn 0"));

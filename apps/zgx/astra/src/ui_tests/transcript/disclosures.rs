@@ -165,7 +165,13 @@ fn tool_receipts_and_source_are_separate_from_the_readable_stored_preview() {
     let duration = app.bounds("#tool-duration-build");
     let clock = app.bounds("#tool-clock-build");
     assert!(duration.x + duration.width <= clock.x);
-    app.click("#tool-result-build");
+    let icon = app.bounds("#tool-icon-build");
+    let title = app.bounds("#tool-title-build");
+    let chevron = app.bounds("#tool-chevron-build");
+    assert!(title.x >= icon.x + icon.width && title.x - icon.x <= 28.);
+    assert!((0.0..=10.0).contains(&(chevron.x - title.x - title.width)));
+    assert!(chevron.x + chevron.width <= duration.x);
+    app.click("#tool-title-build");
     app.frames(26);
     assert_eq!(app.error(), None);
     let tree = app.tree();
@@ -193,7 +199,15 @@ fn tool_receipts_and_source_are_separate_from_the_readable_stored_preview() {
     ] {
         assert!(!tree.contains(hidden), "Unexpected {hidden}");
     }
+    let first = app.bounds("#tool-icon-build-call-1");
     let second = app.bounds("#tool-result-build-call-2");
+    let guide = app.bounds("#tool-guide-build");
+    assert!(guide.width <= 2. && guide.x > icon.x && guide.x < first.x);
+    assert!(first.x - icon.x >= 20. && first.y - icon.y <= 38.);
+    assert!(guide.y <= first.y && guide.y + guide.height >= second.y + second.height - 1.);
+    assert!((app.bounds("#tool-clock-build-call-2").x - clock.x).abs() <= 1.);
+    assert_eq!(app.text("#tool-title-build-call-1"), "Read config.rs");
+    assert_eq!(app.text("#tool-title-build-call-2"), "Ran justrust …");
     let output = app.bounds("#tool-text-build");
     assert!(second.y + second.height <= output.y);
     capture(&mut app, "tool-receipts", 1320, HEIGHT as u32);
@@ -204,7 +218,7 @@ fn tool_receipts_and_source_are_separate_from_the_readable_stored_preview() {
     app.frames(12);
     assert!(app.tree().contains("await prepareProject()"));
     assert_eq!(app.error(), None);
-    app.click("#tool-result-build");
+    app.click("#tool-chevron-build");
     app.frames(12);
     assert!(!app.tree().contains("prepareProject"));
     assert!(!actions.borrow().iter().any(|e| e["op"] == "send"));
@@ -273,10 +287,57 @@ fn tool_legacy_footer_preserves_literal_report_content_and_raw_access() {
         "Example 🦀\n[1 tool call, 0.3s]"
     );
     assert!(app.find("#tool-result-legacy-call-1").is_some());
+    assert!(app.find("#tool-chevron-legacy-call-1").is_none());
     app.click("#tool-actions-legacy");
     app.frames(16);
     app.click(r#"role:button "Raw output""#);
     app.frames(16);
     assert_eq!(app.text("#tool-text-legacy"), format!("{literal}{footer}"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn tool_batch_requests_are_replaced_by_their_recorded_calls() {
+    let Shell { mut app, .. } = shell(1320.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    let input = json!({"intent":"Adding failed command recovery", "tool_calls":[
+        {"tool":"read","parameters":{"file_path":"src/recovery.rs"}},
+        {"tool":"bash","parameters":{"command":"justrust test PRIVATE_ARGUMENT"}}
+    ]});
+    state["j"]["running"] = json!(true);
+    state["j"]["rows"] = json!([
+        {"id":"prompt","role":"user","text":"Check command recovery."},
+        {"id":"batch","role":"tool","text":"","detail":{"name":"batch","complete":false,
+            "exec_ms":1760000000120_i64,"input":input.to_string()}}
+    ]);
+    publish(&mut app, &state);
+    app.click("#tool-icon-batch");
+    app.frames(20);
+    assert_eq!(
+        app.text("#tool-title-batch"),
+        "Adding failed command recovery"
+    );
+    assert_eq!(app.text("#tool-title-batch-call-2"), "Run justrust …");
+    assert!(app.tree().contains("requested"));
+    assert!(app.find("#tool-duration-batch-call-2").is_none());
+    state["j"]["rows"][1]["detail"]["receipts"] = json!({"codemode_calls":[
+        {"tool":"read","status":"success","duration_ms":30,"started_at_ms":1760000000120_i64,
+            "subject":{"key":"file_path","value":"src/recovery.rs"}},
+        {"tool":"bash","status":"success","duration_ms":1400,"started_at_ms":1760000000180_i64,
+            "subject":{"key":"command","value":"justrust test PRIVATE_ARGUMENT"}}
+    ]});
+    state["j"]["rows"][1]["detail"]["complete"] = json!(true);
+    state["j"]["rows"][1]["detail"]["observed_ms"] = json!(1450);
+    publish(&mut app, &state);
+    assert_eq!(app.text("#tool-title-batch-call-2"), "Ran justrust …");
+    let text = app.texts().join("\n");
+    assert_eq!(text.matches("Read recovery.rs").count(), 1);
+    assert!(!text.contains("requested") && !text.contains("PRIVATE_ARGUMENT"));
+    assert!(app.find("#tool-guide-batch").is_some());
+    capture(&mut app, "tool-batch", 1320, HEIGHT as u32);
+    app.click("#tool-chevron-batch");
+    app.frames(20);
+    assert!(app.find("#tool-guide-batch").is_none());
     assert_eq!(app.error(), None);
 }

@@ -65,6 +65,9 @@ impl Desktop {
             .filter(|t| can_share(t))
             .map(|t| (t.id, t.harness.view.generation))
             .collect();
+        // A visible managed seat borrows its verified personal catalog.
+        // Preserve that one source while the user is reading the seat.
+        let navigation = self.navigation_owner(self.tab()).map(|source| source.id);
         let mut keep = HashSet::new();
         let mut wake = Vec::new();
         let mut sleep = Vec::new();
@@ -105,7 +108,7 @@ impl Desktop {
                 {
                     wake.push(i);
                 }
-                if !active && !visible && t.can_sleep(id) {
+                if !active && !visible && navigation != Some(t.id) && t.can_sleep(id) {
                     let since = *t.sharing.idle_since.get_or_insert_with(Instant::now);
                     if now.saturating_duration_since(since) >= IDLE {
                         sleep.push((i, scope, anchor));

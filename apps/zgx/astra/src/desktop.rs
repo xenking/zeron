@@ -488,8 +488,15 @@ impl Desktop {
         let from = self
             .tabs
             .get(self.active)
-            .filter(|t| !t.managed && t.harness.view.online)
             .filter(|_| managed)
+            .and_then(|t| {
+                if t.managed {
+                    self.navigation_owner(t)
+                        .filter(|source| source.host.self_host_id == host.self_host_id)
+                } else {
+                    t.harness.view.online.then_some(t)
+                }
+            })
             .map(|t| t.id);
         let key = host.key();
         // A fresh tab from the default profile must inherit the same bound
@@ -1087,7 +1094,13 @@ impl Desktop {
             let cwd=if here && !t.managed { view.working_dir.as_deref()
                 .or_else(||parked.and_then(|p|p.cwd.as_deref()))
                 .or_else(||t.target.is_none().then_some(t.draft.cwd.as_str())) }else{None};
-            json!({"id":t.id,"pane":t.pane,"here":here,"existing":t.target.is_some(),"session":session,"parked":parked.is_some(),"agent_label":parked.and_then(|p|p.role.as_deref()),"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"session_status":session_status,"update_deferred":update_deferred,"messages_pending":messages_pending,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
+            let attached = here && view.online && t.target == view.session_id;
+            let role = if attached && t.managed {
+                view.session_id.as_deref().and_then(|id| self.rig.role(view.host_id.as_deref().unwrap_or_default(), id))
+            } else { None };
+            json!({"id":t.id,"pane":t.pane,"here":here,"role":role,
+                "provider":attached.then_some(&view.provider), "model":attached.then_some(&view.model),
+                "full_title":if here { t.expanded_tab_title(title) } else { None },"existing":t.target.is_some(),"session":session,"parked":parked.is_some(),"agent_label":parked.and_then(|p|p.role.as_deref()),"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"session_status":session_status,"update_deferred":update_deferred,"messages_pending":messages_pending,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
         }).collect::<Vec<_>>();
         let workspace_tokens = self
             .tabs
@@ -1118,7 +1131,10 @@ impl Desktop {
         }
         // A restoring pane may reuse the same machine's navigation only.
         // Keep its editor offline until history and the queue are reconciled.
-        if harness["online"] != true
+        let navigation = self.navigation_owner(tab);
+        if let Some(source) = navigation {
+            harness["sidebar_catalog"] = json!(source.harness.view.catalog);
+        } else if harness["online"] != true
             && let Some(catalog) = self.restoring_catalog(tab)
         {
             harness["sidebar_catalog"] = json!(catalog);
@@ -1202,6 +1218,15 @@ impl Desktop {
                         .is_none_or(|s| s.trim().is_empty() || s == id)
                 {
                     row["title"] = json!(role.chat_name());
+                }
+            }
+        }
+        if let Some(source) = navigation
+            && let Some(host) = source.harness.view.host_id.as_deref()
+        {
+            for row in &source.harness.view.catalog {
+                if let Some(role) = self.rig.role(host, &row.id) {
+                    seat_by_session.insert(&row.id, role);
                 }
             }
         }
@@ -1305,6 +1330,32 @@ impl Desktop {
             || (op == "close" && self.tabs.len() == 1))
             .then(|| self.default_host())
             .transpose()?;
+        let navigation = if op == "open" && self.tab().managed {
+            self.navigation_owner(self.tab()).filter(|source| {
+                source
+                    .harness
+                    .view
+                    .catalog
+                    .iter()
+                    .any(|r| !r.archived && r.id == text("id").trim())
+            })
+        } else {
+            None
+        };
+        if let Some(source) = navigation {
+            let id = text("id").trim();
+            source.check_direct_route(&self.rig, id)?;
+            let managed = source
+                .harness
+                .view
+                .host_id
+                .as_ref()
+                .is_some_and(|h| self.rig.managed().contains(&(h.clone(), id.to_owned())));
+            let host = source.host.clone();
+            self.dirty = true;
+            self.notice.clear();
+            return self.select(host, Some(id.to_owned()), managed, true);
+        }
         let tab = &mut self.tabs[self.active];
         if op != "draft" && op != "panes" {
             self.dirty = true;

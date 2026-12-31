@@ -361,6 +361,25 @@ impl Desktop {
     // local copies kept after a peer closed them and pre-sync servers.
     pub(in crate::desktop) fn connect_chosen_tab(&mut self, i: usize) {
         let t = &self.tabs[i];
+        // Clicking a restored public seat is an explicit read-only open.
+        // Its main connection must still list the seat on this exact host.
+        if t.managed
+            && !t.harness.view.online
+            && t.harness.view.status != "Connecting"
+            && !matches!(t.host.profile, Profile::Private { .. })
+            && let Some(id) = &t.target
+            && let Some(source) = self.navigation_owner(t)
+            && source
+                .harness
+                .view
+                .catalog
+                .iter()
+                .any(|r| &r.id == id && !r.archived)
+            && source.check_direct_route(&self.rig, id).is_ok()
+        {
+            self.connect_session(i);
+            return;
+        }
         if t.harness.view.online
             || t.harness.view.status == "Connecting"
             || !t.shareable(&self.rig)

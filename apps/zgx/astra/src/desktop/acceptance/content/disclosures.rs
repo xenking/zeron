@@ -77,10 +77,20 @@ fn reordered_pastes_replay_in_place_and_copy_the_entire_prompt() {
     let mut ui = content(&row.text, &row.role, row.detail);
     ui.app.frames(24);
     assert!(!ui.app.tree().contains("[#paste"));
+    let expand = r#"role:button "Expand message""#;
+    if ui.app.find(expand).is_some() {
+        ui.app.click(expand);
+        ui.app.frames(30);
+    }
     ui.app.hover("#transcript >> .message-user");
     ui.app.frames(24);
-    ui.app.click(r#"role:button "Copy message""#);
-    assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), expected);
+    assert!(ui.app.find(r#"role:button "Copy message""#).is_none());
+    assert_eq!(
+        // Native text selection follows the rendered Markdown, which drops
+        // one leading separator after a pasted paragraph's final newline.
+        copy_message_selection(&mut ui, "#transcript >> .message-user"),
+        format!("edited {second}between {first}end")
+    );
     assert_eq!(ui.app.error(), None);
 }
 

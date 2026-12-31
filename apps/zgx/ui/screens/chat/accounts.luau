@@ -21,12 +21,19 @@ function M.serving(j, account)
 	return account == j.serving_account
 end
 
+-- Group display aliases only. Credentials and route requests must keep the
+-- exact provider, method and account tuple from the server.
+function M.provider_key(name)
+	local key = string.lower(name or "")
+	return if key == "claude" then "anthropic" else key
+end
+
 function M.provider(j, name)
-	local function key(p)
-		local s = string.lower(p or "")
-		return if s == "claude" then "anthropic" else s
-	end
-	return j.provider ~= nil and key(j.provider) == key(name)
+	return j.provider ~= nil and M.provider_key(j.provider) == M.provider_key(name)
+end
+
+function M.provider_source(name)
+	return "provider/" .. M.provider_key(name)
 end
 
 function M.tunable(j, reset)
@@ -61,7 +68,7 @@ function M.source(j, route)
 	if route.account and M.exact(j) then
 		return "account/" .. part(route.provider or "") .. part(route.api_method or "") .. part(route.account)
 	end
-	return "provider/" .. (route.provider or "")
+	return M.provider_source(route.provider)
 end
 
 local function latest(windows)

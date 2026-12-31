@@ -47,7 +47,7 @@ impl Row {
     }
 }
 
-fn observed_ms() -> Option<i64> {
+pub(super) fn observed_ms() -> Option<i64> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
@@ -165,6 +165,7 @@ impl Worker {
             id,
             role: role.into(),
             text,
+            timestamp_ms: observed_ms(),
             live: true,
             ..Row::default()
         });
@@ -442,6 +443,7 @@ impl Worker {
                 id: key,
                 role: "assistant".into(),
                 text,
+                timestamp_ms: observed_ms(),
                 live: true,
                 ..Row::default()
             });

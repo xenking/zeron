@@ -187,7 +187,11 @@ local function sources(current, starred, models, input, limit, height)
 		local needle = string.lower(search:get())
 		for _, v in ipairs(catalog:get().harnesses) do
 			local item = if v.id == "jcode" then {id = v.id, label = "All", glyph = "list"} else v
-			if string.find(string.lower(item.label .. " " .. (item.provider or "")), needle, 1, true) then
+			local label = string.lower(item.label)
+			local provider = string.lower(item.provider or "")
+			if string.find(label .. " " .. provider, needle, 1, true)
+				or string.find(provider .. " " .. label, needle, 1, true)
+				or (provider == "anthropic" and string.find("claude " .. label, needle, 1, true)) then
 				table.insert(items, item)
 			end
 			if v.id == "jcode" and string.find("favorites", needle, 1, true) then
@@ -252,8 +256,9 @@ local function sources(current, starred, models, input, limit, height)
 				local function name() return item:get().label end
 				local function left() return item:get().left end
 				return ds.Button {
-					ref = ref, role = "tab", selected = here, label = name, size = "sm", w_full = true, tone = "ghost",
-					justify = "start", gap = "$space.2", px = "$space.2",
+					ref = ref, role = "tab", selected = here, label = name, size = "xs", w_full = true, tone = "ghost",
+					justify = "start", gap = "$space.2", pr = "$space.2",
+					pl = if initial.account then "$space.4" else "$space.2",
 					tooltip = function()
 						local v = item:get()
 						return if v.account then v.provider .. " · " .. name() .. " · " .. Accounts.method(v.method) else name()
@@ -269,7 +274,7 @@ local function sources(current, starred, models, input, limit, height)
 					ui.text { function() return Accounts.percent(left()) end, color = function() return Accounts.tone(left()) end,
 						text_size = "$font.size.sm", shrink = 0 },
 				}
-			end, { key = function(v) return v.id end, gap = 2, w_full = true, shrink = 0,
+			end, { key = function(v) return v.id end, gap = "$zeron.list.gap", w_full = true, shrink = 0,
 				on_resize = function(size) height:set(size.h) end }),
 		},
 	}
@@ -286,15 +291,20 @@ local function account_route(j, id, source)
 	return route
 end
 
--- A provider-only row sends a bare model ID. If another credential can
--- serve the same ID that request cannot force this particular source.
+-- A provider tab lets Jcode choose among that provider's accounts. A bare
+-- model ID cannot disambiguate *different* providers offering the same ID.
 local function provider_choice(j, id, source)
-	if not source or string.sub(source, 1, 9) ~= "provider/" or not Accounts.exact(j) then return true end
-	if j.pending_account or j.route_pin then return false end
+	if not source or string.sub(source, 1, 9) ~= "provider/" then return true end
+	local pinned = j.pending_provider or (j.route_pin and j.route_pin.provider)
+	if pinned then return Accounts.provider_source(pinned) == source end
+	local found = false
 	for _, r in ipairs(j.routes or {}) do
-		if r.model == id and r.available and Accounts.source(j, r) ~= source then return false end
+		if r.model == id and r.available then
+			if Accounts.provider_source(r.provider) ~= source then return false end
+			found = true
+		end
 	end
-	return true
+	return found
 end
 
 function M.browser(c)
@@ -309,6 +319,9 @@ function M.browser(c)
 		local j = c.j()
 		if not source or string.sub(source, 1, 8) ~= "account/" then
 			local id = j.pending_model or j.model
+			if source and string.sub(source, 1, 9) == "provider/" and j.session_id and not j.pending_model and j.provider then
+				return Accounts.provider_source(j.provider) == source
+			end
 			return provider_choice(j, id, source) and Routes.supports_pending(j, id)
 		end
 		local r = account_route(j, j.pending_model or j.model, source)

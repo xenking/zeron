@@ -35,6 +35,53 @@ struct Slot {
 }
 
 impl Tab {
+    // The catalog can contain Jcode's first-prompt fallback (64 characters
+    // followed by an ellipsis). Never infer it from another tab, a partial
+    // transcript, a draft, or an arbitrary title that ends in an ellipsis.
+    pub(super) fn expanded_tab_title(&self, title: &str) -> Option<String> {
+        let view = &self.harness.view;
+        if !title.ends_with('…')
+            || !view.online
+            || view.earlier
+            || self.managed
+            || view.read_only
+            || self.target.as_ref()? != view.session_id.as_ref()?
+        {
+            return None;
+        }
+        let first = view
+            .rows
+            .iter()
+            .find(|row| jcode_sdk::transcript::is_human(&row.role) || row.role == "human")?;
+        if first.detail["hidden"] == true
+            || !first.detail["memory"].is_null()
+            || !first.images.is_empty()
+            || !first.files.is_empty()
+            || first.text.contains("[#img_")
+            || first.text.contains("[#draft-")
+        {
+            return None;
+        }
+        let prompt = jcode_sdk::transcript::user_prompt_text(&first.text)?;
+        if jcode_session_types::prompt_title(prompt)? != title {
+            return None;
+        }
+        let clean = jcode_session_types::clean_prompt_text(prompt)?;
+        // The SDK clips its model input at 600 characters. An ordinary
+        // visible prompt can be longer. Never undo its wrapper/lane filtering.
+        if let Some(prefix) = clean.strip_suffix('…')
+            && !prompt.contains('<')
+            && !prompt.contains("Authoritative assigned todo lane:")
+            && !prompt.contains("Your todo list is this lane")
+        {
+            let plain = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+            if plain.starts_with(prefix) && plain.len() > clean.len() {
+                return Some(plain);
+            }
+        }
+        (clean != title).then_some(clean)
+    }
+
     pub(super) fn draft_title(&self) -> &str {
         std::path::Path::new(&self.draft.cwd)
             .file_name()
@@ -225,4 +272,35 @@ impl Desktop {
         }
         Value::Object(peers)
     }
+}
+
+#[test]
+fn tab_identity_expands_only_the_same_sessions_visible_prompt_fallback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    let tab = &mut desktop.tabs[0];
+    tab.target = Some("current".into());
+    let prompt =
+        "Review the café 🌿 workspace and keep the complete conversation title when switching tabs";
+    let fallback = jcode_session_types::prompt_title(prompt).unwrap();
+    let view = &mut tab.harness.view;
+    view.online = true;
+    view.session_id = tab.target.clone();
+    let mut row = crate::harness::Row::default();
+    row.role = "user".into();
+    row.text = format!("{prompt}\n<system-reminder>Private notes</system-reminder>");
+    view.rows.push(row);
+    assert_eq!(tab.expanded_tab_title(&fallback).as_deref(), Some(prompt));
+    assert!(tab.expanded_tab_title("Manual rename…").is_none());
+    let long = format!("{prompt} {}", "detail ".repeat(110).trim_end());
+    tab.harness.view.rows[0].text = long.clone();
+    assert_eq!(tab.expanded_tab_title(&fallback), Some(long));
+    tab.harness.view.earlier = true;
+    assert!(tab.expanded_tab_title(&fallback).is_none());
+    tab.harness.view.earlier = false;
+    tab.harness.view.rows[0].detail = json!({"hidden":true});
+    assert!(tab.expanded_tab_title(&fallback).is_none());
+    tab.harness.view.rows[0].detail = Value::Null;
+    tab.target = Some("another".into());
+    assert!(tab.expanded_tab_title(&fallback).is_none());
 }

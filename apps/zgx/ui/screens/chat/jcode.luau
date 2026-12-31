@@ -296,15 +296,12 @@ function M.messages(j, owner, scope, passive)
 		elseif row.event then
 			body = row.event.summary
 			blocks = { require("@app/screens/chat/history_events").block(row, owner) }
-		elseif (role == "system" or role:match("^wake:%d+$")) and detail.ask then
-			-- A settled client question already identifies its outcome.
-			body = body:gsub("^Answered\n", "✓  "):gsub("\n", "\n\n", 1)
-		elseif not mine and role ~= "assistant" and role ~= "tool" and role ~= "compaction" then
+		elseif not mine and role ~= "assistant" and role ~= "tool" and role ~= "compaction" and role ~= "media" then
 			body = "**" .. row.role:gsub("_", " ") .. "**  " .. body
 		end
 		local streaming = j.running and row.id == j.rows[#j.rows].id and role == "assistant" and not (history and body == "")
 		if streaming then live = { id = row.id, text = body } end
-		if role == "tool" then
+		if role == "tool" and not row.event then
 			tool = tool or require("@app/screens/chat/tool_result")
 			blocks = { tool.block(row, owner) }
 		end
@@ -317,13 +314,10 @@ function M.messages(j, owner, scope, passive)
 				end
 			end
 		end
-		local copyable = not passive and (mine or role == "assistant") and not streaming and not detail.hidden
-			and not detail.memory and not detail.command and not detail.tool and not detail.ask
-			and body and string.find(body, "%S")
 		messages[i] = { id = row.id, role = if mine then "user" else "assistant", text = body, tight = true, work = if not passive then row.work else nil,
-			at = if mine or role == "assistant" then clock(row.timestamp_ms) else nil,
+			decision = row.event and row.event.decision,
+			at = if mine or role == "assistant" or (row.event and row.event.decision) then clock(row.timestamp_ms) else nil,
 			full_only = not clean and not display.visible(row),
-			copy = if copyable then fileLabels(body, detail.files, false) else nil,
 			trace = if not passive and not detail.hidden then row.trace else nil, trace_owner = if not passive then owner else nil,
 			turn_label = if role == "assistant" and not row.trace and not row.grouped then Results.turn(detail) else nil,
 			dictated = if mine then row.dictated else nil,

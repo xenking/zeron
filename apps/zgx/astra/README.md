@@ -322,9 +322,11 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   current executor. **Back to Fleet** returns to that seat when it can
   be matched to a single verified route.
 * **Full** and **Clean** hide system reminders, wake events, compaction
-  records and marked scratch text. Both keep questions and errors visible.
+  records and marked scratch text. Both show decisions and session errors.
   **Full** includes tool activity and groups adjacent setting changes.
-  **Clean** hides routine tool calls and setting changes. Change the default
+  **Clean** hides setting changes and failed calls, even in expanded work.
+  Hover over the reply time to inspect a turn's duration. Select text and use ⌘C to copy it.
+  Change the default
   in **Settings → Jcode → Clean chat by default** or switch one chat from
   its header.
 * Open **Worked for…** to read progress and tool calls above the answer.
@@ -484,8 +486,14 @@ ZGX_OFFSCREEN=1 ZGX_NO_ACTIVATE=1 ZGX_CLIPBOARD=memory justrust test --local="Na
 | Fixture | Check before shipping |
 | --- | --- |
 | `history-folded`, `history-unfolded` | Reopen existing history in both modes. One disclosure shows the work. The final answer appears once. Switching modes preserves the draft and reading position. |
-| `history-full`, `history-chat` | No internal XML, wake, compaction or empty rows. Retain settled answers, fenced examples and copy controls. |
-| `tool-receipts`, `tool-lines` | Check live and replayed results. Icons, subject, time and duration line up. Long output scrolls inside the result. Reveal source and copy explicitly. |
+| `history-full`, `history-chat` | No internal XML, wake, compaction or empty rows. Retain settled answers and fenced examples. A failed command only appears in Full, including after expanding the work in Clean. |
+| `tool-receipts`, `tool-lines`, `tool-batch` | Check live and replayed results. Icons, subject, time and duration line up. The chevron follows the subject. A thin guide connects indented calls. Long output scrolls inside the result. Reveal source and copy explicitly. |
 | `history-failover` | One expandable route change in Full. Both views keep the worker limit error and its diagnostic. |
 | `fleet-restored`, `fleet-live` | Confirm Press Editor, QA Verifier and Orchestrator have distinct glyphs and tints. Nested workers retain their tree and identity after reconnect. |
 | `03-split`, `04-background-ask` | Verify focus, reply order, queue, attachment, draft and scroll position through a two-project restart. |
+| `message-times`, `turn-time` | Prompt and reply clocks share the right edge. Hover shows no extra toolbar or gap. Selected text copies without metadata. Never fabricate missing historical times. |
+| `source-anthropic`, `source-openai` | Check account models through the parent provider and the specific account. An ambiguous ID must use an explicit route. |
+| `sidebar-managed-projects`, `sidebar-personal-projects` | Switch from a personal chat to a managed seat and back. Other projects remain available on the same verified host. Preserve the draft and exclude a foreign machine. |
+| `tabs-hover`, `header-hover` | Check role and model identity, horizontal reveal of long titles and wrapped tooltips. Preserve custom names and never infer a title from a draft or partial transcript. |
+| `composer-pinned-modes`, `composer-add` | Mode glyphs open Modes directly. The plus button opens the full menu. |
+| `decisions-chat`, `decisions-narrow` | Check a saved Ask with two questions, choices, a comment and free text, a legacy receipt and a declined request. Each is a read-only decision. Pending questions still use the interactive composer. |

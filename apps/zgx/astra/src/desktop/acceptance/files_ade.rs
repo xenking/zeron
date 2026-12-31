@@ -182,7 +182,7 @@ fn follows_one_session_pauses_for_review_and_revokes_the_socket() {
 }
 
 #[test]
-fn semantic_diff_opens_the_recorded_change_and_clean_keeps_visible_errors() {
+fn semantic_diff_opens_the_recorded_change_and_failed_calls_require_full() {
     let (tmp, _peer, mut w, root) = checkout();
     w.desk
         .borrow_mut()
@@ -237,10 +237,20 @@ fn semantic_diff_opens_the_recorded_change_and_clean_keeps_visible_errors() {
     let panel = state(&mut w, &target);
     assert!(!panel.to_string().contains("diff:change"), "{panel}");
     assert!(
-        panel["visible_transcript_items"]
+        !panel["visible_transcript_items"]
             .to_string()
             .contains("tool:check"),
         "{panel}"
+    );
+    denied(&mut w, select(&target, "tool:check"));
+    click(&mut w, "#transcript-full");
+    refresh(&mut w);
+    let restored = state(&mut w, &target);
+    assert!(
+        restored["visible_transcript_items"]
+            .to_string()
+            .contains("tool:check"),
+        "{restored}"
     );
     assert_eq!(
         ok(&mut w, select(&target, "tool:check"))["status"],

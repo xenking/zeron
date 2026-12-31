@@ -155,7 +155,14 @@ return function(c, allowed, pins, catalog, actions)
 		return ui.popover(Menu.panel {
 			open = open, w = 294, placement = place,
 			anchor = trigger(function()
-				if not open:peek() then page:set("Add") end
+				if not open:peek() then
+					if not primary and (#pins(c) > 0 or #(Skills.context(j()).pending or {}) > 0) then
+						if not active() then return end
+						choose("Modes")
+					else
+						page:set("Add")
+					end
+				end
 				open:toggle()
 			end, open), build = build,
 		})

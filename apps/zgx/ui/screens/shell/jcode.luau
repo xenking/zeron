@@ -109,7 +109,12 @@ local function project(s)
             return by_id[id]
         end
         for _,row in ipairs(v.sidebar_catalog or v.catalog) do remember(row) end
-        if not s.managed then
+        if s.managed and v.sidebar_catalog then
+            for _,row in ipairs(v.catalog or {}) do
+                if row.id==v.session_id then remember(row) end
+            end
+        end
+        if not s.managed or v.sidebar_catalog then
             -- The active catalog may omit a tab outside its first page.
             -- Only overlay sessions from this connection's own machine.
             for _, t in ipairs(s.tabs or {}) do
@@ -123,6 +128,8 @@ local function project(s)
                     end
                 end
             end
+        end
+        if not s.managed then
             for _,w in ipairs(v.workers or {}) do
                 local r=remember({id=w.session_id,title=w.agent_label,working_dir=w.working_dir})
                 if r then

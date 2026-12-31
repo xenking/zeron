@@ -345,20 +345,24 @@ return ui.component(function(props: Props): Node
 	local items = ui.computed(function(): { Dropdown.Item }
 		local out: { Dropdown.Item } = {}
 		local by_agent = agents:get()
+		-- Shared model IDs have no single provider in All. A filtered source
+		-- supplies its own mark, with the same search hint as its other models.
+		local source = if browser then by_agent[viewed()] else nil
 		for _, m in model_list:get() do
 			local agent = by_agent[m.harness]
+			local mark = m.mark or (if source then source.mark else nil)
 			table.insert(out, {
 				value = m.value,
 				label = m.label,
 				disabled = m.disabled or (browser ~= nil and not browser.enabled(m.value, viewed())),
 				description = m.reason,
 				details = browser ~= nil and browser.details ~= nil and not m.reason and in_source() == m.value,
-				mark = m.mark or (if agent then agent.mark else nil),
+				mark = mark or (if agent then agent.mark else nil),
 				svg = if agent then agent.icon else nil,
 				svg_seed = m.harness,
 				hint = if browser and m.label ~= m.value then m.value .. (if m.provider then " · " .. m.provider.name else "")
 					elseif m.provider then m.provider.name else nil,
-				hint_when_found = browser ~= nil and m.mark ~= nil,
+				hint_when_found = browser ~= nil and mark ~= nil,
 			})
 		end
 		return out

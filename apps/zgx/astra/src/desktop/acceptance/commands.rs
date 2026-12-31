@@ -172,10 +172,9 @@ fn mode_filter_toggle_and_escape() {
     assert!(ui.app.find("#mode-plan").is_none());
     ui.app.fill("#draft", "Verification draft");
     ui.app.frames(16);
-    ui.app.click("#jcode-composer-menu");
-    ui.app.frames(20);
-    ui.app.click(r#"role:option "Modes /mode""#);
+    ui.app.click("#mode-icon-1");
     ui.app.frames(18);
+    assert!(!ui.app.shown(r#"role:option "Modes /mode""#));
     ui.capture("mode-menu-confirmed");
     ui.app.fill(r#"role:textbox "Find a mode""#, "quiet");
     ui.app.frames(8);

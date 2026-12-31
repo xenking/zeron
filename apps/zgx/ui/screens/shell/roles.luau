@@ -19,6 +19,7 @@ local aliases = {
     ["orch.lead"] = "orchestrator", coordinator = "orchestrator",
     ["orch.advisor"] = "reviewer", ["dev.build"] = "developer", ["dev.driver"] = "developer", ["dev.design"] = "designer",
     ["dev.review"] = "reviewer", ["dev.qa"] = "qa", verifier = "qa.verify",
+    ["research.analyst"] = "researcher",
 }
 local accents = { roles.developer, roles.qa, roles.reviewer, roles.planner, roles.operator,
     roles.orchestrator, roles["press.editor"] }
@@ -114,6 +115,31 @@ function M.sidebar_title(title, id, role, seat)
         end
     end
     return title
+end
+
+-- A managed tab may be absent from the active session catalog. Only the
+-- host can bind it to a seat. Ordinary session IDs use Desktop's icon set.
+function M.tab_role(tab)
+    if not tab or not tab.here or not tab.session then return nil end
+    local seat = tab.role
+    return M.for_session(nil, tab.session, (seat and seat.role) or tab.agent_label, nil, tab.title)
+end
+
+function M.tab_emoji(id)
+    local name = id and worker_name(id)
+    return name and session_icons[name]
+end
+
+function M.tab_title(tab)
+    local title = tab.title or ""
+    if not tab.here then return title end
+    if tab.online and tab.session and tab.full_title and tab.full_title ~= "" then return tab.full_title end
+    if not tab.role then return title end
+    local role = M.tab_role(tab)
+    if not role then return title end
+    if title == "Agent chat" then return role.name end
+    local name = M.sidebar_title(title, tab.session, role, tab.role)
+    return if name == title or name == role.name then name else role.name .. " · " .. name
 end
 
 return M

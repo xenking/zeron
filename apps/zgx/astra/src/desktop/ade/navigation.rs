@@ -213,7 +213,7 @@ impl Tab {
             if visible {
                 unseen = unseen.saturating_sub(1);
             }
-            // The Clean renderer keeps failed tools and open questions.
+            // Clean keeps decisions, but hides failed tool calls.
             // Trust its visible IDs, never include hidden memory content.
             if (visible || (rows.len() < 128 && (!clean || r.role != "tool"))) && usable(r) {
                 rows.push(r);

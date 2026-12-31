@@ -6,6 +6,7 @@ local control = require("@ds/control")
 local SessionRow = require("@ds/session_row")
 local motion = require("@ds/motion")
 local TabStrip = require("@ds/tab_strip")
+local Tooltip = require("@ds/tooltip")
 local look = require("@app/screens/shell/project_look")
 local route = require("@app/screens/shell/route")
 local sessions = require("@account/sessions")
@@ -13,6 +14,13 @@ local splits = require("@app/screens/shell/split")
 
 local M = {}
 local jcode = ui.shared("jcode",false):peek()
+local roles = if jcode then require("@app/screens/shell/roles") else nil
+local routes = if jcode then require("@app/screens/chat/routes") else nil
+local by_session = if jcode then ui.computed(function()
+	local rows = {}
+	for _, c in sessions.now:get().chats do rows[c.id] = c end
+	return rows
+end) else nil
 
 local TAB_H, SLOT, LABEL_MAX, TILE = 28, 20, 160, 20
 local SLIDE = { duration = 150, ease = "out(3)" }
@@ -198,7 +206,38 @@ end
 local tile_enter = { opacity = { 0, 1 }, scale = { 0.6, 1 }, duration = 220, ease = "outBack(1.6)" }
 local tile_exit = { opacity = 0, scale = 0.6, duration = 120, ease = "inQuad" }
 
+local function tab_tile(id: string, place: number): Node
+	return ui.presence(function(): string
+		local pane = stack_of(id)[place]
+		local tab = pane and splits.tab(pane)
+		if not tab then return "" end
+		local c = tab.here and tab.session and by_session:get()[tab.session]
+		local role = roles.tab_role(tab)
+		local icon = (role and role.icon) or (c and c.role_icon)
+		local emoji = (c and c.role_emoji) or roles.tab_emoji(tab.session)
+		if icon and (icon ~= "bot" or not emoji) then
+			return "icon:" .. icon .. ":" .. (if role then role.color else c.role_color)
+		end
+		if emoji then return "emoji:" .. emoji end
+		local mark = routes.mark(tab.provider, tab.model) or (c and c.provider_mark)
+		if mark then return "mark:" .. mark end
+		return if tab.session then "icon:chat-round-line:$text.secondary" else "icon:pen-new-square:$text.secondary"
+	end, function(key: string): Node
+		local kind, name, color = string.match(key, "^([^:]+):([^:]+):?(.*)$")
+		if kind == "emoji" then
+			return ui.text { name, literal = true, text_size = "$font.size.lg", h = TILE,
+				line_height = TILE, align = "center", aria_hidden = true }
+		elseif kind == "mark" then
+			return ds.Mark { name = name, bare = true, size = 16 }
+		elseif kind == "icon" then
+			return ds.Icon { name = name, size = 16, color = color }
+		end
+		return ui.div {}
+	end, { w = TILE, h = TILE, items = "center", justify = "center", shrink = 0, enter = tile_enter, exit = tile_exit })
+end
+
 local function pane_tile(id: string, place: number): Node
+	if jcode then return tab_tile(id, place) end
 	return ui.presence(function(): string
 		local chat = stack_of(id)[place]
 		if not chat then
@@ -286,6 +325,10 @@ local function tile(id: string): Node
 end
 
 local function title(id: string): string
+	if jcode then
+		local tab = splits.tab(face(id))
+		return if tab then roles.tab_title(tab) else ""
+	end
 	local c = chat_of(face(id))
 	return if c then c.title else ""
 end
@@ -371,6 +414,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				tabs_mounted:set(tabs_mounted:peek() + 1)
 			end,
 			role = "tab",
+			tooltip = if jcode then Tooltip.of(function() return title(id) end) else nil,
 			label = function(): string
 				return title(id)
 			end,
@@ -468,6 +512,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				function(): string
 					return title(id)
 				end,
+				scroll_hover = if jcode then hovered else nil,
 				max_w = LABEL_MAX,
 				min_w = 0,
 				text_size = "$font.size.sm",
