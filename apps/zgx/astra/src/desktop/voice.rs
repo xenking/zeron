@@ -601,6 +601,16 @@ mod tests {
         );
         assert!(d.tab().feedback.is_none() && d.notice.is_empty());
         assert_eq!(d.tab().draft.text, "Unsent draft");
+        let dismiss = |editor| {
+            json!({"op":"dismiss_voice_error", "token":state["token"],
+            "arg":{"field":"reply","editor":editor}})
+        };
+        d.act(dismiss("other")).unwrap();
+        assert_eq!(d.state()["voice_failure"], state["voice_failure"]);
+        d.act(dismiss("original")).unwrap();
+        assert!(d.state().get("voice_failure").is_none());
+        assert_eq!(d.tab().draft.text, "Unsent draft");
+        assert!(d.recording.is_none());
         d.tabs[0].harness.disconnect();
         assert!(d.state().get("voice_failure").is_none());
     }

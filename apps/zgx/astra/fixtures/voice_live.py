@@ -73,7 +73,7 @@ def check_streams(base):
     assert streams[3]["samples"] == 60 * 16000
 
 
-def verify(stack, base, binary):
+def verify(stack, base, binary, *, test_binary=None):
     pair = Pair(base, [binary])
     ws = provider(stack, pair)
     stamp = "2026-12-29T07:34:00.000Z"
@@ -96,7 +96,8 @@ def verify(stack, base, binary):
     catalog, caps = connect(stack, pair.api)
     assert any(cap.startswith(f"local_session_daemon_v1={pair.daemon_pid}:") for cap in caps)
     assert {"transcribe_v1", "transcribe_stream_v1"}.issubset(caps), "Jcode needs live Soniox support"
-    pair.native_test("isolated_live_dictation", ASTRA_APPLET_HOME=str(base),
+    pair.native_test("isolated_live_dictation", test_binary=test_binary, ASTRA_APPLET_HOME=str(base),
+                     ZGX_OFFSCREEN="1", ZGX_NO_ACTIVATE="1", ZGX_CLIPBOARD="memory",
                      ASTRA_APPLET_PID=str(pair.daemon_pid), ASTRA_API_PID=str(pair.bridge_pid))
     assert (base / "ok").is_file(), "Native test was not exercised"
     assert [s["session_id"] for s in catalog("list_sessions")["sessions"]] == [SESSION]
@@ -111,7 +112,8 @@ if __name__ == "__main__":
         raise SystemExit("Requires macOS and enabled Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("daemon", type=Path)
+    parser.add_argument("--test-binary", type=Path, help="Use a prebuilt astra test executable")
     args = parser.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="z-voice-", dir="/private/tmp") as scratch, ExitStack() as stack:
-        verify(stack, Path(scratch) / "lab-applet", args.daemon)
+        verify(stack, Path(scratch) / "lab-applet", args.daemon, test_binary=args.test_binary)

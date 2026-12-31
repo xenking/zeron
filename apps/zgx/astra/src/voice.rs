@@ -28,26 +28,38 @@ pub(crate) fn transcription_error(error: jcode_sdk::Error) -> String {
         Kind::Harness(Code::TranscriptionTimeout) | Kind::Timeout => {
             "Transcription timed out. Check the connection."
         }
-        Kind::Harness(Code::TranscriptionNotConfigured) if reason.starts_with("No Jcode account") => {
+        Kind::Harness(Code::TranscriptionNotConfigured)
+            if reason.starts_with("No Jcode account") =>
+        {
             "No Jcode account server is configured. Check the host’s voice settings."
         }
         Kind::Harness(Code::TranscriptionNotConfigured) => {
             "The dictation service needs setup on the Jcode host."
         }
-        Kind::Harness(Code::TranscriptionUnavailable) if reason.starts_with("Sign in to your Jcode account") => {
-            "The host needs a signed-in Jcode account. Check its account or change the voice service."
+        Kind::Harness(Code::TranscriptionUnavailable)
+            if reason.starts_with("Sign in to your Jcode account") =>
+        {
+            "This host needs a signed-in Jcode account."
         }
-        Kind::Harness(Code::TranscriptionUnavailable) if reason.starts_with("Transcription is not available on this Jcode account") => {
+        Kind::Harness(Code::TranscriptionUnavailable)
+            if reason.starts_with("Transcription is not available on this Jcode account") =>
+        {
             "This Jcode account or server doesn’t support dictation. Choose another service."
         }
-        Kind::Harness(Code::TranscriptionUnavailable) if reason.starts_with("Could not reach the voice service") => {
+        Kind::Harness(Code::TranscriptionUnavailable)
+            if reason.starts_with("Could not reach the voice service") =>
+        {
             "The host can’t reach the voice service. Check its connection."
         }
-        Kind::Harness(Code::TranscriptionUnavailable) if reason.starts_with("The voice service is busy") => {
+        Kind::Harness(Code::TranscriptionUnavailable)
+            if reason.starts_with("The voice service is busy") =>
+        {
             "The voice service is busy. Wait a moment."
         }
         Kind::Harness(Code::AudioTooLarge) => "The recording was too long. Try a shorter clip.",
-        Kind::Harness(Code::InvalidRequest) if reason.starts_with("A transcription is already running") => {
+        Kind::Harness(Code::InvalidRequest)
+            if reason.starts_with("A transcription is already running") =>
+        {
             "This host is still processing a recording. Wait a moment."
         }
         Kind::Disconnected | Kind::Transport => "The voice host disconnected. Reconnect to Jcode.",

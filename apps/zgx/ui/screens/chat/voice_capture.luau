@@ -216,16 +216,19 @@ function M.recovery(field, editor, enabled, retry, label)
 		return nil
 	end
 	return ui.presence(function() return if issue() then desktop:get().token else nil end, function(token)
-		local dismissed = ui.use_state(false)
-		return ui.row { w_full = true, gap = "$space.2", items = "center", px = "$space.2", py = "$space.1",
-			role = "alert", hidden = function() return dismissed:get() end,
+		return ui.row { w_full = true, gap = "$space.2", items = "center",
+			px = if field == "" then "$space.4" else "$space.2", py = "$space.2", role = "alert",
 			ds.Text { function() return issue() or "" end, style = "caption", tone = "danger", grow = 1, min_w = 0, wrap = true },
 			ds.Button { label or "Record again", id = "voice-retry-" .. (if field == "" then "draft" else field),
 				size = "sm", tone = "secondary", focus_on_press = false, on_click = function()
 					if token == desktop:peek().token and issue() then retry() end
 				end },
 			ds.IconButton { icon = "close", label = "Dismiss dictation error", size = "sm", tone = "quiet",
-				focus_on_press = false, on_click = function() dismissed:set(true) end },
+				focus_on_press = false, on_click = function()
+					if token == desktop:peek().token and issue() then
+						ui.invoke("astra", { token = token, op = "dismiss_voice_error", arg = { field = field, editor = editor } })
+					end
+				end },
 		}
 	end, { w_full = true })
 end

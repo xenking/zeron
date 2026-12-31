@@ -38,7 +38,7 @@ local function provider(token)
 				label = "Transcription service",
 				description = function()
 					if selection:get() == "subscription" then
-						return "Uses the account configured on this Mac’s Jcode server. Audio is sent after Finish."
+						return "Uses the account configured on this Mac’s Jcode server. Audio is sent after Stop."
 					elseif selection:get() == "auto" then
 						return "Uses configured speech providers. Your subscription is never selected automatically."
 					end

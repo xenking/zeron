@@ -276,11 +276,7 @@ fn account_dictation_requires_an_explicit_selection_and_save() {
         app.frames(12);
         app.click(r#"~"Jcode subscription""#);
         app.frames(12);
-        assert!(
-            app.texts()
-                .join("\n")
-                .contains("Audio is sent after Finish")
-        );
+        assert!(app.texts().join("\n").contains("Audio is sent after Stop"));
         assert!(app.find(r#"role:switch "Live dictation""#).is_none());
         assert!(!events.borrow().iter().any(|e| e["op"] == "voice"));
         if save {
@@ -315,8 +311,7 @@ fn account_dictation_retry_records_fresh_audio_only_after_a_click() {
     state["j"]["transcribing"] = json!(true);
     apply(&mut app, &state);
     events.borrow_mut().clear();
-    let message =
-        "The host needs a signed-in Jcode account. Check its account or change the voice service.";
+    let message = "This host needs a signed-in Jcode account.";
     state["j"]["transcribing"] = json!(false);
     state["voice_failure"] = json!({"field":"","message":message});
     for _ in 0..3 {

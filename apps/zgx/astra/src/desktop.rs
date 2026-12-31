@@ -1258,6 +1258,17 @@ impl Desktop {
             self.notice.clear();
             return self.place_action(op, &event["arg"]);
         }
+        if op == "dismiss_voice_error" {
+            let tab = &mut self.tabs[self.active];
+            if let Some(issue) = tab.voice_failure()
+                && issue["field"] == event["arg"]["field"]
+                && issue["editor"] == event["arg"]["editor"]
+            {
+                tab.voice_attempt = None;
+                self.dirty = true;
+            }
+            return Ok(());
+        }
         if op == "rig_voice" {
             self.dirty = true;
             self.notice.clear();
