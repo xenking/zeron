@@ -975,6 +975,48 @@ fn restored_idle_tab_uses_its_own_verified_machine_catalog_without_connecting() 
 }
 
 #[test]
+fn sleeping_seat_keeps_verified_role_title_across_machines() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut d = Desktop::new(Store::open(temp.path().join("profile")).unwrap()).unwrap();
+    let machine = |name: &str| Host {
+        profile: Profile::Local {
+            socket: temp.path().join(name),
+        },
+        name: name.to_owned(),
+        self_host_id: Some(name.to_owned()),
+    };
+    d.tabs[0].host = machine("Home");
+    d.select(machine("Home"), Some("seat".into()), true, false)
+        .unwrap();
+    d.select(machine("Office"), Some("remote".into()), false, false)
+        .unwrap();
+    for index in [0, 2] {
+        let tab = &mut d.tabs[index];
+        let v = &mut tab.harness.view;
+        v.online = true;
+        v.host_id = tab.host.self_host_id.clone();
+        v.session_id = tab.target.clone();
+        let row: jcode_sdk::SessionInfo = serde_json::from_value(json!({
+            "session_id":"seat", "status":"idle", "saved":true,
+            "title":if index==0 {"seat"} else {"Another machine"}
+        }))
+        .unwrap();
+        v.catalog.push(row.into());
+    }
+    d.rig.bind_test_operator("Home", "seat");
+    let label = |d: &Desktop| d.state()["tabs"][1]["title"].clone();
+    d.focus(0);
+    assert_eq!(label(&d), "Operator · kernel");
+    assert!(d.state()["tabs"][1]["session"].is_null());
+    d.focus(2);
+    assert_eq!(label(&d), "Operator · kernel");
+    assert!(d.state()["tabs"][1]["role"].is_null());
+    assert!(!d.tabs[1].harness.view.online);
+    d.tabs[0].harness.view.host_id = Some("Office".into());
+    assert_eq!(label(&d), "Offline");
+}
+
+#[test]
 fn decision_draft_survives_native_shutdown_but_not_an_acknowledged_reply() {
     let dir = tempfile::tempdir_in("/private/tmp").unwrap();
     let root = dir.path();

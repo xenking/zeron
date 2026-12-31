@@ -120,7 +120,6 @@ impl Desktop {
 
     pub(in crate::desktop) fn tab_labels<'a>(
         &'a self,
-        current: &'a Tab,
     ) -> impl Fn(&Tab, &str) -> (Option<&'a crate::harness::Session>, Option<&'a str>) {
         let online: HashSet<_> = self
             .tabs
@@ -128,49 +127,53 @@ impl Desktop {
             .filter(|t| can_share(t))
             .map(|t| (t.id, t.harness.view.generation))
             .collect();
-        let active = current.host.session_scope();
-        // The first reconnected tab has the machine's catalog even when
-        // shared layouts are unavailable. A sibling need not open a stream
-        // just to recover its label. Match both the route and daemon ID.
-        let v = &current.harness.view;
-        let verified = connected_session(current)
-            && v.host_id.is_some()
-            && !matches!(current.host.profile, Profile::Private { .. });
-        let latest = if (verified || self.shared.links.contains_key(&active))
-            && self
-                .tabs
-                .iter()
-                .any(|t| t.target.is_some() && !t.harness.view.online)
+        // A sleeping worker must keep its own machine's label while
+        // another machine is focused. Index the newest verified personal
+        // catalog once per route, only when there are sleeping sessions.
+        let mut sources: HashMap<String, &Tab> = HashMap::new();
+        if self
+            .tabs
+            .iter()
+            .any(|t| t.target.is_some() && !t.harness.view.online)
         {
-            catalog(current)
-        } else {
-            HashMap::new()
-        };
+            for t in &self.tabs {
+                let v = &t.harness.view;
+                if !connected_session(t)
+                    || v.host_id.as_deref().is_none_or(str::is_empty)
+                    || matches!(t.host.profile, Profile::Private { .. })
+                    || (v.catalog_at.is_none() && v.catalog.is_empty())
+                {
+                    continue;
+                }
+                let source = sources.entry(t.host.session_scope()).or_insert(t);
+                if (v.catalog_at, t.id) > (source.harness.view.catalog_at, source.id) {
+                    *source = t;
+                }
+            }
+        }
+        let catalogs: HashMap<_, _> = sources
+            .into_iter()
+            .map(|(scope, t)| (scope, catalog(t)))
+            .collect();
         move |t, scope| {
             // Local labels and permission to share a tab have different
             // boundaries. A worker visible in this machine's sidebar can
             // identify a sleeping tab, but never joins the shared document.
-            if verified
-                && scope == active
-                && !t.harness.view.online
+            let latest = catalogs.get(scope);
+            if !t.harness.view.online
                 && !t.pending
                 && !matches!(t.host.profile, Profile::Private { .. })
-                && t.host.self_host_id == v.host_id
-                && t.harness
-                    .view
-                    .host_id
-                    .as_ref()
-                    .is_none_or(|id| Some(id) == v.host_id.as_ref())
-                && let Some(&row) = t.target.as_deref().and_then(|id| latest.get(id))
+                && let Some(host) = t.host.self_host_id.as_ref()
+                && t.harness.view.host_id.as_ref().is_none_or(|id| id == host)
+                && let Some(&row) = t.target.as_deref().and_then(|id| latest?.get(id))
                 && !row.archived
-                && !row.title.trim().is_empty()
-                && row.title != row.id
                 && (if t.managed {
-                    v.host_id
-                        .as_deref()
-                        .is_some_and(|host| self.rig.role(host, &row.id).is_some())
+                    self.rig.role(host, &row.id).is_some()
                 } else {
-                    !t.harness.view.read_only && allowed(&self.rig, v.host_id.as_ref(), &row.id)
+                    !t.harness.view.read_only
+                        && allowed(&self.rig, Some(host), &row.id)
+                        && !row.title.trim().is_empty()
+                        && row.title != row.id
                 })
             {
                 return (Some(row), None);
@@ -183,8 +186,8 @@ impl Desktop {
                 if !self.listed(t, row) {
                     return None;
                 }
-                if scope == active {
-                    row.current_title(&latest)
+                if let Some(latest) = latest {
+                    row.current_title(latest)
                 } else {
                     Some(row.title.as_str())
                 }

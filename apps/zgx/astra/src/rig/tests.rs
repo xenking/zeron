@@ -85,6 +85,20 @@ fn alias_overlap_duplicates_and_unavailable_routes_are_not_guessed() {
     assert!(Seat::resolve(&fleet, &target, native).is_none());
 }
 
+impl Rig {
+    pub(crate) fn bind_test_operator(&mut self, host: &str, id: &str) {
+        self.managed.insert((host.into(), id.into()));
+        self.roles.entry(host.into()).or_default().insert(
+            id.into(),
+            SessionRole {
+                seat: "operator@kernel".into(),
+                role: "operator".into(),
+                status: None,
+            },
+        );
+    }
+}
+
 #[test]
 fn role_labels_require_one_verified_seat_on_the_selected_executor() {
     let mut fleet = Fleet::fixture();
