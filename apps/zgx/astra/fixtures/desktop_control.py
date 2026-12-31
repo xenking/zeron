@@ -193,7 +193,7 @@ class Script(BaseHTTPRequestHandler):
         self.respond("text/event-stream", body + b"data: [DONE]\n\n")
 
 
-def verify(stack, base, binaries):
+def verify(stack, base, binaries, *, test_binary=None):
     http = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Script))
     http.answer = answer
     http.base = base
@@ -219,7 +219,7 @@ def verify(stack, base, binaries):
     # connection while a cold native build runs, without attaching any chat.
     catalog, capabilities = connect(stack, lab.api)
     assert any(c.startswith(f"local_session_daemon_v1={lab.daemon_pid}:") for c in capabilities)
-    lab.native_test("isolated_ade_control", ASTRA_ADE_HOME=str(base),
+    lab.native_test("isolated_ade_control", test_binary=test_binary, ASTRA_ADE_HOME=str(base),
                     ASTRA_ADE_PID=str(lab.daemon_pid), ASTRA_API_PID=str(lab.bridge_pid))
     assert (base / "ok").is_file() and not (base / "failure").exists()
     assert all((base / f"done-{name}").is_file() for name in STEPS)
@@ -237,8 +237,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("daemon", type=Path)
     parser.add_argument("bridge", type=Path)
+    parser.add_argument("--test-binary", type=Path, help="Use a prebuilt astra test executable")
     args = parser.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="z-ade-", dir="/private/tmp") as scratch:
         with ExitStack() as stack:
-            verify(stack, Path(scratch) / "lab-ade", [args.daemon, args.bridge])
+            verify(stack, Path(scratch) / "lab-ade", [args.daemon, args.bridge], test_binary=args.test_binary)
