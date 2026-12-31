@@ -14,6 +14,7 @@ import secrets
 import sys
 import tempfile
 from threading import Thread
+import time
 import wave
 
 sys.dont_write_bytecode = True
@@ -31,6 +32,7 @@ NOTE = f"{TYPED} {SPOKEN}"
 UNSENT = "My separate unsent draft"
 ATTACHED = "See [#file 1] before reconnecting."
 SAMPLE = "Keep each draft in its own tab."
+REPORT = "Show the release checks."
 CARD = r'''root = Card("Draft protection", [
     Text("2 checks passed · 1 file changed", {"style":"caption"}),
     Tabs("section", [
@@ -50,6 +52,33 @@ FINAL = r'''root = Card("Draft protection", [
     Text("Changes requested", {"style":"caption"}),
     Text("Your note is saved with this review.")
 ])'''
+
+
+def html_answer(server, request):
+    messages = request.get("messages", [])
+    if not request.get("tools") or not any(m["role"] == "user" and REPORT in text_of(m) for m in messages):
+        return dict(content="Release checks")
+    assert [tool["function"]["name"] for tool in request["tools"]] == ["inline_html"]
+    assert UNSENT not in json.dumps(messages)
+    replies = [text_of(m) for m in messages if m["role"] == "tool" and m["tool_call_id"] == "call_report"]
+    if not replies:
+        assert not server.calls, "Repeated HTML request"
+        server.calls.append("report")
+        args = dict(title="Release checks", html=(
+            "<h2>Build summary</h2><table><tr><th>Suite</th><th>Time</th></tr>"
+            "<tr><td>Desktop</td><td>3.8 s</td></tr></table>"
+            "<script>document.title='ignored script'</script>"))
+        tool = dict(name="inline_html", arguments=json.dumps(args))
+        return dict(tool_calls=[dict(id="call_report", type="function", function=tool)])
+    assert server.calls == ["report"] and len(replies) == 1 and "Interactive preview ready." in replies[0]
+    server.calls.append("receipt")
+    # Hold the final answer until the live preview has been pinned. This
+    # prevents a fast history refresh from standing in for the stream.
+    for _ in range(600):
+        if (server.base / "pinned").is_file():
+            return dict(content="All checks passed.")
+        time.sleep(0.02)
+    raise AssertionError("No live report before the end of the turn")
 
 
 def answer(server, request):
@@ -135,15 +164,18 @@ class ReviewScript(Script):
             self.send_error(400)
 
 
-def verify(stack, base, binaries, *, fields=False):
+def verify(stack, base, binaries, *, fields=False, inline_html=False, test_binary=None):
     if fields:
         from feedback_fields import answer as model, TRANSCRIPTS as transcripts, DIALOG as dialog
         assert len(binaries) == 1
+    elif inline_html:
+        model, transcripts = html_answer, ()
+        dialog = dict(review=REPORT, draft=UNSENT)
     else:
         model = answer
         transcripts = ("Old review only.", SPOKEN)
         dialog = dict(review=REVIEW, close=CLOSE, note=NOTE, typed=TYPED, draft=UNSENT)
-    http = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), ReviewScript))
+    http = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Script if inline_html else ReviewScript))
     http.answer = model
     http.transcripts = transcripts
     http.base = base
@@ -159,11 +191,11 @@ def verify(stack, base, binaries, *, fields=False):
     stamp = "2026-12-29T07:34:00.000Z"
     session = dict(id=SESSION, title="Draft protection", created_at=stamp, updated_at=stamp,
                    working_dir=str(base / "workspace"), status="Closed", short_name=SESSION,
-                   saved=True, tool_allowlist=["ask" if fields else "applet"], messages=[])
+                   saved=True, tool_allowlist=["inline_html" if inline_html else "ask" if fields else "applet"], messages=[])
     (base / "jcode/sessions" / f"{SESSION}.json").write_text(json.dumps(session))
     (base / ".allow-astra-applet").write_text("synthetic-only")
     embedded = len(binaries) == 1
-    if embedded:
+    if embedded and not inline_html:
         with (base / "jcode/config.toml").open("a") as config:
             config.write('[dictation]\nbackend = "subscription"\ntimeout_secs = 8\n')
         pair.env.update(JCODE_API_BASE=f"http://127.0.0.1:{http.server_port}/v1", JCODE_API_KEY=http.key)
@@ -173,16 +205,18 @@ def verify(stack, base, binaries, *, fields=False):
     pair.env.pop("JCODE_API_BASE", None)
     catalog, caps = connect(stack, pair.api)
     assert any(cap.startswith(f"local_session_daemon_v1={pair.daemon_pid}:") for cap in caps)
-    if embedded:
+    if embedded and not inline_html:
         assert "transcribe_v1" in caps
-    http.files = not embedded and "reply_attachments_v1" in caps
+    http.files = not embedded and not inline_html and "reply_attachments_v1" in caps
     if http.files:
         dialog.update(sample=SAMPLE, note=ATTACHED.replace("[#file 1]", "review.txt"))
     (base / "dialog.json").write_text(json.dumps(dialog))
     test = "isolated_applet_feedback_wav" if embedded else "isolated_applet_review"
     if fields:
         test = "isolated_feedback_fields_wav"
-    pair.native_test(test, ASTRA_APPLET_HOME=str(base),
+    if inline_html:
+        test = "isolated_inline_html_report"
+    pair.native_test(test, test_binary=test_binary, ASTRA_APPLET_HOME=str(base),
                      ASTRA_APPLET_PID=str(pair.daemon_pid), ASTRA_API_PID=str(pair.bridge_pid),
                      JUSTRUST_NO_TELEMETRY="1", ZGX_OFFSCREEN="1", ZGX_NO_ACTIVATE="1", ZGX_CLIPBOARD="memory",
                      HOME=pair.env["HOME"], CFFIXED_USER_HOME=pair.env["HOME"], XDG_CONFIG_HOME=pair.env["XDG_CONFIG_HOME"],
@@ -191,6 +225,10 @@ def verify(stack, base, binaries, *, fields=False):
     assert (base / "ok").exists() and not (base / "failure").exists()
     assert http.clips == (list(range(1, len(transcripts) + 1)) if embedded else [])
     assert not list((base / "controls").iterdir())
+    if inline_html:
+        assert http.calls == ["report", "receipt"]
+        print("PASS single HTML call, pinned live report, stable history replay and clean reopen")
+        return
     if fields:
         assert http.calls == ["ask", "answer", "side", "follow"]
         print("PASS feedback WAV for Other answer, side follow-up and inline code review")
@@ -210,7 +248,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("daemon", type=Path)
     parser.add_argument("bridge", type=Path, nargs="?", help="Use a standalone bridge instead of Jcode's embedded API")
-    parser.add_argument("--feedback-fields", action="store_true", help="Exercise decisions, side questions and code comments with synthetic audio")
+    parser.add_argument("--test-binary", type=Path, help="Use a prebuilt astra test executable")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--feedback-fields", action="store_true", help="Exercise decisions, side questions and code comments with synthetic audio")
+    mode.add_argument("--inline-html", action="store_true", help="Verify the inline_html tool and native replay")
     args = parser.parse_args()
     if args.feedback_fields and args.bridge:
         parser.error("--feedback-fields needs Jcode's built-in API bridge")
@@ -218,4 +259,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="z-card-", dir="/private/tmp") as scratch:
         with ExitStack() as stack:
             verify(stack, Path(scratch) / "lab-applet", [args.daemon, args.bridge] if args.bridge else [args.daemon],
-                   fields=args.feedback_fields)
+                   fields=args.feedback_fields, inline_html=args.inline_html, test_binary=args.test_binary)

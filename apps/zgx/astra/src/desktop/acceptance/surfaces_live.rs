@@ -55,6 +55,65 @@ fn isolated_applet_feedback_wav() {
     review(true)
 }
 
+#[test]
+#[ignore = "requires the isolated Jcode pair in fixtures/applet.py --inline-html"]
+fn isolated_inline_html_report() {
+    let (mut w, base, dialog) = window(false);
+    let draft = dialog["draft"].as_str().unwrap();
+    w.app.fill("#draft", dialog["review"].as_str().unwrap());
+    w.app.frames(12);
+    click(&mut w, "#send");
+    let report = |v: &crate::harness::View| {
+        let mut rows = v
+            .rows
+            .iter()
+            .filter(|r| r.trace_call_id() == Some("call_report"));
+        let row = rows.next()?;
+        assert!(rows.next().is_none(), "Duplicate HTML call");
+        json!(row)["html_report"]["id"].as_str().map(str::to_owned)
+    };
+    settle(&mut w, &base, |v| report(v).is_some());
+    let id = report(&w.desk.borrow().tab().harness.view).unwrap();
+    let body = format!("#surface-body-{id}");
+    assert!(w.app.find(&body).is_some());
+    assert!(w.app.find("#pinned-surface").is_none());
+    w.wait_text("Build summary");
+    w.wait_text("3.8 s");
+    assert!(!w.app.tree().contains("ignored script"));
+    w.app.fill("#draft", draft);
+    w.settle(|d| d.tab().draft.text == draft);
+    click(&mut w, r#"role:button "Pin report""#);
+    w.app.frames(40);
+    assert!(w.app.find("#pinned-surface").is_some());
+    let pinned = w.app.find(&body).unwrap();
+    w.app.click("#draft");
+    let focus = w.app.ui.focused_editor().unwrap().node;
+    fs::write(base.join("pinned"), b"").unwrap();
+    let done = |v: &crate::harness::View| {
+        !v.running && v.rows.iter().any(|r| r.text.contains("All checks passed."))
+    };
+    settle(&mut w, &base, done);
+    assert_eq!(w.app.find(&body), Some(pinned));
+    assert_eq!(w.app.ui.focused_editor().unwrap().node, focus);
+    assert_eq!(w.app.text("#draft"), draft);
+    w.capture("inline-html-live");
+    drop(w);
+
+    let (mut w, _, _) = window(false);
+    settle(&mut w, &base, done);
+    {
+        let desk = w.desk.borrow();
+        let view = &desk.tab().harness.view;
+        assert_eq!(report(view), Some(id));
+        assert_eq!(view.rows.iter().filter(|r| r.role == "user").count(), 1);
+    }
+    assert!(w.app.find(&body).is_some());
+    assert!(w.app.find("#pinned-surface").is_none());
+    assert!(!w.app.tree().contains("ignored script"));
+    w.capture("inline-html-restored");
+    fs::write(base.join("ok"), b"").unwrap();
+}
+
 // Only substitute the microphone. Keep the real voice controls, Harness
 // command, SDK channel, provider upload and asynchronous transcript delivery.
 fn synthetic_take(w: &mut Window, sample: i16, expected: &'static str) {
