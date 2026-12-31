@@ -6,6 +6,30 @@ fn badge(app: &mut TestApp, selector: &str, status: &str) {
     assert!(app.shown(&target), "Missing {target}\n{}", app.tree());
 }
 
+fn caption_clip(app: &mut TestApp, tab: &str, title: &str) -> (zgx::scene::Rect, [f32; 2], f32) {
+    let root = app.find(tab).unwrap();
+    let mut stack = vec![root];
+    let scene = app.ui.scene.borrow();
+    while let Some(id) = stack.pop() {
+        stack.extend(scene.children(id).iter().copied());
+        if let zgx::scene::NodeKind::Text { text, .. } = scene.kind(id)
+            && text.as_ref() == title
+        {
+            let clip = scene
+                .ancestors(id)
+                .take_while(|a| *a != root)
+                .find(|a| scene.style(*a).clip)
+                .expect("clipped tab caption");
+            return (
+                scene.bounds(clip),
+                scene.style(clip).fade_edges_x,
+                scene.transformed_bounds(id).x,
+            );
+        }
+    }
+    panic!("Missing caption under {tab}");
+}
+
 #[test]
 fn background_requests_beat_work_in_swarm_and_split_tabs() {
     let (Shell { mut app, .. }, mut s) = header::populated(1440.);
@@ -101,25 +125,124 @@ fn idle_tabs_have_no_empty_close_slot_and_keep_hover_bounds() {
     let (Shell { mut app, .. }, mut s) = header::populated(1440.);
     let long = "Check a long title all the way to the last word when the tab is hovered";
     s["tabs"][0]["title"] = json!(long);
+    s["tabs"][1]["title"] = json!("AI");
     s["j"]["workers"] = json!([]);
     s["j"]["catalog"] = json!([]);
+    prepare_text(&mut app, 1440, HEIGHT as u32);
     publish(&mut app, &s);
     capture(&mut app, "tabs-compact", 1440, HEIGHT as u32);
     let first = format!("#jcode-tab-{}", s["id"]);
+    let icon = format!("#session-tab-{}-tile-1", s["pane"].as_str().unwrap());
+    let close_button = format!(r#"{first} >> role:button "Close tab""#);
     let left = app.bounds(&first);
     let right = app.bounds("#jcode-tab-102");
+    let tile = app.bounds(&icon);
+    assert!(app.find(&close_button).is_none());
+    let (idle, fade, _) = caption_clip(&mut app, &first, long);
+    assert!(fade[0] == 0. && (5.0..=12.).contains(&fade[1]), "{fade:?}");
+    assert_eq!(caption_clip(&mut app, "#jcode-tab-102", "AI").1, [0.; 2]);
     assert!((185.0..=194.).contains(&left.width), "{left:?}");
     let gap = right.x - left.x - left.width;
     assert!((-0.5..=3.).contains(&gap), "{left:?}, {right:?}");
     app.hover(&first);
-    app.frames(48);
-    let close = app.bounds(&format!(r#"{first} >> role:button "Close tab""#));
+    app.frames(12);
+    let close = app.bounds(&close_button);
+    let (hover, fade, _) = caption_clip(&mut app, &first, long);
     assert!(
-        close.x >= left.x && close.x + close.width <= left.x + 26.,
+        hover.width < idle.width && hover.x + hover.width <= close.x + 0.5,
+        "{idle:?} {hover:?} {close:?}"
+    );
+    assert!(fade[0] == 0. && (5.0..=12.).contains(&fade[1]), "{fade:?}");
+    assert!(
+        (left.x + left.width - close.x - close.width - 4.).abs() < 1.,
         "{close:?}"
     );
+    assert!(app.shown(&icon));
+    assert_eq!(app.bounds(&icon), tile);
     assert_eq!(app.bounds(&first), left);
     assert_eq!(app.bounds("#jcode-tab-102"), right);
+    capture(&mut app, "tabs-compact-hover", 1440, HEIGHT as u32);
+    app.hover("#jcode-tab-102");
+    app.frames(48);
+    assert_eq!(app.bounds("#jcode-tab-102"), right);
+    assert_eq!(caption_clip(&mut app, "#jcode-tab-102", "AI").1, [0.; 2]);
+    assert_eq!(caption_clip(&mut app, &first, long).0, idle);
+    assert!(app.find(&close_button).is_none());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn hovered_tab_tracks_live_questions_and_renames_without_a_jump_on_exit() {
+    let (Shell { mut app, .. }, mut s) = header::populated(1440.);
+    let tab = format!("#jcode-tab-{}", s["id"]);
+    let indicator = format!("#session-tab-{}-state", s["pane"].as_str().unwrap());
+    let close = format!(r#"{tab} >> role:button "Close tab""#);
+    let bounds = |a: &mut TestApp| [a.bounds(&tab), a.bounds("#jcode-tab-102")];
+    let long = "Review the new release for Linux and macOS before publishing";
+    let renamed = "Review the new release for macOS and Linux before publishing";
+    s["j"]["workers"] = json!([]);
+    s["j"]["catalog"] = json!([]);
+    s["tabs"][0]["title"] = json!("AI");
+    prepare_text(&mut app, 1440, HEIGHT as u32);
+    publish(&mut app, &s);
+    let idle = bounds(&mut app);
+    app.hover(&tab);
+    app.frames(8);
+    assert_eq!(bounds(&mut app), idle);
+
+    s["tabs"][0]["waiting"] = json!(1);
+    s["tabs"][0]["decision_routed"] = json!(true);
+    publish(&mut app, &s);
+    badge(&mut app, &tab, "Awaiting Input");
+    assert_eq!(caption_clip(&mut app, &tab, "AI").1, [0.; 2]);
+    let short = bounds(&mut app);
+    assert!(short[0].width > idle[0].width);
+    s["tabs"][0]["title"] = json!(long);
+    publish(&mut app, &s);
+    let expanded = bounds(&mut app);
+    let (clip, fade, ink) = caption_clip(&mut app, &tab, long);
+    let mark = app.bounds(&indicator);
+    let button = app.bounds(&close);
+    assert!(expanded[0].width > short[0].width + 100., "{expanded:?}");
+    assert!(clip.x + clip.width <= mark.x && mark.x + mark.width <= button.x);
+    assert!(button.x + button.width < expanded[1].x);
+    assert!(fade[0] == 0. && (5.0..=12.).contains(&fade[1]), "{fade:?}");
+    assert!(ink < clip.x - 2., "The longer caption should scroll");
+
+    // The words change order but the measured width stays the same.
+    s["tabs"][0]["title"] = json!(renamed);
+    app.host
+        .shared("astra", Value::Nil)
+        .set(Value::from_json(&s.to_string()).unwrap());
+    app.frames(6);
+    assert!((caption_clip(&mut app, &tab, renamed).2 - clip.x).abs() < 1.);
+    app.frames(44);
+    assert!(caption_clip(&mut app, &tab, renamed).2 < clip.x - 2.);
+    assert_eq!(bounds(&mut app), expanded);
+    app.hover("#draft");
+    app.frames(32);
+    assert_eq!(bounds(&mut app), expanded);
+    assert!(app.find(&close).is_none());
+
+    // The middle of the long tab would be over its neighbour after the
+    // rename. Keep the pointer on the icon, inside both widths.
+    app.hover(&format!(
+        "#session-tab-{}-tile-1",
+        s["pane"].as_str().unwrap()
+    ));
+    app.frames(8);
+    assert!(app.shown(&close));
+    s["tabs"][0]["title"] = json!("AI");
+    publish(&mut app, &s);
+    assert_eq!(bounds(&mut app), short);
+    s["tabs"][0]["waiting"] = json!(0);
+    publish(&mut app, &s);
+    assert_eq!(bounds(&mut app), idle);
+    assert!(app.shown(&close));
+    assert!(!app.shown(&indicator));
+    app.hover("#draft");
+    app.frames(32);
+    assert_eq!(bounds(&mut app), idle);
     assert_eq!(app.error(), None);
 }
 
@@ -153,4 +276,16 @@ fn child_catalog_wait_stays_on_its_owner_and_tab_badges_clear_the_next_icon() {
         "{highlight:?} {selected:?} {tile:?}"
     );
     capture(&mut app, "tabs-adjacent-badges", 1440, HEIGHT as u32);
+    app.hover(&tab);
+    app.frames(14);
+    badge(&mut app, &tab, "Awaiting Input");
+    let close = app.bounds(&format!(r#"{tab} >> role:button "Close tab""#));
+    let mark = app.bounds(&indicator);
+    assert!(
+        mark.x + mark.width <= close.x && close.x + close.width < tile.x,
+        "{mark:?} {close:?} {tile:?}"
+    );
+    assert_eq!(app.bounds(&tab), selected);
+    assert_eq!(app.bounds("#session-tab-second-tile-1"), tile);
+    capture(&mut app, "tabs-status-hover", 1440, HEIGHT as u32);
 }

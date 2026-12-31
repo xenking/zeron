@@ -459,12 +459,6 @@ local function notice()
 		return { tone = "warning", text = j.egress, waiting = true, action = "Retry" }
 	elseif j.error or (s.notice and s.notice ~= "") then
 		return { tone = "danger", text = j.error or s.notice }
-	elseif #(Skills.context(j).pending or {}) > 0 then
-		local change = Skills.context(j).pending[1]
-		return { tone = "info", text = (if change.enabled then "Pin " else "Unpin ") .. change.name .. " after this turn",
-			action = "Cancel change", id = change.name }
-	elseif Skills.context(j).advice and Skills.context(j).advice.suggestion and not Skills.context(j).advice.muted then
-		return { tone = "info", text = "Jcode recommends " .. Skills.context(j).advice.suggestion.skill, action = "Skills" }
 	end
 	return nil
 end
@@ -713,6 +707,14 @@ function M.controls(session_id, model_open, slide)
 		dictation = voice,
         draft_preview = ui.column {w_full=true,
             modes.picker,
+            require("@app/screens/chat/skill_hint")(skillAdapter, function()
+                local s = desktop:get()
+                return panel:get() ~= "Skills" and panel:get() ~= "Mode" and s.j and s.draft
+                    and not submitting and s.j.session_id == session_id:get()
+                    and not replying:get() and not modes.visible()
+                    and not s.recording and not s.j.transcribing and not s.j.transcript
+                    and not s.draft.shared_conflict and not alerts:get()
+            end, function() M.show("Skills") end, allowed),
             ui.show(function()
                 local s = desktop:get()
                 return s.draft and s.draft.shared_conflict ~= nil and not s.recording and not s.draft.uncertain
@@ -820,8 +822,6 @@ function M.controls(session_id, model_open, slide)
 			elseif action == "Reviewed" then fire("reviewed")
 			elseif action == "Retry" then command("retry_egress")
 			elseif action == "Choose model" then shared.open_model:add(1)
-			elseif action == "Cancel change" and allowed() then command("cancel_pin", { name = alert.id })
-			elseif action == "Skills" then M.show("Skills")
 			end
 		end,
 		draft_key = function() return desktop:get().token end,

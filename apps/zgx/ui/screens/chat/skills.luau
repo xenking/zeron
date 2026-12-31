@@ -39,11 +39,13 @@ function M.session(j)
 end
 
 function M.can_once(j)
+	if not j then return false end
 	local cap = if j.running then "queued_prompt_active_skill" else "skill_message_v1"
 	return table.find(j.capabilities or {}, cap) ~= nil
 end
 
 function M.available(j)
+	if not j then return false end
 	local context = M.context(j)
 	if #(context.pinned or {}) > 0 or #(context.pending or {}) > 0 then return true end
 	local caps = j.capabilities or {}
@@ -65,7 +67,7 @@ end
 
 function M.select(c, name, pin)
 	local s = c.state:peek()
-	if not s.j or not s.j.online or s.managed or s.j.read_only or s.draft.uncertain then return end
+	if not s.j or not s.j.online or s.managed or s.j.read_only or not s.draft or s.draft.uncertain then return end
 	if pin and not table.find(s.j.capabilities or {}, "runtime_commands") or not pin and not M.can_once(s.j) then return end
 	if pin and M.session(s.j) then
 		c.cmd("pin_skill", { name = name, enabled = not M.pinned(s.j, name) })
@@ -137,74 +139,245 @@ local function each(get, build, key)
 end
 local function ctx(c) return M.context(c.j()) end
 local function advice(c) return ctx(c).advice or {} end
-local function current(c, owner)
-	local s = c.state:peek()
-	return s.token == owner and not s.managed and s.j.online and not s.j.read_only
+local function attached(s, token)
+	return s.token == token and not s.managed and s.j ~= nil and s.j.online and not s.j.read_only and s.draft ~= nil
 end
+local function current(c, owner) return attached(c.state:peek(), owner) end
 local function owner(c) return c.state:get().token end
 
-function M.panel(c)
-	local function suggestion() return advice(c).suggestion end
-	local function pin_line()
-		local pins = ctx(c).pinned or {}
-		return if #pins == 0 then "No confirmed session modes" else "Pinned · " .. table.concat(pins, ", ")
+-- A recommendation belongs to its session, even when another tab suggests
+-- a skill under the same name. The composer and inspector use this gate.
+function M.respond(c, token, id, action)
+	if not current(c, token) then return end
+	local j = c.state:peek().j
+	local a = M.context(j).advice or {}
+	if not M.session(j) then return end
+	if action == "unmute" then
+		if a.muted then c.cmd("suggestion", { action = action }) end
+	elseif id and not a.muted and (a.suggestion or {}).id == id
+		and (action == "accept" or action == "dismiss" or action == "mute") then
+		c.cmd("suggestion", { id = id, action = action })
 	end
-	return stack(
-		row(c.button("Refresh", function() M.refresh(c) end, "secondary", "skills-refresh")),
-		line(pin_line),
-		each(function() return ctx(c).pending or {} end, function(item)
-			local bound = owner(c)
-			return stack(line((if item.enabled then "Will pin " else "Will unpin ") .. item.name .. " after this turn · Awaiting Jcode"),
-				c.button("Cancel change", function() if current(c, bound) then c.cmd("cancel_pin", { name = item.name }) end end))
-		end, function(item) return owner(c) .. "/" .. item.name .. tostring(item.enabled) end),
-		each(function() return advice(c).mode_states or {} end, function(phase)
-			return stack(title(phase.mode .. " · " .. phase.label), line("Phase · " .. phase.state .. " · " .. phase.source))
-		end, function(p) return p.mode .. p.state .. p.label .. p.source end),
-		each(function()
-			local item = suggestion()
-			return if item and not advice(c).muted then { item } else {}
-		end, function(item)
-			local bound = owner(c)
-			local function reply(action)
-				if current(c, bound) and (suggestion() or {}).id == item.id then
-					c.cmd("suggestion", { id = item.id, action = action })
-				end
+end
+
+local function catalog(c, query)
+	local j, context = c.j(), ctx(c)
+	if not j or not c.state:get().draft then return {} end
+	local hints = context.advice or {}
+	local pick = if not hints.muted and M.session(j) and j.online and not j.read_only and not c.state:get().managed
+		then hints.suggestion else nil
+	local selected = c.skill:get()
+	local rows, byName = {}, {}
+	local function add(name)
+		if not byName[name] then
+			local item = { name = name, description = "", source = "", status = {} }
+			byName[name] = item
+			table.insert(rows, item)
+		end
+		return byName[name]
+	end
+	-- Merge active state before the catalog. A missing (e.g. project-local)
+	-- entry still needs to be removable, without offering to add it again.
+	if pick then add(pick.skill).suggestion = pick end
+	if selected ~= "" then
+		local item = add(selected)
+		item.selected = true
+		item.draftPin = c.pinned:get()
+	end
+	for _, change in ipairs(context.pending or {}) do add(change.name).change = change end
+	for _, name in ipairs(context.pinned or {}) do add(name).pinned = true end
+	for _, phase in ipairs(hints.mode_states or {}) do
+		local item = add(phase.mode)
+		item.icon = select(2, M.info({ name = phase.mode, icon = phase.icon }))
+		item.phase = "Phase · " .. phase.state .. " · " .. phase.source
+		table.insert(item.status, phase.label)
+	end
+	for _, entry in ipairs(j.skills or {}) do
+		local name, icon, mode = M.info(entry)
+		if not name or name == "" then continue end
+		local item = add(name)
+		item.available = true
+		item.icon = item.icon or icon or (if mode then "pin" else nil)
+		if type(entry) == "table" then
+			if item.description == "" then item.description = entry.description or "" end
+			if item.source == "" then item.source = entry.source or "" end
+		end
+	end
+	local filtered = {}
+	for _, item in ipairs(rows) do
+		local reason = if item.suggestion then item.suggestion.reason or "" else ""
+		if query ~= "" and not string.find(string.lower(item.name .. " " .. item.description .. " " .. item.source .. " " .. reason), query, 1, true) then
+			continue
+		end
+		local status = item.status
+		if item.selected then
+			table.insert(status, 1, if item.draftPin then "Pinned to draft" else "Next prompt only")
+		end
+		if item.change then
+			table.insert(status, 1, if item.change.enabled then "Pin after this turn" else "Unpin after this turn")
+		elseif item.pinned then
+			table.insert(status, 1, "Pinned")
+		end
+		item.status = table.concat(status, " · ")
+		item.summary = string.gsub(item.description, "%s+", " ")
+		item.reason = reason
+		item.icon = item.icon or select(2, M.info(item.name)) or "magic-stick"
+		table.insert(filtered, item)
+	end
+	return filtered
+end
+
+local function catalogPanel(c, token)
+	local search, offset, expanded = ui.use_state(""), ui.use_state(0), ui.use_state("")
+	local function query() return string.lower(string.match(search:get(), "^%s*(.-)%s*$")) end
+	local items = ui.computed(function() return catalog(c, query()) end)
+	ui.effect(function()
+		search:get()
+		offset:set(0)
+	end)
+	local function blocked(s)
+		return not attached(s, token) or s.draft.uncertain == true
+	end
+	local function locked() return blocked(c.state:get()) end
+	local function skillRow(first, _, state)
+		local name = first.name
+		local function item() return state:get() end
+		local function clear()
+			if not blocked(c.state:peek()) and c.skill:peek() == name then
+				c.skill:set("")
+				c.pinned:set(false)
 			end
-			return stack(title("Jcode recommendation · " .. item.skill),
-				line(function()
-					for _, entry in ipairs(c.j().skills or {}) do
-						if type(entry) == "table" and entry.name == item.skill and entry.source then
-							return "Skill source · " .. entry.source
-						end
-					end
-					return "Source · Jcode suggestion judge"
+		end
+		local function choose(pin)
+			if blocked(c.state:peek()) then return end
+			local value = state:peek()
+			if not value.available and not (pin and value.pinned) then return end
+			M.select(c, name, pin)
+			if string.match(c.text:peek(), "^/[^%s]*$") then c.text:set("") end
+		end
+		local function open() return expanded:get() == name end
+		local function hasDetails()
+			return item().description ~= "" or item().source ~= "" or item().phase ~= nil
+		end
+		local function pinned() return item().pinned or item().draftPin or false end
+		local function headline(button)
+			local props = { id = "skill-title-" .. name, grow = 1, basis = 0, min_w = 0, items = "center",
+				gap = "$space.2", px = "$space.1", py = "$space.1",
+				ds.Icon { name = function() return item().icon end, size = 16,
+					color = function() return if pinned() or item().selected or item().suggestion then "$accent" else "$text.secondary" end },
+				ui.column { grow = 1, basis = 0, min_w = 0,
+					ui.row { w_full = true, min_w = 0, items = "center", gap = "$space.1",
+						ds.Text { name, weight = "$font.weight.medium", min_w = 0, truncate = true },
+						if button then ds.Icon { name = function() return if open() then "alt-arrow-down" else "alt-arrow-right" end,
+							size = 11, color = "$text.tertiary" } else nil,
+					},
+					ui.show(function() return item().status ~= "" end, function()
+						return ds.Text { function() return item().status end, style = "caption", tone = "accent",
+							w_full = true, truncate = true }
+					end),
+					ui.show(function() return not open() and not item().suggestion and item().status == "" and item().summary ~= "" end, function()
+						return ds.Text { function() return item().summary end, id = "skill-summary-" .. name,
+							style = "caption", tone = "secondary", truncate = true, w_full = true }
+					end),
+				},
+			}
+			if not button then return ui.row(props) end
+			props.label, props.expanded, props.cursor = "Details for " .. name, open, "pointer"
+			props.bg, props.hover, props.rounded = "#00000000", { bg = "$hover" }, "$radius.md"
+			props.on_click = function() expanded:set(if open() then "" else name) end
+			return ui.button(props)
+		end
+		return ui.column { id = "skill-row-" .. name, w_full = true, min_w = 0, shrink = 0, py = "$space.1",
+			rounded = "$radius.md", bg = function() return if item().suggestion then "$zeron.secondary.bg" else "#00000000" end,
+			ui.row { w_full = true, min_w = 0, items = "center", gap = "$space.1", pr = "$space.1",
+				ui.show(hasDetails, function() return headline(true) end, function() return headline(false) end),
+				ui.show(function() return item().selected end, function()
+					-- Clearing a draft selection never requires the skill to remain in the catalog.
+					local function label() return if item().draftPin then "Unpin from draft" else "Clear skill" end
+					return ds.IconButton { id = "skill-clear-" .. name, icon = "close", label = label, tooltip = label,
+						size = "sm", disabled = locked, on_click = clear }
+				end, function()
+					return ui.show(function()
+						return item().available and M.can_once(c.j()) and not item().suggestion
+					end, function()
+						return ds.Button { "Use once", id = "skill-use-" .. name, size = "xs", tone = "ghost",
+							disabled = locked, on_click = function() choose(false) end }
+					end)
 				end),
-				line(item.reason),
-				row(c.button("Queue once", function() reply("accept") end, "secondary", "skill-accept"),
-					c.button("Dismiss", function() reply("dismiss") end),
-					c.button("Mute", function() reply("mute") end)))
-		end, function(item) return owner(c) .. "/" .. item.id end),
-		ui.show(function() return advice(c).muted == true end,
-			c.button("Resume skill suggestions", function() c.cmd("suggestion", { action = "unmute" }) end)),
-		line(function() return ctx(c).notice or "" end),
-		ui.show(function() return c.skill:get() ~= "" end, function()
-			return row(line(function() return c.skill:get() .. (if c.pinned:get() then " · Pinned to draft" else " · Next prompt only") end),
-				c.button("Clear skill", function() c.skill:set("") c.pinned:set(false) end))
+				ui.show(function() return item().change ~= nil end, function()
+					return ds.IconButton { id = "skill-cancel-" .. name, icon = "close", label = "Cancel change", size = "sm",
+						disabled = locked, on_click = function()
+							if not blocked(c.state:peek()) and state:peek().change then c.cmd("cancel_pin", { name = name }) end
+						end }
+				end, function()
+					return ui.show(function()
+						return c.j() and not item().draftPin and c.has("runtime_commands") and (item().available or item().pinned == true)
+					end, function()
+						local function label() return (if pinned() then "Unpin " else "Pin ") .. name end
+						return ds.IconButton { id = "skill-pin-" .. name, icon = "pin", label = label, tooltip = label,
+							size = "sm", lit = pinned, disabled = locked, on_click = function() choose(true) end }
+					end)
+				end),
+			},
+			ui.show(function() return open() and hasDetails() end, function()
+				return ui.column { id = "skill-details-" .. name, w_full = true, min_w = 0, pl = 28, pr = "$space.2", pb = "$space.1",
+					ui.show(function() return item().description ~= "" end, function()
+						return line(function() return item().description end)
+					end),
+					ui.show(function() return item().phase ~= nil end, function()
+						return line(function() return item().phase or "" end)
+					end),
+					ui.show(function() return item().source ~= "" end, function()
+						return ds.Text { function() return "Source · " .. item().source end, style = "caption", tone = "tertiary",
+							w_full = true, wrap = true, selectable = true }
+					end),
+				}
+			end),
+			ui.presence(function() return (item().suggestion or {}).id end, function(id)
+				local function answer(action) return function() M.respond(c, token, id, action) end end
+				return ui.column { w_full = true, min_w = 0, px = "$space.2", pb = "$space.1", gap = "$space.1",
+					ds.Text { function() return "Suggested" .. (if item().source ~= "" and not open() then " · " .. item().source else "") end,
+						style = "label", tone = "accent", w_full = true, truncate = true },
+					line(function() return item().reason end),
+					ui.row { w_full = true, items = "center", justify = "end", gap = "$space.1", flex_wrap = true,
+						ds.Button { "Mute", size = "xs", tone = "ghost", on_click = answer("mute") },
+						ds.Button { "Dismiss", size = "xs", tone = "ghost", on_click = answer("dismiss") },
+						ds.Button { "Queue once", id = "skill-accept", size = "xs", tone = "primary", on_click = answer("accept") },
+					},
+				}
+			end, { w_full = true }),
+		}
+	end
+	return ui.column { w_full = true, grow = 1, basis = 0, min_h = 0, gap = "$space.2",
+		ui.row { w_full = true, min_w = 0, items = "center", gap = "$space.2",
+			ui.column { grow = 1, basis = 0, min_w = 0,
+				ds.TextField { input_id = "skills-search", value = search, icon = "search", size = "sm", w_full = true,
+					placeholder = "Search skills", clearable = true, escape_clears = true },
+			},
+			ds.IconButton { icon = "refresh", id = "skills-refresh", size = "sm", shrink = 0, label = "Refresh skills",
+				disabled = function() return locked() or not (M.session(c.j()) or c.has("draft_skills")) end,
+				on_click = function() if not blocked(c.state:peek()) then M.refresh(c) end end },
+		},
+		ui.show(function() return advice(c).muted == true and not locked() and M.session(c.j()) end, function()
+			return ds.Button { "Resume skill suggestions", size = "xs", tone = "secondary", self = "start",
+				on_click = function() M.respond(c, token, nil, "unmute") end }
 		end),
-		title("Available skills"),
-		each(function() return c.j().skills or {} end, function(entry)
-			local name = M.info(entry)
-			local bound = owner(c)
-			local function choose(pin)
-				if not current(c, bound) then return end
-				M.select(c, name, pin)
-				if string.match(c.text:peek(), "^/[^%s]*$") then c.text:set("") end
-			end
-			return stack(title(name), line(if type(entry) == "table" then entry.description or "" else ""),
-				row(c.button("Use once", function() choose(false) end, "secondary"),
-					c.button(function() return if M.pinned(c.j(), name) then "Unpin" else "Pin" end, function() choose(true) end)))
-		end, function(entry) return owner(c) .. "/" .. M.info(entry) end)
-	)
+		ui.show(function() return (ctx(c).notice or "") ~= "" end, function()
+			return line(function() return ctx(c).notice or "" end)
+		end),
+		ui.show(function() return #items:get() == 0 end, function()
+			return ds.Text { function() return if query() == "" then "No skills available" else "No matching skills" end,
+				style = "caption", tone = "secondary", w_full = true, align = "center", py = "$space.3" }
+		end),
+		ui.list { id = "skills-list", data = items, key = "name", row = skillRow, measured = true,
+			height = 50, offset = offset, w_full = true, grow = 1, basis = 0, min_h = 0 },
+	}
+end
+
+function M.panel(c)
+	return ui.presence(function() return owner(c) end, function(token)
+		return catalogPanel(c, token)
+	end, { w_full = true, grow = 1, basis = 0, min_h = 0 })
 end
 
 local function tools(source)

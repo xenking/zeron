@@ -444,6 +444,158 @@ fn astra(state: &mut Value) {
 }
 
 #[test]
+fn picker_inline_controls_are_centered_and_click_independently() {
+    for (width, height, shot) in [
+        (1320, 846, "picker-inline"),
+        (760, 610, "picker-inline-narrow"),
+        (664, 610, "picker-inline-compact"),
+    ] {
+        window(|app, state, trace| {
+            astra(state);
+            state["j"]["effort"] = json!("medium");
+            state["j"]["speed"] = json!("standard");
+            crate::desktop::model_preference_keys(
+                "host",
+                state["j"]["routes"].as_array_mut().unwrap(),
+            );
+            app.host
+                .window_size(app.ui.runtime.signal((width as f32, height as f32)));
+            app.ui
+                .scene
+                .borrow_mut()
+                .resize(width as f32, height as f32);
+            publish(app, state);
+            app.frames(24);
+            app.click("#composer-model");
+            app.frames(28);
+            capture(app, shot, width, height);
+
+            let row = app.bounds(r#"role:option "GPT-6.3 Astra""#);
+            let next = app.bounds(r#"role:option "GPT-5.3 Codex""#);
+            let menu = app.bounds("#model-picker-account");
+            let min_width = (width as f32 - 68.).min(630.);
+            assert!(
+                menu.width > min_width && menu.x >= 8. && menu.x + menu.width <= width as f32 - 8.,
+                "{width} {menu:?}"
+            );
+            assert!(next.y - row.y <= row.height + 3., "{row:?} / {next:?}");
+            let star = r#"role:option "GPT-6.3 Astra" >> role:button "Star""#;
+            let mut end = row.x + 130.;
+            for target in [
+                r#"role:radio "Effort · Low""#,
+                r#"role:radio "Effort · Medium""#,
+                r#"role:radio "Effort · High""#,
+                r#"role:radio "Effort · Extra high""#,
+                r#"role:radio "Effort · Max""#,
+                r#"role:radio "Effort · Persistent""#,
+                "#model-picker-standard",
+                "#model-picker-fast",
+                "#model-picker-ultrafast",
+                star,
+            ] {
+                let hit = app.bounds(target);
+                assert!(
+                    hit.width >= 24. && hit.height >= 24. && hit.x >= end - 0.5,
+                    "{target} {hit:?} after {end}"
+                );
+                assert!(
+                    (hit.y + hit.height / 2. - row.y - row.height / 2.).abs() <= 1.,
+                    "{target} {hit:?} vs {row:?}"
+                );
+                end = hit.x + hit.width;
+            }
+            assert!(end <= row.x + row.width);
+            let medium = app.bounds(r#"role:radio "Effort · Medium""#);
+            assert_eq!(medium.width > 40., width == 1320, "{medium:?}");
+            app.click(r#"role:radio "Effort · High""#);
+            app.frames(8);
+            app.click("#model-picker-fast");
+            app.frames(8);
+            app.click(star);
+            app.frames(8);
+            assert!(app.shown(r#"role:option "GPT-6.3 Astra" >> role:button "Unstar""#));
+            let events = trace.borrow();
+            let writes = events
+                .iter()
+                .map(|event| &event["arg"])
+                .filter(|arg| {
+                    matches!(
+                        arg["kind"].as_str(),
+                        Some("effort" | "speed" | "route" | "set_model")
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(writes.len(), 2, "{writes:?}");
+            assert_eq!(writes[0]["effort"], "high");
+            assert_eq!(writes[1]["mode"], "fast");
+        });
+    }
+}
+
+#[test]
+fn picker_inline_controls_follow_external_selection_with_the_filter_open() {
+    window(|app, state, trace| {
+        sample(state);
+        publish(app, state);
+        app.click("#composer-model");
+        app.frames(28);
+        app.click(r#"role:tab "OpenAI""#);
+        let search = r#"role:textbox "Search""#;
+        app.fill(search, "GPT-5");
+        app.frames(12);
+
+        // Keep both options visible and in the same order while the host
+        // updates its selection, without a click or a menu remount.
+        let check = |app: &mut zgx_script::testing::TestApp, model: &str| {
+            assert_eq!(app.text(search), "GPT-5");
+            for (id, label) in [("gpt-5.4", "GPT-5.4"), ("gpt-5.3-codex", "GPT-5.3 Codex")] {
+                let row = format!(r#"role:option "{label}""#);
+                let selected = id == model;
+                assert!(app.shown(&row), "{}", app.tree());
+                let node = app.find(&row).unwrap();
+                assert_eq!(
+                    app.ui.semantics.borrow().get(node).unwrap().selected,
+                    Some(selected),
+                    "{row}"
+                );
+                for control in [
+                    r#"role:radio "Effort · High""#,
+                    r#"role:radio "Speed · Fast""#,
+                ] {
+                    let target = format!("{row} >> {control}");
+                    assert_eq!(app.shown(&target), selected, "{target}");
+                }
+            }
+        };
+        check(app, "gpt-5.4");
+        state["j"]["model"] = json!("gpt-5.3-codex");
+        publish(app, state);
+        app.frames(12);
+        check(app, "gpt-5.3-codex");
+        capture(app, "picker-inline-switched", 1320, 846);
+        app.click(r#"role:option "GPT-5.3 Codex" >> role:radio "Effort · Medium""#);
+        app.frames(8);
+        state["j"]["model"] = json!("gpt-5.4");
+        publish(app, state);
+        app.frames(12);
+        check(app, "gpt-5.4");
+        let events = trace.borrow();
+        let writes = events
+            .iter()
+            .map(|event| &event["arg"])
+            .filter(|arg| {
+                matches!(
+                    arg["kind"].as_str(),
+                    Some("effort" | "speed" | "route" | "set_model")
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        assert_eq!(writes[0]["effort"], "medium");
+    });
+}
+
+#[test]
 fn model_toolbar_does_not_downgrade_ultrafast_or_mix_speed_with_effort() {
     window(|app, state, trace| {
         astra(state);

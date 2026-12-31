@@ -115,6 +115,8 @@ function M.duration(c, prefix)
 		end
 		local function apply() choose(value()) end
 		return ui.row { w_full = true, items = "center", gap = 2, flex_wrap = true,
+			px = if prefix == "model" then "$space.2" else nil,
+			py = if prefix == "model" then "$space.1" else nil,
 			ds.Icon { name = "clock-circle", color = "$text.secondary", size = 14 },
 			ui.row { items = "center", gap = 2, table.unpack(buttons) },
 			ui.div { grow = 1 },
@@ -135,45 +137,64 @@ function M.duration(c, prefix)
 	end)
 end
 
+local function picker_width()
+	local size = ui.window and ui.window.size and ui.window.size:get()
+	local width = (size and size.width) or 760
+	-- Spend the outer margins before clipping the active model's label.
+	return math.min(width - 56, math.clamp(math.floor(width * 0.88), 660, 720))
+end
+
+local function source_width()
+	-- Leave the model column room for the full effort and speed ladders.
+	return math.clamp(picker_width() - 484, 150, 184)
+end
+
 local function levels(c)
 	local function efforts() return Routes.efforts(c.j()) end
 	local function speeds() return Routes.speeds(c.j()) end
 	local function bg(selected)
 		return function() return if selected() then "$zeron.menu.selected" else "#00000000" end
 	end
+	local function label_fits()
+		local count = #efforts() + (if Routes.show_speed(c.j()) then #speeds() else 0)
+		-- Leave room for the model name, its logo, the star and the label
+		-- before spending 24px plus a 2px gap per offered setting.
+		return picker_width() - source_width() - count * 26 >= 288
+	end
 	return ui.show(function() return not Routes.blocked(c.j()) and (#efforts() > 0 or Routes.show_speed(c.j())) end, function()
-		return ui.column { w_full = true, px = "$space.1", pb = "$space.1", gap = "$space.1",
-			ui.row { w_full = true, gap = "$space.1", items = "center", flex_wrap = true,
-				ui.each(ui.computed(efforts), function(value)
-					local function selected() return (c.j().effort or "default") == value end
-					local name = M.name(value)
+		return ui.row { id = "model-picker-controls", h = 24, shrink = 0, items = "center", gap = "$space.2",
+			ui.each(ui.computed(efforts), function(value)
+				local function selected() return (c.j().effort or "default") == value end
+				local name = M.name(value)
+				return ds.Button {
+					label = "Effort · " .. name, tooltip = "Reasoning effort · " .. name,
+					size = "xs", px = "$space.1", shrink = 0, tone = "ghost", gap = "$space.1",
+					role = "radio", checked = selected, bg = bg(selected),
+					on_click = function() M.choose(c, "effort", value) end,
+					ds.Icon { name = M.icon(value), size = 16, color = M.ink(value) },
+					ui.show(function() return selected() and label_fits() end,
+						ui.text { name, color = "$text.primary" }),
+				}
+			end, { key = function(v) return v end, direction = "row", items = "center", gap = 2 }),
+			ui.show(function() return #efforts() > 0 and Routes.show_speed(c.j()) end,
+				ui.div { w = 1, h = 14, bg = "$border" }),
+			ui.show(function() return Routes.show_speed(c.j()) end, function()
+				return ui.each(ui.computed(speeds), function(mode)
+					local function selected() return (c.j().speed or "standard") == mode end
+					local name = M.speedName(mode)
 					return ds.Button {
-						label = "Effort · " .. name, tooltip = name, size = "xs", px = "$space.1",
-						tone = "ghost", gap = "$space.1", role = "radio", checked = selected, bg = bg(selected),
-						on_click = function() M.choose(c, "effort", value) end,
-						ds.Icon { name = M.icon(value), size = 16, color = M.ink(value) },
-						ui.show(selected, ui.text { name, color = "$text.primary" }),
+						id = "model-picker-" .. mode, label = "Speed · " .. name,
+						tooltip = function() return if Routes.unverified(c.j(), mode)
+							then name .. " · Paid, eligibility unverified" else "Speed · " .. name end,
+						size = "xs", icon = true, shrink = 0, tone = "ghost", role = "radio", checked = selected, bg = bg(selected),
+						on_click = function() M.choose(c, "speed", mode) end,
+						if mode == "standard" then ui.text { "1×", color = function()
+							return if selected() then "$text.primary" else "$text.secondary" end }
+						else ds.Icon { name = M.bolt(mode), size = 16,
+							color = function() return if selected() then "$warning" else "$text.secondary" end },
 					}
-				end, { key = function(v) return v end, direction = "row", flex_wrap = true, items = "center", gap = 2 }),
-				ui.div { grow = 1 },
-				ui.show(function() return Routes.show_speed(c.j()) end, function()
-					return ui.each(ui.computed(speeds), function(mode)
-						local function selected() return (c.j().speed or "standard") == mode end
-						local name = M.speedName(mode)
-						return ds.Button {
-							id = "model-picker-" .. mode, label = "Speed · " .. name,
-							tooltip = function() return if Routes.unverified(c.j(), mode)
-								then name .. " · Paid, eligibility unverified" else name end,
-							size = "xs", px = "$space.1", tone = "ghost", role = "radio", checked = selected, bg = bg(selected),
-							on_click = function() M.choose(c, "speed", mode) end,
-							if mode == "standard" then ui.text { "1×" }
-							else ds.Icon { name = M.bolt(mode), size = 16,
-								color = function() return if selected() then "$warning" else "$text.secondary" end },
-						}
-					end, { key = function(v) return v end, direction = "row", gap = 2, items = "center" })
-				end),
-			},
-			M.duration(c, "model"),
+				end, { key = function(v) return v end, direction = "row", gap = 2, items = "center" })
+			end),
 		}
 	end)
 end
@@ -236,7 +257,7 @@ local function sources(current, starred, models, input, limit, height)
 		end
 		return false
 	end
-	return ui.column { w = 184, p = "$space.1", gap = "$space.1", shrink = 0,
+	return ui.column { w = source_width, p = "$space.1", gap = "$space.1", shrink = 0,
 		ds.TextField { value = search, placeholder = "Sources", input_id = "model-sources", icon = "search",
 			input_ref = input, on_key = keys, on_focus_change = function(inside)
 				focused:set(inside)
@@ -341,13 +362,11 @@ function M.browser(c)
 		return (not j.route_pin or j.model == id) and provider_choice(j, id, source) and Routes.supports_pending(j,id)
 	end
 	return {
-		details = function() return levels(c) end,
+		controls = function() return levels(c) end,
+		details = function() return M.duration(c, "model") end,
 		resize = { id = "model-resize", label = "Resize model list", chrome = 100,
 			side_height = function() return source_height:get() end },
-		width = function()
-			local size = ui.window and ui.window.size and ui.window.size:get()
-			return math.min(564, (size and size.width or 760) - 24)
-		end,
+		width = picker_width,
 		enabled = enabled,
 		selected = selected,
 		visible = function(id, source)

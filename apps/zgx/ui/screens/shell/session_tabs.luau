@@ -23,6 +23,8 @@ local by_session = if jcode then ui.computed(function()
 end) else nil
 
 local TAB_H, SLOT, LABEL_MAX, TILE = 28, 20, 160, 20
+local TAB_INSET, STATUS_W = 4, 16
+local LABEL_FADE = if jcode then 9 else nil
 local SLIDE = { duration = 150, ease = "out(3)" }
 local FADE, FADE_RATE = if jcode then 12 else 36, 12
 local STACK = 3
@@ -284,7 +286,7 @@ local function pane_tile(id: string, place: number): Node
 	end, { w = TILE, h = TILE, shrink = 0, enter = tile_enter, exit = tile_exit })
 end
 
-local function tile(id: string): Node
+local function tile(id: string, ref: any): Node
 	local function count(): number
 		return #stack_of(id)
 	end
@@ -314,6 +316,7 @@ local function tile(id: string): Node
 		}
 	end
 	local shown_places: { any } = {
+		ref = ref,
 		relative = true,
 		shrink = 0,
 		h = TILE,
@@ -366,7 +369,7 @@ local function still_face(key: string): Node
 		gap = if jcode then "$zeron.space.hair" else "$zeron.space.tight",
 		items = "center",
 		ui.div(places),
-		ds.FadeText { title(key), fade = if jcode then 6 else nil, max_w = LABEL_MAX, min_w = 0, grow = 1, text_size = "$font.size.sm", weight = "$font.weight.medium" },
+		ds.FadeText { title(key), fade = LABEL_FADE, max_w = LABEL_MAX, min_w = 0, grow = 1, text_size = "$font.size.sm", weight = "$font.weight.medium" },
 	}
 end
 
@@ -376,6 +379,8 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 	local hovered = ui.use_state(false)
 	local held = ui.use_state(false)
 	local own = ui.ref()
+	local leading = if jcode then ui.ref() else nil
+	local caption = if jcode then ui.ref() else nil
 	tab_refs[id] = own
 	ui.on_cleanup(function()
 		if tab_refs[id] == own then
@@ -435,9 +440,21 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 			selected = active,
 			h = TAB_H,
 			shrink = 0,
-			min_w = if jcode then 52 else nil,
-			pl = ui.raw(4, "as far in as the tile is from its top"),
-			pr = ui.raw(4, "the tab's inset"),
+			-- The button borrows caption space. Measure the current unshrunk
+			-- text so a rename or a new question under the pointer still
+			-- occupies exactly the width the tab would have at rest.
+			w = if jcode then function(): any
+				if not hovered:get() then return "auto" end
+				local gap = (ui.theme.get("zeron.space.hair") :: number?) or 2
+				local label = math.min(LABEL_MAX, caption.width or 0)
+				local status = if tab_state(id) then gap + STATUS_W else 0
+				return ui.raw(TAB_INSET * 2 + (leading.width or TILE) + gap + label + status, "tab without close button")
+			end else nil,
+			min_w = if jcode then function(): number
+				return ui.raw(if tab_state(id) then 88 else 70, "room for one glyph beside the close button")
+			end else nil,
+			pl = ui.raw(TAB_INSET, "as far in as the tile is from its top"),
+			pr = ui.raw(TAB_INSET, "the tab's inset"),
 			gap = if jcode then "$zeron.space.hair" else "$zeron.space.tight",
 			items = "center",
 			rounded = "$radius.lg",
@@ -522,21 +539,16 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 			TabStrip.Wash(function(): boolean
 				return (hovered:get() or held:get()) and not active()
 			end),
-			-- Reuse the leading icon on hover. The close target never
-			-- clips the title, hides a question or moves adjacent tabs.
-			if jcode then ui.row {
-				relative = true, shrink = 0, items = "center",
-				ui.row { opacity = function() return if hovered:get() then 0 else 1 end, tile(id) },
-				ui.show(function() return hovered:get() end, function()
-					return ui.div { absolute = true, left = 0, top = 0, close_button() }
-				end),
-			} else tile(id),
+			tile(id, leading),
 			ds.FadeText {
 				function(): string
 					return title(id)
 				end,
 				scroll_hover = if jcode then hovered else nil,
-				fade = if jcode then 6 else nil,
+				text_ref = caption,
+				fade = LABEL_FADE,
+				fade_start = if jcode then 0 else nil,
+				shrink = if jcode then 1 else nil,
 				max_w = LABEL_MAX,
 				min_w = 0,
 				text_size = "$font.size.sm",
@@ -544,7 +556,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 			},
 			ui.show(function() return not jcode or tab_state(id) ~= nil end, function()
 				return ui.row {
-					w = if jcode then 16 else SLOT,
+					w = if jcode then STATUS_W else SLOT,
 					h = SLOT,
 					shrink = 0,
 					items = "center",
@@ -562,6 +574,9 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 					end, { shrink = 0 }),
 				}
 			end),
+			if jcode then ui.show(function() return hovered:get() end, function()
+				return ui.row { shrink = 0, close_button() }
+			end) else nil,
 		},
 	}
 end)

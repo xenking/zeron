@@ -18,14 +18,15 @@ local BOX = {
 }
 
 return ui.component(function(props: { [any]: any }): Node
-	local clip, text = ui.ref(), ui.ref()
+	local clip, text = ui.ref(), props.text_ref or ui.ref()
 	local fade = props.fade or 24
+	local fade_start = props.fade_start or fade
 	local box: { [any]: any } = {}
 	local style: { [any]: any } = {}
 	for k, v in props do
 		if BOX[k] then
 			box[k] = v
-		elseif k ~= "fade" and k ~= "roll" and k ~= "children" and k ~= "truncate" and k ~= "scroll_hover" then
+		elseif k ~= "fade" and k ~= "fade_start" and k ~= "roll" and k ~= "children" and k ~= "truncate" and k ~= "scroll_hover" and k ~= "text_ref" then
 			style[k] = v
 		end
 	end
@@ -41,6 +42,9 @@ return ui.component(function(props: { [any]: any }): Node
 	-- Translate only the ink, leaving the tab's bounds and hit target fixed.
 	local offset
 	if props.scroll_hover then
+		-- Equal-width renames still need to restart at the first glyph.
+		local content = if type(style[1]) == "function" then ui.computed(style[1]) else nil
+		if content then style[1] = function() return content:get() end end
 		local amount = ui.use_state(0)
 		offset = amount
 		local running
@@ -51,6 +55,7 @@ return ui.component(function(props: { [any]: any }): Node
 		ui.effect(function()
 			reset()
 			if not props.scroll_hover:get() or motion.reduced() then return end
+			if content then content:get() end
 			local width = clip.width or 0
 			local overflow = (text.width or 0) - width
 			if width > 0 and overflow > 0.5 then
@@ -70,7 +75,7 @@ return ui.component(function(props: { [any]: any }): Node
 	box.fade_x = function()
 		local over = (text.width or 0) - (clip.width or 0)
 		local shifted = if offset then offset:get() else 0
-		return { if shifted > 0.5 then fade else 0, if over - shifted > 0.5 then fade else 0 }
+		return { if shifted > 0.5 then fade_start else 0, if over - shifted > 0.5 then fade else 0 }
 	end
 	box[1] = inner
 	return ui.row(box)

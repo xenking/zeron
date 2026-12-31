@@ -378,6 +378,15 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   to inspect local MCP configuration and cached schema data. Explicit refresh
   and resource requests may start the configured server. Review its
   command and the resource before enabling it or attaching bytes.
+* **Skills** keeps the search field above a scrolling catalog. Select a name
+  to expand its description and source. The pin applies to the session.
+  **Use once** applies to the next message. A suggested skill appears in a
+  single line by the editor. Click its name for the reason and mute option,
+  choose **Queue once** to run it, or dismiss it with ×. In Skills, choose
+  **Resume skill suggestions** to undo mute for this session.
+* In the model picker, the highlighted row includes the available reasoning
+  levels, speeds and favorite star. Hover a symbol for its name. Persistent
+  reasoning has a separate duration editor when the server offers one.
 * Expand an [interactive reply](SURFACES.md) in place to inspect details.
   Use the microphone inside a feedback field to dictate into that field.
   Review the text before submitting. Closing the field invalidates its
@@ -497,11 +506,15 @@ Run from `apps/zgx` with a disposable directory in `ASTRA_TEST_RENDER`
 to save the native screenshots. The fixtures contain synthetic messages.
 
 ```sh
-ZGX_OFFSCREEN=1 ZGX_NO_ACTIVATE=1 ZGX_CLIPBOARD=memory justrust test --local="Native Zeron chat" --locked --rerun --bin astra -- transcript:: sidebar:: layout::tool_result desktop::acceptance::content:: desktop::acceptance::timeline:: desktop::acceptance::projects:: --test-threads=3
+ZGX_OFFSCREEN=1 ZGX_NO_ACTIVATE=1 ZGX_CLIPBOARD=memory justrust test --local="Native Zeron chat" --locked --rerun --bin astra -- transcript:: sidebar:: layout::tool_result desktop::acceptance::content:: desktop::acceptance::timeline:: desktop::acceptance::projects:: ui_tests::skill_hint:: ui_tests::skills::native_skills_ harness::routing_tests::menu:: --test-threads=3
 ```
 
 | Fixture | Check before shipping |
 | --- | --- |
+| `skill-hint-1320`, `skill-hint-664`, `skill-hint-overflow` | Queue once, dismiss, and open the reason next to the draft. A suggestion or pending pin never counts as an alert. A real error takes priority. Change tabs between pointer down and up without accepting either suggestion. |
+| `skills-advice`, `skills-advice-expanded`, `skills-catalog`, `skills-filtered`, `skills-search-narrow`, `skills-details`, `skills-draft` | Keep search fixed, filter by description, and expand a row for its complete text. Each skill and its primary action appear once. Check pin, cancel, mute and resume. Retain typed drafts and distinguish a single use from a confirmed pin. |
+| `picker-inline`, `picker-inline-narrow`, `picker-inline-compact`, `picker-inline-switched`, `model-astra` | At 1320, 760 and 664 px the highlighted model has one centered row and no checkmark. Keep icons, speed and star independently clickable. With the filter active, an external selection moves the controls to the new row. Collapse the effort label as space runs out. Check the duration field only for Persistent. |
+| `tabs-compact-hover`, `tabs-status-hover` | Keep the leading icon visible. Close appears on the right on hover, after any status. Compare neighbor positions and spacing with idle tabs. Only a clipped title fades at its right edge and the final letters become visible when scrolling ends. |
 | `history-folded`, `history-unfolded` | Reopen existing history in both modes. Full lists work in order. Clean offers one disclosure. The final answer appears once. Switching modes preserves the draft and reading position. |
 | `deliverable-full`, `deliverable-clean` | Switch Full → Clean → Full → Clean with an Ask, tools on both sides, a file link, later checks and a second answer. Repeat with a home-relative path in inline code. The decision, file, follow-up and draft survive every switch. Reopening work restores calls in their original positions. |
 | `transcript-document-menu` | Click local links, quoted and inline paths, including spaces and percent escapes. Check Open and Show in Finder target the same file. Exercise missing files, remote paths and executable exclusions. |

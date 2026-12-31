@@ -303,6 +303,7 @@ mod layout;
 mod rail;
 mod resize_dock;
 mod resize_model;
+mod skill_hint;
 mod skills;
 
 mod appearance;

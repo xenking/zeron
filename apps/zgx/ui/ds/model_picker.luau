@@ -54,6 +54,7 @@ export type Browser = {
 	pick: (model: string, source: string) -> boolean,
 	enabled: (model: string, source: string) -> boolean,
 	selected: (source: string?) -> boolean,
+	controls: (() -> Node)?,
 	details: (() -> Node)?,
 }
 export type Props = {
@@ -428,12 +429,13 @@ return ui.component(function(props: Props): Node
 	})
 
 	local function star(item: Dropdown.Item, lit: () -> boolean): Node
+		local function label(): string
+			return locale.s(if starred(item.value) then "ds.model_picker.unstar" else "ds.model_picker.star")
+		end
 		local button: icon_button.Props = {
-			label = function(): string
-				return locale.s(if starred(item.value) then "ds.model_picker.unstar" else "ds.model_picker.star")
-			end,
-			tooltip = false,
-			size = "sm",
+			label = label,
+			tooltip = if browser then label else false,
+			size = if browser then "md" else "sm",
 			tone = "quiet",
 			self = "center",
 			color = function()
@@ -866,10 +868,9 @@ return ui.component(function(props: Props): Node
 				row, browser.details() }
 		end else nil,
 		trailing_item = if browser then function(item, lit)
-			return ui.row { items = "center", gap = "$space.1",
-				ui.show(function() return shown_model:get() == item.value end,
-					Icon { name = "check", size = 13, color = "$text.primary" }),
-				star(item,lit),
+			return ui.row { items = "center", shrink = 0, gap = "$space.2",
+				if item.details and browser.controls then browser.controls() else nil,
+				star(item, lit),
 			}
 		end else star,
 		empty = function(q: string): Dropdown.Empty
@@ -906,7 +907,7 @@ return ui.component(function(props: Props): Node
 		on_choose = function(v: string)
 			if browser then
 				if not browser.pick(v, viewed()) and props.on_model then props.on_model(v) end
-				-- The host owns the checkmark, including deferred or rejected changes.
+				-- The host owns selection, including deferred or rejected changes.
 				shown_model:set(in_source())
 				return
 			end

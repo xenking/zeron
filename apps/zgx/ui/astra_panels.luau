@@ -346,7 +346,7 @@ local function swarm(c)
     return approvals.swarm(c,formatted)
 end
 
-function M.view(c)
+local function scrolling(c)
     return ui.column {grow=1,basis=0,gap="$space.2",min_h=0,w_full=true,
         ui.scroll {grow=1,basis=0,w_full=true,
             ui.switch(c.panel,{
@@ -354,8 +354,7 @@ function M.view(c)
                 Routing=function()return routes.routing(c)end, Cache=function()return routes.cache(c,formatted)end,
                 Topics=function()return topics(c)end, Usage=function()return routes.usage(c)end,
                 Context=function()return context(c)end,Results=function()return results(c)end,
-                Swarm=function()return swarm(c)end,Todos=function()return swarm(c)end,Skills=function()return skills.panel(c)end,
-                Mode=function()return skills.panel(c)end,Tools=function()return skills.tools(c)end,
+                Swarm=function()return swarm(c)end,Todos=function()return swarm(c)end,Tools=function()return skills.tools(c)end,
                 Queue=function()
                     return column(ui.show(function()return c.j().rollout~=nil end,function()
                         return card(line(function()return c.j().rollout or ""end),
@@ -409,5 +408,10 @@ function M.view(c)
             end)
         },
     }
+end
+function M.view(c)
+    -- The skill list owns its viewport so the search field stays in place.
+    local function catalog() return skills.panel(c) end
+    return ui.switch(c.panel, { Skills=catalog, Mode=catalog }, function() return scrolling(c) end)
 end
 return M

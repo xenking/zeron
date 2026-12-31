@@ -198,14 +198,38 @@ fn native_skills_show_pending_changes_phase_source_and_complete_advice() {
     show(&mut app, "Skills");
     let tree = app.tree();
     for label in [
-        "Will pin review",
-        "Testing",
-        "todo",
-        "Skill source · project",
+        "Pin after this turn",
+        "Pinned · Testing",
+        "Suggested · project",
         "The second change has no regression coverage.",
     ] {
         assert!(tree.contains(label), "{label}: {tree}");
     }
+    assert_eq!(tree.matches("#skill-row-inspect").count(), 1);
+    assert!(app.find("#skill-cancel-review").is_some());
+    assert!(app.find("#skill-pin-plan").is_some());
+    capture(&mut app, "skills-advice", 1320, 840);
+    assert!(app.bounds("#skill-title-inspect").width > 200.);
+    assert!(app.bounds("#skill-title-plan").width > 200.);
+    app.click("#skill-title-plan");
+    app.frames(12);
+    assert!(app.tree().contains("Phase · test · todo"));
+    app.click("#skill-title-inspect");
+    app.frames(12);
+    assert!(app.find("#skill-details-plan").is_none());
+    assert!(app.find("#skill-details-inspect").is_some());
+    assert!(app.find("#skill-use-inspect").is_none());
+    assert!(app.find("#skill-accept").is_some());
+    assert!(app.tree().contains("Source · project"));
+    capture(&mut app, "skills-advice-expanded", 1320, 840);
+    app.click("#skill-cancel-review");
+    app.frames(5);
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|e| e["arg"]["kind"] == "cancel_pin" && e["arg"]["name"] == "review")
+    );
     app.click("#skill-accept");
     app.frames(5);
     assert!(
@@ -216,6 +240,212 @@ fn native_skills_show_pending_changes_phase_source_and_complete_advice() {
                 && e["arg"]["action"] == "accept"
                 && e["arg"]["id"] == "test-id")
     );
+}
+
+#[test]
+fn native_skills_follow_current_advice_and_confirmed_pins() {
+    let (mut app, mut state, events) = fixture(1320.);
+    let recommendation =
+        |id: &str| json!({"id":id,"skill":"inspect","reason":"Check the changes.","is_mode":false});
+    state["j"]["skill_context"]["advice"]["suggestion"] = recommendation("old");
+    apply(&mut app, &state);
+    show(&mut app, "Skills");
+    events.borrow_mut().clear();
+    app.click("#skills-refresh");
+    app.click("#skill-pin-plan");
+    app.frames(10);
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|e| e["arg"]["kind"] == "skill_catalog")
+    );
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|e| e["arg"]["kind"] == "pin_skill"
+                && e["arg"]["name"] == "plan"
+                && e["arg"]["enabled"] == false)
+    );
+    state["j"]["skill_context"]["advice"]["suggestion"] = recommendation("current");
+    apply(&mut app, &state);
+    app.click(r#"role:button "Mute""#);
+    app.frames(10);
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|e| e["arg"]["kind"] == "suggestion"
+                && e["arg"]["action"] == "mute"
+                && e["arg"]["id"] == "current")
+    );
+    state["j"]["skill_context"]["advice"]["muted"] = json!(true);
+    apply(&mut app, &state);
+    assert!(app.find("#skill-accept").is_none());
+    assert!(app.find("#skill-use-inspect").is_some());
+    app.click(r#"role:button "Resume skill suggestions""#);
+    app.frames(10);
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|e| e["arg"]["kind"] == "suggestion" && e["arg"]["action"] == "unmute")
+    );
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|e| e["op"] == "send" || e["arg"]["id"] == "old")
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn native_skills_search_and_details_stay_compact_and_keep_the_draft() {
+    let (mut app, mut state, events) = fixture(1320.);
+    prepare_text(&mut app, 1320, 840);
+    state["draft"]["text"] = json!("Check these changes");
+    state["draft"]["skill"] = json!("inspect");
+    let mut rows = vec![
+        json!({"name":"inspect","source":"project","description":"Review changes for regressions."}),
+        json!({"name":"plan","mode":true,"description":"Create a plan before changing files."}),
+        json!({"name":"release-notes","source":"workspace","description":format!("Summarize the changes since the last release.\n{}End of instructions.", "Compare commits against the previous tag. ".repeat(12))}),
+        json!({"name":"release-notes","source":"duplicate"}),
+        json!({"name":"code-review","description":"Review changed files and identify missing tests."}),
+        json!({"name":"write-docs","description":"Update public guides and examples."}),
+        json!({"name":"debug","description":"Trace an error to its source."}),
+    ];
+    rows.extend((0..50).map(|i| json!({"name":format!("project-{i:02}"),"description":"Inspect a project configuration without changing it."})));
+    state["j"]["skills"] = json!(rows);
+    apply(&mut app, &state);
+    show(&mut app, "Skills");
+    app.frames(18);
+    capture(&mut app, "skills-catalog", 1320, 840);
+    let tree = app.tree();
+    assert_eq!(
+        tree.matches("#skill-row-release-notes").count(),
+        1,
+        "{tree}"
+    );
+    assert!(
+        tree.contains("Next prompt only") && tree.contains("Pinned"),
+        "{tree}"
+    );
+    for noise in [
+        "No confirmed session modes",
+        "Available skills",
+        "duplicate",
+        "Jcode recommendation",
+    ] {
+        assert!(!tree.contains(noise), "{noise} in {tree}");
+    }
+    let summary = app.bounds("#skill-summary-release-notes");
+    let row = app.bounds("#skill-row-release-notes");
+    let once = app.bounds("#skill-use-release-notes");
+    let pin = app.bounds("#skill-pin-release-notes");
+    assert!(
+        summary.width > 160. && summary.height <= 22. && row.height <= 60.,
+        "{summary:?} {row:?}"
+    );
+    assert!(summary.x + summary.width <= once.x + 1. && once.x + once.width <= pin.x + 1.);
+    assert!((0.0..=10.).contains(&(row.x + row.width - pin.x - pin.width)));
+    app.click("#skill-title-release-notes");
+    app.frames(18);
+    assert!(app.bounds("#skill-details-release-notes").height > 70.);
+    assert!(app.tree().contains("Source · workspace"));
+    capture(&mut app, "skills-details", 1320, 840);
+    app.click("#skill-title-release-notes");
+    app.frames(10);
+    assert!(app.find("#skill-details-release-notes").is_none());
+    let top = app.bounds("#skills-search").y;
+    app.scroll("#skills-list", 820.);
+    app.frames(18);
+    assert_eq!(top, app.bounds("#skills-search").y);
+    let list = app.find("#skills-list").unwrap();
+    assert!(app.ui.scroll_report(list).unwrap().0 > 0.);
+    app.fill("#skills-search", "missing tests");
+    app.frames(16);
+    assert!(app.find("#skill-row-inspect").is_none());
+    assert!(app.find("#skill-row-code-review").is_some());
+    assert_eq!(top, app.bounds("#skills-search").y);
+    capture(&mut app, "skills-filtered", 1320, 840);
+    app.fill("#skills-search", "unknown-skill");
+    app.frames(12);
+    assert!(app.tree().contains("No matching skills"));
+    app.fill("#skills-search", "PROJECT-49");
+    app.frames(14);
+    app.click("#skill-use-project-49");
+    app.frames(12);
+    assert!(events.borrow().iter().any(|e| e["op"] == "draft"
+        && e["arg"]["skill"] == "project-49"
+        && e["arg"]["pinned"] == false));
+    assert_eq!(app.text("#draft"), "Check these changes");
+    assert!(!events.borrow().iter().any(|e| e["op"] == "send"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn native_skills_narrow_search_keeps_refresh_reachable() {
+    let (mut app, _, events) = fixture(664.);
+    prepare_text(&mut app, 664, 840);
+    show(&mut app, "Mode");
+    app.fill("#skills-search", &"long search ".repeat(10));
+    app.frames(18);
+    let panel = app.bounds("#jcode-inspector");
+    let field = app.bounds("#skills-search");
+    let refresh = app.bounds("#skills-refresh");
+    assert!(field.width > 80. && field.x + field.width < refresh.x);
+    assert!(refresh.width >= 20. && refresh.x + refresh.width <= panel.x + panel.width);
+    assert!(refresh.x + refresh.width <= 664.);
+    capture(&mut app, "skills-search-narrow", 664, 840);
+    app.click("#skills-refresh");
+    app.frames(8);
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|e| e["arg"]["kind"] == "skill_catalog")
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn native_skills_draft_pins_are_removable_without_session_commands() {
+    let (mut app, mut state, events) = fixture(860.);
+    prepare_text(&mut app, 860, 840);
+    state["j"]["session_id"] = Json::Null;
+    state["j"]["skill_context"]["pinned"] = json!([]);
+    state["j"]["capabilities"] = json!(["draft_skills", "runtime_commands", "skill_message_v1"]);
+    state["draft"]["text"] = json!("Draft notes");
+    apply(&mut app, &state);
+    show(&mut app, "Skills");
+    app.click("#skill-pin-inspect");
+    app.frames(18);
+    assert!(app.tree().contains("Pinned to draft"));
+    assert!(events.borrow().iter().any(|e| e["op"] == "draft"
+        && e["arg"]["skill"] == "inspect"
+        && e["arg"]["pinned"] == true));
+    capture(&mut app, "skills-draft", 860, 840);
+    // The project can lose a skill after it was staged on an unsent draft.
+    state["draft"]["skill"] = json!("inspect");
+    state["draft"]["pinned"] = json!(true);
+    state["j"]["skills"] = json!([]);
+    apply(&mut app, &state);
+    assert!(app.find("#skill-pin-inspect").is_none());
+    assert!(app.find(r#"role:button "Unpin from draft""#).is_some());
+    app.click("#skill-clear-inspect");
+    app.frames(18);
+    assert!(app.find("#skill-clear-inspect").is_none());
+    assert!(app.find("#skill-row-inspect").is_none());
+    assert_eq!(app.text("#draft"), "Draft notes");
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|e| e["op"] == "send" || e["arg"]["kind"] == "pin_skill")
+    );
+    assert_eq!(app.error(), None);
 }
 
 #[test]
