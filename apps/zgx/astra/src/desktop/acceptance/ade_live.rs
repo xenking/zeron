@@ -238,6 +238,20 @@ fn isolated_ade_control() {
     prompt(&mut w, &dir, "revoked", None);
     assert_eq!(w.desk.borrow().agent_view()["granted"], false);
     assert_eq!(w.desk.borrow().tab().draft.text, draft);
+    assert!(w.app.host.run_command("shell.settings"));
+    refresh(&mut w);
+    click(&mut w, r#"role:tab "About""#);
+    click(&mut w, "#about-check");
+    let page = w.app.texts().join("\n");
+    assert!(
+        page.contains("Checked locally")
+            && page.contains("connected")
+            && page.contains("Jcode API bridge")
+            && page.contains("Bridge revision matches the SDK."),
+        "{page}"
+    );
+    w.capture("about-live");
+    click(&mut w, r#"role:button "Back to chats""#);
     check_preferences(&mut w, &dir);
     assert_eq!(w.desk.borrow().tab().draft.text, draft);
     fs::write(dir.join("ok"), b"").unwrap();

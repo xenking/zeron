@@ -94,9 +94,32 @@ For a question that waits for one answer, use `ask` with a labeled `body.express
 
 For a file reveal, let the user request it using an ordinary named event, then follow [the desktop control contract](AGENT-CONTROL.md) for that window and project. A card cannot directly open a path or bypass Follow. Never request credentials through a card.
 
+## Read-only HTML reports
+
+Call Jcode's `inline_html` tool with a small document, for example
+
+```json
+{"title":"Release checks","html":"<h2>Build</h2><ul><li>Desktop passed</li><li>Server pending</li></ul>"}
+```
+
+Zeron waits for a matching successful receipt. It converts headings,
+lists, paragraphs, code and rectangular tables into native report blocks.
+Use up to 256 KiB of input, 256 blocks, 16 columns and 512 cells. No
+scripts, styles, forms or network resources run. Use Express above for
+interactive controls. Streaming arguments remain hidden. Reopening the
+same completed call restores the same document ID in its session.
+Duplicate results cannot start another action or open a new window.
+
+Test a live pinned preview and history replay with an isolated Jcode,
+its matching bridge and a scripted local model. Run from `apps/zgx`.
+
+```sh
+python3 -BI astra/fixtures/applet.py "$BIN/jcode" "$BIN/jcode-harness-api-bridge" --inline-html
+```
+
 ## Interoperability and limits
 
-Zeron opts in to `supports_applets` for ordinary chat connections. Jcode compiles Express into typed `jcode.applet/1` documents. The implementation reuses the [pinned Jcode types](https://github.com/xenking/jcode/tree/a5b18b39d09d0f78476257462837d23091e8395d/crates/jcode-applet-types) and native Zeron UI components. It has no GPUI or browser runtime dependency.
+Zeron opts in to `supports_applets` for ordinary chat connections. Jcode compiles Express into typed `jcode.applet/1` documents. The implementation reuses the [pinned Jcode types](https://github.com/xenking/jcode/tree/100370f776ec4580da80f1b950584e3de4e1bb9e/crates/jcode-applet-types) and native Zeron UI components. It has no GPUI or browser runtime dependency.
 
 [A2UI inference formats](https://a2ui.org/concepts/inference-formats/) distinguish authoring syntax from the wire representation. [Niach's Rust compiler](https://github.com/Niach/a2ui-express-compiler-rust/tree/125bd3945ab93ee85dbae33a46d2a9490ed127ee) emits A2UI 1.0 surface messages. Those would require a separate mapping to Jcode nodes, state and actions. [Niach's gen-eui](https://github.com/Niach/a2ui-gen-eui/tree/356e8d4ca5ceec9e0dd14ef762a5fe49516779e6) generates Express with a local GGUF model. Both repositories use Apache-2.0. Neither dependency is bundled.
 

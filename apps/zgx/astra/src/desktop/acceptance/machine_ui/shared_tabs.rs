@@ -739,6 +739,9 @@ fn owner(base: &Path, home: &Path, count: usize) {
     share_media(&mut ui, base, &b, count - 1, false);
     stream_reply(&mut ui, base, &b, count - 1, false, false);
     wait(&base.join("offline"), || ui.settle(|_| true));
+    // The viewer stays offline until we publish the conflicting draft.
+    // Even the last subscription must release its stream on this peer.
+    ui.settle(|_| peer.live_streams() == 0);
     ui.app.fill("#draft", CONCURRENT);
     ui.settle(|d| d.tab().draft.text == CONCURRENT);
     checkpoint(&mut ui, count - 1);

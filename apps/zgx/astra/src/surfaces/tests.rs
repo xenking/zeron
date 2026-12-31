@@ -17,6 +17,7 @@ fn snapshot() -> AgentApplets {
 #[test]
 fn agent_guide_examples_compile_with_the_pinned_jcode_server() {
     let mut count = 0;
+    let mut reports = 0;
     for block in include_str!("../../SURFACES.md")
         .split("```")
         .skip(1)
@@ -27,6 +28,12 @@ fn agent_guide_examples_compile_with_the_pinned_jcode_server() {
         let source = match kind {
             "json" => {
                 payload = serde_json::from_str::<Value>(body).unwrap();
+                if payload.get("html").is_some() {
+                    let doc: api::inline_html::Document = serde_json::from_value(payload).unwrap();
+                    doc.validate().unwrap();
+                    reports += 1;
+                    continue;
+                }
                 payload["express"]
                     .as_str()
                     .or_else(|| payload["body"]["express"].as_str())
@@ -42,6 +49,7 @@ fn agent_guide_examples_compile_with_the_pinned_jcode_server() {
         count += 1;
     }
     assert_eq!(count, 5);
+    assert_eq!(reports, 1);
 }
 
 #[test]

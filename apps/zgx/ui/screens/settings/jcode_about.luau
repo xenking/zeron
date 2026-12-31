@@ -6,10 +6,11 @@ local build = ui.shared("jcode.build", {}):peek()
 -- Hello can carry arbitrary peer labels. Only display recognized version fields.
 local function version(j)
 	local name, number = string.match(j.server or "", "^([%a%-]+)/(%d+%.%d+%.%d+)$")
-	if (name == "jcode" or name == "jcode-harness-api-bridge") and #number <= 24 then
-		return "Jcode Server " .. number
+	if number and #number <= 24 then
+		if name == "jcode-harness-api-bridge" then return "Jcode API bridge " .. number, "Bridge" end
+		if name == "jcode" then return "Jcode Server " .. number, "Server" end
 	end
-	return "Jcode Server"
+	return "Jcode Server", "Reported"
 end
 
 local function revision(value)
@@ -26,7 +27,8 @@ local function compare(j)
 	local sdk = revision(build.revision)
 	if not server or not sdk then return "Revision comparison unavailable." end
 	if server == string.sub(sdk, 1, #server) then
-		return "Server revision matches the SDK."
+		local _, component = version(j)
+		return component .. " revision matches the SDK."
 	end
 	return "Revisions differ. The protocol works, but some features may be unavailable."
 end
@@ -51,7 +53,7 @@ local function connection()
 	return ds.Settings.Row {
 		label = function()
 			local j = state:get().j
-			return if j.online then version(j) else "Jcode Server"
+			return if j.online then (version(j)) else "Jcode Server"
 		end,
 		description = function()
 			local j = state:get().j
@@ -61,8 +63,8 @@ local function connection()
 				return "Connect to a server to compare versions."
 			end
 			local rev = revision(j.revision)
-			local id = if rev then "Revision " .. string.sub(rev, 1, 9) else "Revision unavailable"
-			return "Harness v" .. build.protocol .. " connected · " .. id
+			local id = if rev then " · Revision " .. string.sub(rev, 1, 9) else ""
+			return "Harness v" .. build.protocol .. " connected" .. id
 		end,
 		detail = result,
 		control = ui.show(function() return state:get().j.online end, function()
@@ -128,11 +130,11 @@ local function view()
 		ds.Settings.Section { title = "Release notes",
 			ds.Settings.Group {
 				ds.Settings.Row {
-					label = if build.version == "0.8.0" then "0.8.1 · Upcoming" else "0.8.1",
-					description = "Open more workspace panels with session-scoped agent controls.\n"
-						.. "Review changes to appearance and workspace preferences.\n"
-						.. "Preview HTML reports from successful tool calls.\n"
-						.. "Check the connected Jcode version and update readiness in About.",
+					label = "0.8.1",
+					description = "Let an agent show menus and panels, then review any settings changes.\n"
+						.. "Try the Ristretto dark theme and new math fonts.\n"
+						.. "Pin HTML previews and keep edits when reports update.\n"
+						.. "Choose subscription dictation in Voice and retry failed recordings.",
 				},
 				ds.Settings.Row {
 					label = "0.8.0",

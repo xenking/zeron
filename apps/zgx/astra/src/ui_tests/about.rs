@@ -45,8 +45,9 @@ fn release_notes_stay_in_settings_and_preserve_the_draft() {
         assert_eq!(page.matches("Release notes").count(), 1, "{page}");
         assert!(page.contains("0.8.1") && page.contains("0.8.0"));
         assert!(page.contains(env!("CARGO_PKG_VERSION")));
-        assert!(page.contains("Jcode Server 1.2.3"), "{page}");
-        assert!(check(&mut app).contains("Server revision matches the SDK."));
+        assert!(page.contains("Jcode API bridge 1.2.3"), "{page}");
+        assert!(!page.contains("Jcode Server 1.2.3"));
+        assert!(check(&mut app).contains("Bridge revision matches the SDK."));
         assert!(check(&mut app).contains("Check again"));
         app.click(r#"role:button "Back to chats""#);
         app.frames(36);
@@ -62,10 +63,12 @@ fn release_notes_stay_in_settings_and_preserve_the_draft() {
 #[test]
 fn compatibility_review_tracks_the_selected_host_and_reports_missing_data() {
     let (mut app, mut state, events) = fixture(1024.);
+    state["j"]["server"] = json!("jcode/1.2.3");
     state["j"]["revision"] = json!(harness::SDK_REVISION);
     apply(&mut app, &state);
     events.borrow_mut().clear();
     open_about(&mut app);
+    assert!(app.texts().join("\n").contains("Jcode Server 1.2.3"));
     assert!(check(&mut app).contains("Server revision matches the SDK."));
     state["token"] = json!("second-2");
     state["j"]["revision"] = json!("123456789");

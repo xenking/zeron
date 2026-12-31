@@ -1,4 +1,4 @@
-# Zeron Jcode 0.8.0 for macOS
+# Zeron Jcode 0.8.1 for macOS
 
 This fork runs Zeron's desktop interface against Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -7,6 +7,25 @@ OpenRig Studio opens in the same tab strip. Jcode details, Git, project
 files and Core inspectors use the resizable work panel.
 Open a section from the menu or with ⌘K. Closing it returns to the previous workspace.
 The internal Rust workspace member and bridge key are called `astra`.
+
+## In 0.8.1
+
+* **Settings → About** shows release notes and the SDK revision. Choose
+  **Check compatibility** to compare it with the connected server's
+  handshake. **Check again** reads the current connection locally.
+  A revision mismatch can still allow a working protocol. Reconnect
+  after a manual update. Review pending turns and queue holds first.
+* Under [Agent controls](AGENT-CONTROL.md), **Control workspace** lets
+  the current session show composer menus, resize the work panel, pin a
+  report and request a switch to an OpenRig view. You review changes to
+  48 supported preferences and can undo the last change. Grants expire
+  with the attachment. Only the user can send, grant access or record.
+* **Settings → Appearance** includes an optional Ristretto dark theme,
+  local math fonts and formula scaling. **Settings → Jcode** configures
+  the composer send key and Escape behavior.
+* [Express forms](SURFACES.md) preserve local edits across compatible
+  updates. A completed `inline_html` call can show a read-only native
+  preview in the chat or in the work panel.
 
 ## Build and run
 
@@ -345,6 +364,11 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   Switching chats or opening Settings stops capture. Closing a different
   tab leaves it running. Live failures never trigger a second upload.
   Changing the shared provider requires confirmation.
+* To use account dictation, choose **Settings → Voice → Transcription
+  service → Jcode subscription**, save and reconnect Jcode. The account
+  belongs to the server. Auto never selects a subscription. Audio is
+  submitted after Stop. **Record again** starts a new recording in the
+  same field. Dismiss an error to keep editing without uploading anything.
 * After a bridge restart the client reconnects to the selected host.
   An uncertain send still needs review. Reconnecting never resends it.
 * A session in use by another owner can show saved history while waiting.
