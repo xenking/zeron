@@ -76,8 +76,12 @@ counts all streams ever opened, including reopens. The test measures the
 native process with the loopback peer, excluding the separate Jcode daemon
 and bridge. Compare physical footprint and RSS separately. The test also
 reopens two sleeping sessions, validates the unsent draft and checks the
-provider saw exactly three requests. Omit `--soak` for a faster check that
-advances the idle clock by 31 seconds and stops before reopening.
+provider saw exactly three requests. `parking.close_to_watch_ms` measures
+each close until the surviving chats are monitored again. The last entry
+includes waking the first sleeping tab. `parking.click_to_draft_ms` measures
+the next click until its history and unsent draft have been verified.
+Omit `--soak` for a faster check that advances the idle clock by 31 seconds
+and stops before reopening.
 
 The second test runs two native windows with disjoint homes. It holds a
 background attach until the synthetic provider has emitted six fragments.

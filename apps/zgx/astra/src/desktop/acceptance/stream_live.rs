@@ -85,11 +85,13 @@ fn check_restored(w: &mut Window, index: usize, draft: &str) {
 }
 
 fn finish_soak(w: &mut Window, peer: &super::machine_ui::Loopback, report: &mut Value) {
+    let mut close_to_watch_ms = Vec::new();
     for closed in 1..=3 {
         let id = w.desk.borrow().tab().id;
         let selector = format!("#jcode-tab-{id}");
         w.app.hover(&selector);
         w.app.frames(32);
+        let start = Instant::now();
         w.app
             .click(&format!(r#"{selector} >> role:button "Close tab""#));
         w.settle(|d| {
@@ -101,13 +103,17 @@ fn finish_soak(w: &mut Window, peer: &super::machine_ui::Loopback, report: &mut 
                 && d.monitored_tabs() == d.tabs.len()
                 && peer.live_streams() == 1 + (3 - closed).max(1)
         });
+        close_to_watch_ms.push(start.elapsed().as_millis());
         w.app.frames(24);
     }
+    report["close_to_watch_ms"] = json!(close_to_watch_ms);
     check_restored(w, 3, "");
     report["live_after_close"] = json!(peer.live_streams());
     assert!(w.desk.borrow().tabs[1..].iter().all(asleep));
+    let start = Instant::now();
     click_tab(w, 1);
     check_restored(w, 4, UNSENT);
+    report["click_to_draft_ms"] = json!(start.elapsed().as_millis());
     let d = w.desk.borrow();
     assert_eq!(d.tabs.len(), 50);
     assert!(d.tabs[2..].iter().all(asleep));
