@@ -436,6 +436,18 @@ impl Desktop {
         app.restore_layout()?;
         Ok(app)
     }
+    // Only the focused tab initiates a connection. The worker reuses a running
+    // API or starts one under the same lock as the manual Start action.
+    fn connect_on_launch(&mut self) {
+        let tab = &mut self.tabs[self.active];
+        if !tab.managed
+            && !tab.harness.view.read_only
+            && tab.harness.view.status.is_empty()
+            && tab.host.profile.is_default_mac_route()
+        {
+            tab.connect_with_start(true);
+        }
+    }
     fn tab(&self) -> &Tab {
         &self.tabs[self.active]
     }
@@ -2179,6 +2191,9 @@ pub fn install(
 ) -> Result<(), String> {
     let mut desktop = Desktop::new(store)?;
     desktop.diagnostics = diagnostics;
+    if std::env::var_os("ASTRA_PROFILE").is_none() {
+        desktop.connect_on_launch();
+    }
     voice_editor::install(host, &cx.ui);
     let app = Rc::new(RefCell::new(desktop));
     install_history_images(host, &app);

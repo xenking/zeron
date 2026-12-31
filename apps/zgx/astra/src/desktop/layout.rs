@@ -1,5 +1,5 @@
 //! The Zeron split tree owns geometry. Store its stable leaf IDs, order and
-//! the focused leaf next to the private drafts. A cold launch never dials.
+//! the focused leaf next to the private drafts. Restore all leaves before dialing.
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;

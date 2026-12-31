@@ -1,7 +1,38 @@
 use super::*;
 
 #[test]
-fn local_start_is_an_explicit_local_action_not_a_connection_retry() {
+fn local_start_skips_managed_read_only_and_non_default_tabs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+    d.tabs[0].managed = true;
+    d.connect_on_launch();
+    d.tabs[0].managed = false;
+    d.tabs[0].harness.view.read_only = true;
+    d.connect_on_launch();
+    d.tabs[0].harness.view.read_only = false;
+    for profile in [
+        Profile::Ssh {
+            alias: "fixture".into(),
+        },
+        Profile::Iroh {
+            target: "fixture".into(),
+            relay_urls: vec![],
+        },
+        Profile::Local {
+            socket: tmp.path().join("explicit.sock"),
+        },
+        Profile::ThisMac {
+            socket: tmp.path().join("override.sock"),
+        },
+    ] {
+        d.tabs[0].host.profile = profile;
+        d.connect_on_launch();
+        assert_eq!(d.tab().harness.view.generation, 0);
+    }
+}
+
+#[test]
+fn local_start_button_requires_a_failed_default_local_connection() {
     let tmp = tempfile::tempdir().unwrap();
     let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
     let attempt = json!({"token":d.tab().token(), "op":"start_jcode"});
@@ -70,9 +101,26 @@ fn isolated_local_start_and_reuse() {
     ui.app.click("#connect");
     ui.settle(|d| d.tab().harness.view.can_start_jcode);
     ui.capture("local-start");
-    ui.app.ui.input.forget_clicks();
-    ui.app.click("#connect");
+    drop(ui);
+
+    // Real cold launch. Only the restored focused pane may start a worker.
+    let mut d = Desktop::new(Store::open(root.join("profile")).unwrap()).unwrap();
+    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.select(d.hosts[0].clone(), None, false, false).unwrap();
+    d.save_layout().unwrap();
+    let focus = d.tab().pane.clone();
+    drop(d);
+    let mut d = Desktop::new(Store::open(root.join("profile")).unwrap()).unwrap();
+    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    assert_eq!(d.tab().pane, focus);
+    assert_eq!(d.active, 1);
+    d.connect_on_launch();
+    assert_eq!(d.tab().harness.view.status, "Connecting");
+    assert_eq!(d.tabs[0].harness.view.generation, 0);
+    let mut ui = Window::new(d);
+    assert!(!ui.app.tree().contains("This Mac · Offline"));
     ui.settle(|d| d.tab().harness.view.online);
+    assert!(!ui.desk.borrow().tabs[0].harness.view.online);
     // Inspect the catalog connection without creating a chat session.
     let original = ui.desk.borrow().tab().harness.search_client().unwrap();
     let bridge = original.runtime_identity.as_ref().unwrap().pid;
@@ -80,6 +128,15 @@ fn isolated_local_start_and_reuse() {
     let socket = original.socket_path().to_path_buf();
     assert!(socket.starts_with(root.join("runtime")));
     assert_ne!(socket, jcode_sdk::api_socket_path());
+    let mut second = Desktop::new(Store::open(root.join("second")).unwrap()).unwrap();
+    second.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    second.connect_on_launch();
+    let mut second = Window::new(second);
+    second.settle(|d| d.tab().harness.view.online);
+    let peer = second.desk.borrow().tab().harness.search_client().unwrap();
+    assert_eq!(peer.runtime_identity.as_ref().unwrap().pid, bridge);
+    assert_eq!(peer.local_session_daemon(), Some(daemon));
+    drop((peer, second));
     assert!(!ui.app.tree().contains("Start Jcode"));
     let token = ui.desk.borrow().tab().token();
     assert!(
@@ -101,6 +158,8 @@ fn isolated_local_start_and_reuse() {
         .borrow_mut()
         .act(json!({"token":token, "op":"disconnect"}))
         .unwrap();
+    ui.desk.borrow_mut().connect_on_launch();
+    assert_eq!(ui.desk.borrow().tab().harness.view.status, "Offline");
     drop((original, reused));
     jcode_sdk::bundle_bridge::retire_bridge_if_pid(&socket, bridge, Duration::from_secs(2))
         .unwrap();

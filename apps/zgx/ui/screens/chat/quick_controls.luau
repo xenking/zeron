@@ -148,6 +148,8 @@ return function(adapter, modes, allowed, show)
 				local label = s.name or "Jcode"
 				if s.j and s.j.online then return label end
 				local j = s.j or {}
+				if j.status == "Connecting" then return label .. " · Connecting…" end
+				if j.status == "Recovering" then return label .. " · Reconnecting…" end
 				if j.pending_model then
 					local model = Routes.model_label(j.pending_model)
 					return "Offline · " .. model .. (if j.effort then " · " .. name(j.effort) else "")
@@ -157,7 +159,10 @@ return function(adapter, modes, allowed, show)
 			local function hosts() show("Hosts") end
 			if owner == "disconnected" then
 				return chip("composer-host", host, hosts,
-					ds.Icon { name = function() return if (adapter.state:get().j or {}).online then "monitor" else "wifi-off" end, size = 14 },
+					ds.Icon { name = function()
+						local j = adapter.state:get().j or {}
+						return if j.online or j.status == "Connecting" or j.status == "Recovering" then "monitor" else "wifi-off"
+					end, size = 14 },
 					ui.text { host, max_w = function() return math.clamp(width() - 52, 72, 278) end, truncate = true })
 			end
 			local function j() return adapter.state:get().j or {} end

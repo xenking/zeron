@@ -36,6 +36,9 @@ local function header(peer, active)
 	local function roots() return folders().roots or {} end
 	local function title()
 		local s = desktop:get()
+		local j = if peer then bound().view or {} else s.j
+		if j and j.status == "Connecting" then return "Connecting…" end
+		if j and j.status == "Recovering" then return "Reconnecting…" end
 		local pane = peer or s.pane
 		for _, tab in ipairs(s.tabs or {}) do
 			if tab.pane == pane and pane then
@@ -45,7 +48,6 @@ local function header(peer, active)
 				if tab.title and tab.title ~= "" and tab.title ~= tab.session then return tab.title end
 			end
 		end
-		local j = if peer then bound().view or {} else s.j
 		for _, row in ipairs(j.catalog or {}) do
 			if row.id == j.session_id and row.title and row.title ~= "" then return row.title end
 		end

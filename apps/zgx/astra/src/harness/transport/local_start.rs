@@ -1,4 +1,4 @@
-//! Explicit local startup only. Connecting, recovering and restoring remain attach-only.
+//! Only app launch on This Mac and the Start button can start a private API.
 use super::*;
 use std::{
     fs,
@@ -66,6 +66,10 @@ fn no_api(base: &Path) -> bool {
 }
 
 impl Profile {
+    pub(crate) fn is_default_mac_route(&self) -> bool {
+        matches!(self, Self::ThisMac { socket } if eligible(socket))
+    }
+
     pub(in crate::harness) fn can_start_jcode(&self) -> bool {
         matches!(self, Self::ThisMac { socket } if eligible(socket) && no_api(socket) &&
             STARTED.lock().is_ok_and(|active| active.is_none()))

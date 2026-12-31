@@ -76,16 +76,21 @@ before a new recording, insertion, Undo and the one-minute limit in a restored
 feedback card. Test builds cannot open the physical microphone.
 
 Run `python3 -BI astra/fixtures/local_start.py /path/to/jcode` from
-`apps/zgx` to test an explicit local start, reconnect and reuse of a
-running daemon in a disposable macOS sandbox with no network access.
+`apps/zgx` to test launch, reconnect, manual start and reuse of a running
+daemon in a disposable macOS sandbox with no network access.
 
 ## Connect
 
-Choose **Connect to Jcode** in the lower left. It checks the SDK socket
-or a compatible, running Jcode app bridge. If neither is present on
-**This Mac**, choose **Start Jcode** to open a private local API. It
-reuses a running Jcode daemon or starts one with the installed Jcode
-executable. Connection retries and tab restoration never start services.
+When Zeron opens on **This Mac**, the focused chat connects automatically.
+Zeron checks for an existing local API or compatible Jcode app bridge.
+If both are absent, it opens a private API using the installed Jcode
+executable, reusing the local daemon when available. Background tabs
+stay idle until needed. Disconnect keeps the host offline for this run
+until you connect again.
+
+Choose **Connect to Jcode** in the lower left to retry, or **Start Jcode**
+if the API is missing. Remote hosts, custom profiles (`ASTRA_PROFILE`),
+socket overrides and managed tabs require an explicit connection.
 
 Zeron looks for the Jcode launcher in `~/.local/bin`, Jcode.app,
 `/opt/homebrew/bin` and `/usr/local/bin`. Explicit sockets have no fallback.
@@ -268,8 +273,8 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   stays in this chat. Older hosts and other routes keep their own limits.
 * Right-click a tab to open it beside the active conversation. The
   keyboard follows the selected pane. A narrow window shows one pane
-  until there is room for the group. Relaunch restores the local layout
-  offline. Connect to load the sessions and their pending questions.
+  until there is room for the group. Relaunch restores the layout and
+  focused chat. For remote hosts, connect to load sessions and questions.
 * Drag the edge of a scrollable panel above the editor to change its
   height. Drag the inside edge of the right panel to change its width.
   The grip appears on hover. Double-click the grip to reset it.
