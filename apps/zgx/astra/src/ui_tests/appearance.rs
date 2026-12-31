@@ -5,7 +5,7 @@ use super::{
 use serde_json::Value as Json;
 
 #[test]
-fn the_jcode_composer_obeys_the_reviewed_enter_and_escape_bindings() {
+fn the_jcode_composer_only_stops_on_escape_when_enabled() {
     let (mut app, mut state, events) = fixture(1320.);
     state["j"]["running"] = json!(true);
     state["j"]["status"] = json!("Running");
@@ -30,24 +30,45 @@ fn the_jcode_composer_obeys_the_reviewed_enter_and_escape_bindings() {
         1
     );
 
-    state["j"]["running"] = json!(false);
-    state["j"]["status"] = json!("Idle");
-    apply(&mut app, &state);
-    app.host
-        .set_state("settings_send_with", Value::from("mod_enter"))
-        .unwrap();
-    app.fill("#draft", "First line");
-    app.keys("Enter");
-    app.frames(12);
-    assert!(app.text("#draft").contains('\n'));
-    assert!(!events.borrow().iter().any(|e| e["op"] == "send"));
-    app.keys("cmd+Enter");
-    app.frames(12);
-    assert_eq!(
-        events.borrow().iter().filter(|e| e["op"] == "send").count(),
-        1
-    );
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn the_jcode_composer_obeys_the_reviewed_send_binding() {
+    for (binding, newline, send) in [
+        ("mod_enter", "Enter", "cmd+Enter"),
+        ("enter", "shift+Enter", "Enter"),
+    ] {
+        let (mut app, _, events) = fixture(1320.);
+        app.host
+            .set_state("settings_send_with", Value::from(binding))
+            .unwrap();
+        app.fill("#draft", "First line");
+        // ZGX paints each line separately. TestApp::text only sees the first one.
+        let editor = app.ui.focused_editor().unwrap();
+        assert_eq!(editor.node, app.find("#draft").unwrap());
+        app.keys(newline);
+        app.frames(12);
+        assert_eq!(editor.value().get(), "First line\n", "{binding}");
+        app.ui
+            .dispatch(zgx::input::InputEvent::Text("Second line".into()));
+        app.frames(12);
+        let expected = "First line\nSecond line";
+        assert_eq!(editor.value().get(), expected, "{binding}");
+        {
+            let actions = events.borrow();
+            let draft = actions.iter().rfind(|e| e["op"] == "draft").unwrap();
+            assert_eq!(draft["arg"]["text"], expected, "{binding}");
+            assert!(actions.iter().all(|e| e["op"] != "send"), "{binding}");
+        }
+        app.keys(send);
+        app.frames(12);
+        let actions = events.borrow();
+        let mut sent = actions.iter().filter(|e| e["op"] == "send");
+        assert_eq!(sent.next().unwrap()["arg"]["text"], expected, "{binding}");
+        assert!(sent.next().is_none(), "{binding}");
+        assert_eq!(app.error(), None);
+    }
 }
 
 // Measure resolved Zeron roles so the test catches a palette that appears
