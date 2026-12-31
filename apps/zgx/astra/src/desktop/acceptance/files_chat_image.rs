@@ -250,3 +250,103 @@ fn native_transcript_links_retry_image_without_an_extra_click() {
     assert!(!ui.app.tree().contains("Preview unavailable"));
     assert!(ui.app.find(r#"role:button "Open in editor""#).is_some());
 }
+
+#[test]
+fn transcript_document_clicks_route_markdown_code_and_quoted_exports_to_the_owner() {
+    let (_tmp, _peer, mut ui, _) = checkout();
+    let token = ui.desk.borrow().tab().token();
+    // Replace the launch boundary. Tests must never ask Finder or a media
+    // player to open a document on the machine running the test.
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let recorder = events.clone();
+    ui.app
+        .host
+        .replace_async_action("files.chat_document", move |arg| {
+            let event: Value = serde_json::from_str(&arg.to_json()).unwrap();
+            recorder.borrow_mut().push(event);
+            async { Ok(Lua::Nil) }
+        });
+    let links = json!([{"role":"assistant","id":"exports","text":
+        "Original `~/Downloads/710.mp4` and [710-vertical.mp4](file:///tmp/fixture/Downloads/710-vertical.mp4).\n\nAlso \"~/Downloads/Two clips.mp4\", '/tmp/fixture/Downloads/Export 2.mov' and [a PDF](/tmp/fixture/Downloads/Two%20pages.pdf).\n\nCheck `~/Downloads/Clip 3.mp4` and ~/Downloads/final.mp4. Keep `open ~/Downloads/710.mp4` as code.\n\nSkip '/invalid but keep ~/Downloads/later.mov"}]);
+    ui.app
+        .host
+        .shared("chat.messages", Lua::Nil)
+        .set(Lua::from_json(&links.to_string()).unwrap());
+    ui.app.frames(28);
+    assert!(events.borrow().is_empty());
+    assert!(
+        ui.app
+            .find(r#"role:link "open ~/Downloads/710.mp4""#)
+            .is_none()
+    );
+    for (label, path) in [
+        ("~/Downloads/710.mp4", "~/Downloads/710.mp4"),
+        (
+            "710-vertical.mp4",
+            "/tmp/fixture/Downloads/710-vertical.mp4",
+        ),
+        ("~/Downloads/Two clips.mp4", "~/Downloads/Two clips.mp4"),
+        (
+            "/tmp/fixture/Downloads/Export 2.mov",
+            "/tmp/fixture/Downloads/Export 2.mov",
+        ),
+        ("a PDF", "/tmp/fixture/Downloads/Two pages.pdf"),
+        ("~/Downloads/Clip 3.mp4", "~/Downloads/Clip 3.mp4"),
+        ("~/Downloads/final.mp4", "~/Downloads/final.mp4"),
+        ("~/Downloads/later.mov", "~/Downloads/later.mov"),
+    ] {
+        let target = format!(r#"role:link "{label}""#);
+        assert!(
+            ui.app.find(&target).is_some(),
+            "Missing {label}, {:?}, {}",
+            ui.app.error(),
+            ui.app.tree()
+        );
+        ui.app.click(&target);
+        ui.app.frames(18);
+        assert_eq!(
+            *events.borrow(),
+            vec![json!({"target":{"chat":"session_1","device":token},"path":path,"action":"open"})]
+        );
+        events.borrow_mut().clear();
+        let bounds = ui.app.bounds(&target);
+        zgx_script::driver::right_click_at(&mut ui.app.ui, zgx_script::driver::middle(bounds));
+        ui.app.frames(16);
+        let reveal = r#"role:menuitem "Show in Finder""#;
+        assert!(ui.app.find(reveal).is_some(), "{}", ui.app.tree());
+        if label == "710-vertical.mp4" {
+            ui.capture("transcript-document-menu");
+        }
+        ui.app.click(reveal);
+        ui.app.frames(18);
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                json!({"target":{"chat":"session_1","device":token},"path":path,"action":"reveal"})
+            ]
+        );
+        events.borrow_mut().clear();
+    }
+    assert_eq!(ui.app.error(), None);
+}
+
+#[test]
+fn transcript_document_missing_file_reports_failure_without_launching() {
+    let (_tmp, _peer, mut ui, _) = checkout();
+    let links =
+        json!([{"role":"assistant","id":"missing","text":"[Missing movie](missing-file-710.mp4)"}]);
+    ui.app
+        .host
+        .shared("chat.messages", Lua::Nil)
+        .set(Lua::from_json(&links.to_string()).unwrap());
+    ui.app.frames(28);
+    ui.app.click(r#"role:link "Missing movie""#);
+    assert!(
+        ui.app
+            .wait_until(|a| a.tree().contains("File not found or unavailable")),
+        "{:?} {}",
+        ui.app.error(),
+        ui.app.tree()
+    );
+    assert_eq!(ui.app.error(), None);
+}

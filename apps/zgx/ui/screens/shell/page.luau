@@ -1522,8 +1522,18 @@ return function(props: Props): Node
 		return if splits.dragging:get() and not expanded() then members:get() else {}
 	end)
 	local function trace_layer(): Node
-		local layer: ContainerProps = { pointer_events = "none", rounded = "$zeron.inset.radius", overflow = "hidden",
-			trace.overlay() }
+		-- A trace replaces its rows and sometimes its entire page. Keep a
+		-- stable focus ancestor, so the native successor search never walks
+		-- out into the sidebar. Let inner scroll views consume gestures first.
+		local layer: ContainerProps = {
+			id = "shell-trace-layer",
+			pointer_events = function() return if expanded_trace() then "auto" else "none" end,
+			focusable = true, focus = { outline = 0 },
+			disabled = function() return not expanded_trace() end,
+			on_wheel = function() return expanded_trace() end,
+			rounded = "$zeron.inset.radius", overflow = "hidden",
+			trace.overlay(),
+		}
 		splits.place(layer, function()
 			return if grouped() then box_of(splits.focused:get()) else splits.WHOLE
 		end)

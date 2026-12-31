@@ -62,6 +62,25 @@ impl Layout {
         }
     }
 
+    /// Follow the latest visible start or finish. An open ancestor must not
+    /// pull the viewport back during gaps between its children.
+    pub(super) fn playhead_row(&self) -> Option<usize> {
+        self.cut?;
+        if self.axis.stepwise {
+            return self.rows.len().checked_sub(1);
+        }
+        self.rows
+            .iter()
+            .enumerate()
+            .max_by_key(|&(row, &i)| {
+                let f = self.frames[i];
+                let active = !f.final_data;
+                let event = if active { f.start } else { f.end.or(f.start) };
+                (event, active, row)
+            })
+            .map(|(row, _)| row)
+    }
+
     pub fn contains(&self, j: &Journal, id: &str) -> bool {
         j.0.index
             .get(id)
@@ -90,6 +109,9 @@ impl Layout {
     }
 
     pub(super) fn selection(&self, state: &TraceState) -> Option<usize> {
+        if state.pos.hide_detail {
+            return None;
+        }
         state
             .pos
             .selected
@@ -405,14 +427,25 @@ impl Layout {
 
     pub fn render(&self, state: &TraceState, j: &Journal) -> Value {
         let p = &state.pos;
-        let offset = p.offset.min(self.len().saturating_sub(1));
-        let rows = self
-            .rows
-            .iter()
-            .skip(offset)
-            .take(p.limit)
-            .map(|&i| self.row(i, j, state))
-            .collect::<Vec<_>>();
+        let playhead_row = self.playhead_row();
+        let padding = if playhead_row.is_some() {
+            p.limit.saturating_sub(1) / 2
+        } else {
+            0
+        };
+        let offset = p.offset.min((self.len() + padding).saturating_sub(p.limit));
+        // A native scroll gesture can cover several rows before the next
+        // desktop update. Keep a small, bounded margin from the same cut.
+        let slice = |start: usize, count: usize| {
+            self.rows
+                .iter()
+                .skip(start)
+                .take(count)
+                .map(|&i| self.row(i, j, state))
+                .collect::<Vec<_>>()
+        };
+        let margin = p.limit.min(8).min((state::MAX_ROWS - p.limit) / 2);
+        let before = offset.min(margin);
         let selection = self.selection(state).map(|i| self.rows[i]);
         let (a, b) = self.axis.viewport(p);
         let replay = state.replay.as_ref();
@@ -431,6 +464,8 @@ impl Layout {
         json!({
             "turn":self.turn, "coverage":coverage, "gaps":self.gaps,
             "total":self.len(), "offset":offset,"limit":p.limit,"matches":self.matches.len(),
+            "padding":padding, "playhead_row":playhead_row.map(|i| &j.0.spans[self.rows[i]].id),
+            "before":slice(offset-before, before),"after":slice(offset+p.limit, margin),
             "query":p.filter.query,
             "filter":if p.filter.kind.is_empty() {"all"} else {p.filter.kind.as_str()},
             "actor":(!p.filter.actor.is_empty()).then_some(&p.filter.actor),
@@ -438,7 +473,7 @@ impl Layout {
             "can_back":!state.back.is_empty(),"earlier":j.0.cursor.is_some(),
             "selected":selection.map(|i| &j.0.spans[i].id),
             "detail":selection.map(|i| self.detail(i, j, state)),
-            "rows": rows, "totals":self.totals, "errors":errors,
+            "rows": slice(offset,p.limit), "totals":self.totals, "errors":errors,
             "errors_omitted":self.errors_omitted,
             "blocker":self.blocker,
             "axis":{"start_ms":a,"end_ms":b,"total_ms":self.axis.width,

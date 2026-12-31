@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 
 const MAX_BACK: usize = 16;
-const MAX_ROWS: usize = 128;
+pub(super) const MAX_ROWS: usize = 128;
 const MAX_ZOOM: f64 = 256.0;
 
 // Luau numbers do not necessarily preserve the JSON integer tag.
@@ -36,6 +36,7 @@ impl Filter {
 #[derive(Clone)]
 pub(super) struct Position {
     pub selected: Option<String>,
+    pub hide_detail: bool,
     pub filter: Filter,
     // Turn groups are closed initially. Ordinary branches are open initially.
     pub changed: HashSet<String>,
@@ -49,6 +50,7 @@ impl Default for Position {
     fn default() -> Self {
         Self {
             selected: None,
+            hide_detail: false,
             filter: Filter::default(),
             changed: HashSet::new(),
             offset: 0,
@@ -173,6 +175,7 @@ impl TraceState {
             }
             r.position = r.position.saturating_add(advance).min(r.limit);
             r.playing = (r.position < r.limit).then(Instant::now);
+            self.follow(j);
             return true;
         }
         let mut changed = false;
@@ -186,6 +189,22 @@ impl TraceState {
             }
         }
         changed || self.cache.get_mut().as_ref().is_some_and(|c| c.running)
+    }
+
+    // Move the viewport only in response to transport and scale changes.
+    // A paused inspection stays exactly where the user scrolled it.
+    fn follow(&mut self, j: &Journal) {
+        let Some(r) = &self.replay else {
+            return;
+        };
+        let row = self.layout(self.journal(j)).playhead_row();
+        self.pos.offset = row.unwrap_or(0).saturating_sub(self.pos.limit / 2);
+        if !r.stepwise && self.pos.zoom > 1.0 {
+            let width = (r.limit as f64 / self.pos.zoom).ceil() as u64;
+            let travel = r.limit.saturating_sub(width);
+            self.pos.pan =
+                r.position.saturating_sub(width / 2).min(travel) as f64 / travel.max(1) as f64;
+        }
     }
 
     fn begin_replay(&mut self, j: &Journal) -> bool {
@@ -222,7 +241,7 @@ impl TraceState {
                 .is_some();
         }
         if name == "speed" {
-            let Some(speed @ (1 | 4 | 10)) = integer(value) else {
+            let Some(speed @ (1 | 4 | 10 | 25)) = integer(value) else {
                 return false;
             };
             if self.layout(self.journal(j)).replay_range().0 {
@@ -278,6 +297,7 @@ impl TraceState {
         if r.playing.is_some() {
             r.playing = (r.position < r.limit).then(Instant::now);
         }
+        self.follow(j);
         true
     }
 
@@ -294,6 +314,7 @@ impl TraceState {
             return false;
         };
         self.pos.selected = Some(id.to_owned());
+        self.pos.hide_detail = false;
         if index < self.pos.offset || index >= self.pos.offset + self.pos.limit {
             self.pos.offset = index.saturating_sub(self.pos.limit / 2);
         }
@@ -386,6 +407,10 @@ impl TraceState {
                 }
             }
             "select" => return self.focus(j, id),
+            "dismiss_detail" => {
+                self.pos.hide_detail = true;
+                self.pos.selected = None;
+            }
             "toggle" => {
                 let layout = self.layout(self.journal(j));
                 if layout.index(id).is_none() {
@@ -435,6 +460,8 @@ impl TraceState {
                 }
                 self.pos.offset = 0;
                 self.pos.selected = None;
+                self.pos.hide_detail = false;
+                self.follow(j);
             }
             "window" => {
                 let Some(offset) = integer(value) else {
@@ -458,6 +485,9 @@ impl TraceState {
                         .min(n.saturating_sub(self.pos.limit));
                 }
                 self.pos.offset = first;
+                if action["keep_selection"] == true {
+                    self.follow(j);
+                }
             }
             "zoom" => {
                 let Some(zoom) = value.as_f64() else {
@@ -467,6 +497,7 @@ impl TraceState {
                 if self.pos.zoom == 1.0 {
                     self.pos.pan = 0.0;
                 }
+                self.follow(j);
             }
             "pan" => {
                 let Some(pan) = value.as_f64() else {
@@ -477,6 +508,7 @@ impl TraceState {
             "fit" => {
                 self.pos.zoom = 1.0;
                 self.pos.pan = 0.0;
+                self.follow(j);
             }
             "now" => self.pos.pan = 1.0,
             _ => return false,

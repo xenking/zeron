@@ -768,3 +768,82 @@ fn r1_automatic_window_resize_keeps_selection_but_manual_scroll_stays_free() {
     assert_eq!(scrolled["offset"], 0);
     assert_eq!(scrolled["selected"], "retry");
 }
+
+#[test]
+fn replay_stays_on_the_finished_child_while_its_parent_is_open() {
+    let (mut state, j) = t1();
+    command(&mut state, &j, json!({"action":"speed","value":25}));
+    command(
+        &mut state,
+        &j,
+        json!({"action":"window","value":0,"limit":3}),
+    );
+    // The search runs from 8–12s inside the 3–14s reviewer branch.
+    for position in [8_000, 11_999, 12_000, 13_999] {
+        let view = command(&mut state, &j, json!({"action":"seek","value":position}));
+        assert_eq!(view["playhead_row"], "search", "at {position}");
+        assert_eq!(view["rows"][1]["id"], "search", "at {position}");
+    }
+    let view = command(&mut state, &j, json!({"action":"seek","value":15_000}));
+    assert_eq!(view["playhead_row"], "edit");
+}
+
+#[test]
+fn replay_follows_large_ranges_on_both_axes_without_opening_details() {
+    let mut journal = Journal::new("synthetic/span".into(), 1, Coverage::Complete);
+    for i in 0..300_i64 {
+        journal.upsert(Span {
+            id: format!("step-{i}"),
+            kind: Kind::Tool,
+            title: format!("Step {i}"),
+            start_ms: Some(i * 60_000),
+            end_ms: Some((i + 1) * 60_000),
+            status: Status::Succeeded,
+            clock: "test".into(),
+            quality: Quality::Server,
+            ..Default::default()
+        });
+    }
+    let mut state = TraceState::default();
+    let bounded = command(
+        &mut state,
+        &journal,
+        json!({"action":"window","value":25,"limit":128}),
+    );
+    assert_eq!(bounded["rows"].as_array().unwrap().len(), 128);
+    assert_eq!(bounded["before"], json!([]));
+    assert_eq!(bounded["after"], json!([]));
+    command(
+        &mut state,
+        &journal,
+        json!({"action":"window","value":0,"limit":11}),
+    );
+    command(&mut state, &journal, json!({"action":"speed","value":25}));
+    command(
+        &mut state,
+        &journal,
+        json!({"action":"seek","value":9_030_000}),
+    );
+    let view = command(&mut state, &journal, json!({"action":"zoom","value":64}));
+    assert_eq!(view["playhead_row"], "step-150");
+    assert_eq!(view["rows"][5]["id"], "step-150");
+    assert_eq!(view["axis"]["playhead_x"], 0.5);
+    assert!(view["detail"].is_null());
+    assert_eq!(view["replay"]["speed"], 25);
+    let moved = command(&mut state, &journal, json!({"action":"window","value":42}));
+    assert_eq!(moved["offset"], 42);
+    let fit = command(&mut state, &journal, json!({"action":"fit"}));
+    assert_eq!(fit["rows"][5]["id"], "step-150");
+    assert_eq!(fit["replay"]["position_ms"], 9_030_000);
+    command(&mut state, &journal, json!({"action":"zoom","value":128}));
+    let start = command(&mut state, &journal, json!({"action":"seek","value":0}));
+    assert_eq!(start["offset"], 0);
+    assert_eq!(start["axis"]["playhead_x"], 0.0);
+    let end = command(
+        &mut state,
+        &journal,
+        json!({"action":"seek","value":18_000_000}),
+    );
+    assert_eq!(end["rows"][5]["id"], "step-299");
+    assert_eq!(end["axis"]["playhead_x"], 1.0);
+}

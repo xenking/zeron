@@ -203,7 +203,16 @@ function M.chip(target: string, root: string?): boolean
 	return r ~= nil and not r.outside
 end
 
+local function unquote(target: string): string
+	local first = string.sub(target, 1, 1)
+	if jcode and (first == "'" or first == '"') and string.sub(target, -1) == first then
+		return string.sub(target, 2, -2)
+	end
+	return target
+end
+
 function M.resolve(target: string, root: string?): Resolved?
+	target = unquote(target)
 	target = string.match(target, "^%s*(.-)%s*$") or target
 	if target == "" then
 		return nil
@@ -245,6 +254,9 @@ function M.resolve(target: string, root: string?): Resolved?
 	end
 	local line, column = line1 or line2, column1 or column2
 	local end_line = if line1 then end1 else end2
+	if jcode and string.sub(path, 1, 2) == "~/" and file_target(path) then
+		return { path = path, line = line, column = column, end_line = end_line, outside = true }
+	end
 	if string.sub(path, 1, 1) == "/" then
 		if #path == 1 or string.sub(path, 1, 2) == "//" or string.sub(path, -1) == "/" or (not file_url and not file_target(path)) then
 			return nil
@@ -264,23 +276,65 @@ function M.resolve(target: string, root: string?): Resolved?
 	return { path = path, line = line, column = column, end_line = end_line }
 end
 
+local documentTypes = ui.shared("files.chat_document_types", "")
+local cachedTypes, external = "", {}
+local function isDocument(path: string): boolean
+	local types = documentTypes:get()
+	if types ~= cachedTypes then
+		cachedTypes = types
+		table.clear(external)
+		for ext in string.gmatch(string.lower(types), "%w+") do external[ext] = true end
+	end
+	local ext = string.match(string.lower(path), "%.([%w]+)$")
+	return ext ~= nil and external[ext] == true
+end
+
 -- Inline code is often a command, member access or a version. Require a
 -- project path or line reference with a known file type, or a known filename.
 -- No filesystem or network probe is performed while rendering a reply.
-function M.inline(target: string, root: string?): boolean
+function M.inline(target: string, root: string?, local_owner: boolean?): boolean
+	target = unquote(target)
 	if not jcode or not root or root == "" or #target > 4096 or string.find(target, "://", 1, true)
-		or string.find(target, "[^%w_./:#%-\128-\255]") then
+		or string.find(target, "[^%w_./:#~ %%()%-\128-\255]") then
 		return false
 	end
 	local r = M.resolve(target, root)
-	if not r or r.outside or string.find(r.path, "[:#]") or (not r.line and string.find(target, "[:#]")) then
+	if not r or (r.outside and not local_owner) or string.find(r.path, "[:#]") or (not r.line and string.find(target, "[:#]")) then
 		return false
 	end
+	if string.find(target, " ", 1, true) and not string.match(target, "^~?/") and not string.match(target, "^[^ ]+/") then return false end
 	local name = file_name(r.path)
 	if named_file(name) then return true end
+	if isDocument(name) then return true end
 	if not r.line and not string.find(r.path, "/", 1, true) then return false end
 	local ext = string.match(string.lower(name), "%.([%w]+)$")
 	return ext ~= nil and require("@ds/file_icons_map").extensions[ext] ~= nil
+end
+
+-- Relative source, line and image links retain the session's native preview.
+-- Exported documents use the local default application on an explicit click.
+function M.document(s, r)
+	if not jcode or not s or not r or not s.picture_owner then return nil end
+	if not r.outside and (r.line or not isDocument(r.path)) then return nil end
+	local desktop = ui.shared("astra", {} :: any)
+	local token, id = s.picture_owner, s.id
+	local function valid()
+		local state = desktop:peek()
+		local w, j = state.workspace, state.j
+		return state.token == token and not state.managed and j and j.online and j.local_owner and not j.read_only
+			and j.session_id == id and w and w.local_owner and not w.context_only and w.session == id and w.cwd == s.cwd
+	end
+	if not valid() then return nil end
+	return function(action)
+		if not valid() then return end
+		local function fail(message)
+			if valid() then require("@ds").toast.show { title = message, tone = "danger" } end
+		end
+		ui.call("files.chat_document", { target = { chat = id, device = token }, path = r.path, action = action })
+			:after(function(reply)
+				if reply and reply.error then fail(reply.error) end
+			end, function() fail("File unavailable on this machine") end)
+	end
 end
 
 return M

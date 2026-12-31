@@ -200,9 +200,14 @@ fn trace_search_narrow_layout_and_model_scope() {
     let scores = w.app.bounds("#trace-errors");
     assert!(scores.y > summary.y, "compact metrics should wrap");
     let details = w.app.bounds("#trace-detail");
-    assert!(details.y > w.app.bounds("#trace-row-report").y);
-    assert!(summary.width > 80.);
     crate::ui_tests::capture(&mut w.app, "trace-narrow", 760, 846);
+    let report = w.app.bounds("#trace-row-report");
+    let list = w.app.bounds("#trace-rows-scroll");
+    assert!(
+        details.y > report.y && report.y + report.height <= list.y + list.height + 1.,
+        "{details:?} / {report:?} / {list:?}"
+    );
+    assert!(summary.width > 80.);
     click(&mut w, "#trace-cost");
     w.app.scroll("#trace-page-scroll", -450.);
     w.app.frames(18);
@@ -272,4 +277,136 @@ fn native_usage_keeps_partial_totals_and_mixed_currency_receipts_distinct() {
             "{expected} missing in {labels:?}"
         );
     }
+}
+
+fn long_timeline(root: &std::path::Path) -> Window {
+    use crate::trace::{Coverage, Journal, Kind, Quality, Span, Status};
+    let mut w = fixture_window(root, false);
+    let mut journal = Journal::new("test/host/session".into(), 1, Coverage::Complete);
+    for i in 0..180_i64 {
+        journal.upsert(Span {
+            id: format!("op-{i}"),
+            kind: Kind::Tool,
+            title: format!("Read source {i}"),
+            start_ms: Some(i * 60_000),
+            end_ms: Some((i + 1) * 60_000),
+            status: Status::Succeeded,
+            clock: "test".into(),
+            quality: Quality::Server,
+            ..Default::default()
+        });
+    }
+    w.desk.borrow_mut().tabs[0].harness.view.trace = journal;
+    click(&mut w, "#trace-open");
+    frame(&mut w);
+    w
+}
+
+#[test]
+fn timeline_scroll_keeps_pixel_position_across_delayed_window_updates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut w = long_timeline(tmp.path());
+    let y = |w: &mut Window| w.app.bounds("#trace-row-op-6").y;
+    let start = y(&mut w);
+    w.app.scroll("#trace-row-op-6", 37.);
+    w.app.frames(8);
+    let delayed = w.desk.borrow_mut().trace_update(true).unwrap();
+    let first = y(&mut w);
+    w.app.scroll("#trace-row-op-6", 43.);
+    w.app.frames(8);
+    let latest = y(&mut w);
+    assert!(first < start - 31. && latest < first - 31.);
+    w.app.host.shared("astra.trace", Lua::Nil).set(delayed);
+    w.app.frames(8);
+    assert!(
+        (y(&mut w) - latest).abs() < 1.,
+        "late response rewound the list"
+    );
+    let page = frame(&mut w);
+    assert_eq!(page["data"]["offset"], 2);
+    assert!((y(&mut w) - latest).abs() < 1.);
+}
+
+#[test]
+fn timeline_transport_keeps_playhead_centered_and_details_can_close() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut w = long_timeline(tmp.path());
+    let top = w.app.bounds("#trace-row-op-0").y;
+    let header = w.app.bounds("#trace-transport").y;
+    w.app.scroll("#trace-row-op-2", 9.);
+    w.app.frames(12);
+    let delta = top - w.app.bounds("#trace-row-op-0").y;
+    assert!(delta > 0. && delta < 31., "sub-row scroll moved {delta}px");
+    assert_eq!(header, w.app.bounds("#trace-transport").y);
+    w.app.hover("#trace-row-op-2");
+    w.app.frames(16);
+    assert!(w.app.find("#trace-hover").is_some(), "{}", w.app.tree());
+    assert_eq!(w.app.text("#trace-hover-name"), "Read source 2");
+    let tip = w.app.bounds("#trace-hover");
+    w.app.scroll("#trace-row-op-2", 31.);
+    frame(&mut w);
+    w.app.frames(12);
+    assert!(w.app.find("#trace-hover").is_some(), "{}", w.app.tree());
+    assert_eq!(w.app.text("#trace-hover-name"), "Read source 3");
+    let after = w.app.bounds("#trace-hover");
+    assert!((tip.y - after.y).abs() < 1., "{tip:?} / {after:?}");
+    w.capture("trace-hover-scroll");
+    click(&mut w, "#trace-row-op-2");
+    assert_eq!(
+        click(&mut w, "#trace-detail-close")["data"]["detail"],
+        Value::Null
+    );
+    for expected in [4, 10, 25] {
+        assert_eq!(
+            click(&mut w, "#trace-speed")["data"]["replay"]["speed"],
+            expected
+        );
+    }
+    w.desk
+        .borrow_mut()
+        .trace_action(&json!({"action":"seek","value":5_430_000}))
+        .unwrap();
+    frame(&mut w);
+    let mut zoom = Value::Null;
+    for _ in 0..4 {
+        zoom = click(&mut w, "#trace-more");
+    }
+    assert_eq!(zoom["data"]["playhead_row"], "op-90");
+    let chart = w.app.bounds("#trace-rows-scroll");
+    let bar = w.app.bounds("#trace-bar-op-90");
+    let head = w.app.bounds("#trace-playhead-op-90");
+    assert!(
+        (bar.y + bar.height / 2. - chart.y - chart.height / 2.).abs() < 17.,
+        "{bar:?} vs {chart:?}"
+    );
+    assert!(
+        (head.x + head.width / 2. - bar.x - bar.width / 2.).abs() < 2.,
+        "{head:?} vs {bar:?}"
+    );
+    assert!(
+        !w.app
+            .texts()
+            .iter()
+            .any(|s| matches!(s.as_str(), "Replay" | "Live" | "Server time"))
+    );
+    w.capture("trace-replay-centered");
+    assert_eq!(
+        click(&mut w, "#trace-fit")["data"]["replay"]["position_ms"],
+        5_430_000
+    );
+    assert_eq!(
+        click(&mut w, "#trace-live")["data"]["replay"]["active"],
+        false
+    );
+    click(&mut w, r#"role:button "Filter events""#);
+    w.app.frames(16);
+    assert!(w.app.bounds("#select-option-6").width >= 140.);
+    w.capture("trace-filter-options");
+    assert_eq!(
+        click(&mut w, "#select-option-6")["data"]["filter"],
+        "background"
+    );
+    click(&mut w, "#trace-reset");
+    click(&mut w, "#trace-close");
+    assert!(w.app.find("#trace-page").is_none());
 }

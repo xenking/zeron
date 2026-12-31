@@ -18,10 +18,14 @@ fn barrier(base: &Path, signal: &str, reply: &str) {
     }
 }
 
-fn copy(ui: &mut Window) -> String {
-    ui.app.click(r#"role:button "Tool actions""#);
-    ui.app.frames(20);
-    ui.app.click(r#"role:button "Copy original""#);
+fn copy(ui: &mut Window, row: &str) -> String {
+    output_menu(ui, row);
+    let preview = r#"role:menuitem "Copy output preview""#;
+    if ui.app.find(preview).is_some() {
+        ui.app.click(preview);
+    } else {
+        ui.app.click(r#"role:menuitem "Copy tool output""#);
+    }
     ui.app.frames(8);
     ui.app.desktop.as_ref().unwrap().clipboard().to_owned()
 }
@@ -95,9 +99,9 @@ fn isolated_stored_result() {
     let back = r#"role:button "Show preview""#;
     assert!(ui.app.find(open).is_none());
     ui.app.click(&format!("#tool-result-{row}"));
-    wait(&mut ui, "Tool actions");
+    assert!(!ui.app.tree().contains("Tool actions"));
     ui.app.frames(24);
-    assert_eq!(copy(&mut ui), spec["preview"]);
+    assert_eq!(copy(&mut ui, &row), spec["preview"]);
     ui.capture("stored-live-preview");
     barrier(&base, "preview-ready", "open");
     let refusal = if legacy && ui.app.find(open).is_none() {
@@ -109,7 +113,7 @@ fn isolated_stored_result() {
             await_output(&mut ui, |tree| tree.contains("Show preview"));
             ui.app.frames(20);
             ui.capture("stored-live-full");
-            let output = copy(&mut ui);
+            let output = copy(&mut ui, &row);
             assert_eq!(output.len() as u64, spec["size"].as_u64().unwrap());
             assert_eq!(
                 format!("result:{:x}", Sha256::digest(output.as_bytes())),
@@ -117,7 +121,7 @@ fn isolated_stored_result() {
             );
             ui.app.click(back);
             ui.app.frames(20);
-            assert_eq!(copy(&mut ui), spec["preview"]);
+            assert_eq!(copy(&mut ui, &row), spec["preview"]);
             barrier(&base, "preview-restored", "removed");
         }
         ui.app.click(open);
@@ -132,7 +136,7 @@ fn isolated_stored_result() {
         }
     };
     assert!(ui.app.find(back).is_none());
-    assert_eq!(copy(&mut ui), spec["preview"]);
+    assert_eq!(copy(&mut ui, &row), spec["preview"]);
     ui.capture(if legacy {
         "stored-live-legacy"
     } else {

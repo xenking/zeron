@@ -65,7 +65,7 @@ def seed(base, legacy):
                    working_dir=str(base / "workspace"), tool_allowlist=["codemode", "read_result"], messages=rows)
     (base / "jcode/sessions" / f"{SESSION}.json").write_text(json.dumps(session))
     (base / "spec.json").write_text(json.dumps(dict(
-        handle=f"result:{digest}", size=size, preview=body, receipt=receipt, legacy=legacy)))
+        handle=f"result:{digest}", size=size, preview=f"{head}\n[…]\n{tail}".strip(), receipt=receipt, legacy=legacy)))
     return stored
 
 

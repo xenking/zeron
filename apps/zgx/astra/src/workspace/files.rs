@@ -47,6 +47,37 @@ impl super::Workspace {
         Some(binding)
     }
 
+    // The transcript uses the same list to route formats its preview can't
+    // display. The native side always checks the resolved target again.
+    pub(crate) const CHAT_DOCUMENT_TYPES: &'static str = "mp4 mov m4v mkv webm avi mpeg mpg mp3 m4a wav flac aiff aac ogg opus \
+         heic avif tiff bmp pdf rtf docx xlsx pptx pages numbers key odt ods odp";
+
+    pub(crate) fn chat_document(
+        &self,
+        path: &str,
+        reveal: bool,
+    ) -> Option<impl FnOnce() -> Result<(), &'static str> + Send + use<>> {
+        let binding = self.binding.as_ref()?.clone();
+        if !binding.local_owner || binding.context_only || binding.current().is_err() {
+            return None;
+        }
+        let path = path.to_owned();
+        Some(move || {
+            const INVALID: &str = "File unavailable in this session";
+            let root = binding.owner_root().map_err(|_| INVALID)?;
+            let mut command =
+                document_command(&path, &root, std::env::home_dir().as_deref(), reveal)?;
+            binding.current().map_err(|_| INVALID)?;
+            if command.status().is_ok_and(|exit| exit.success()) {
+                Ok(())
+            } else if reveal {
+                Err("Finder could not show this file")
+            } else {
+                Err("No application could open this file")
+            }
+        })
+    }
+
     pub(crate) fn chat_text(
         &self,
         path: &str,
@@ -87,6 +118,67 @@ impl super::Workspace {
             (bytes.len() <= MAX_IMAGE && image_type(&bytes) == Some(mime)).then_some(bytes)
         })
     }
+}
+
+// Resolve only on a verified local session and only after a user gesture.
+// A link may name an exported document outside the project (e.g. Downloads).
+fn document_command(
+    path: &str,
+    root: &Path,
+    home: Option<&Path>,
+    reveal: bool,
+) -> Result<Command, &'static str> {
+    const INVALID: &str = "This file cannot be opened safely";
+    if path.is_empty()
+        || path.len() > 4096
+        || path.chars().any(char::is_control)
+        || path.contains(['\\', '?', '#', ':'])
+        || path.contains("//")
+        || path.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        return Err(INVALID);
+    }
+    let (base, leaf) = if let Some(rest) = path.strip_prefix("~/") {
+        (home.ok_or(INVALID)?, rest)
+    } else if let Some(rest) = path.strip_prefix('/') {
+        (Path::new("/"), rest)
+    } else {
+        (root, path)
+    };
+    let file = base.join(leaf);
+    let meta = file
+        .symlink_metadata()
+        .map_err(|_| "File not found or unavailable")?;
+    if !meta.is_file() || !file.is_absolute() {
+        return Err(INVALID);
+    }
+    let target = file.canonicalize().map_err(|_| INVALID)?;
+    if !target.starts_with(base.canonicalize().map_err(|_| INVALID)?) {
+        return Err(INVALID);
+    }
+    // LaunchServices receives exactly one absolute file operand. No shell,
+    // command text, URL handler or app name comes from the transcript.
+    let mut command = Command::new("/usr/bin/open");
+    if reveal {
+        command.arg("-R");
+    } else {
+        const PREVIEW_TYPES: &str = "png jpg jpeg gif webp txt md csv tsv json log";
+        let extension = target
+            .extension()
+            .and_then(|e| e.to_str())
+            .ok_or(INVALID)?
+            .to_ascii_lowercase();
+        if meta.mode() & 0o111 != 0
+            || !super::Workspace::CHAT_DOCUMENT_TYPES
+                .split_ascii_whitespace()
+                .chain(PREVIEW_TYPES.split_ascii_whitespace())
+                .any(|ext| ext == extension)
+        {
+            return Err(INVALID);
+        }
+    }
+    command.arg(target);
+    Ok(command)
 }
 
 #[derive(Serialize)]
@@ -542,4 +634,55 @@ pub(crate) fn image_type(data: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+#[test]
+fn transcript_document_paths_reject_commands_links_and_foreign_workspaces() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let root = home.join("project");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(home.join("Downloads")).unwrap();
+    let movie = home.join("Downloads/710 vertical.mp4");
+    fs::write(&movie, b"fixture").unwrap();
+    let resolve = |path: &str| document_command(path, &root, Some(home), false);
+    let expected = movie.canonicalize().unwrap();
+    for path in ["~/Downloads/710 vertical.mp4", movie.to_str().unwrap()] {
+        let open = resolve(path).unwrap();
+        assert_eq!(open.get_program(), "/usr/bin/open");
+        assert_eq!(open.get_args().collect::<Vec<_>>(), [expected.as_os_str()]);
+        let show = document_command(path, &root, Some(home), true).unwrap();
+        assert_eq!(show.get_program(), "/usr/bin/open");
+        assert_eq!(
+            show.get_args().collect::<Vec<_>>(),
+            [std::ffi::OsStr::new("-R"), expected.as_os_str()]
+        );
+    }
+    let literal = root.join("clip ;$HOME & final.mp4");
+    fs::write(&literal, b"fixture").unwrap();
+    let open = resolve("clip ;$HOME & final.mp4").unwrap();
+    assert_eq!(
+        open.get_args().collect::<Vec<_>>(),
+        [literal.canonicalize().unwrap().as_os_str()]
+    );
+    symlink(&movie, root.join("link.mp4")).unwrap();
+    fs::write(root.join("run.command"), b"fixture").unwrap();
+    fs::write(root.join("exec.mp4"), b"fixture").unwrap();
+    fs::set_permissions(root.join("exec.mp4"), fs::Permissions::from_mode(0o755)).unwrap();
+    for path in [
+        "link.mp4",
+        "run.command",
+        "exec.mp4",
+        "../Downloads/710 vertical.mp4",
+        "open ~/Downloads/710 vertical.mp4",
+        "file:///tmp/movie.mp4",
+        "https://example.invalid/a.mp4",
+    ] {
+        assert!(resolve(path).is_err(), "{path}");
+    }
+    let mut foreign = super::Workspace::default();
+    foreign.bind("remote", "chat", root.to_str().unwrap(), false, None, &[]);
+    assert!(foreign.chat_document("movie.mp4", false).is_none());
+    assert!(foreign.chat_document("movie.mp4", true).is_none());
 }

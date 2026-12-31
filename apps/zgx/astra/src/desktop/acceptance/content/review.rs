@@ -288,19 +288,20 @@ fn stored_result_uses_only_verified_bytes_in_the_current_session() {
     ui.app.click("#tool-result-row-1");
     wait(&mut ui, "Open stored result");
     ui.app.frames(24);
-    ui.app.click(r#"role:button "Tool actions""#);
-    ui.app.frames(20);
-    ui.app.click(r#"role:button "Copy result link""#);
-    assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), handle);
+    output_menu(&mut ui, "row-1");
+    assert!(!ui.app.tree().contains("Copy result link"));
+    ui.app.click(r#"role:menuitem "Copy output preview""#);
+    ui.app.frames(16);
+    assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), "Preview");
     ui.app.click(r#"role:button "Open stored result""#);
     wait(&mut ui, "All checks passed.");
     ui.app.frames(24);
     ui.capture("stored-result");
-    ui.app.click(r#"role:button "Tool actions""#);
-    ui.app.frames(20);
-    ui.app.click(r#"role:button "Copy original""#);
+    output_menu(&mut ui, "row-1");
+    ui.app.click(r#"role:menuitem "Copy tool output""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), output);
 
+    ui.app.frames(24);
     // Revocation must hide previously expanded data even if the row remains.
     let mut restricted = state.clone();
     restricted["j"]["read_only"] = json!(true);
@@ -442,9 +443,8 @@ fn stored_result_combines_the_original_lines_and_overlapping_byte_pages() {
     ui.app.frames(18);
     assert!(!ui.app.tree().contains("Turn diff"));
     ui.capture("stored-lines");
-    ui.app.click(r#"role:button "Tool actions""#);
-    ui.app.frames(20);
-    ui.app.click(r#"role:button "Copy original""#);
+    output_menu(&mut ui, "row-1");
+    ui.app.click(r#"role:menuitem "Copy tool output""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), output);
     ui.app.click(r#"role:button "Show preview""#);
     ui.app.frames(16);

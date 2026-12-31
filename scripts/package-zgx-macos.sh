@@ -44,7 +44,7 @@ cat > "$contents/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>zeron.icns</string>
 <key>CFBundleIconName</key><string>Zeron</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>32</string>
+<key>CFBundleVersion</key><string>33</string>
 <key>CFBundleShortVersionString</key><string>0.8.2</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>

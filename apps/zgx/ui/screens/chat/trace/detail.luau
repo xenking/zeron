@@ -78,6 +78,7 @@ local function detail(c, id)
 			ui.show(function() return c.data().can_back == true end, function()
 				return S.action("detail-back", "arrow-left", "Back", function() c.send("back") end)
 			end),
+			S.action("detail-close", "close", "Close details", function() c.send("dismiss_detail") end),
 		},
 		ui.text { function() return d().title or "" end, literal = true, w_full = true, wrap = true,
 			weight = "$font.weight.semibold", text_size = "$font.size.sm", color = "$text.primary" },

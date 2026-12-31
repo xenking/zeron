@@ -164,7 +164,7 @@ local function content(inline, viewport)
 		if not inline and h <= 0 then return end
 		local reserved = if width < 642 then 560 else 420
 		local limit = if inline then 10 else math.clamp(math.floor((h - reserved) / 31), 4, 40)
-		if m.limit == limit or (m.total or 0) <= math.min(m.limit, limit) then
+		if m.limit == limit then
 			requested = nil
 		elseif requested ~= limit then
 			requested = limit
@@ -180,22 +180,10 @@ local function content(inline, viewport)
 		if d.turn then return "No recorded steps for this turn in the loaded range." end
 		return "No recorded steps in the loaded history."
 	end
-	local function note()
-		local m, a, lines = data(), data().axis or {}, {}
-		if bound().notice then table.insert(lines, bound().notice) end
-		if a.local_observation then table.insert(lines, "Observed on this device and timed separately on the server.")
-		elseif a.unsynced then table.insert(lines, "Unsynced clocks. Each lane uses its own time origin.")
-		elseif a.quality == "observed" then table.insert(lines, "Observed on this device. Includes transport delays.") end
-		-- The full-page title already identifies a partial or paginated source.
-		for _, gap in ipairs(m.gaps or {}) do
-			if not inline and ((m.coverage == "partial" and gap == "Loaded history does not include every live event")
-				or (m.earlier and gap == "Earlier messages are available")) then continue end
-			table.insert(lines, gap)
-		end
-		if not a.unsynced and (m.replay or {}).stepwise and (m.total or 0)>0 then table.insert(lines, "Incomplete timing") end
-		return table.concat(lines, "  ·  ")
-	end
-	local top, bottom = controls(c)
+	-- Coverage belongs in the title. Keep internal collection diagnostics out
+	-- of the reading surface, but preserve actionable navigation errors.
+	local function note() return bound().notice or "" end
+	local top, transport = controls(c)
 	return ui.column { ref = ref, w_full = true, min_w = 0, gap = "$space.2",
 		if not inline then info(c) else nil,
 		ui.show(function() return note() ~= "" end, function()
@@ -203,9 +191,8 @@ local function content(inline, viewport)
 		end),
 		ui.show(function() return bound().status == nil end, function()
 			return ui.column { w_full = true, min_w = 0, rounded = "$radius.lg", overflow = "hidden",
-				border = 1, border_color = "$border", top, S.rule(),
-				ui.show(function() return (data().total or 0)>0 end, function() return chart(c) end),
-				S.rule(), bottom,
+				border = 1, border_color = "$border", top, S.rule(), transport, S.rule(),
+				ui.show(function() return (data().total or 0)>0 or (data().replay or {}).active end, function() return chart(c) end),
 			}
 		end),
 		ui.show(function() return not filtering() and (data().total or 0) == 0 end, function()
@@ -227,7 +214,6 @@ local function content(inline, viewport)
 			ui.show(function() return bound().mode == "turn" end, function()
 				return S.chip("session", "Session trace  →", function() event("session") end)
 			end),
-			ui.show(function() return (data().axis or {}).quality == "server" and not (data().replay or {}).stepwise end, function() return S.caption("Server time", "$text.tertiary") end),
 		},
 	}
 end
@@ -253,8 +239,8 @@ function M.overlay()
 				S.action("back", "arrow-left", "Back  Esc", back),
 				S.caption(function()
 					local p = current()
-					return if p.mode == "workflow" then "Work  /  Workflow trace"
-						elseif p.mode == "session" then "Chat  /  Session trace" else "Chat  /  Turn trace"
+					return if p.mode == "workflow" then "Work  /  Workflow timeline"
+						elseif p.mode == "session" then "Chat  /  Session timeline" else "Chat  /  Turn timeline"
 				end, nil, true),
 				ui.show(function() return current().mode=="workflow" end, function()
 					return S.action("refresh","refresh","Refresh workflow",function()send("refresh")end)
@@ -262,7 +248,8 @@ function M.overlay()
 				ui.show(function() return current().mode=="turn" and (ref.width or 0) >= 630 end, function()
 					return S.action("inline","collapse-arrows","Show above reply",function()send("inline")end)
 				end),
-				S.action("close","close","Close trace",function()send("close")end),
+				ds.Button { id = "trace-close", size = "sm", tone = "secondary", label = "Close timeline",
+					on_click = function() send("close") end, ds.Icon { name = "close", size = 14 }, "Close" },
 			},
 			S.rule(),
 			ui.scroll { id = "trace-page-scroll", w_full = true, grow = 1, basis = 0, min_h = 0,
@@ -332,7 +319,7 @@ function M.row(state)
 				ui.button { id = (if work then "turn-work-" else "turn-trace-") .. first, label = label,
 					h = 24, gap = "$space.1", min_w = 0, px = 0, py = 0, items = "center",
 					rounded = "$radius.sm", hover = { bg = "$hover" }, bg = "#00000000",
-					on_click = toggle, cursor = "pointer", tooltip = require("@ds/tooltip").of(function() return if work and not t().turn then "Show work" else S.clock(t()) end),
+					on_click = toggle, cursor = "pointer", tooltip = require("@ds/tooltip").of(function() return if work and not t().turn then "Show work" else "Turn timeline" end),
 					ui.text { label, literal=true, text_size="$font.size.sm", color="$text.secondary", min_w=0, truncate=true },
 					ds.Icon { name = function()
 						local expanded = if work then (state:get().work or {}).expanded else inline()

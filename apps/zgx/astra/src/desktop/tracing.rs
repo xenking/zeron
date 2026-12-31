@@ -453,6 +453,7 @@ impl Desktop {
                 | "inline"
                 | "expand"
                 | "select"
+                | "dismiss_detail"
                 | "toggle"
                 | "reveal"
                 | "back"

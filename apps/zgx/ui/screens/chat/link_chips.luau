@@ -7,7 +7,8 @@ return function(session: () -> any?): (target: string, inline: boolean?) -> { fi
 	return function(target: string, inline: boolean?): { file: boolean?, skill: string? }?
 		local s = session()
 		if inline then
-			return if s and s.id and FileLinks.inline(target, s.cwd) then { file = true } else nil
+			local local_owner = s and s.picture_owner and (ui.shared("astra", {} :: any):peek().j or {}).local_owner
+			return if s and s.id and FileLinks.inline(target, s.cwd, local_owner) then { file = true } else nil
 		end
 		local place: Invocations.Target? = if s and s.id then { chat = s.id, device = s.device } else nil
 		local skill = Invocations.skill_of(target, if s then s.harness else nil, place)

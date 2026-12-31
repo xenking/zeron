@@ -1,6 +1,5 @@
 -- Tool text is data. Resolve only an existing task or result in the current session.
 local ds = require("@ds")
-local Menu = require("@ds/menu")
 local Report = require("@app/screens/chat/tool_report")
 local desktop = ui.shared("astra", {})
 local M = {}
@@ -398,35 +397,6 @@ local function receipts(now, report, pictures, media)
     end)
 end
 
-local function actions(id, original, link, source)
-    local menu = ui.use_state(false)
-    local function action(label, icon, click)
-        return Menu.Row {label=label, icon=icon, role="button", on_click=function()
-            menu:set(false)
-            click()
-        end}
-    end
-    return ui.popover(Menu.panel {
-        open=menu, placement={side="bottom",align="end",offset=4}, w=195,
-        anchor=ds.IconButton {id="tool-actions-" .. id, icon="more-horizontal", size="sm", tone="quiet",
-            label="Tool actions", tooltip="Tool actions", on_click=function() menu:toggle() end},
-        build=function()
-            return ui.column {w_full=true, p="$space.1",
-                action("Copy original","copy",original),
-                ui.show(function() return link() ~= nil end,function()
-                    return action("Copy result link","paperclip",function()
-                        local ref = link()
-                        if ref then ui.clipboard.write(ref.handle) end
-                    end)
-                end),
-                ui.show(function() return source() ~= "" end,function()
-                    return action("Copy source","file-code",function() ui.clipboard.write(source()) end)
-                end),
-            }
-        end,
-    })
-end
-
 function M.ownsImages(row, media)
     if not media or #media.entries == 0 or #(row.images or {}) ~= #media.entries then return false end
     local d = row.detail or {}
@@ -506,6 +476,30 @@ function M.detail(c, now, turn, inline, pictures, media)
     local function copyOriginal()
         ui.clipboard.write((expanded() or {}).text or now:peek().text or "")
     end
+    local report = ui.computed(function()
+        local row = now:get()
+        local d = row.detail or {}
+        local name = nameOf(d.name or (d.tool or {}).name)
+        return Report.display(row, name, (expanded() or {}).text, args:get(), if media then media() else nil)
+    end)
+    -- Keep the transcript free of copy controls. The contextual command is
+    -- attached to the actual output, including when only a preview is loaded.
+    local function outputMenu()
+        local page = expanded()
+        local preview = now:get().result_ref and not (page and page.text)
+        local items = {ui.menu_item {
+            label=if preview then "Copy output preview" else "Copy tool output",
+            on_click=function()
+                local value = expanded()
+                if (value or {}).text ~= (page or {}).text then return end
+                if preview then ui.clipboard.write(report:get().text) else copyOriginal() end
+            end,
+        }}
+        if source() ~= "" then
+            table.insert(items,ui.menu_item {label="Copy source",on_click=function() ui.clipboard.write(source()) end})
+        end
+        return items
+    end
     local function disclosure()
         return ui.show(function()
             return fields:get() ~= ""
@@ -521,12 +515,6 @@ function M.detail(c, now, turn, inline, pictures, media)
         end)
     end
     local function content()
-        local report = ui.computed(function()
-            local row = now:get()
-            local d = row.detail or {}
-            local name = nameOf(d.name or (d.tool or {}).name)
-            return Report.display(row, name, (expanded() or {}).text, args:get(), if media then media() else nil)
-        end)
         local function displayed()
             return report:get().text
         end
@@ -571,7 +559,7 @@ function M.detail(c, now, turn, inline, pictures, media)
         if not inline then return ui.column {w_full=true, receipts(now, report), body} end
         -- Keep the controls reachable for long reports. A child list shares
         -- the bounded scroll with the output, directly below its parent.
-        return ui.scroll {id="tool-output-" .. id, w_full=true, min_w=0, offset=offset, shrink=0,
+        return ui.scroll {id="tool-output-" .. id, context_menu=outputMenu, w_full=true, min_w=0, offset=offset, shrink=0,
             max_h=280, fade={8, 10}, fade_overflow=true,
             ui.column {w_full=true, min_w=0, shrink=0, gap="$space.1",
                 receipts(now, report, pictures, media),
@@ -619,13 +607,11 @@ function M.detail(c, now, turn, inline, pictures, media)
             if inline then nil else ui.show(function()
                 return tool() and open:get() and not (expanded() or {}).text and #Report.body(now:get()) < #now:get().text
             end, function()
-                return c.button("Copy original",copyOriginal)
+                return c.button("Copy unformatted output",copyOriginal)
             end),
             if turn then ui.show(function() return now:get().turn_diff == true end, function()
                 return c.button("Turn diff",turn)
             end) else nil,
-            if inline then ui.div {grow=1, min_w=0} else nil,
-            if inline then actions(id, copyOriginal, link, source) else nil,
         },
         if inline then nil else ui.show(function() return not tool() or open:get() end, function()
             if not tool() then return text(function() return output(now:get()) end, "primary") end

@@ -94,11 +94,11 @@ local function page(text, name, input)
     if name == "read" or not string.match(text, "^%s*[{%[]") then return text end
     local envelope = name == "read_result" or name == "batch" or string.match(text, '^%s*{%s*"items"%s*:')
     if #text > 65536 then
-        return if envelope then "Large result · Copy the original to inspect all data." else text
+        return if envelope then "Result too large for preview" else text
     end
     local data = decode(text)
     if not data then
-        return if envelope and string.match(text, '^%s*{%s*"') then "Incomplete result · Copy the original to inspect it." else text
+        return if envelope and string.match(text, '^%s*{%s*"') then "Partial result" else text
     end
     if name == "read_result" then
         if data.encoding == "base64" and type(data.bytes) == "number" and type(data.offset) == "number" then
@@ -203,7 +203,7 @@ local function batch(info, args, body)
     local sections = if complete then batchSections(body, steps) else nil
     local result = {}
     if not sections and string.match(body, "^%-%-%- %[%d+%] ") then
-        body = "Combined result · Copy the original to inspect it."
+        body = "Combined result · Individual outputs could not be matched."
     end
     for i, step in ipairs(steps) do
         local x = table.clone(step)

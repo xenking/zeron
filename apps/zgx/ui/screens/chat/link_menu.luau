@@ -39,6 +39,15 @@ return function(open: (target: string) -> (), session: () -> any?): (target: str
 			return {}
 		end
 		local path = r.path
+		local document = FileLinks.document(s, r)
+		if document then
+			local items = Links.file {
+				open = function() document("open") end,
+				path = if cwd and not r.outside then `{(string.gsub(cwd, "/+$", ""))}/{path}` else path,
+			}
+			table.insert(items, 2, { label = "Show in Finder", icon = "folder", on_select = function() document("reveal") end })
+			return items
+		end
 		if r.outside then
 			return Links.file { path = path }
 		end

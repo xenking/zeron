@@ -299,6 +299,10 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
 * Type **@** to search files on the selected host. In a reply, clicking
   a supported workspace link previews the file and highlights any linked
   range. Choose **Open in editor** to work on it in the Files panel.
+  In local chats, click an exported video or document to open it in its
+  default application. Right-click to **Show in Finder**. Supported paths
+  can also appear in inline code or quotes. A remote session cannot open a
+  file on this Mac by mentioning an absolute path.
 * A pending question temporarily replaces the composer. Switch between
   pending questions without losing the separate drafts. For long choices,
   click the title to preview the details and the box to select the answer.
@@ -328,13 +332,16 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   be matched to a single verified route.
 * **Full** and **Clean** hide system reminders, wake events, compaction
   records and marked scratch text. Both show decisions and session errors.
-  **Full** includes tool activity and groups adjacent setting changes.
+  **Full** shows messages and calls in order, even after a restart. Open
+  individual calls to inspect them. Adjacent setting changes share one row.
   **Clean** hides setting changes and failed calls, even in expanded work.
   Hover over the reply time to inspect a turn's duration. Select text and use ⌘C to copy it.
   Change the default
   in **Settings → Jcode → Clean chat by default** or switch one chat from
   its header.
-* Open **Worked for…** to read progress and tool calls above the answer.
+* In **Clean**, open **Worked for…** to read progress and tool calls above
+  the answer. Decisions, attachments and replies with links remain visible
+  even if the agent keeps working after delivering a file.
   When elapsed time is unavailable the disclosure shows the number of
   steps. The small clock opens the [turn timeline](TRACE.md).
   While the agent works, use the clock in the header for live activity.
@@ -343,9 +350,9 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   remove this chat's bookmarks. **Earlier messages** brings the hidden
   messages back. The server history stays intact.
 * Expand a tool to inspect its output, error and nested calls. Open **Source**
-  or **Arguments** for input, and **⋯** for copy actions. Expand a batch
-  step to see its command, output and attached image. **Copy original**
-  preserves the combined result if individual outputs cannot be matched.
+  or **Arguments** for input. Expand a batch step to see its command,
+  output and attached image. Right-click the output itself to copy it.
+  A saved preview and a fully loaded result have distinct commands.
   **Turn diff** opens the changes recorded for that turn. **Back to
   result** returns to the call.
 * **Connections** lets you copy unsent text and its pasted blocks to a
@@ -495,9 +502,13 @@ ZGX_OFFSCREEN=1 ZGX_NO_ACTIVATE=1 ZGX_CLIPBOARD=memory justrust test --local="Na
 
 | Fixture | Check before shipping |
 | --- | --- |
-| `history-folded`, `history-unfolded` | Reopen existing history in both modes. One disclosure shows the work. The final answer appears once. Switching modes preserves the draft and reading position. |
+| `history-folded`, `history-unfolded` | Reopen existing history in both modes. Full lists work in order. Clean offers one disclosure. The final answer appears once. Switching modes preserves the draft and reading position. |
+| `deliverable-full`, `deliverable-clean` | Switch Full → Clean → Full → Clean with an Ask, tools on both sides, a file link, later checks and a second answer. Repeat with a home-relative path in inline code. The decision, file, follow-up and draft survive every switch. Reopening work restores calls in their original positions. |
+| `transcript-document-menu` | Click local links, quoted and inline paths, including spaces and percent escapes. Check Open and Show in Finder target the same file. Exercise missing files, remote paths and executable exclusions. |
+| `trace-replay-centered`, `trace-narrow-detail` | Play at 25× past the first viewport. The playhead and active row stay in view together. Pause and resume beside the slider. Close the detail without closing the timeline. |
+| `trace-hover-scroll`, `trace-filter-options` | Scroll under the pointer without moving it. The tooltip follows the new row. Keep focus inside the timeline and keep the sidebar stationary. Filter names fit. No repeated clock source labels. |
 | `history-full`, `history-chat` | No internal XML, wake, compaction or empty rows. Retain settled answers and fenced examples. A failed command only appears in Full, including after expanding the work in Clean. |
-| `tool-receipts`, `tool-lines`, `tool-batch` | Check live and replayed results. Icons, subject, time and duration line up. The chevron follows the subject. A thin guide connects indented calls. Long output scrolls inside the result. Reveal source and copy explicitly. |
+| `tool-receipts`, `tool-lines`, `tool-batch` | Check live and replayed results. Icons, subject, time and duration line up. The chevron follows the subject. A thin guide connects indented calls. Long output scrolls inside the result. Reveal source. No ellipsis or copy bar. Right-click the output to copy the preview or full output. |
 | `history-failover` | One expandable route change in Full. Both views keep the worker limit error and its diagnostic. |
 | `fleet-restored`, `fleet-live` | Confirm Press Editor, QA Verifier and Orchestrator have distinct glyphs and tints. Nested workers retain their tree and identity after reconnect. |
 | `03-split`, `04-background-ask` | Verify focus, reply order, queue, attachment, draft and scroll position through a two-project restart. |
@@ -509,7 +520,7 @@ ZGX_OFFSCREEN=1 ZGX_NO_ACTIVATE=1 ZGX_CLIPBOARD=memory justrust test --local="Na
 | `decisions-chat`, `decisions-narrow` | Check a saved Ask with two questions, choices, a comment and free text, a legacy receipt and a declined request. Each is a read-only decision. Pending questions still use the interactive composer. |
 | `tabs-background-requests`, `tabs-adjacent-badges`, `tabs-compact` | A routed question takes priority over running state on both surfaces. Check live, background and grouped tabs. Short tabs fit the title and hovering never displaces neighbors. |
 | `machine-sidebar-first`, `machine-sidebar-second` | Switch between partial catalogs on the same verified host. Row order follows activity and stable IDs, independent of focus. Check the gap below Files. |
-| `image-turn-final`, `r1-02-trace` | A preview followed by another call has no interim trace or blank row. Show the disclosure once at the completed answer. Follow a live diff from the header and return without disturbing a second draft. |
+| `image-turn-final`, `r1-02-trace` | A preview followed by another call has no interim trace or blank row. Show a single disclosure only for a completed turn in Clean. Follow a live diff from the header and return without disturbing a second draft. |
 | `tool-batch-commands`, `tool-batch-images`, `tool-standalone` | Expand each child separately. Confirm its input and matching output, code, image and time. Ambiguous boundaries must never attach output to an unrelated call. No raw protocol dumps in the transcript. |
 | `chat-actions`, `17-connections-832`, `17-connections-1320` | Check title actions, no single-pane grip, one footer and one row per profile, default management and no server internals. Check both widths and retain unsent drafts. |
 | `accounts-wide`, `accounts-narrow`, `picker-refreshed`, `routing-reasons` | Check remaining quota, reset times, unknown and exhausted windows, search, pin and automatic routing. Incompatible accounts show usage without a route action. Refresh requires a click. |

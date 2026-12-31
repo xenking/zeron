@@ -159,7 +159,7 @@ fn tool_receipts_and_source_are_separate_from_the_readable_stored_preview() {
         {"id":"summary","role":"assistant","text":"Checks passed."}
     ]);
     publish(&mut app, &state);
-    app.click("#turn-work-summary");
+    assert!(app.find("#turn-work-summary").is_none());
     app.frames(24);
     assert!(app.texts().join("\n").contains("Check the build"));
     let duration = app.bounds("#tool-duration-build");
@@ -181,7 +181,6 @@ fn tool_receipts_and_source_are_separate_from_the_readable_stored_preview() {
         "Open stored result",
         "Build complete",
         "Source",
-        "Tool actions",
     ] {
         assert!(tree.contains(shown), "Missing {shown} in {tree}");
     }
@@ -193,6 +192,8 @@ fn tool_receipts_and_source_are_separate_from_the_readable_stored_preview() {
         "read_result select",
         "result: undefined",
         "stored: log",
+        "Tool actions",
+        "Copy original",
         "Copy result",
         "Copy source",
         "Show arguments",
@@ -288,10 +289,12 @@ fn tool_legacy_footer_preserves_literal_report_content_and_raw_access() {
     );
     assert!(app.find("#tool-result-legacy-call-1").is_some());
     assert!(app.find("#tool-chevron-legacy-call-1").is_none());
-    app.click("#tool-actions-legacy");
+    assert!(app.find("#tool-actions-legacy").is_none());
+    let at = zgx_script::driver::middle(app.bounds("#tool-output-legacy"));
+    zgx_script::driver::right_click_at(&mut app.ui, at);
     app.frames(16);
     assert!(!app.tree().contains("Raw output"));
-    app.click(r#"role:button "Copy original""#);
+    app.click(r#"role:menuitem "Copy tool output""#);
     app.frames(16);
     assert_eq!(
         app.desktop.as_ref().unwrap().clipboard(),
@@ -408,9 +411,11 @@ fn tool_batch_replay_pairs_input_and_output_by_dispatch_order() {
     assert!(app.find("#tool-text-build-call-1").is_none());
     assert!(app.find("#tool-text-build-call-2").is_none());
     assert!(app.text("#tool-text-build").contains("Combined result"));
-    app.click("#tool-actions-build");
+    assert!(app.find("#tool-actions-build").is_none());
+    let at = zgx_script::driver::middle(app.bounds("#tool-output-build"));
+    zgx_script::driver::right_click_at(&mut app.ui, at);
     app.frames(15);
-    app.click(r#"role:button "Copy original""#);
+    app.click(r#"role:menuitem "Copy tool output""#);
     app.frames(12);
     assert!(
         app.desktop

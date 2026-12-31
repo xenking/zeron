@@ -94,8 +94,16 @@ local function Session(id: Id?): Node
 		end
 		local s = store.session:peek()
 		local r = FileLinks.resolve(target, if s then s.cwd else nil)
-		local panel: any = boundary.load("@app/screens/panel")
 		local id = which()
+		if jcode and r and s and s.id == id then
+			local document = FileLinks.document(s, r)
+			if document then document("open") return end
+			if r.outside then
+				ds.toast.show { title = "File unavailable outside this session’s workspace", tone = "danger" }
+				return
+			end
+		end
+		local panel: any = boundary.load("@app/screens/panel")
 		if r and not r.outside and panel and panel.open_file and id then
 			local function editor()
 				(panel.open_file :: any)(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })

@@ -43,16 +43,11 @@ end
 function S.count(n, label)
 	return tostring(n) .. " " .. label .. (if n == 1 then "" else "s")
 end
-function S.clock(r)
-	if r.quality == "observed" then return "Observed on this device" end
-	if r.quality == "server" then return "Server time" end
-	return "Timing unavailable"
-end
 function S.timing(r)
-	local span = if r.start_ms and r.end_ms then S.time(r.start_ms, true) .. " – " .. S.time(r.end_ms, true) .. "  ·  "
-		elseif r.start_ms then "Started " .. S.time(r.start_ms, true) .. "  ·  "
-		elseif r.end_ms then "Ended " .. S.time(r.end_ms, true) .. "  ·  " else ""
-	return span .. S.clock(r)
+	local span = if r.start_ms and r.end_ms then S.time(r.start_ms, true) .. " – " .. S.time(r.end_ms, true)
+		elseif r.start_ms then "Started " .. S.time(r.start_ms, true)
+		elseif r.end_ms then "Ended " .. S.time(r.end_ms, true) else "Timing unavailable"
+	return if r.quality == "observed" then span .. "  ·  Approximate" else span
 end
 function S.rule()
 	return ui.div { w_full = true, h = 1, bg = "$border", shrink = 0 }

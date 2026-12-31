@@ -31,6 +31,7 @@ local function controls(c)
 		return S.chip("filter-" .. k, title, filter(k), function() return model().filter == k end, S.color({kind=k}))
 	end
 	local position = ui.use_state(1)
+	local filterValue = ui.use_state(model().filter or "all")
 	local q = ui.use_state(model().query or "")
 	local revision, pending, alive = 0, nil, true
 	ui.on_cleanup(function() alive = false end)
@@ -38,6 +39,8 @@ local function controls(c)
 		local r = replay()
 		local n = (r.position_ms or 0) / math.max(1, r.limit_ms or 1)
 		if position:peek() ~= n then position:set(n) end
+		local selected = model().filter or "all"
+		if filterValue:peek() ~= selected then filterValue:set(selected) end
 		local from = model().query or ""
 		if from == pending then pending = nil end
 		if not pending and from ~= q:peek() then q:set(from) end
@@ -65,7 +68,7 @@ local function controls(c)
 	end
 	local function selectSpeed()
 		local r = replay()
-		local speed = if r.speed == 1 then 4 elseif r.speed == 4 then 10 else 1
+		local speed = if r.speed == 1 then 4 elseif r.speed == 4 then 10 elseif r.speed == 10 then 25 else 1
 		c.send("speed", nil, speed)
 	end
 	local function filtered()
@@ -94,8 +97,8 @@ local function controls(c)
 		for _, s in ipairs(options) do
 			table.insert(items, {value=s,label=string.upper(string.sub(s,1,1)) .. string.sub(s,2)})
 		end
-		return ds.Select { options = items, value = ui.computed(function() return model().filter or "all" end),
-			name = "Filter events", size = "sm", w = 103, on_change = function(value) c.send("filter", nil, value) end }
+		return ds.Select { options = items, value = filterValue,
+			name = "Filter events", size = "sm", w = 154, on_change = function(value) c.send("filter", nil, value) end }
 	end
 	local top = ui.column { w_full = true, gap = "$space.1", p = "$space.2",
 		ui.row { w_full = true, gap = "$space.1", items = "center", flex_wrap = true,
@@ -113,16 +116,11 @@ local function controls(c)
 				end)
 			end),
 			gap(), search(),
-			S.chip("play", function()
-				local r = replay()
-				if r.stepwise then return if r.active then "Step" else "Step through" end
-				return if r.playing then "Pause" elseif r.active then "Resume" else "Replay"
-			end, run, function() return replay().playing end, "$text.primary"),
-			ui.show(function() return replay().stepwise ~= true end, function()
-				return S.chip("speed", function() return tostring(replay().speed or 1) .. "×" end, selectSpeed, nil, nil, "Change playback speed")
-			end),
 			ui.show(function() return c.page().inline end, function()
-				return S.action("expand", "expand-arrows", "Expand trace", send("expand"))
+				return ui.row { items = "center",
+					S.action("expand", "expand-arrows", "Expand timeline", send("expand")),
+					S.action("inline-close", "close", "Close timeline", send("close")),
+				}
 			end),
 		},
 		require("@app/screens/chat/trace/usage").summary(c),
@@ -169,28 +167,37 @@ local function controls(c)
 			}
 		end),
 	}
+	local function playLabel()
+		local r = replay()
+		if r.stepwise then return "Step" end
+		return if r.playing then "Pause" elseif r.active and r.position_ms < r.limit_ms then "Resume" else "Play"
+	end
 	local bottom = ui.show(function() return (replay().limit_ms or 0) > 0 end, function()
-		return ui.column { w_full = true, gap = "$space.1", p = "$space.2",
-			ui.row { w_full = true, items = "center", gap = "$space.1",
+		return ui.row { id = "trace-transport", w_full = true, min_w = 0, items = "center", gap = "$space.1",
+			px = "$space.2", py = "$space.1", flex_wrap = true,
+			ui.row { items = "center", gap = "$space.1", shrink = 0,
+				ds.Button { id = "trace-play", label = playLabel, size = "xs", w = 69, tone = "primary",
+					on_click = run, ui.text { playLabel, text_size = "$font.size.sm", weight = "$font.weight.medium" } },
 				S.action("restart", "restart", "Restart replay", send("restart")),
-				ui.column { grow = 1, min_w = 0, basis = 0,
-					Slider { value = position, label = "Replay position", min = 0, max = 1, w_full = true,
-						on_change = function(v)
-							c.send("seek", nil, math.floor((replay().limit_ms or 0) * v + 0.5))
-						end },
-				},
-				ui.show(function() return replay().active end, function() return S.caption(clock) end),
+				ui.show(function() return replay().stepwise ~= true end, function()
+					return ds.Button { id = "trace-speed", label = "Change playback speed", size = "xs", w = 43, tone = "secondary",
+						on_click = selectSpeed, ui.text { function() return tostring(replay().speed or 1) .. "×" end,
+							text_size = "$font.size.sm", tabular = true } }
+				end),
+				ui.show(function() return replay().active end, function()
+					return S.action("live", "stop", "End replay and return to the current timeline", send("live"))
+				end),
+				ui.show(function() return replay().skip_ms ~= nil end, function()
+					return S.chip("skip", "Skip gap", send("skip"), nil, nil, "Skip to the next recorded event")
+				end),
 			},
-			ui.show(function() return replay().active end, function()
-				return ui.row { w_full = true, items = "center", gap = "$space.1", flex_wrap = true,
-					S.caption("Replay", "$zeron.tone.accent.ink"),
-					ui.show(function() return replay().skip_ms ~= nil end, function()
-						return S.chip("skip", function() return "Skip gap  ·  " .. S.time(math.max(0,(replay().skip_ms or 0)-(replay().position_ms or 0))) end, send("skip"))
-					end),
-					gap(), S.action("stop", "stop", "Stop replay", send("stop")),
-					S.chip("live", "Live", send("live"), nil, "$zeron.tone.accent.ink", "Return to current history"),
-				}
-			end),
+			ui.column { grow = 1, min_w = 78, basis = 0,
+				Slider { value = position, label = "Replay position", min = 0, max = 1, w_full = true,
+					on_change = function(v)
+						c.send("seek", nil, math.floor((replay().limit_ms or 0) * v + 0.5))
+					end },
+			},
+			S.caption(clock),
 		}
 	end)
 	return top, bottom

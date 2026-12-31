@@ -52,6 +52,42 @@ fn request(arg: &Lua) -> Option<(&str, &str, &str)> {
 }
 
 pub(super) fn install(host: &ScriptHost, app: &Rc<RefCell<Desktop>>) {
+    // Reuse the preview's attachment and route checks. A remote reference
+    // must never fall through to a same-named file on the desktop.
+    host.shared("files.chat_document_types", Workspace::CHAT_DOCUMENT_TYPES);
+    let desk = Rc::downgrade(app);
+    host.async_action("files.chat_document", move |arg| {
+        let desk = desk.clone();
+        async move {
+            const GONE: &str = "File unavailable on this machine";
+            let (session, token, path) = request(&arg).ok_or(GONE)?;
+            let reveal = match arg.field("action") {
+                Some(Lua::Str(op)) if &**op == "open" => false,
+                Some(Lua::Str(op)) if &**op == "reveal" => true,
+                _ => return Err(GONE.into()),
+            };
+            let (tx, mut rx) = zgx::task::latest();
+            {
+                let app = desk.upgrade().ok_or(GONE)?;
+                let app = app.try_borrow().map_err(|_| GONE)?;
+                let launch = owner(&app, token, session)
+                    .and_then(|w| w.chat_document(path, reveal))
+                    .ok_or(GONE)?;
+                std::thread::Builder::new()
+                    .name("astra-chat-document".into())
+                    .spawn(move || tx.send(launch()))
+                    .map_err(|_| GONE)?;
+            }
+            let result = rx.recv().await.ok_or(GONE)?;
+            let app = desk.upgrade().ok_or(GONE)?;
+            let app = app.try_borrow().map_err(|_| GONE)?;
+            owner(&app, token, session).ok_or(GONE)?;
+            Ok(match result {
+                Ok(()) => Lua::Nil,
+                Err(message) => Lua::record([("error", Lua::from(message))]),
+            })
+        }
+    });
     let desk = Rc::downgrade(app);
     let reads = std::sync::Arc::new(());
     host.async_action("files.chat_text", move |arg| {

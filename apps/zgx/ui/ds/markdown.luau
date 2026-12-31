@@ -582,10 +582,58 @@ local function autolinked(list: { MarkdownRun }): { MarkdownRun }
 	return out or list
 end
 
+-- Keep prose and selection offsets intact. The chat decides which path
+-- candidates belong to this session. Never scan fenced code or link labels.
+local function file_runs(list: { MarkdownRun }, ctx: Ctx?): { MarkdownRun }
+	if not ctx or not ctx.open or not ctx.link_chip or ctx.static_links then return list end
+	local out: { MarkdownRun }? = nil
+	for i, r in list do
+		local text = r.x
+		local copied = 1
+		if not r.a and not r.c and not r.img and string.find(text, "/", 1, true) then
+			local at = 1
+			while true do
+				local start, slash = string.find(text, "~?/", at)
+				if not start or not slash then break end
+				at = slash + 1
+				local before = string.sub(text, start - 1, start - 1)
+				local quote = before == "'" or before == '"'
+				if start > 1 and not quote and not string.match(before, "[%s(]") then continue end
+				local stop = if quote then string.find(text, before, at, true) else string.find(text, "%s", at)
+				if quote and not stop then continue end
+				local limit = stop or (#text + 1)
+				if limit - start > 4096 then continue end
+				local path = string.sub(text, start, limit - 1)
+				if not quote then path = trimmed(path) end
+				local chip = ctx.link_chip(path, true)
+				if not chip or not chip.file then continue end
+				at = limit
+				if not out then out = table.move(list, 1, i - 1, 1, {}) end
+				if copied < start then
+					local prefix = table.clone(r)
+					prefix.x = string.sub(text, copied, start - 1)
+					table.insert(out :: any, prefix)
+				end
+				local link = table.clone(r)
+				link.x, link.a = path, path
+				table.insert(out :: any, link)
+				copied = start + #path
+			end
+		end
+		if out and copied == 1 then table.insert(out, r)
+		elseif out and copied <= #text then
+			local suffix = table.clone(r)
+			suffix.x = string.sub(text, copied)
+			table.insert(out, suffix)
+		end
+	end
+	return out or list
+end
+
 local PENDING_LINK = "zgx:pending-link"
 
 local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: Ctx?, veil_id: string?): Node
-	list = attached_runs(autolinked(list), ctx)
+	list = attached_runs(file_runs(autolinked(list), ctx), ctx)
 	local size, line = size_of(ctx)
 	local props: { [any]: any } = {
 		wrap = true,

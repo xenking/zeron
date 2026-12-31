@@ -9,10 +9,16 @@ sit beside the timeline in a wide window and below it in a narrow one.
 | The clock in the header or ⌥⌘T | **Session** groups the loaded history into turns. Choose a row, then **Open turn**. | **Back** restores the session selection. Close the trace to return to chat. |
 | **Work → Workflows → Trace** | **Workflow** follows a run, including its dependencies and retries. Choose a packet and **Open executing session** when available. | Open the session trace, inspect a turn, then use the workflow return link in the managed chat. |
 
-Replay moves a local cursor. Live returns to the latest observations.
-A retry link opens the recorded attempt. Neither control executes work.
-A missing timestamp stays unknown. Load older messages in the chat to
-extend session coverage.
+Choose **Play** or drag the slider to replay recorded events locally.
+The timeline follows the active row and keeps the cursor in view as you
+zoom. **Fit** shows the full duration at the same playback position.
+The speed button cycles through 1×, 4×, 10× and 25×. Pause to scroll
+through the rows. The square stop button returns to the current timeline.
+If timestamps are incomplete, **Step** advances one event at a time.
+
+Use the × on a detail to return to the full chart, or **Close** to leave
+the timeline. A retry link opens the recorded attempt. Viewing or replaying
+a trace never runs work. Load older messages in the chat to extend coverage.
 
 ## Where the numbers come from
 

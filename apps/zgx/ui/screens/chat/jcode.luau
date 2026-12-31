@@ -319,7 +319,7 @@ function M.messages(j, owner, scope, passive)
 			at = if mine or role == "assistant" or (row.event and row.event.decision) then clock(row.timestamp_ms) else nil,
 			full_only = not clean and not display.visible(row),
 			trace = if not passive and not detail.hidden then row.trace else nil, trace_owner = if not passive then owner else nil,
-			turn_label = if role == "assistant" and not row.trace and not row.grouped then Results.turn(detail) else nil,
+			turn_label = if role == "assistant" and not row.trace and not row.skip_duration then Results.turn(detail) else nil,
 			dictated = if mine then row.dictated else nil,
 			history = history,
 			attachments = attachments, blocks = blocks,

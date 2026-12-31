@@ -74,13 +74,13 @@ function M.visible(row)
 				or (detail.files and #detail.files > 0), body
 		end
 	end
-	if role ~= "tool" or row.html_report or (row.images and #row.images > 0)
+	if role ~= "tool" or row.html_report
 		or (detail.files and #detail.files > 0) then return true end
 	return toolState(detail) == "visible"
 end
 
 function M.toggle_work(key)
-	unfolded:set_key({key}, if unfolded:peek()[key] then nil else true)
+	unfolded:set_key({key}, if unfolded:peek()[key] then nil else desktop:peek().bookmark_key)
 end
 
 local function prompt(role)
@@ -146,7 +146,7 @@ local function finalReplies(rows, running)
 		elseif row.trace then
 			rows[i] = table.clone(row)
 			rows[i].trace = nil
-			rows[i].grouped = true
+			rows[i].skip_duration = true
 		end
 		if prompt(role) then atEnd = true
 		elseif not (row.event and row.event.full_only) then atEnd = false end
@@ -154,82 +154,126 @@ local function finalReplies(rows, running)
 	return final
 end
 
--- A tool's preview belongs with its receipt. Decisions, independent
--- attachments, reports and live work remain visible outside the fold.
-local function canFold(row)
+-- The last assistant packet can be a follow-up check. Links, documents and
+-- attachments in earlier replies belong to the conversation in either mode.
+local function hasOutput(text, root)
+	if not text then return false end
+	if text:find("](", 1, true) or text:find("https?://") or text:find("file://", 1, true) then return true end
+	if text:find("~/", 1, true) or text:match("/[^%s]+%.%w") then return true end
+	for _, quote in ipairs({"`", "'", '"'}) do
+		for path in text:gmatch(quote .. "([^" .. quote .. "\n]+)" .. quote) do
+			if #path <= 4096 and require("@app/screens/chat/file_links").resolve(path, root) then return true end
+		end
+	end
+	return false
+end
+
+local function canFold(row, root)
 	local role, d = string.lower(row.role), row.detail or {}
 	if row.trace or d.ask or row.html_report or (d.files and #d.files > 0) then return false end
 	if role ~= "tool" and row.images and #row.images > 0 then return false end
 	if row.event then return row.event.full_only end
-	if role == "assistant" then return not d.command end
+	if role == "assistant" then return not d.command and not hasOutput(row.text, root) end
 	if role ~= "tool" then return false end
-	local state = toolState(d)
 	local name = d.name or (d.tool or {}).name
-	return state ~= "visible" and name ~= "applet" and name ~= "user_response", state == "failed"
+	return toolState(d) ~= "visible" and name ~= "applet" and name ~= "user_response"
 end
 
 function M.rows(j, scope, reveal)
 	local clean = M.enabled(j, scope)
-	local rows, open = publicRows(j, clean), unfolded:get()
+	local rows = publicRows(j, clean)
 	local final = finalReplies(rows, j.running)
-	local result, first, receipt, failed = {}, 1, false, false
-	local function emit(a, b, all)
-		for k = a, b do
-			local row = rows[k]
-			if all or not clean or M.visible(row) then table.insert(result, row) end
+	-- Full has no work disclosures. Keep the per-turn timeline on its answer.
+	if not clean then
+		if reveal then return false end
+		return rows, false
+	end
+	local open = unfolded:get()
+	-- Project a completed turn once. In particular, an Ask or an exported
+	-- file is a visible row within the turn, not a new turn boundary.
+	local result, first = {}, 1
+	local function emit(last)
+		for k = first, last do
+			if M.visible(rows[k]) then table.insert(result, rows[k]) end
 		end
 	end
 	for i, row in ipairs(rows) do
-		local role, trace = string.lower(row.role), row.trace
-		local fold, errorReceipt = canFold(row)
-		if fold and not final[i] then
-			if errorReceipt then failed = true end
-			if role == "tool" and ((row.detail or {}).tool or {}).id then receipt = true end
-		else
-			local d = row.detail or {}
+		if prompt(string.lower(row.role)) then
+			emit(i)
+			first = i + 1
+		elseif final[i] then
+			local d, trace = row.detail or {}, row.trace
 			local duration = (d.stats or {}).duration_secs or d.observed_turn_secs
-			local covered = not failed or (trace and (trace.failures or 0) > 0)
-			if covered and final[i] and first < i and (trace or duration or receipt) then
+			local fold, start, count, receipt = {}, nil, 0, false
+			for k = first, i - 1 do
+				if canFold(rows[k], j.working_dir) then
+					start = start or k
+					fold[k], count = true, count + 1
+					if ((rows[k].detail or {}).tool or {}).id then receipt = true end
+				end
+			end
+			if start and (trace or duration or receipt) then
 				local id = (trace and trace.turn) or row.id
 				local key = ui.json.encode({scope or j.session_id, id})
-				local expanded = open[key] == true
-				if reveal and not expanded then
-					for k = first, i - 1 do
-						if rows[k].id == reveal then M.toggle_work(key) return true end
+				local expanded = open[key] ~= nil
+				for k = first, i - 1 do
+					if k == start then
+						table.insert(result, { id = "work:" .. key, role = "work", text = "", trace = trace,
+							work = {id=id, key=key, expanded=expanded, count=count,
+								duration_ms=if duration then duration * 1000 else nil} })
+					end
+					if expanded or (not fold[k] and M.visible(rows[k])) then
+						table.insert(result, rows[k])
+					elseif fold[k] and reveal and rows[k].id == reveal then
+						M.toggle_work(key)
+						return true
 					end
 				end
-				table.insert(result, { id = "work:" .. key, role = "work", text = "", trace = trace,
-					work = {id=id, key=key, expanded=expanded, count=i-first,
-						duration_ms=if duration then duration * 1000 else nil} })
-				if expanded then emit(first, i - 1, true) end
 				row = table.clone(row)
-				row.trace, row.grouped = nil, true
+				row.trace, row.skip_duration = nil, true
 			else
-				emit(first, i - 1, false)
+				emit(i-1)
 			end
-			if not clean or M.visible(row) then table.insert(result, row) end
-			first, receipt, failed = i + 1, false, false
+			table.insert(result, row)
+			first = i + 1
 		end
 	end
 	if reveal then return false end
-	emit(first, #rows, false)
-	return result, clean
+	emit(#rows)
+	return result, true
 end
 
-local function set(enabled)
+local function set(enabled, peer)
 	local s = desktop:peek()
 	local j, scope = s.j, s.bookmark_key
-	if not j or not j.online or not j.session_id or not scope or shared.shown:peek() ~= scope then return end
+	if peer then
+		local pane = (s.peers or {})[peer]
+		if not pane or not pane.online then return end
+		j, scope = pane.view, pane.bookmark
+	elseif shared.shown:peek() ~= scope then return end
+	if not j or (not peer and not j.online) or not j.session_id or not scope then return end
 	if M.enabled(j, scope) == enabled or limited(j) then return end
-	local next_modes = table.clone(clean:peek())
-	next_modes[scope] = enabled
-	clean:set(next_modes)
+	if enabled then
+		-- Re-selecting Clean is an explicit request for the compact view.
+		local open = table.clone(unfolded:peek())
+		for key, owner in pairs(open) do
+			if owner == scope then open[key] = nil end
+		end
+		unfolded:set(open)
+	end
+	clean:set_key({scope}, enabled)
 	if j.clean then
 		-- Older restored tabs may only hold a server-filtered page. Keep the
 		-- server mode selected until a complete page actually replaces it.
-		ui.invoke("astra", { token = s.token, op = "command", arg = {
-			kind = "clean", enabled = false, anchor = (shared.anchor:peek() or {}).id,
-		} })
+		local function restore()
+			local current = desktop:peek()
+			if current.bookmark_key ~= scope or not current.j.online or not current.j.clean then return end
+			ui.invoke("astra", { token = current.token, op = "command", arg = {
+				kind = "clean", enabled = false,
+				anchor = if shared.shown:peek() == scope then (shared.anchor:peek() or {}).id else nil,
+			} })
+		end
+		if peer then ui.after(0, restore) else restore() end
 	end
 end
 
@@ -269,7 +313,7 @@ function M.buttons(peer)
 			end,
 			bg = function() return if selected() then "$zeron.inset.active" else "#00000000" end,
 			hover = { bg = "$zeron.secondary.bg" },
-			on_click = function() if not peer then set(enabled) end end,
+			on_click = function() set(enabled, peer) end,
 			ds.Icon { name = icon, size = 14, color = function()
 				return if selected() then "$text.primary" else "$text.secondary"
 			end },

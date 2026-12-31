@@ -2,7 +2,7 @@
 -- common scale even for filtered rows. Unknown times have no bar at all.
 local S = require("@app/screens/chat/trace/style")
 local ds = require("@ds")
-local Tip = require("@ds/tooltip")
+local HoverCard = require("@ds/hover_card")
 local detail = require("@app/screens/chat/trace/detail")
 local clear = "#00000000"
 
@@ -37,6 +37,27 @@ end
 
 local function lanes(c)
 	local box, cursor = ui.ref(), ui.use_state(nil)
+	local scroll = ui.use_state(0)
+	local pointer, showing = ui.use_state(nil), ui.use_state(false)
+	local request, mounted = 0, true
+	ui.on_cleanup(function() mounted = false end)
+	local function leave()
+		request += 1
+		pointer:set(nil)
+		showing:set(false)
+		cursor:set(nil)
+	end
+	local function hover(e)
+		if not e.local_y or not e.local_x then return end
+		if not pointer:peek() then
+			request += 1
+			local key = request
+			ui.after(175, function()
+				if mounted and request == key and pointer:peek() then showing:set(true) end
+			end)
+		end
+		pointer:set({ x = e.local_x, y = e.local_y })
+	end
 	local function width() return box.width or 0 end
 	local function names()
 		return math.clamp(math.floor(width() * 0.34), 113, 238)
@@ -53,6 +74,7 @@ local function lanes(c)
 			if active() then
 				return if r().status == "failed" then "$zeron.tone.danger.wash" else "$zeron.tone.accent.wash"
 			end
+			if c.data().playhead_row == id then return "$zeron.tone.accent.wash" end
 			local edge = (c.data().detail or {}).edges or {}
 			for _, link in ipairs(edge) do
 				if link.id == id then return "$zeron.tone.neutral.wash" end
@@ -90,7 +112,7 @@ local function lanes(c)
 				},
 				ui.button {
 					id = "trace-row-" .. id, h = 30, label = name, w = title_width, min_w = 0, px = 0, py = 0,
-					tooltip = Tip.of(tooltip), bg = clear, cursor = "pointer", items = "center",
+					bg = clear, cursor = "pointer", items = "center",
 					on_click = function() select(id) end, on_key = c.key,
 					ui.text { name, literal = true, w = title_width, min_w = 0, truncate = true, text_size = "$font.size.xs",
 						color = function()
@@ -102,10 +124,10 @@ local function lanes(c)
 			},
 			ui.button {
 				id = "trace-bar-" .. id, ref = bar, label = tooltip, h = 31, w = function() return math.max(0,width()-names()-58) end, min_w = 0,
-				relative = true, px = 0, py = 0, bg = clear, tooltip = Tip.of(tooltip), cursor = "pointer",
+				relative = true, px = 0, py = 0, bg = clear, cursor = "pointer",
 				on_click = function() select(id) end, on_key = c.key,
 				on_pointer_move = function(e)
-					if e.local_x and r().x then cursor:set(math.clamp(e.local_x / math.max(1, bar.width or 1), 0, 1)) end
+					if e.local_x then cursor:set(math.clamp(e.local_x / math.max(1, bar.width or 1), 0, 1)) end
 				end,
 				on_hover = function(inside) if not inside then cursor:set(nil) end end,
 				tick(0), tick(1), tick(2),
@@ -118,9 +140,14 @@ local function lanes(c)
 						rounded = "$radius.sm", bg = tint,
 						opacity = function() return if r().kind == "gap" then 0.28 elseif r().status == "queued" then 0.6 else 1 end }
 				end),
-				ui.show(function() return cursor:get() ~= nil or (c.data().axis or {}).playhead_x ~= nil end, function()
-					return ui.div { absolute = true, top = 0, bottom = 0, w = 1, pointer_events = "none", bg = "$text.secondary",
-						left = function() return percent(cursor:get() or (c.data().axis or {}).playhead_x or 0) end }
+				ui.show(function() return cursor:get() ~= nil end, function()
+					return ui.div { absolute = true, top = 0, bottom = 0, w = 1, pointer_events = "none", bg = "$text.tertiary",
+						left = function() return percent(cursor:get() or 0) end }
+				end),
+				ui.show(function() return (c.data().axis or {}).playhead_x ~= nil end, function()
+					return ui.div { id = "trace-playhead-" .. id, absolute = true, top = 0, bottom = 0, w = 2,
+						pointer_events = "none", bg = "$accent",
+						left = function() return math.max(0, (bar.width or 0) - 2) * ((c.data().axis or {}).playhead_x or 0) end }
 				end),
 			},
 			ui.row { w = 58, justify = "end", pr = "$space.2",
@@ -130,43 +157,133 @@ local function lanes(c)
 	end
 	local function page(delta)
 		local m = c.data()
-		local n = math.max(0, (m.total or 0) - (m.limit or 1))
+		local n = math.max(0, (m.total or 0) + (m.padding or 0) - (m.limit or 1))
 		c.send("window", nil, math.clamp((m.offset or 0) + delta, 0, n))
 	end
 	local function more()
 		local m = c.data()
 		return (m.offset or 0) > 0 or (m.total or 0) > (m.limit or 1)
 	end
-	local rows = ui.computed(function() return c.data().rows or {} end)
+	-- Keep a single native scroll node and its pixel offset for the entire
+	-- gesture. Only ask Rust for a different slice when a row crosses the top.
+	-- A small margin covers fractional rows and motion between publications.
+	local height = 31
+	local function start()
+		local m = c.data()
+		return (m.offset or 0) - #(m.before or {})
+	end
+	local rows = ui.computed(function()
+		local m = c.data()
+		local list = table.clone(m.before or {})
+		for _, item in ipairs(m.rows or {}) do table.insert(list, item) end
+		for _, item in ipairs(m.after or {}) do table.insert(list, item) end
+		return list
+	end)
+	local function count()
+		local m = c.data()
+		return (m.total or 0) + (m.padding or 0)
+	end
+	local function visible()
+		local m = c.data()
+		return if (m.replay or {}).active then m.limit or 1 else math.min(m.limit or 1, m.total or 0)
+	end
+	-- ZGX dismisses its transient tooltip on wheel input. A single passive
+	-- card follows the viewport instead, including fractional row scrolling.
+	local function underPointer()
+		local point = pointer:get()
+		if not point or not showing:get() then return nil end
+		local index = math.floor((point.y + scroll:get()) / height) - start() + 1
+		return rows:get()[index]
+	end
+	local function tip()
+		local function size() return math.min(292, math.max(1, width() - 12)) end
+		local function item() return underPointer() or {} end
+		return HoverCard.Tip { id = "trace-hover", absolute = true, pointer_events = "none", w = size,
+			px = "$space.2", py = "$space.1", gap = "$zeron.space.hair",
+			left = function()
+				return math.clamp(((pointer:get() or {}).x or 0) + 10, 4, math.max(4,width()-size()-4))
+			end,
+			top = function()
+				local y = ((pointer:get() or {}).y or 0) + 27
+				return math.max(0, if y + 82 < (box.height or 0) then y + 16 else y - 76)
+			end,
+			ui.text { id = "trace-hover-name", function() return item().title or "" end, literal=true, w_full=true, truncate=true,
+				text_size="$font.size.sm", weight="$font.weight.medium", color="$text.primary" },
+			S.caption(function() return S.status(item()) .. " · " .. S.time(item().duration_ms,true) end),
+			S.caption(function() return S.timing(item()) end),
+		}
+	end
+	local applied, requested, lastY, restoring
+	ui.effect(function()
+		local m = c.data()
+		local first = m.offset or 0
+		local y = scroll:get()
+		if y ~= lastY then
+			cursor:set(nil)
+			lastY = y
+		end
+		if first ~= applied then
+			applied = first
+			if requested ~= first then
+				-- On resize the previous viewport may not yet be scrollable.
+				-- Reposition after the new spacers and bounds are laid out.
+				requested = nil
+				restoring = first
+				ui.after(0, function()
+					if not mounted or restoring ~= first then return end
+					scroll:set(first * height)
+					restoring = nil
+				end)
+				return
+			end
+			requested = nil
+		end
+		local index = math.clamp(math.floor(y / height), 0, math.max(0, count() - visible()))
+		-- Keep one request in flight. Acknowledging it reevaluates this
+		-- effect at the latest native offset without rewinding the gesture.
+		if restoring == nil and requested == nil and index ~= first and not (m.replay or {}).playing then
+			requested = index
+			c.send("window", nil, index)
+		end
+	end)
 	return ui.column {
-		ref = box, min_w = 0, grow = 1, basis = 0, gap = 0, overflow = "hidden",
+		ref = box, min_w = 0, grow = 1, basis = 0, gap = 0, overflow = "hidden", relative = true,
+		h = function() return 27 + visible() * height + (if more() then 24 else 0) end,
+		focusable = true, focus = { outline = 0 }, on_key = c.key,
 		header(c, names, ticks, cursor),
-		ui.column { w_full = true, on_wheel = function(e)
-			if not more() or not e.dy or e.dy == 0 then return false end
-			page(math.sign(e.dy) * math.max(1, math.min(6, math.floor(math.abs(e.dy) / 24))))
-			return true
-		end,
-			ui.each(rows, row, { key = function(r) return r.id end, w_full = true }),
+		ui.scroll { id = "trace-rows-scroll", w_full = true, min_w = 0, offset = scroll,
+			h = function() return visible() * height end, shrink = 0,
+			on_pointer_move = hover, on_hover = function(inside) if not inside then leave() end end,
+			ui.column { w_full = true, gap = 0, shrink = 0,
+				ui.div { shrink = 0, h = function() return start() * height end },
+				ui.each(rows, row, { key = function(r) return r.id end, w_full = true, gap = 0 }),
+				ui.div { shrink = 0, h = function()
+					return math.max(0, count() - start() - #rows:get()) * height
+				end },
+			},
 		},
 		ui.show(more, function()
 			return ui.row { w_full = true, items = "center", px = "$space.2", gap = "$space.1",
 				S.action("page-up", "alt-arrow-up", "Previous rows", function() page(-c.data().limit) end),
 				S.caption(function()
-					local m = c.data()
-					local start = m.offset or 0
-					return (start + 1) .. "–" .. (start + #rows:get()) .. " of " .. (m.total or 0)
+					local total = c.data().total or 0
+					local at = math.max(0, scroll:get() / height)
+					local last = math.min(total, math.ceil(at) + visible())
+					return (math.floor(at) + 1) .. "–" .. last .. " of " .. total
 				end, nil, true),
 				S.action("page-down", "alt-arrow-down", "Next rows", function() page(c.data().limit) end),
 			}
 		end),
+		ui.show(function() return underPointer() ~= nil end, tip),
 	}
 end
 
 return function(c)
 	local function picked() return c.data().detail ~= nil end
 	local function right() return c.width() >= 642 and picked() end
-	return ui.column { w_full = true, min_w = 0,
-		ui.row { w_full = true, min_w = 0, items = "start",
+	return ui.column { w_full = true, min_w = 0, shrink = 0,
+		on_wheel = function() return c.page().inline == true end,
+		ui.row { w_full = true, min_w = 0, shrink = 0, items = "start",
 			lanes(c),
 			ui.show(right, function()
 				return ui.row { w = function() return math.clamp(c.width() * 0.29, 212, 320) end, shrink = 0,

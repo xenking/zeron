@@ -155,7 +155,8 @@ fn r1_split_trace_diff_preserves_other_draft_and_layout() {
     ui.app.click(back_to_result);
     ui.app.frames(34);
     assert!(ui.app.find(back_to_result).is_none());
-    assert!(ui.app.find(r#"role:button "Tool actions""#).is_some());
+    assert!(ui.app.find(r#"role:button "Tool actions""#).is_none());
+    assert!(ui.app.find(r#"role:button "Turn diff""#).is_some());
     assert!(ui.app.tree().contains("Session trace"));
     ui.app.click("#trace-resume");
     ui.settle(|d| d.tab().trace.open);

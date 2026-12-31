@@ -551,5 +551,6 @@ mod surfaces_live;
 mod recovery;
 
 mod timeline;
+mod trace_focus;
 
 mod stream_live;

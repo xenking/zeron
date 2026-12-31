@@ -24,6 +24,15 @@ fn content(text: &str, role: &str, detail: Value) -> Window {
     Window::make(d, true)
 }
 
+fn output_menu(ui: &mut Window, row: &str) {
+    use zgx_script::driver::{middle, right_click_at};
+    assert!(ui.app.find(r#"role:button "Tool actions""#).is_none());
+    assert!(ui.app.find(&format!("#tool-actions-{row}")).is_none());
+    let at = middle(ui.app.bounds(&format!("#tool-output-{row}")));
+    right_click_at(&mut ui.app.ui, at);
+    ui.app.frames(20);
+}
+
 fn wait(ui: &mut Window, word: &str) {
     let until = Instant::now() + Duration::from_secs(5);
     while !ui.app.tree().contains(word) {
@@ -131,9 +140,8 @@ fn code_mode_summary_error_and_copy_contain_one_result() {
     let tree = ui.app.tree();
     assert!(tree.find("Prepare").unwrap() < tree.find("Command failed").unwrap());
     assert_eq!(tree.matches("exited 7").count(), 1);
-    ui.app.click(r#"role:button "Tool actions""#);
-    ui.app.frames(20);
-    ui.app.click(r#"role:button "Copy original""#);
+    output_menu(&mut ui, "row-1");
+    ui.app.click(r#"role:menuitem "Copy tool output""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), body);
     ui.capture("13-group");
 }
@@ -162,7 +170,7 @@ fn code_mode_single_todo_and_exact_report_boundaries() {
     assert!(ui.app.tree().contains("Missing test task"));
     ui.app.click(r#"role:button "Copy result""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), result);
-    ui.app.click(r#"role:button "Copy original""#);
+    ui.app.click(r#"role:button "Copy unformatted output""#);
     assert!(!ui.app.tree().contains("0.1s"));
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), raw);
     ui.app.click(r#"role:button "Copy source""#);
@@ -387,9 +395,8 @@ fn inline_failure_opens_only_its_turn_and_returns_to_result() {
     );
     assert!(!ui.app.tree().contains("changed-second"));
     assert_eq!(ui.desk.borrow().tab().draft.text, "unfinished response");
-    ui.app.click(r#"role:button "Tool actions""#);
-    ui.app.frames(20);
-    ui.app.click(r#"role:button "Copy original""#);
+    output_menu(&mut ui, "check-second");
+    ui.app.click(r#"role:menuitem "Copy tool output""#);
     assert_eq!(
         ui.app.desktop.as_ref().unwrap().clipboard(),
         "output-second"
