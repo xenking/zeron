@@ -14,7 +14,7 @@ local function version(j)
 end
 
 local function revision(value)
-	if value and (#value == 9 or #value == 40) and string.match(value, "^%x+$") then
+	if value and (#value == 9 or #value == 10 or #value == 40) and string.match(value, "^%x+$") then
 		return string.lower(value)
 	end
 	return nil
@@ -63,7 +63,7 @@ local function connection()
 				return "Connect to a server to compare versions."
 			end
 			local rev = revision(j.revision)
-			local id = if rev then " · Revision " .. string.sub(rev, 1, 9) else ""
+			local id = if rev then " · Revision " .. string.sub(rev, 1, 10) else ""
 			return "Harness v" .. build.protocol .. " connected" .. id
 		end,
 		detail = result,
@@ -125,7 +125,7 @@ end
 local function view()
 	return ds.Settings.Page {
 		title = "About Zeron Jcode",
-		description = "Version " .. build.version .. " · Jcode SDK " .. string.sub(build.revision, 1, 9),
+		description = "Version " .. build.version .. " · Jcode SDK " .. string.sub(build.revision, 1, 10),
 		ds.Settings.Group { connection(), updates() },
 		ds.Settings.Section { title = "Release notes",
 			ds.Settings.Group {

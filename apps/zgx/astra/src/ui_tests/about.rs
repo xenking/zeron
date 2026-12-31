@@ -33,13 +33,14 @@ fn assert_local(events: &[serde_json::Value]) {
 fn release_notes_stay_in_settings_and_preserve_the_draft() {
     let (mut app, mut state, events) = fixture(1024.);
     state["j"]["server"] = json!("jcode-harness-api-bridge/1.2.3");
-    state["j"]["revision"] = json!(&harness::SDK_REVISION[..9]);
     apply(&mut app, &state);
     assert!(!app.texts().join("\n").contains("Release notes"));
     app.fill("#draft", "Keep this unsent.");
     app.frames(12);
     events.borrow_mut().clear();
-    for _ in 0..2 {
+    for length in [9, 10] {
+        state["j"]["revision"] = json!(&harness::SDK_REVISION[..length]);
+        apply(&mut app, &state);
         open_about(&mut app);
         let page = app.texts().join("\n");
         assert_eq!(page.matches("Release notes").count(), 1, "{page}");

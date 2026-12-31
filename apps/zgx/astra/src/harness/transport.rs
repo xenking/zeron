@@ -422,29 +422,23 @@ const BUNDLE_061: &str = "5dbd6da36bf4ca3e3449ced9a0a3e810a24b7f65";
 const BUNDLE_050: &str = "92b23c83b0ca637c6d556f76c9341bf808218b78";
 const BUNDLE_042: &str = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5";
 const PREVIOUS_BUNDLE: &str = "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261";
-fn bundle_revisions() -> [&'static str; 20] {
+fn bundle_revisions() -> impl Iterator<Item = &'static str> {
+    // Packaged companions stamp the whole commit. Git may lengthen a dev
+    // build's short ID as the repository grows (9 and 10 are both in use).
     [
         SDK_REVISION,
-        &SDK_REVISION[..9],
         BUNDLE_080,
-        &BUNDLE_080[..9],
         BUNDLE_075,
-        &BUNDLE_075[..9],
         BUNDLE_074,
-        &BUNDLE_074[..9],
         BUNDLE_073,
-        &BUNDLE_073[..9],
         BUNDLE_072,
-        &BUNDLE_072[..9],
         BUNDLE_061,
-        &BUNDLE_061[..9],
         BUNDLE_050,
-        &BUNDLE_050[..9],
         BUNDLE_042,
-        &BUNDLE_042[..9],
         PREVIOUS_BUNDLE,
-        &PREVIOUS_BUNDLE[..9],
     ]
+    .into_iter()
+    .flat_map(|rev| [rev, &rev[..10], &rev[..9]])
 }
 
 fn bundle_endpoint(
@@ -953,7 +947,7 @@ for line in sys.stdin:
             client
                 .runtime_identity
                 .as_ref()
-                .is_some_and(|r| bundle_revisions().contains(&r.git_hash.as_str()))
+                .is_some_and(|r| bundle_revisions().any(|hash| hash == r.git_hash))
         );
     }
 
@@ -976,7 +970,14 @@ for line in sys.stdin:
         let (endpoint, identity) = bundle_endpoint(&base, &executable).unwrap();
         assert_eq!(endpoint, recent);
         assert_eq!(identity.git_hash.as_deref(), Some(BUNDLE_042));
-        for hash in [&BUNDLE_075[..9], BUNDLE_075, &BUNDLE_080[..9], BUNDLE_080] {
+        for hash in [
+            &BUNDLE_075[..9],
+            BUNDLE_075,
+            &BUNDLE_080[..9],
+            BUNDLE_080,
+            &SDK_REVISION[..9],
+            &SDK_REVISION[..10],
+        ] {
             old.git_hash = Some(hash.to_owned());
             let path = sdk::bundle_bridge::bundle_bridge_socket(&base, &old);
             let _current = UnixListener::bind(&path).unwrap();
