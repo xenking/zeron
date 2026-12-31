@@ -41,8 +41,12 @@ fn inline_html_replay_reuses_the_same_call_across_page_and_stream_ids() {
                     w,
                     json!({"ev":"tool_input_delta","session_id":"s","call_id":"one","delta":delta}),
                 );
-                assert!(w.view.rows[0].html_report.is_none());
+                let snapshot = json!(w.view.rows);
+                assert!(snapshot[0].get("html_report").is_none());
+                assert!(snapshot[0]["detail"].get("input").is_none());
+                assert_eq!(snapshot[0]["detail"]["name"], NAME);
             }
+            assert_eq!(w.view.rows[0].detail["input"], input);
             let mut foreign = done.clone();
             foreign["session_id"] = json!("other");
             event(w, foreign);
@@ -155,11 +159,12 @@ fn inline_html_only_maps_literal_report_elements_without_resources_or_actions() 
         vec![
             json!({"kind":"text","style":"heading","text":"Tests & checks"}),
             json!({"kind":"text","style":"","text":"Status"}),
-            json!({"kind":"text","style":"","text":"• Passed"}),
+            json!({"kind":"text","text":"• Passed"}),
             json!({"kind":"table","columns":["Suite","Time"],"rows":[["Desktop","3.8 s"]]}),
         ]
     );
     assert!(render("<script>alert(1)</script><img src='file:///tmp/x'>").is_none());
+    assert!(render("<li><script/>alert(1)</script></li>").is_none());
     assert!(render(&"<p>Line</p>".repeat(257)).is_none());
     assert!(
         render(&format!(

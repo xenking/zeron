@@ -339,7 +339,10 @@ pub struct Row {
     pub(crate) files: Vec<history_files::File>,
     #[serde(skip)]
     pending_images: Option<Box<history_images::Pending>>,
-    #[serde(skip_serializing_if = "Value::is_null")]
+    #[serde(
+        skip_serializing_if = "Value::is_null",
+        serialize_with = "inline_html::visible_detail"
+    )]
     pub detail: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     html_report: Option<inline_html::Report>,

@@ -20,6 +20,18 @@ impl Serialize for Report {
     }
 }
 
+// Keep the original JSON fragments on the worker until ToolDone. Shared
+// snapshots for both the focused chat and split panes must never expose
+// partial markup through the generic tool's Show arguments disclosure.
+pub(super) fn visible_detail<S: Serializer>(detail: &Value, out: S) -> Result<S::Ok, S::Error> {
+    if detail["name"] == NAME
+        && let Some(fields) = detail.as_object()
+    {
+        return out.collect_map(fields.iter().filter(|(key, _)| key.as_str() != "input"));
+    }
+    detail.serialize(out)
+}
+
 impl Row {
     pub(super) fn html_call(&self) -> Option<&str> {
         if self.detail["name"] != NAME && self.detail["tool"]["name"] != NAME {
@@ -113,10 +125,10 @@ impl Body {
         if text.trim().is_empty() {
             return;
         }
-        self.nodes.push(if style == "code" {
-            json!({"kind":"code","text":text})
-        } else {
-            json!({"kind":"text","text":words(&text),"style":style})
+        self.nodes.push(match style {
+            "code" => json!({"kind":"code","text":text}),
+            "bullet" => json!({"kind":"text","text":format!("• {}", words(&text))}),
+            _ => json!({"kind":"text","text":words(&text),"style":style}),
         });
     }
 
@@ -204,7 +216,7 @@ impl Body {
             "li" => {
                 self.flush();
                 if start {
-                    self.text.push_str("• ");
+                    self.style = "bullet";
                 }
             }
             "p" | "article" | "section" | "header" | "footer" | "div" | "dd" | "blockquote"
@@ -252,7 +264,7 @@ impl TokenSink for Reader {
                             | "audio"
                     )
                 {
-                    if !tag.self_closing {
+                    if !tag.self_closing || matches!(name, "script" | "style") {
                         b.skip = Some(name.into());
                     }
                 } else {

@@ -695,7 +695,7 @@ impl Worker {
                 if row.detail["complete"] == true {
                     return;
                 }
-                let html = allow_html && row.detail["name"] == api::inline_html::NAME;
+                let started_html = row.detail["name"] == api::inline_html::NAME;
                 row.detail["complete"] = json!(true);
                 row.detail["name"] = json!(name);
                 // Harness v1 sends zero or more prefix chunks and a final
@@ -719,8 +719,10 @@ impl Worker {
                     row.images.clear();
                 }
                 row.detail["ask"] = json!(ask);
-                if html {
+                if allow_html && started_html {
                     row.html_report = inline_html::live(&session_id, row);
+                }
+                if started_html || name == api::inline_html::NAME {
                     row.detail["input"] = Value::Null;
                 }
             }
