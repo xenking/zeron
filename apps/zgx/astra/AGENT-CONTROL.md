@@ -50,12 +50,32 @@ The pinned Jcode daemon supplies the calling session. The client verifies the Un
 
 Zeron remains the settings owner. The private `workspace.json` file inside `ASTRA_PROFILE` mirrors `{"version":1,"preferences":{…}}`. Keep the full object and use owner-only permissions. A changed file is a proposal. Choose **Reload** in Agent controls, review the differences and choose **Apply** or **Discard**. **Undo** reverses the last applied change. Concurrent edits require another review. Grants, credentials, account routing and the shell command registry are absent from this file.
 
-* `scheme` accepts `system`, `auto`, `light` or `dark`.
-* `accent` accepts `default`, `zeron`, `orange`, `amber`, `green`, `cyan`, `blue` or `pink`.
-* `text_size` accepts 12 through 16. `code_font_size` accepts 11 through 16. `conversation_width` accepts 560 through 1200.
-* `accented`, `frosted`, `reduce_motion`, `user_rail`, `word_wrap`, `clean_chat`, `compact_transcript`, `heavier_text`, `close_panel_with_last_tab`, `sounds`, `sound_done`, `sound_request` and `sound_attention` are booleans.
+The mirror has 48 local preferences. For `setting:<key>=<value>`, use the exact names below. String values in a selector are unquoted, including font names with spaces. In the JSON file, quote strings as usual.
 
-Opening an earlier version 1 mirror fills missing appearance and rail preferences from the current Zeron settings. Enabling autosave, exposing hidden files and changing permission policies remain manual.
+| Preference | Allowed values |
+| --- | --- |
+| `scheme` | `system`, `light`, `dark`. Earlier `auto` values mean `system`. |
+| `theme_dark` | `zeron-dark` or `ristretto` |
+| `accent` | `default`, `zeron`, `orange`, `amber`, `green`, `cyan`, `blue`, `pink` |
+| `interface_font` | `default` (Geist), `Avenir Next`, `Helvetica Neue`, `Menlo`, `Monaco` |
+| `code_font` | `default` (Geist Mono), `Menlo`, `Monaco` |
+| `text_size`, `code_font_size`, `conversation_width` | 12–16, 11–16 and 560–1200 points respectively |
+| `math_font` | `fira`, `stix`, `computer-modern`, `libertinus`, `pagella`, `euler` |
+| `math_size` | 90, 100, 110, 120, 135 or 150 percent |
+| `accented`, `frosted`, `reduce_motion`, `heavier_text`, `render_math` | Boolean |
+| `send_with` | `enter` or `mod_enter` (Command-Enter). With Command-Enter selected, Enter inserts a new line. |
+| `escape_stops` | Boolean. When enabled, Escape in the composer can interrupt a running response. |
+| `clean_chat`, `compact_transcript`, `user_rail`, `markdown_code_fit` | Boolean |
+| `sidebar_width`, `panel_width`, `preview_width` | 242–400 points for the sidebar. Work panel and media preview accept 0 for automatic or 280–65535 points. Available room limits the displayed width. |
+| `sidebar_sort` | `updated` or `created` |
+| `sidebar_collapsed`, `sidebar_compact`, `sidebar_by_project`, `sidebar_by_device`, `sidebar_device_first`, `sidebar_keep_active` | Boolean |
+| `sidebar_show_branch`, `sidebar_show_pr`, `sidebar_show_harness`, `sidebar_show_project_icon`, `sidebar_show_location`, `sidebar_show_archived`, `sidebar_show_project_filter`, `sidebar_show_empty_projects` | Boolean. Details are visible when supplied by the session. |
+| `files_tree`, `word_wrap`, `diff_split`, `diff_wrap`, `close_panel_with_last_tab` | Boolean |
+| `sounds`, `sound_done`, `sound_request`, `sound_attention` | Boolean |
+
+Choose **Settings → Appearance → Dark theme → Ristretto** or propose `setting:theme_dark=ristretto`. The palette takes effect when the appearance is dark. To use it in daylight, select **Dark** or separately propose `setting:scheme=dark`. **System** keeps following macOS. Light mode always uses Zeron. Select **Zeron** under **Dark theme** to restore the default.
+
+An older version 1 file inherits missing newer settings from Zeron. Unknown keys and values outside the table are rejected. The mirror excludes paths, wallpaper and plugin data, custom key maps, audio capture, diagnostics, accounts, provider routing, permissions, hidden files and all autosave settings. Changing a composer shortcut requires the same explicit review as other preferences. The agent cannot press the send shortcut.
 
 ## Verify
 

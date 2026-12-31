@@ -37,6 +37,11 @@ for _, module in {
 	boundary.load(module)
 end
 
+-- Wait for the modules that own the sidebar, editor and pane sizes.
+if ui.shared("jcode", false):peek() then
+	require("@app/screens/shell/agent_controls").mirror()
+end
+
 local seen_told: string? = nil
 
 return function(): Node

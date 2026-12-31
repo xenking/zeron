@@ -7,6 +7,9 @@ local plugins = require("@app/screens/plugins/state")
 local M = {}
 
 M.scheme = state.appearance
+if (M.scheme:peek() :: any) == "auto" then
+	M.scheme:set("system")
+end
 ui.effect(function()
 	actions.apply_scheme(state.appearance:get())
 end)

@@ -50,6 +50,7 @@ zgx-gpu = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681
 # Native editor atoms rasterize a local, bounded PNG inside a generated SVG.
 zgx-resvg-raster = { package = "zgx-resvg", git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", default-features = false, features = ["raster-images"] }
 html5ever = "0.40.1"
+zatex = { path = "../../../crates/zatex", features = ["bundled"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

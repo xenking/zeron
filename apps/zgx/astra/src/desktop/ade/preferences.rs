@@ -1,5 +1,5 @@
 //! Zeron persists the actual values. The private mirror accepts only
-//! presentation preferences. A file edit is a proposal, never a grant.
+//! local appearance, layout, composer and sound preferences. A file edit is a proposal, never a grant.
 use super::{Store, Value, json};
 use serde::{Deserialize, Serialize};
 
@@ -24,18 +24,79 @@ struct Preferences {
     sound_done: bool,
     sound_request: bool,
     sound_attention: bool,
+    theme_dark: String,
+    interface_font: String,
+    code_font: String,
+    render_math: bool,
+    math_font: String,
+    math_size: u16,
+    send_with: String,
+    escape_stops: bool,
+    sidebar_collapsed: bool,
+    sidebar_width: u16,
+    sidebar_compact: bool,
+    sidebar_sort: String,
+    sidebar_by_project: bool,
+    sidebar_by_device: bool,
+    sidebar_device_first: bool,
+    sidebar_show_branch: bool,
+    sidebar_show_pr: bool,
+    sidebar_show_harness: bool,
+    sidebar_show_project_icon: bool,
+    sidebar_show_location: bool,
+    sidebar_show_archived: bool,
+    sidebar_show_project_filter: bool,
+    sidebar_show_empty_projects: bool,
+    sidebar_keep_active: bool,
+    files_tree: bool,
+    diff_split: bool,
+    diff_wrap: bool,
+    markdown_code_fit: bool,
+    panel_width: u16,
+    preview_width: u16,
 }
 
 impl Preferences {
     fn parse(mut value: Value) -> Result<Self, String> {
-        for key in ["code_font_size", "text_size", "conversation_width"] {
+        for key in [
+            "code_font_size",
+            "text_size",
+            "conversation_width",
+            "math_size",
+            "sidebar_width",
+            "panel_width",
+            "preview_width",
+        ] {
             if let Some(n) = value[key].as_f64().filter(|n| n.fract() == 0. && *n >= 0.0) {
                 value[key] = json!(n as u64);
             }
         }
-        let p: Self =
+        let mut p: Self =
             serde_json::from_value(value).map_err(|_| "Unsupported workspace setting.")?;
-        if !matches!(p.scheme.as_str(), "light" | "dark" | "system" | "auto")
+        // Older v1 files accepted "auto". The stock picker uses "system".
+        if p.scheme == "auto" {
+            p.scheme = "system".into();
+        }
+        let font = |name: &str, code: bool| {
+            name == "default"
+                || crate::FONTS
+                    .iter()
+                    .any(|&(family, mono)| family == name && (!code || mono))
+        };
+        if !matches!(p.scheme.as_str(), "light" | "dark" | "system")
+            || !matches!(p.theme_dark.as_str(), "zeron-dark" | "ristretto")
+            || !font(&p.interface_font, false)
+            || !font(&p.code_font, true)
+            || !matches!(
+                p.math_font.as_str(),
+                "fira" | "stix" | "computer-modern" | "libertinus" | "pagella" | "euler"
+            )
+            || !matches!(p.math_size, 90 | 100 | 110 | 120 | 135 | 150)
+            || !matches!(p.send_with.as_str(), "enter" | "mod_enter")
+            || !matches!(p.sidebar_sort.as_str(), "updated" | "created")
+            || !(242..=400).contains(&p.sidebar_width)
+            || !matches!(p.panel_width, 0 | 280..)
+            || !matches!(p.preview_width, 0 | 280..)
             || !matches!(
                 p.accent.as_str(),
                 "default" | "zeron" | "orange" | "amber" | "green" | "cyan" | "blue" | "pink"
@@ -44,7 +105,7 @@ impl Preferences {
             || !(11..=16).contains(&p.code_font_size)
             || !(560..=1200).contains(&p.conversation_width)
         {
-            return Err("Check appearance, font size and conversation width.".into());
+            return Err("Check the theme, fonts, keyboard options and layout values.".into());
         }
         Ok(p)
     }
@@ -52,22 +113,33 @@ impl Preferences {
         if file["version"] != 1 || file.as_object().is_none_or(|m| m.len() != 2) {
             return Err("Unsupported workspace.json schema.".into());
         }
-        // Early v1 mirrors lacked these keys. Never reset an existing Zeron
-        // appearance preference merely because an older file omits it.
+        // Keep the original v1 contract. Fill only fields added since then
+        // from Zeron, so an older document cannot reset a newer preference.
         let mut prefs = file["preferences"].clone();
         let fields = prefs
             .as_object_mut()
             .ok_or("Unsupported workspace preferences.")?;
-        let current = json!(current);
-        for key in [
-            "accent",
-            "accented",
-            "frosted",
-            "reduce_motion",
-            "text_size",
-            "user_rail",
-        ] {
-            fields.entry(key).or_insert_with(|| current[key].clone());
+        for (key, value) in json!(current).as_object().unwrap() {
+            if !fields.contains_key(key) {
+                if matches!(
+                    key.as_str(),
+                    "scheme"
+                        | "clean_chat"
+                        | "compact_transcript"
+                        | "word_wrap"
+                        | "heavier_text"
+                        | "close_panel_with_last_tab"
+                        | "code_font_size"
+                        | "conversation_width"
+                        | "sounds"
+                        | "sound_done"
+                        | "sound_request"
+                        | "sound_attention"
+                ) {
+                    return Err("Missing required workspace setting.".into());
+                }
+                fields.insert(key.clone(), value.clone());
+            }
         }
         Self::parse(prefs)
     }
@@ -166,16 +238,17 @@ impl Settings {
         if target.get(key).is_none() {
             return Err("This preference cannot be changed by an agent.".into());
         }
-        let value = if matches!(key, "scheme" | "accent") {
+        let value = if target[key].is_string() {
             json!(raw)
         } else {
             serde_json::from_str(raw).map_err(|_| "Invalid preference value.")?
         };
-        if target[key] == value {
+        target[key] = value;
+        let validated = Preferences::parse(target)?;
+        if self.current.as_ref() == Some(&validated) {
             return Err("This preference is already selected.".into());
         }
-        target[key] = value;
-        Ok(json!(Preferences::parse(target)?))
+        Ok(json!(validated))
     }
     pub(super) fn view(&self, from_agent: Option<&Value>) -> Value {
         let current = self.current();
@@ -246,13 +319,22 @@ mod tests {
     };
 
     fn preferences() -> Value {
-        json!({
+        serde_json::from_str(r#"{
             "scheme":"dark", "clean_chat":false, "compact_transcript":false,
             "accent":"cyan","accented":true,"frosted":true,"reduce_motion":true,"text_size":14,"user_rail":false,
             "word_wrap":true,"heavier_text":false,"close_panel_with_last_tab":true,
             "code_font_size":13,"conversation_width":640,
-            "sounds":false,"sound_done":true,"sound_request":true,"sound_attention":false
-        })
+            "sounds":false,"sound_done":true,"sound_request":true,"sound_attention":false,
+            "theme_dark":"zeron-dark","interface_font":"default","code_font":"Menlo",
+            "render_math":true,"math_font":"stix","math_size":120,"send_with":"mod_enter","escape_stops":false,
+            "sidebar_collapsed":false,"sidebar_width":305,"sidebar_compact":true,"sidebar_sort":"created",
+            "sidebar_by_project":false,"sidebar_by_device":true,"sidebar_device_first":true,
+            "sidebar_show_branch":true,"sidebar_show_pr":false,"sidebar_show_harness":true,
+            "sidebar_show_project_icon":true,"sidebar_show_location":true,"sidebar_show_archived":false,
+            "sidebar_show_project_filter":false,"sidebar_show_empty_projects":false,"sidebar_keep_active":true,
+            "files_tree":false,"diff_split":true,"diff_wrap":false,"markdown_code_fit":true,
+            "panel_width":620,"preview_width":0
+        }"#).unwrap()
     }
 
     #[test]
@@ -276,6 +358,26 @@ mod tests {
             "frosted=1",
             "autosave=true",
             "show_all_files=true",
+            "autosave_delay=300",
+            "hide_emails=false",
+            "open_links=external",
+            "jcode_live_voice=true",
+            "diagnostics=true",
+            "wallpaper=image",
+            "theme_dark=/tmp/example",
+            "code_font=Helvetica Neue",
+            "interface_font=unknown",
+            "math_font=Times",
+            "math_size=101",
+            "math_size=120.5",
+            "send_with=any",
+            "escape_stops=1",
+            "sidebar_width=241",
+            "sidebar_width=401",
+            "sidebar_sort=recent",
+            "panel_width=255",
+            "preview_width=-1",
+            "preview_width=65536",
         ] {
             assert!(s.proposal(bad).is_err(), "{bad}");
         }
@@ -322,6 +424,38 @@ mod tests {
         let store = Store::open(tmp.path().join("settings")).unwrap();
         let values = preferences();
         let mut old = values.clone();
+        old.as_object_mut().unwrap().retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "scheme"
+                    | "clean_chat"
+                    | "compact_transcript"
+                    | "word_wrap"
+                    | "heavier_text"
+                    | "close_panel_with_last_tab"
+                    | "code_font_size"
+                    | "conversation_width"
+                    | "sounds"
+                    | "sound_done"
+                    | "sound_request"
+                    | "sound_attention"
+                    | "accent"
+                    | "accented"
+                    | "frosted"
+                    | "reduce_motion"
+                    | "text_size"
+                    | "user_rail"
+            )
+        });
+        assert_eq!(old.as_object().unwrap().len(), 18);
+        let p = Preferences::parse(values.clone()).unwrap();
+        let mut v1 = json!({"version":1,"preferences":old});
+        assert_eq!(Preferences::decode(&v1, &p).unwrap(), p);
+        v1["preferences"]
+            .as_object_mut()
+            .unwrap()
+            .remove("word_wrap");
+        assert!(Preferences::decode(&v1, &p).is_err());
         for key in [
             "accent",
             "accented",
@@ -353,6 +487,72 @@ mod tests {
         s.decide(&store, "apply", s.revision, None).unwrap();
         assert_eq!(s.view(None)["apply"]["accent"], "cyan");
         assert_eq!(s.view(None)["apply"]["text_size"], 14);
+        assert_eq!(s.view(None)["apply"]["math_size"], 120);
+        assert_eq!(s.view(None)["apply"]["sidebar_width"], 305);
+        assert_eq!(s.view(None)["apply"]["send_with"], "mod_enter");
+    }
+
+    #[test]
+    fn local_presentation_changes_are_individually_reviewed_and_reversible() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path().join("settings")).unwrap();
+        let mut s = Settings::default();
+        let base = preferences();
+        s.observe(&store, &base).unwrap();
+        assert_eq!(s.proposal("scheme=auto").unwrap()["scheme"], "system");
+        for spec in [
+            "theme_dark=ristretto",
+            "interface_font=Helvetica Neue",
+            "code_font=default",
+            "render_math=false",
+            "math_font=computer-modern",
+            "math_size=135",
+            "send_with=enter",
+            "escape_stops=true",
+            "sidebar_collapsed=true",
+            "sidebar_width=242.0",
+            "sidebar_compact=false",
+            "sidebar_sort=updated",
+            "sidebar_by_project=true",
+            "sidebar_by_device=false",
+            "sidebar_device_first=false",
+            "sidebar_show_branch=false",
+            "sidebar_show_pr=true",
+            "sidebar_show_harness=false",
+            "sidebar_show_project_icon=false",
+            "sidebar_show_location=false",
+            "sidebar_show_archived=true",
+            "sidebar_show_project_filter=true",
+            "sidebar_show_empty_projects=true",
+            "sidebar_keep_active=false",
+            "files_tree=true",
+            "diff_split=false",
+            "diff_wrap=true",
+            "markdown_code_fit=false",
+            "panel_width=0",
+            "preview_width=280",
+        ] {
+            let target = s.proposal(spec).unwrap();
+            let diff = s.view(Some(&target));
+            let key = spec.split_once('=').unwrap().0;
+            assert_eq!(
+                diff["changes"],
+                json!([{"key":key, "before":base[key], "after":target[key]}])
+            );
+            assert_eq!(s.current(), base);
+            assert_eq!(
+                store.workspace_preferences().unwrap().unwrap()["preferences"],
+                base
+            );
+            s.decide(&store, "apply", s.revision, Some(&target))
+                .unwrap();
+            assert_eq!(s.view(None)["apply"], target);
+            s.observe(&store, &target).unwrap();
+            s.decide(&store, "undo", s.revision, None).unwrap();
+            assert_eq!(s.view(None)["apply"], base);
+            s.observe(&store, &base).unwrap();
+            assert!(!s.needs_review());
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@ local panel = ui.shared("astra.panel", "")
 local revision = ui.state("chat.media.preview", 0)
 local preferred = ui.persist("chat.jcode.preview_width", 0)
 local current
-local M = {}
+local M = { preferred_width = preferred }
 
 local function release(next_items)
     if not current or current.items == next_items then return end

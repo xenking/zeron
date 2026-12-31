@@ -141,6 +141,18 @@ function M.workspace()
 				end),
 			},
 		},
+		ds.Settings.Section { title = "Composer",
+			ds.Settings.Group {
+				ds.Settings.Row {
+					label = "Send message with",
+					description = function()
+						return if prefs.send_with:get() == "mod_enter" then "Enter inserts a new line." else "Shift-Enter inserts a new line."
+					end,
+					control = ds.Select { value = prefs.send_with, name = "Send message with", w = 148, options = prefs.SEND_WITH },
+				},
+				toggle("Escape stops the current response", prefs.escape_stops),
+			},
+		},
 		ds.Settings.Section { title = "Connection",
 			ds.Settings.Group {
 				entry("Hosts", "Hosts"),

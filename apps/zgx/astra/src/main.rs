@@ -6,6 +6,8 @@ use zgx_desktop::{
 };
 use zgx_script::ScriptHost;
 
+#[path = "../../src/math.rs"]
+mod math;
 #[path = "../../src/mermaid.rs"]
 mod mermaid;
 #[cfg(target_os = "macos")]
@@ -121,6 +123,11 @@ fn window(cx: &mut WindowContext, path: PathBuf) {
     host.shared("window", "main");
     host.shared("jcode", true);
     crate::shell_services(&host);
+    let handle = cx.window.clone();
+    host.action("appearance.set_heavier_text", move |on| {
+        zgx_gpu::text::set_font_smoothing(Some(matches!(on, zgx_script::Value::Bool(true))));
+        handle.request_redraw();
+    });
     host.window_size(cx.viewport.clone());
     host.window_zoom(&cx.ui);
     host.shared("platform", "macos");
@@ -227,6 +234,15 @@ pub fn accelerator(text: &str) -> Option<MenuAccelerator> {
 #[cfg(test)]
 mod ui_tests;
 
+// Fixed macOS families keep font choices local and predictable. The stock
+// picker supplies Geist and Geist Mono through its default entries.
+const FONTS: &[(&str, bool)] = &[
+    ("Avenir Next", false),
+    ("Helvetica Neue", false),
+    ("Menlo", true),
+    ("Monaco", true),
+];
+
 // Legacy optional services are not registered in the client. Their UI callers
 // need an explicit unavailable response, including while restoring appearance.
 fn shell_services(host: &ScriptHost) {
@@ -272,9 +288,20 @@ fn shell_services(host: &ScriptHost) {
     ] {
         host.action(name, |_| {});
     }
+    math::install(host);
+    host.async_action("fonts.list", |_| async {
+        use zgx_script::Value;
+        Ok(Value::List(
+            FONTS
+                .iter()
+                .map(|&(family, mono)| {
+                    Value::record([("family", Value::from(family)), ("mono", Value::Bool(mono))])
+                })
+                .collect(),
+        ))
+    });
     for name in [
         "settings.engine",
-        "fonts.list",
         "agents.list",
         "agents.load",
         "acp_registry.load",

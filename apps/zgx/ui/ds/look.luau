@@ -83,6 +83,8 @@ end
 
 M.interface_font = ui.persist("interface_font", "")
 M.code_font = ui.persist("code_font", "")
+-- Markdown owns the persisted key so its existing value survives upgrades.
+M.markdown_code_fit = nil :: State<boolean>?
 
 function M.font_theme(interface: string?, code: string?): { [string]: any }?
 	local sans = interface or M.interface_font:get()

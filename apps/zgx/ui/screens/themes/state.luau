@@ -136,6 +136,12 @@ function M.use(e: Entry)
 end
 
 function M.use_for(kind: string, id: string)
+	if ui.shared("jcode", false):peek() then
+		if kind == "dark" and (id == "zeron-dark" or id == "ristretto") then
+			require("@app/screens/themes/jcode").dark:set(id)
+		end
+		return
+	end
 	choose({ [kind] = id })
 end
 

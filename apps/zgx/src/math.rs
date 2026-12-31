@@ -21,8 +21,17 @@ pub fn face(name: &str) -> Face {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Laid {
-    Formula { w: f32, ascent: f32, descent: f32, left: f32, path: Vec<f32> },
-    Error { message: String, at: usize },
+    Formula {
+        w: f32,
+        ascent: f32,
+        descent: f32,
+        left: f32,
+        path: Vec<f32>,
+    },
+    Error {
+        message: String,
+        at: usize,
+    },
 }
 
 impl Laid {
@@ -55,14 +64,32 @@ impl PathSink for Ops {
 }
 
 pub fn lay_out(tex: &str, display: bool, face: Face) -> Laid {
-    let options = if display { Options::display(1.0) } else { Options::inline(1.0) };
+    let options = if display {
+        Options::display(1.0)
+    } else {
+        Options::inline(1.0)
+    };
     match zatex::bundled::layout(tex, face, &options) {
         Ok(formula) => {
             let mut ops = Ops(Vec::new());
-            formula.paint(zatex::bundled::font(face), -formula.left, formula.ascent, &mut ops);
-            Laid::Formula { w: formula.span(), ascent: formula.ascent, descent: formula.descent, left: formula.left, path: ops.0 }
+            formula.paint(
+                zatex::bundled::font(face),
+                -formula.left,
+                formula.ascent,
+                &mut ops,
+            );
+            Laid::Formula {
+                w: formula.span(),
+                ascent: formula.ascent,
+                descent: formula.descent,
+                left: formula.left,
+                path: ops.0,
+            }
         }
-        Err(error) => Laid::Error { message: format!("{:?}", error.kind), at: error.range.start },
+        Err(error) => Laid::Error {
+            message: format!("{:?}", error.kind),
+            at: error.range.start,
+        },
     }
 }
 
@@ -84,7 +111,9 @@ impl Kept {
         self.by.insert(key.clone(), laid.clone());
         self.order.push_back(key);
         while self.order.len() > KEEP || self.numbers > KEEP_NUMBERS {
-            let Some(old) = self.order.pop_front() else { break };
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
             if let Some(gone) = self.by.remove(&old) {
                 self.numbers -= gone.numbers();
             }
@@ -99,22 +128,40 @@ thread_local! {
 
 fn to_value(laid: &Laid) -> Value {
     match laid {
-        Laid::Formula { w, ascent, descent, left, path } => Value::record([
+        Laid::Formula {
+            w,
+            ascent,
+            descent,
+            left,
+            path,
+        } => Value::record([
             ("w", Value::from(*w as f64)),
             ("ascent", Value::from(*ascent as f64)),
             ("descent", Value::from(*descent as f64)),
             ("left", Value::from(*left as f64)),
-            ("path", Value::List(path.iter().map(|n| Value::from(*n as f64)).collect::<Vec<_>>().into())),
+            (
+                "path",
+                Value::List(
+                    path.iter()
+                        .map(|n| Value::from(*n as f64))
+                        .collect::<Vec<_>>()
+                        .into(),
+                ),
+            ),
         ]),
-        Laid::Error { message, at } => {
-            Value::record([("error", Value::from(message.as_str())), ("at", Value::from(*at as f64))])
-        }
+        Laid::Error { message, at } => Value::record([
+            ("error", Value::from(message.as_str())),
+            ("at", Value::from(*at as f64)),
+        ]),
     }
 }
 
 pub fn install(host: &ScriptHost) {
     host.function("math.layout", |arg| {
-        let text = |v: Option<&Value>| v.map(crate::auth::text).unwrap_or_default();
+        let text = |v: Option<&Value>| match v {
+            Some(Value::Str(s)) => s.to_string(),
+            _ => String::new(),
+        };
         let tex = text(arg.field("tex"));
         let display = arg.field("display").is_some_and(Value::truthy);
         let face = face(&text(arg.field("face")));
@@ -128,10 +175,20 @@ mod tests {
 
     #[test]
     fn a_formula_is_one_path_in_ems_inside_its_box() {
-        let Laid::Formula { w, ascent, descent, left, path } = lay_out(r"\frac{a}{b} + \sqrt{x}", false, Face::Fira) else {
+        let Laid::Formula {
+            w,
+            ascent,
+            descent,
+            left,
+            path,
+        } = lay_out(r"\frac{a}{b} + \sqrt{x}", false, Face::Fira)
+        else {
             panic!("laid out")
         };
-        assert!(w > 1.0 && w < 10.0 && ascent > 0.3 && descent > 0.1 && left <= 0.0, "{w} {ascent} {descent} {left}");
+        assert!(
+            w > 1.0 && w < 10.0 && ascent > 0.3 && descent > 0.1 && left <= 0.0,
+            "{w} {ascent} {descent} {left}"
+        );
         assert!(path.len() > 50 && path[0] == 0.0);
         let mut i = 0;
         let (h, slack) = (ascent + descent, 0.2);
@@ -144,7 +201,13 @@ mod tests {
                 op => panic!("opcode {op}"),
             };
             for pair in path[i + 1..i + 1 + take].chunks(2) {
-                assert!(pair[0] > -slack && pair[0] < w + slack && pair[1] > -slack && pair[1] < h + slack, "{pair:?}");
+                assert!(
+                    pair[0] > -slack
+                        && pair[0] < w + slack
+                        && pair[1] > -slack
+                        && pair[1] < h + slack,
+                    "{pair:?}"
+                );
             }
             i += 1 + take;
         }
@@ -153,7 +216,9 @@ mod tests {
     #[test]
     fn display_is_larger_and_errors_say_where() {
         let size = |display| match lay_out(r"\sum_{i=1}^n i", display, Face::Fira) {
-            Laid::Formula { ascent, descent, .. } => ascent + descent,
+            Laid::Formula {
+                ascent, descent, ..
+            } => ascent + descent,
             Laid::Error { .. } => panic!("laid out"),
         };
         assert!(size(true) > size(false));
@@ -168,7 +233,11 @@ mod tests {
         let mut kept = Kept::default();
         let first = kept.get("x^2", false, Face::Fira);
         assert_eq!(kept.get("x^2", false, Face::Fira), first);
-        assert_ne!(kept.get("x^2", false, Face::Euler), first, "another face, another layout");
+        assert_ne!(
+            kept.get("x^2", false, Face::Euler),
+            first,
+            "another face, another layout"
+        );
         for n in 0..KEEP + 10 {
             kept.get(&format!("x_{{{n}}}"), false, Face::Fira);
         }

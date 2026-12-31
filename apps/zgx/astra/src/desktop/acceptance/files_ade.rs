@@ -350,12 +350,30 @@ fn presentation_settings_mirror_the_native_switches_and_require_review() {
         .bind_agent_test(tmp.path().join("grant"));
     let target = grant(&mut w, "#agent-full");
     let before = state(&mut w, &target)["preferences"].clone();
-    assert_eq!(before.as_object().unwrap().len(), 18);
+    assert_eq!(before.as_object().unwrap().len(), 48, "{before}");
+    assert_eq!(before["theme_dark"], "zeron-dark");
+    assert_eq!(before["send_with"], "enter");
+    assert_eq!(before["escape_stops"], false);
+    assert_eq!(before["math_font"], "fira");
+    assert_eq!(before["sidebar_width"], 272);
+    assert_eq!(before["panel_width"], 0);
     for bad in [
         "setting:text_size=200",
         "setting:accent=other",
         "setting:autosave=true",
         "setting:show_all_files=true",
+        "setting:theme_dark=imported-theme",
+        "setting:code_font=Helvetica Neue",
+        "setting:math_size=200",
+        "setting:send_with=shift_enter",
+        "setting:escape_stops=1",
+        "setting:sidebar_sort=host",
+        "setting:sidebar_width=800",
+        "setting:panel_width=1",
+        "setting:preview_width=-1",
+        "setting:settings_files_autosave_delay=300",
+        "setting:jcode_live_voice=true",
+        "setting:shell_keymap={}",
     ] {
         denied(&mut w, select(&target, bad));
     }
@@ -384,6 +402,9 @@ fn presentation_settings_mirror_the_native_switches_and_require_review() {
     click(&mut w, r#"role:switch "Close panel with last tab""#);
     click(&mut w, r#"role:switch "Session sounds""#);
     click(&mut w, r#"role:switch "Input required""#);
+    click(&mut w, r#"role:switch "Escape stops the current response""#);
+    click(&mut w, r#"role:button "Send message with""#);
+    click(&mut w, "#select-option-2");
     w.capture("ade-settings");
     let current = state(&mut w, &target)["preferences"].clone();
     for key in [
@@ -392,6 +413,8 @@ fn presentation_settings_mirror_the_native_switches_and_require_review() {
         "close_panel_with_last_tab",
         "sounds",
         "sound_request",
+        "escape_stops",
+        "send_with",
     ] {
         assert_ne!(current[key], before[key], "{key}");
     }
@@ -403,6 +426,61 @@ fn presentation_settings_mirror_the_native_switches_and_require_review() {
             .unwrap()
             .unwrap()["preferences"],
         current
+    );
+}
+
+#[test]
+fn dark_palette_uses_the_original_picker_and_requires_approval_on_the_session_socket() {
+    let (tmp, _peer, mut w, _) = checkout();
+    w.desk
+        .borrow_mut()
+        .bind_agent_test(tmp.path().join("grant"));
+    let target = grant(&mut w, "#agent-full");
+    let before = state(&mut w, &target)["preferences"].clone();
+    let proposal = "setting:theme_dark=ristretto";
+    assert_eq!(ok(&mut w, select(&target, proposal))["status"], "pending");
+    assert_eq!(state(&mut w, &target)["preferences"], before);
+    click(&mut w, "#agent-show");
+    assert!(w.app.texts().join(" ").contains("Ristretto"));
+    click(&mut w, "#agent-apply");
+    refresh(&mut w);
+    assert_eq!(
+        state(&mut w, &target)["preferences"]["theme_dark"],
+        "ristretto"
+    );
+    click(&mut w, "#agent-undo");
+    refresh(&mut w);
+    assert_eq!(state(&mut w, &target)["preferences"], before);
+    w.app.keys("Escape");
+    refresh(&mut w);
+    assert_eq!(
+        ok(&mut w, select(&target, "settings:appearance"))["status"],
+        "pending"
+    );
+    click(&mut w, "#agent-show");
+    click(&mut w, r#"role:button "Dark theme""#);
+    click(&mut w, r#"role:menuitem "Ristretto""#);
+    assert_eq!(
+        state(&mut w, &target)["preferences"]["theme_dark"],
+        "ristretto"
+    );
+    w.app
+        .host
+        .set_state("appearance", Lua::from("dark"))
+        .unwrap();
+    refresh(&mut w);
+    w.capture("ristretto-appearance");
+    w.app.keys("Escape");
+    refresh(&mut w);
+    w.capture("ristretto-chat");
+    assert_eq!(
+        w.desk
+            .borrow()
+            .store
+            .workspace_preferences()
+            .unwrap()
+            .unwrap()["preferences"]["theme_dark"],
+        "ristretto"
     );
 }
 

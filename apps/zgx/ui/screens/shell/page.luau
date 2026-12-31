@@ -48,6 +48,12 @@ local FILES_MIN, FILES_W = if jcode then 280 else fit.RIGHT_PANE_MIN, 660
 local INSET = (ui.theme.get("zeron.inset.gap") :: number?) or 4
 local CLOSE = 22
 local COMPOSER_ROOM = 130
+-- Keep these keys in the page module. The mirror needs the preference
+-- even when the panel is closed or temporarily narrower than requested.
+local files_w = ui.persist("shell_files_width", FILES_W)
+local chosen = ui.persist("shell_panel_width_chosen", false)
+shell_view.panel_width = files_w
+shell_view.panel_width_chosen = chosen
 fit.page_holds(function(): number
 	return fit.floor_of(splits.across:get(), splits.GAP)
 end)
@@ -525,8 +531,6 @@ return function(props: Props): Node
 	)
 
 	local TREE = fit.TREE
-	local files_w = ui.persist("shell_files_width", FILES_W)
-	local chosen = ui.persist("shell_panel_width_chosen", false)
 	local from_x, from_w, resizing = 0, 0, false
 	local drag_held = ui.use_state(nil :: { w: number }?)
 	local edge_over = ui.use_state(false)

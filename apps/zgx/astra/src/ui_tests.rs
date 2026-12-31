@@ -305,6 +305,8 @@ mod resize_dock;
 mod resize_model;
 mod skills;
 
+mod appearance;
+
 // Caret placement depends on shaped text, so install the same metrics as
 // the window before starting a dictation in a recorded scenario.
 pub(crate) fn prepare_text(app: &mut TestApp, width: u32, height: u32) {

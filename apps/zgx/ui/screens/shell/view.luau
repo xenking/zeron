@@ -5,6 +5,8 @@ local route = require("@app/screens/shell/route")
 local M = {}
 
 M.rail = false
+M.panel_width = nil :: State<number>?
+M.panel_width_chosen = nil :: State<boolean>?
 
 M.collapsed = ui.persist("shell_collapsed", false)
 local desktop = if ui.shared("jcode", false):peek() then ui.shared("astra", {} :: any) else nil

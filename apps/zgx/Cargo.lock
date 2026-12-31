@@ -339,6 +339,7 @@ dependencies = [
  "url",
  "usvg",
  "uuid",
+ "zatex",
  "zgx",
  "zgx-desktop",
  "zgx-gpu",
@@ -9302,6 +9303,13 @@ dependencies = [
  "quote",
  "syn 3.0.9",
  "synstructure",
+]
+
+[[package]]
+name = "zatex"
+version = "0.3.39"
+dependencies = [
+ "ttf-parser",
 ]
 
 [[package]]

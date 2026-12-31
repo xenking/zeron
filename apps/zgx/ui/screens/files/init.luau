@@ -52,6 +52,7 @@ local add_to_chat = add_to_chat_fn()
 local LIMIT = 8 * 1024 * 1024
 
 local tree_shown = ui.persist("files_tree", true)
+M.tree_shown = tree_shown
 
 type Where = { key: string, target: api.Target, name: string }
 

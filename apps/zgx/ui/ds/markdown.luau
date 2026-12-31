@@ -977,6 +977,7 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx?, veil_id: st
 end)
 
 local fit = ui.persist("markdown_code_fit", false)
+look.markdown_code_fit = fit
 
 type CodeFind = { q: string, from: number, cur: number }
 type CodeVeil = { veil: Veil, fading: { VeilChunk } }
