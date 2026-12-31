@@ -869,6 +869,60 @@ fn copy_draft_here_preserves_both_projects_and_copies_text_to_a_fresh_tab() {
 }
 
 #[test]
+fn restored_idle_tab_uses_its_own_verified_machine_catalog_without_connecting() {
+    let dir = tempfile::tempdir_in("/private/tmp").unwrap();
+    let root = dir.path();
+    let _peers = prepare(root, &["DraftResume"]);
+    fs::write(root.join("release-review"), b"").unwrap();
+    let mut ui = launch(root);
+    connect(&mut ui);
+    project(&mut ui, root, "B");
+    ui.app.click("#send");
+    ui.settle(|d| d.tab().target.as_deref() == Some("session-b") && d.tab().draft.text.is_empty());
+    ui.app
+        .click(r##"#shell-sidebar >> role:button "New chat""##);
+    ui.settle(|d| d.tabs.len() == 2 && d.tab().harness.view.online);
+    ui.app.frames(24);
+    project(&mut ui, root, "A");
+    ui.app.click("#send");
+    ui.settle(|d| d.tab().harness.view.decisions.len() == 1);
+    ui.app.host.save();
+    drop(ui);
+
+    let mut ui = launch(root);
+    let title = |d: &Desktop| d.state()["tabs"][0]["title"].clone();
+    assert_eq!(title(&ui.desk.borrow()), "Offline");
+    connect(&mut ui);
+    ui.settle(|d| {
+        d.tab().harness.view.decisions.len() == 1 && d.tab().harness.view.catalog.len() == 2
+    });
+    ui.app.frames(24);
+    {
+        let mut d = ui.desk.borrow_mut();
+        assert_eq!(title(&d), "Project B");
+        assert!(!d.tabs[0].harness.view.online && !d.tabs[0].pending);
+        assert_eq!(d.tab().target.as_deref(), Some("session-a"));
+        d.tabs[0].host.self_host_id = Some("other".into());
+        assert_eq!(title(&d), "Offline");
+        d.tabs[0].host.self_host_id = Some("DraftResume".into());
+        d.tabs[0].managed = true;
+        assert_eq!(title(&d), "Offline");
+        d.tabs[0].managed = false;
+        d.tabs[1].harness.view.read_only = true;
+        assert_eq!(title(&d), "Offline");
+        d.tabs[1].harness.view.read_only = false;
+    }
+    assert!(
+        !trace(root, "DraftResume")
+            .iter()
+            .any(|e| { e["operation"] == "attach_session" && e["project"] == "B" })
+    );
+    ui.capture("cold-tab-restored");
+    ui.app.click(r#"role:tab "Project B""#);
+    ui.settle(|d| d.tab().harness.view.session_id.as_deref() == Some("session-b"));
+}
+
+#[test]
 fn decision_draft_survives_native_shutdown_but_not_an_acknowledged_reply() {
     let dir = tempfile::tempdir_in("/private/tmp").unwrap();
     let root = dir.path();

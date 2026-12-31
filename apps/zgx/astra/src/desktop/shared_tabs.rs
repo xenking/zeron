@@ -83,18 +83,24 @@ fn allowed(rig: &Rig, host: Option<&String>, id: &str) -> bool {
     })
 }
 
-fn can_share(tab: &Tab) -> bool {
+fn connected_session(tab: &Tab) -> bool {
     let view = &tab.harness.view;
-    matches!(
-        tab.host.profile,
-        Profile::ThisMac { .. } | Profile::Local { .. } | Profile::Iroh { .. }
-    ) && view.online
+    view.online
         && !view.read_only
         && !tab.managed
         && !tab.pending
         && view.session_id == tab.target
         && view.host_id == tab.host.self_host_id
-        && view
+}
+
+fn can_share(tab: &Tab) -> bool {
+    matches!(
+        tab.host.profile,
+        Profile::ThisMac { .. } | Profile::Local { .. } | Profile::Iroh { .. }
+    ) && connected_session(tab)
+        && tab
+            .harness
+            .view
             .capabilities
             .iter()
             .any(|c| c == DESKTOP_STATE_CAPABILITY)

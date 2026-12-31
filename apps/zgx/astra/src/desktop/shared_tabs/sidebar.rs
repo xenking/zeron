@@ -129,7 +129,14 @@ impl Desktop {
             .collect();
         let current = self.tab();
         let active = current.host.session_scope();
-        let latest = if self.shared.links.contains_key(&active)
+        // The first reconnected tab has the machine's catalog even when
+        // shared layouts are unavailable. A sibling need not open a stream
+        // just to recover its label. Match both the route and daemon ID.
+        let v = &current.harness.view;
+        let verified = connected_session(current)
+            && v.host_id.is_some()
+            && !matches!(current.host.profile, Profile::Private { .. });
+        let latest = if (verified || self.shared.links.contains_key(&active))
             && self
                 .tabs
                 .iter()
@@ -140,6 +147,23 @@ impl Desktop {
             HashMap::new()
         };
         move |t, scope| {
+            if verified
+                && scope == active
+                && !t.harness.view.online
+                && t.harness
+                    .view
+                    .host_id
+                    .as_ref()
+                    .is_none_or(|id| Some(id) == v.host_id.as_ref())
+                && let Some(row) = t.target.as_deref().and_then(|id| latest.get(id))
+                && !row.archived
+                && row.worker.is_none()
+                && row.parent_id.is_none()
+                && !row.title.trim().is_empty()
+                && t.shareable(&self.rig)
+            {
+                return Some(row.title.as_str());
+            }
             let link = self.shared.links.get(scope)?;
             if !online.contains(&link.anchor) || t.managed || t.harness.view.read_only {
                 return None;
