@@ -95,7 +95,7 @@ local function commentField(c,d,text,label,slot,editor)
         if not supported() or s.recording or s.j.transcribing or s.j.transcript then return end
         binding.focus()
         assign((s.j.transcript_id or 0)+1)
-        c.fire("voice",{action="record",field=fieldId,decision=d.stamp,source=d.source,live=Capture.live(s)})
+        c.fire("voice",{action="record",field=fieldId,editor=binding.key,decision=d.stamp,source=d.source,live=Capture.live(s)})
     end
     local function recording() return active() and c.state:get().recording==true end
     local function waiting() return active() and c.state:get().j.transcribing==true end
@@ -129,7 +129,10 @@ local function commentField(c,d,text,label,slot,editor)
         end
     end)
     binding.receive(active,c.cmd)
-    return if props.media then ds.TextArea(props) else ds.TextField(props)
+    return ui.column { w_full=true,
+        if props.media then ds.TextArea(props) else ds.TextField(props),
+        Capture.recovery(fieldId,binding.key,supported,record),
+    }
 end
 
 -- An editable question can have a private local draft. Permissions and

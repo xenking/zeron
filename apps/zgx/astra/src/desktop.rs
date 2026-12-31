@@ -62,6 +62,7 @@ struct Tab {
     sharing: shared_tabs::Local,
     activity: diagnostics::Activity,
     feedback: Option<voice::Field>,
+    voice_attempt: Option<voice::Attempt>,
     replies: feedback::Files,
     pane: String,
     recovery: Option<recovery::Recovery>,
@@ -137,6 +138,7 @@ impl Tab {
     }
     fn end_connection(&mut self) {
         self.feedback = None;
+        self.voice_attempt = None;
         self.revoke_agent();
         self.trace.detach();
         self.reveal_memory = false;
@@ -574,6 +576,7 @@ impl Desktop {
             sharing: Default::default(),
             activity: Default::default(),
             feedback: None,
+            voice_attempt: None,
             replies: feedback::Files::default(),
             pane,
             recovery: None,
@@ -1190,6 +1193,9 @@ impl Desktop {
             "reply_files":tab.replies.view(),"rig_mail":self.mail_view(),"rig_press":self.press_view(),"rig_files":self.files_view(),
             "notice":self.notice,"recording":self.recording.is_some(),"voice_live":self.voice_live(tab),"voice_feedback":tab.feedback.is_some(),"rig_voice":self.role_voice_view(),"jump":self.jump});
         state["j"] = harness;
+        if let Some(issue) = tab.voice_failure() {
+            state["voice_failure"] = issue;
+        }
         state["tabs"] = Value::Array(tabs);
         state
     }
@@ -1255,7 +1261,7 @@ impl Desktop {
         if op == "rig_voice" {
             self.dirty = true;
             self.notice.clear();
-            return self.role_dictation(&event["arg"]);
+            return self.voice_action(&event["arg"], true);
         }
         let arg = &event["arg"];
         let text = |key: &str| arg[key].as_str().unwrap_or_default();
@@ -1877,7 +1883,7 @@ impl Desktop {
                 tab.draft.uncertain = false;
                 tab.edited = Some(Instant::now());
             }
-            "voice" => self.dictation(arg)?,
+            "voice" => self.voice_action(arg, false)?,
             "command" if text("kind") == "side" => tab.side_action(arg, &self.rig)?,
             "command" => {
                 if tab.feedback.as_ref().is_some_and(|f| f.blocks_queue(arg)) {

@@ -258,6 +258,98 @@ fn native_tools_show_only_explicit_local_controls_and_attach_the_reviewed_receip
 }
 
 #[test]
+fn account_dictation_requires_an_explicit_selection_and_save() {
+    let (mut app, mut state, events) = fixture(1024.);
+    state["j"]["local_voice_settings"] = json!(true);
+    state["j"]["voice"] = json!({"backend":"auto","superwhisper":false,"bridge":false});
+    state["voice_live"] = json!(true);
+    apply(&mut app, &state);
+    assert!(app.host.run_command("voice"));
+    app.frames(24);
+    assert!(
+        app.texts()
+            .join("\n")
+            .contains("Your subscription is never selected automatically")
+    );
+    for save in [false, true] {
+        app.click(r#"role:button "Transcription service""#);
+        app.frames(12);
+        app.click(r#"~"Jcode subscription""#);
+        app.frames(12);
+        assert!(
+            app.texts()
+                .join("\n")
+                .contains("Audio is sent after Finish")
+        );
+        assert!(app.find(r#"role:switch "Live dictation""#).is_none());
+        assert!(!events.borrow().iter().any(|e| e["op"] == "voice"));
+        if save {
+            capture(&mut app, "account-dictation-settings", 1024, 840);
+            app.click("#voice-save");
+        } else {
+            app.click("#voice-cancel-settings");
+        }
+        app.frames(12);
+        assert_eq!(app.error(), None);
+    }
+    let actions = events.borrow();
+    let mut voice = actions.iter().filter(|e| e["op"] == "voice");
+    let action = &voice.next().unwrap()["arg"];
+    assert_eq!(action["action"], "settings");
+    assert_eq!(action["backend"], "subscription");
+    assert_eq!(action["expected"], "auto");
+    assert!(voice.next().is_none());
+}
+
+#[test]
+fn account_dictation_retry_records_fresh_audio_only_after_a_click() {
+    let (mut app, mut state, events) = fixture(820.);
+    prepare_text(&mut app, 820, 840);
+    state["draft"]["text"] = json!("Keep the earlier draft");
+    apply(&mut app, &state);
+    app.click("#voice-start");
+    state["recording"] = json!(true);
+    apply(&mut app, &state);
+    app.click("#voice-finish");
+    state["recording"] = json!(false);
+    state["j"]["transcribing"] = json!(true);
+    apply(&mut app, &state);
+    events.borrow_mut().clear();
+    let message =
+        "The host needs a signed-in Jcode account. Check its account or change the voice service.";
+    state["j"]["transcribing"] = json!(false);
+    state["voice_failure"] = json!({"field":"","message":message});
+    for _ in 0..3 {
+        apply(&mut app, &state);
+        assert_eq!(app.texts().join("\n").matches(message).count(), 1);
+        assert_eq!(app.text("#draft"), "Keep the earlier draft");
+    }
+    let retry = app.bounds("#voice-retry-draft");
+    assert!(
+        retry.width > 0.
+            && retry.x >= 0.
+            && retry.x + retry.width <= 820.
+            && retry.y + retry.height <= 840.
+    );
+    assert!(!events.borrow().iter().any(|e| e["op"] == "voice"));
+    capture(&mut app, "account-dictation-error", 820, 840);
+    app.click("#voice-retry-draft");
+    app.frames(12);
+    assert_eq!(app.text("#draft"), "Keep the earlier draft");
+    let events = events.borrow();
+    let mut voice = events.iter().filter(|e| e["op"] == "voice");
+    let retry = voice.next().unwrap();
+    assert_eq!(retry["arg"]["action"], "record");
+    assert!(retry["arg"]["field"].is_null() && retry["arg"]["wav"].is_null());
+    assert!(voice.next().is_none());
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["op"] == "send" || e["op"] == "command")
+    );
+}
+
+#[test]
 fn changing_voice_provider_requires_confirmation_and_discard_preserves_draft() {
     let (mut app, mut state, events) = fixture(1320.);
     state["draft"]["text"] = json!("Keep these words");

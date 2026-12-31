@@ -77,7 +77,7 @@ function M.bind(props, field, recording, waiting, toggle, cancel)
 	local key = tostring(serial)
 	local ref = props.input_ref or ui.ref()
 	local value = props.value
-	local owner = { editor = ref, toggle = toggle, cancel = cancel, dictating = ui.computed(recording) }
+	local owner = { key = key, editor = ref, toggle = toggle, cancel = cancel, dictating = ui.computed(recording) }
 	local moved = ui.use_state(0)
 	owner.preview = ui.use_state(0)
 	function owner.on_caret()
@@ -202,6 +202,32 @@ function M.bind(props, field, recording, waiting, toggle, cancel)
 		end)
 	end
 	return owner
+end
+
+-- A retry starts a fresh capture. Never resubmit an old clip or transfer
+-- the action to a remounted feedback editor with a reused field name.
+function M.recovery(field, editor, enabled, retry, label)
+	local function issue()
+		local s = desktop:get()
+		local failure = s.voice_failure
+		if not failure or failure.field ~= field or failure.editor ~= editor then return nil end
+		if s.recording or s.j.transcribing or s.j.transcript or (s.rig_voice and s.rig_voice.clip) then return nil end
+		if enabled() then return failure.message end
+		return nil
+	end
+	return ui.presence(function() return if issue() then desktop:get().token else nil end, function(token)
+		local dismissed = ui.use_state(false)
+		return ui.row { w_full = true, gap = "$space.2", items = "center", px = "$space.2", py = "$space.1",
+			role = "alert", hidden = function() return dismissed:get() end,
+			ds.Text { function() return issue() or "" end, style = "caption", tone = "danger", grow = 1, min_w = 0, wrap = true },
+			ds.Button { label or "Record again", id = "voice-retry-" .. (if field == "" then "draft" else field),
+				size = "sm", tone = "secondary", focus_on_press = false, on_click = function()
+					if token == desktop:peek().token and issue() then retry() end
+				end },
+			ds.IconButton { icon = "close", label = "Dismiss dictation error", size = "sm", tone = "quiet",
+				focus_on_press = false, on_click = function() dismissed:set(true) end },
+		}
+	end, { w_full = true })
 end
 
 function M.spinner(id, discard)

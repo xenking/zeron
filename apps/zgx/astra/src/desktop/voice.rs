@@ -4,6 +4,27 @@ use super::*;
 use crate::voice::{Clip, STREAM, Transcript};
 use std::sync::mpsc::TryRecvError;
 
+const MICROPHONE: &str = "Microphone unavailable. Check access in System Settings.";
+
+// Only the current editor may offer a new recording. Keep no audio or
+// transcript here. A later mount can reuse the same feedback field ID.
+pub(super) struct Attempt {
+    generation: u64,
+    field: String,
+    editor: Option<String>,
+    waiting: bool,
+    message: Option<String>,
+}
+
+impl Tab {
+    pub(super) fn voice_failure(&self) -> Option<Value> {
+        let attempt = self.voice_attempt.as_ref()?;
+        let message = attempt.message.as_ref()?;
+        (attempt.generation == self.harness.view.generation)
+            .then(|| json!({"field":attempt.field,"editor":attempt.editor,"message":message}))
+    }
+}
+
 pub(super) struct Field {
     key: String,
     decision: Option<(String, String)>,
@@ -65,6 +86,12 @@ impl Desktop {
     pub(super) fn voice_live(&self, tab: &Tab) -> bool {
         matches!(tab.host.profile, Profile::ThisMac { .. })
             && self.voice_eligible(tab)
+            && tab
+                .harness
+                .view
+                .voice
+                .as_ref()
+                .is_none_or(|settings| matches!(settings.backend.as_str(), "auto" | "soniox"))
             && tab.harness.view.verified_voice_host
             && tab.harness.view.capabilities.iter().any(|s| s == STREAM)
     }
@@ -86,7 +113,7 @@ impl Desktop {
             source.harness.view.wav.check()?;
             None
         };
-        Recording::start(self.tab().token(), client).map_err(|e| e.to_string())
+        Recording::start(self.tab().token(), client).map_err(|_| MICROPHONE.into())
     }
 
     pub(super) fn voice_update(&mut self, was_recording: bool) -> Option<Lua> {
@@ -186,6 +213,50 @@ impl Desktop {
         Ok(Some(field))
     }
 
+    pub(super) fn voice_action(&mut self, arg: &Value, role: bool) -> Result<(), String> {
+        let recording = self.recording.is_some();
+        let result = if role {
+            self.role_dictation(arg)
+        } else {
+            self.dictation(arg)
+        };
+        if arg["action"] == "record"
+            && (result.is_ok() || matches!(&result, Err(message) if message == MICROPHONE))
+        {
+            let tab = &mut self.tabs[self.active];
+            tab.voice_attempt = Some(Attempt {
+                generation: tab.harness.view.generation,
+                field: arg["field"].as_str().unwrap_or_default().to_owned(),
+                editor: arg["editor"].as_str().map(str::to_owned),
+                waiting: false,
+                message: result.err(),
+            });
+            return Ok(());
+        }
+        if arg["action"] == "finish" && recording && self.recording.is_none() {
+            if let Err(message) = result {
+                self.voice_failed(message);
+                self.clear_role_voice();
+                self.tabs[self.active].feedback = None;
+            } else if !role && let Some(attempt) = &mut self.tabs[self.active].voice_attempt {
+                attempt.waiting = true;
+            }
+            return Ok(());
+        }
+        if result.is_ok() && matches!(arg["action"].as_str(), Some("cancel" | "dismiss")) {
+            self.tabs[self.active].voice_attempt = None;
+        }
+        result
+    }
+
+    fn voice_failed(&mut self, message: String) {
+        if let Some(attempt) = &mut self.tabs[self.active].voice_attempt {
+            attempt.message = Some(message);
+        } else {
+            self.notice = message;
+        }
+    }
+
     pub(super) fn dictation(&mut self, arg: &Value) -> Result<(), String> {
         if self.role_voice.is_some() {
             return Err("Finish the OpenRig dictation first.".into());
@@ -233,7 +304,6 @@ impl Desktop {
                     Clip::Wav(wav) => Command::Transcribe { wav },
                     Clip::Live(rx) => Command::LiveTranscript(rx),
                 })?;
-                harness.view.transcribing = true;
             }
             "cancel" if owner && self.recording.is_some() => {
                 self.recording = None;
@@ -400,7 +470,7 @@ impl Desktop {
                     Clip::Wav(wav) => slot.start(move || {
                         client
                             .transcribe_audio(wav, None)
-                            .map_err(|_| "Transcription failed on the selected host.".to_owned())
+                            .map_err(crate::voice::transcription_error)
                     })?,
                 };
                 if let Some(c) = self.role_voice.as_mut() {
@@ -438,7 +508,7 @@ impl Desktop {
                 self.recording = None;
                 self.role_voice = None;
                 self.tabs[self.active].feedback = None;
-                self.notice = message;
+                self.voice_failed(message);
                 return true;
             }
             if self.recording.is_none() {
@@ -451,6 +521,12 @@ impl Desktop {
                 && !v.transcribing
                 && v.transcript.is_none()
             {
+                if let Some(attempt) = &mut tab.voice_attempt
+                    && attempt.waiting
+                {
+                    attempt.waiting = false;
+                    attempt.message = v.voice_error.clone();
+                }
                 tab.feedback = None;
             }
         }
@@ -481,7 +557,7 @@ impl Desktop {
                 }
             }
             Err(message) => {
-                self.notice = message;
+                self.voice_failed(message);
                 self.clear_role_voice();
             }
         }
@@ -493,6 +569,41 @@ impl Desktop {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn account_dictation_error_releases_feedback_and_stays_on_its_attachment() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(profile.path().join("profile")).unwrap()).unwrap();
+        let tab = &mut d.tabs[0];
+        tab.draft.text = "Unsent draft".into();
+        tab.feedback = Some(Field {
+            key: "reply".into(),
+            decision: None,
+            queue: None,
+        });
+        tab.voice_attempt = Some(Attempt {
+            generation: tab.harness.view.generation,
+            field: "reply".into(),
+            editor: Some("original".into()),
+            waiting: true,
+            message: None,
+        });
+        tab.harness.view.transcribing = true;
+        d.poll_voice();
+        assert!(d.tab().feedback.is_some() && d.tab().voice_failure().is_none());
+        d.tabs[0].harness.view.transcribing = false;
+        d.tabs[0].harness.view.voice_error = Some("Service unavailable".into());
+        d.poll_voice();
+        let state = d.state();
+        assert_eq!(
+            state["voice_failure"],
+            json!({"field":"reply","editor":"original","message":"Service unavailable"})
+        );
+        assert!(d.tab().feedback.is_none() && d.notice.is_empty());
+        assert_eq!(d.tab().draft.text, "Unsent draft");
+        d.tabs[0].harness.disconnect();
+        assert!(d.state().get("voice_failure").is_none());
+    }
 
     #[test]
     fn live_voice_requires_an_eligible_personal_host_and_both_capabilities() {
@@ -511,6 +622,14 @@ mod tests {
         assert!(d.begin_recording(d.tab(), &json!({"live":true})).is_err());
         d.tabs[0].harness.view.verified_voice_host = true;
         assert!(d.voice_live(d.tab()));
+        d.tabs[0].harness.view.voice = Some(crate::voice::Settings {
+            backend: "subscription".into(),
+            superwhisper: false,
+            bridge: false,
+        });
+        assert!(!d.voice_live(d.tab()));
+        assert!(d.voice_eligible(d.tab()));
+        d.tabs[0].harness.view.voice = None;
         assert!(!d.voice_source(d.tab())); // OpenRig requires a verified live source.
         d.tabs[0].managed = true;
         assert!(!d.voice_live(d.tab()));

@@ -515,8 +515,12 @@ impl Worker {
                     _ => return Err("Unexpected cleanup response".into()),
                 };
             }
-            Transcribe { wav } => self.transcribe(wav)?,
+            Transcribe { wav } => {
+                self.view.voice_error = None;
+                self.transcribe(wav)?;
+            }
             LiveTranscript(result) => {
+                self.view.voice_error = None;
                 self.check_transcription(crate::voice::STREAM)?;
                 self.view.transcribing = true;
                 self.session.voice = Some(result);
@@ -533,6 +537,7 @@ impl Worker {
                 self.session.voice = None;
                 self.view.transcribing = false;
                 self.view.transcript = None;
+                self.view.voice_error = None;
             }
             SetGrant {
                 target,
@@ -571,7 +576,9 @@ impl Worker {
             if current.load(Ordering::Acquire) != generation {
                 return Err("Transcription interrupted".into());
             }
-            client.transcribe_audio(wav, None).map_err(reason)
+            client
+                .transcribe_audio(wav, None)
+                .map_err(crate::voice::transcription_error)
         })?;
         self.view.transcribing = true;
         self.session.voice = Some(rx);
@@ -584,10 +591,10 @@ impl Worker {
         };
         match rx.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return false,
-            Err(_) => self.view.error = Some("Transcription interrupted".into()),
-            Ok(Err(message)) => self.view.error = Some(message),
+            Err(_) => self.view.voice_error = Some("Transcription interrupted.".into()),
+            Ok(Err(message)) => self.view.voice_error = Some(message),
             Ok(Ok(text)) if text.trim().is_empty() => {
-                self.view.error = Some("No speech recognized.".into());
+                self.view.voice_error = Some("No speech recognized.".into());
             }
             Ok(Ok(text)) => {
                 self.view.transcript_id += 1;

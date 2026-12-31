@@ -768,6 +768,10 @@ function M.controls(session_id, model_open, slide)
             require("@app/screens/chat/voice_preview") {
                 state = desktop, command = command, active = allowed, panel = panel,
             },
+            Capture.recovery("", nil, function()
+                local s = desktop:get()
+                return not replying:get() and allowed() and table.find(s.j.capabilities or {}, "transcribe_v1") ~= nil
+            end, dictate),
         },
 		on_dictate = dictate,
 		queue = ui.computed(function()

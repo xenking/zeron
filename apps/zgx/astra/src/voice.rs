@@ -19,6 +19,43 @@ const HISTORY: usize = 48;
 pub(crate) use jcode_sdk::api::TRANSCRIBE_STREAM_CAPABILITY as STREAM;
 pub(crate) type Transcript = Receiver<std::result::Result<String, String>>;
 
+// A remote provider or bridge may include account or request details in an
+// error. Only use known Jcode reasons to choose fixed, actionable UI copy.
+pub(crate) fn transcription_error(error: jcode_sdk::Error) -> String {
+    use jcode_sdk::{ErrorKind as Kind, api::ErrorCode as Code};
+    let reason = error.message.as_str();
+    match error.kind {
+        Kind::Harness(Code::TranscriptionTimeout) | Kind::Timeout => {
+            "Transcription timed out. Check the connection."
+        }
+        Kind::Harness(Code::TranscriptionNotConfigured) if reason.starts_with("No Jcode account") => {
+            "No Jcode account server is configured. Check the host’s voice settings."
+        }
+        Kind::Harness(Code::TranscriptionNotConfigured) => {
+            "The dictation service needs setup on the Jcode host."
+        }
+        Kind::Harness(Code::TranscriptionUnavailable) if reason.starts_with("Sign in to your Jcode account") => {
+            "The host needs a signed-in Jcode account. Check its account or change the voice service."
+        }
+        Kind::Harness(Code::TranscriptionUnavailable) if reason.starts_with("Transcription is not available on this Jcode account") => {
+            "This Jcode account or server doesn’t support dictation. Choose another service."
+        }
+        Kind::Harness(Code::TranscriptionUnavailable) if reason.starts_with("Could not reach the voice service") => {
+            "The host can’t reach the voice service. Check its connection."
+        }
+        Kind::Harness(Code::TranscriptionUnavailable) if reason.starts_with("The voice service is busy") => {
+            "The voice service is busy. Wait a moment."
+        }
+        Kind::Harness(Code::AudioTooLarge) => "The recording was too long. Try a shorter clip.",
+        Kind::Harness(Code::InvalidRequest) if reason.starts_with("A transcription is already running") => {
+            "This host is still processing a recording. Wait a moment."
+        }
+        Kind::Disconnected | Kind::Transport => "The voice host disconnected. Reconnect to Jcode.",
+        _ => "Dictation failed. Check the voice service on the Jcode host.",
+    }
+    .into()
+}
+
 pub(crate) enum Clip {
     Wav(Vec<u8>),
     Live(Transcript),
@@ -494,6 +531,61 @@ mod tests {
             assert!(wav.samples::<i16>().all(|s| s.unwrap() == 5_123));
         }
         assert!(wav16(&[], 44_100).is_err());
+    }
+
+    #[test]
+    fn account_dictation_preserves_other_settings_and_never_implies_a_subscription() {
+        let initial = "[dictation]\nmodel='old'\n[theme]\nname='blue'\n";
+        assert_eq!(selected(&initial.parse().unwrap()), "auto");
+        let next = updated(initial, "auto", "subscription").unwrap();
+        let parsed = next.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(selected(&parsed), "subscription");
+        assert_eq!(parsed["dictation"]["model"].as_str(), Some(""));
+        assert_eq!(parsed["theme"]["name"].as_str(), Some("blue"));
+        assert!(updated(&next, "auto", "soniox").is_err());
+        assert!(updated(initial, "auto", "jcode").is_err());
+        let reset = updated(&next, "subscription", "auto").unwrap();
+        assert_eq!(selected(&reset.parse().unwrap()), "auto");
+    }
+
+    #[test]
+    fn account_dictation_reports_safe_recovery_without_provider_payloads() {
+        use jcode_sdk::{Error, ErrorKind, api::ErrorCode::*};
+        for (code, message, expected) in [
+            (
+                TranscriptionUnavailable,
+                "Sign in to your Jcode account",
+                "signed-in Jcode account",
+            ),
+            (
+                TranscriptionUnavailable,
+                "The voice service is busy",
+                "busy",
+            ),
+            (TranscriptionTimeout, "", "timed out"),
+            (
+                TranscriptionNotConfigured,
+                "No Jcode account server is configured",
+                "No Jcode account",
+            ),
+            (
+                TranscriptionNotConfigured,
+                "Add a Soniox API key",
+                "needs setup",
+            ),
+            (
+                TranscriptionUnavailable,
+                "unexpected service reply",
+                "Check the voice service",
+            ),
+        ] {
+            let result = transcription_error(Error::new(
+                ErrorKind::Harness(code),
+                format!("{message} secret provider payload"),
+            ));
+            assert!(result.contains(expected), "{result}");
+            assert!(!result.contains("secret"));
+        }
     }
 
     #[test]

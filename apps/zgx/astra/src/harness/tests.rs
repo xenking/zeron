@@ -29,6 +29,13 @@ fn fixture(
             let session =
                 json!({"session_id":"same","title":host,"status":"idle","working_dir":"/project"});
             let event = match request["req"].as_str().unwrap() {
+                "hello" if host == "dictation" => {
+                    json!({"ev":"hello_ok","version":version,"server":"fixture","capabilities":["sessions","transcribe_v1"]})
+                }
+                "transcribe_audio" if host == "dictation" => {
+                    json!({"ev":"error","code":"transcription_unavailable",
+                        "message":"Sign in to your Jcode account to use account transcription (private detail)"})
+                }
                 "hello" => {
                     json!({"ev":"hello_ok","version":version,"server":"fixture","capabilities":["sessions","streaming","queued_prompts","history_row_ids","session_search","routing_v1",format!("openrig_self_host_id={host}")]})
                 }
@@ -267,6 +274,34 @@ fn owner_retry_reuses_client_and_reconciles_history_before_write() {
             .filter(|r| r["req"] == "detach_session")
             .count(),
         1
+    );
+}
+
+#[test]
+fn account_dictation_sdk_refusal_never_retries_or_creates_a_turn() {
+    let (profile, server) = fixture(1, "dictation", false);
+    let mut h = Harness::default();
+    h.connect(profile);
+    until(&mut h, |v| v.catalog.len() == 2);
+    h.dispatch(Command::Transcribe {
+        wav: crate::voice::wav16(&[0; 800], 16_000).unwrap(),
+    })
+    .unwrap();
+    assert!(h.view.transcribing);
+    until(&mut h, |v| !v.transcribing);
+    let issue = h.view.voice_error.as_deref().unwrap();
+    assert!(issue.contains("signed-in Jcode account") && !issue.contains("private detail"));
+    assert!(h.view.error.is_none() && h.view.transcript.is_none());
+    assert_eq!(h.view.transcript_id, 0);
+    h.disconnect();
+    let wire = server.join().unwrap();
+    let operations: Vec<_> = wire
+        .iter()
+        .map(|entry| entry["req"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        operations,
+        ["hello", "ping", "list_sessions", "transcribe_audio"]
     );
 }
 

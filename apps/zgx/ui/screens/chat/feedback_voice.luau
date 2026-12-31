@@ -82,7 +82,7 @@ local function button(p)
 		owner = s.token
 		assign(s.token, { feedback = id, instance = instance, clip = (s.j.transcript_id or 0) + 1,
 			decision = context.decision, source = context.source })
-		dispatch(s.token, "voice", { action = "record", field = id, live = Capture.live(s), decision = context.decision,
+		dispatch(s.token, "voice", { action = "record", field = id, editor = binding.key, live = Capture.live(s), decision = context.decision,
 			source = context.source, queue = context.queue })
 	end
 	local function stop(action)
@@ -149,16 +149,18 @@ local function button(p)
 			return if Capture.live(desktop:get()) then "Dictate live with Soniox" else "Dictate into this field"
 		end,
 		start = start, stop = finish, discard = discard,
-	}
+	}, Capture.recovery(id, binding.key, enabled, start)
 end
 
 function M.field(props, slot, multiline, disabled, context)
 	if multiline then props.dictation = false end
+	local recovery
 	if not (context and context.sensitive) then
 		Media.prepare(props, props.reply, multiline, disabled or props.disabled)
-		props.trailing = button { props = props, slot = slot, disabled = disabled or props.disabled, context = context }
+		props.trailing, recovery = button { props = props, slot = slot, disabled = disabled or props.disabled, context = context }
 	end
-	return if multiline or props.media then ds.TextArea(props) else ds.TextField(props)
+	local input = if multiline or props.media then ds.TextArea(props) else ds.TextField(props)
+	return if recovery then ui.column { w_full = true, input, recovery } else input
 end
 
 -- Core can be displaying a different seat or a managed attachment. Require
@@ -179,10 +181,11 @@ function M.role(prompt, answer, props)
 		return view().clip ~= nil
 	end
 	if prompt.input == "Model ID" or M.sensitive(prompt.input) then return ds.TextArea(props), pending end
+	local binding
 	local function act(action, source)
 		local clip = view().clip
 		if clip and clip.field ~= field then return end
-		dispatch(owner, "rig_voice", { action = action, field = field, source = source and source.token,
+		dispatch(owner, "rig_voice", { action = action, field = field, editor = binding.key, source = source and source.token,
 			live = source and Capture.live(source), prompt = prompt.id, clip = clip and clip.id })
 	end
 	ui.on_cleanup(function()
@@ -204,7 +207,7 @@ function M.role(prompt, answer, props)
 	local function finish() act("finish") end
 	local function choose() if not pending() then choosing:toggle() end end
 	Media.prepare(props, props.reply, true, props.disabled)
-	local binding = Capture.bind(props, field, recording, waiting, function()
+	binding = Capture.bind(props, field, recording, waiting, function()
 		if recording() then finish() else choose() end
 	end, discard)
 	props.trailing = Capture.controls {
@@ -224,6 +227,7 @@ function M.role(prompt, answer, props)
 	end)
 	return ui.column { w_full = true, gap = "$space.1",
 		ds.TextArea(props),
+		Capture.recovery(field, binding.key, function() return not choosing:get() and not pending() end, choose, "Choose host"),
 		ui.show(pending, function()
 			return ds.Text { function()
 				local clip = view().clip

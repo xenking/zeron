@@ -560,6 +560,10 @@ pub struct View {
     pub transcript: Option<String>,
     pub transcript_id: u64,
     pub transcribing: bool,
+    #[serde(skip)]
+    pub(crate) voice_error: Option<String>,
+    #[serde(skip)]
+    voice_pending: Option<u64>,
     pub voice: Option<crate::voice::Settings>,
     #[serde(skip)]
     pub(crate) verified_voice_host: bool,
@@ -942,6 +946,10 @@ impl Harness {
         if matches!(command, Command::RetryEgress) && self.view.egress.is_none() {
             return Err("The attached turn is not waiting for egress".into());
         }
+        let transcription = matches!(
+            command,
+            Command::Transcribe { .. } | Command::LiveTranscript(_)
+        );
         let submission = matches!(
             command,
             Command::Send { .. }
@@ -959,6 +967,11 @@ impl Harness {
             .try_send((self.view.generation, Action::Command(command, number)))
             .map_err(|_| "Harness is busy or offline")?;
         binding.issued_commands += 1;
+        if transcription {
+            self.view.transcribing = true;
+            self.view.voice_pending = Some(binding.issued_commands);
+            self.view.voice_error = None;
+        }
         if submission {
             self.view.submission = number;
             self.submitted = true;
@@ -1059,13 +1072,23 @@ impl Harness {
         let Ok(mut slot) = binding.latest.try_lock() else {
             return false;
         };
-        let Some(next) = slot.take() else {
+        let Some(mut next) = slot.take() else {
             return false;
         };
         if next.generation != self.view.generation
             || next.online && next.submission < self.view.submission
         {
             return false;
+        }
+        // A transcript or a refusal belongs to the field that submitted the
+        // clip. An older snapshot must not release that field before Finish.
+        if next.online
+            && let Some(id) = self.view.voice_pending
+            && next.applied_commands < id
+        {
+            next.voice_pending = Some(id);
+            next.transcribing = true;
+            next.voice_error = None;
         }
         self.view = next;
         self.submitted = matches!(

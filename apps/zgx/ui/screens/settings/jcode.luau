@@ -9,7 +9,7 @@ local providers = {
 	{ value = "soniox", label = "Soniox" },
 	{ value = "nari", label = "Nari" },
 	{ value = "elevenlabs", label = "ElevenLabs" },
-	{ value = "subscription", label = "Jcode" },
+	{ value = "subscription", label = "Jcode subscription" },
 }
 
 local function provider(token)
@@ -27,7 +27,7 @@ local function provider(token)
 		local selection = ui.state("voice_choice." .. token, saved)
 		selection:set(saved)
 		return ds.Settings.Group {
-			ui.show(function() return state:get().voice_live == true end, function()
+			ui.show(function() return state:get().voice_live == true and (selection:get() == "auto" or selection:get() == "soniox") end, function()
 				return ds.Settings.Row {
 					label = "Live dictation",
 					description = "Send audio to Soniox while recording. Turn off to send only after Stop.",
@@ -36,7 +36,14 @@ local function provider(token)
 			end),
 			ds.Settings.Row {
 				label = "Transcription service",
-				description = "Shared by Jcode clients on this Mac.",
+				description = function()
+					if selection:get() == "subscription" then
+						return "Uses the account configured on this Mac’s Jcode server. Audio is sent after Finish."
+					elseif selection:get() == "auto" then
+						return "Uses configured speech providers. Your subscription is never selected automatically."
+					end
+					return "Shared by Jcode clients on this Mac."
+				end,
 				control = ds.Select { name = "Transcription service", value = selection, options = providers, w = 176 },
 			},
 			ui.show(function() return selection:get() ~= saved end, function()
@@ -44,7 +51,7 @@ local function provider(token)
 					label = "Change service?",
 					description = "This resets the voice model. Reconnect Jcode to apply the change.",
 					control = ui.row { gap = "$space.2",
-						ds.Button { "Cancel", size = "sm", tone = "ghost", on_click = function() selection:set(saved) end },
+						ds.Button { "Cancel", id = "voice-cancel-settings", size = "sm", tone = "ghost", on_click = function() selection:set(saved) end },
 						ds.Button { "Save", id = "voice-save", size = "sm",
 							on_click = function() update(selection:peek(), saved) end },
 					},

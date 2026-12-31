@@ -225,6 +225,60 @@ fn existing_dictation_needs_an_explicit_target_and_survives_panel_navigation() {
 }
 
 #[test]
+fn account_dictation_failure_only_offers_retry_in_the_original_feedback_editor() {
+    window(|app, state, trace| {
+        state["j"]["capabilities"] = json!(["transcribe_v1"]);
+        state["draft"]["text"] = json!("Keep the prompt");
+        let mut card = item("notes", "What should change?", "Reviewer");
+        card["fields"] = json!([
+            {"id":"review","label":"Review note","kind":"text"},
+            {"id":"more","label":"Details","kind":"multiline"}
+        ]);
+        card["choices"] = json!([]);
+        card["questions"] = json!([]);
+        state["j"]["decisions"] = json!([card]);
+        publish(app, state);
+        app.fill("#decision-notes-review", "Keep the review");
+        app.click("#dictate-decision-notes-review");
+        state["recording"] = json!(true);
+        publish(app, state);
+        let record = trace.borrow().iter().find(|e| e["op"] == "voice").unwrap()["arg"].clone();
+        assert!(record["editor"].is_string());
+        app.click("#finish-decision-notes-review");
+        state["recording"] = json!(false);
+        state["j"]["transcribing"] = json!(true);
+        publish(app, state);
+        trace.borrow_mut().clear();
+        state["j"]["transcribing"] = json!(false);
+        let issue = "Transcription timed out. Check the connection.";
+        state["voice_failure"] =
+            json!({"message":issue,"field":record["field"],"editor":"retired"});
+        publish(app, state);
+        assert!(!app.texts().join("\n").contains(issue));
+        state["voice_failure"]["editor"] = record["editor"].clone();
+        publish(app, state);
+        assert_eq!(app.texts().join("\n").matches(issue).count(), 1);
+        assert!(app.find("#voice-retry-draft").is_none());
+        assert!(app.find("#voice-retry-decision-notes-more").is_none());
+        assert_eq!(app.text("#decision-notes-review"), "Keep the review");
+        assert!(app.tree().contains("Keep the prompt"));
+        assert!(!trace.borrow().iter().any(|e| e["op"] == "voice"));
+        crate::ui_tests::capture(app, "account-dictation-feedback", 1320, 846);
+        app.click("#voice-retry-decision-notes-review");
+        app.frames(6);
+        let actions = trace.borrow();
+        let mut voice = actions.iter().filter(|e| e["op"] == "voice");
+        assert_eq!(voice.next().unwrap()["arg"], record);
+        assert!(voice.next().is_none());
+        assert!(
+            !actions
+                .iter()
+                .any(|e| e["op"] == "decision" || e["op"] == "send")
+        );
+    });
+}
+
+#[test]
 fn feedback_dictation_inserts_only_once_in_the_recording_field_and_preserves_the_prompt() {
     window(|app, state, trace| {
         state["j"]["capabilities"] = json!(["transcribe_v1"]);
