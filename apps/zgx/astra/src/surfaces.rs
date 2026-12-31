@@ -51,6 +51,7 @@ pub struct Intent {
 impl Intent {
     pub(crate) fn attach(
         &mut self,
+        cards: &[Card],
         resolve: impl Fn(&str, &str) -> Result<(String, Vec<ReplyFile>), String>,
     ) -> Result<(), String> {
         let Some(fields) = self.values.as_object_mut() else {
@@ -61,10 +62,15 @@ impl Intent {
             if !text.contains("[#draft-") {
                 continue;
             }
-            let (wire, parts) = resolve(
-                &format!("surface/{}/{}/{bind}", self.card, self.revision),
-                text,
-            )?;
+            let card = cards
+                .iter()
+                .find(|c| c.id == self.card && c.revision == self.revision)
+                .ok_or(STALE)?;
+            let input = card.input_key(bind);
+            if !card.has_input(&input) {
+                return Err(STALE.into());
+            }
+            let (wire, parts) = resolve(&input, text)?;
             *text = wire;
             self.files
                 .extend(parts.into_iter().map(|p| (bind.clone(), p)));
@@ -78,6 +84,10 @@ pub struct Card {
     id: String,
     // A u64 revision must survive a round trip through Luau without rounding.
     revision: String,
+    // Local editors can survive a compatible refresh. The reply ID and
+    // control handles always rotate, even when the editor does not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    draft_key: Option<String>,
     title: String,
     anchor: Anchor,
     forwarded: bool,
@@ -88,12 +98,19 @@ pub struct Card {
 }
 
 impl Card {
+    fn draft_key(&self) -> String {
+        self.draft_key
+            .clone()
+            .unwrap_or_else(|| format!("surface/{}/{}", self.id, self.revision))
+    }
+    fn input_key(&self, bind: &str) -> String {
+        format!("{}/{bind}", self.draft_key())
+    }
     pub(crate) fn has_input(&self, key: &str) -> bool {
         if self.disabled || self.forwarded {
             return false;
         }
-        let Some(bind) = key.strip_prefix(&format!("surface/{}/{}/", self.id, self.revision))
-        else {
+        let Some(bind) = key.strip_prefix(&format!("{}/", self.draft_key())) else {
             return false;
         };
         fn contains(v: &Value, bind: &str) -> bool {
@@ -170,6 +187,53 @@ fn anchor(instance: &Instance, owner: &str) -> Option<Anchor> {
     }
 }
 
+// Compare input definitions and the destination of every action, ignoring
+// display-only changes (progress, results and other non-interactive rows).
+fn same_inputs(before: &jcode_applet_types::Node, after: &jcode_applet_types::Node) -> bool {
+    use jcode_applet_types::{Node, NodeKind::*};
+    fn collect<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
+        if matches!(
+            n.kind,
+            Input { .. } | Toggle { .. } | Select { .. } | Tabs { .. }
+        ) || !n.actions().is_empty()
+        {
+            out.push(n);
+        }
+        for child in n.children() {
+            collect(child, out);
+        }
+    }
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    collect(before, &mut old);
+    collect(after, &mut new);
+    !old.is_empty()
+        && old.len() == new.len()
+        && old.iter().zip(&new).all(|(a, b)| match (&a.kind, &b.kind) {
+            (
+                Tabs {
+                    bind,
+                    tabs,
+                    on_change,
+                },
+                Tabs {
+                    bind: name,
+                    tabs: choices,
+                    on_change: action,
+                },
+            ) => {
+                a.key == b.key
+                    && a.field == b.field
+                    && bind == name
+                    && on_change == action
+                    && tabs
+                        .iter()
+                        .map(|tab| (&tab.id, &tab.label))
+                        .eq(choices.iter().map(|tab| (&tab.id, &tab.label)))
+            }
+            _ => a == b,
+        })
+}
+
 impl Session {
     pub fn cards(&self) -> Vec<Card> {
         self.mounts.iter().map(|m| m.card.clone()).collect()
@@ -227,6 +291,7 @@ impl Session {
                 continue;
             }
             budget -= size;
+            let mut draft_key = None;
             if let Some(prev) = previous {
                 // A failed delivery stays disabled even after an access change.
                 let failed = prev.card.disabled && !prev.read_only;
@@ -245,8 +310,17 @@ impl Session {
                 {
                     continue;
                 }
+                if !read_only
+                    && !prev.card.disabled
+                    && prev.card.notice.is_none()
+                    && prev.instance.placement == instance.placement
+                    && same_inputs(&prev.instance.document.view, &instance.document.view)
+                {
+                    draft_key = Some(prev.card.draft_key());
+                }
             }
-            if let Some(mount) = Mounted::new(instance, requester, at, read_only) {
+            if let Some(mut mount) = Mounted::new(instance, requester, at, read_only) {
+                mount.card.draft_key = draft_key;
                 self.mounts.push(mount);
             }
         }
@@ -275,10 +349,7 @@ impl Session {
             }
             let mut parts = Vec::new();
             for (bind, file) in intent.files {
-                if !mount.card.has_input(&format!(
-                    "surface/{}/{}/{bind}",
-                    mount.card.id, mount.card.revision
-                )) {
+                if !mount.card.has_input(&mount.card.input_key(&bind)) {
                     return Err(STALE.into());
                 }
                 let mime = file.mime(true)?;
@@ -306,6 +377,7 @@ impl Session {
                 parts,
             )
         };
+        mount.card.draft_key = None;
         if result.is_err() {
             // Remount as a disabled card. A stale button must never replay an
             // operation with an ambiguous delivery result.
@@ -344,6 +416,7 @@ impl Mounted {
         let card = Card {
             id: Uuid::new_v4().to_string(),
             revision: instance.document.revision.to_string(),
+            draft_key: None,
             title: instance.document.title.chars().take(160).collect(),
             anchor,
             forwarded: requester.is_some(),

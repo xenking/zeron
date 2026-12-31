@@ -797,3 +797,146 @@ fn token_counters_are_editable_without_exposing_credentials() {
     assert_eq!(app.tree().matches("button \"Dictate feedback\"").count(), 1);
     assert!(app.texts().join("\n").contains("Sensitive fields"));
 }
+
+fn review_snapshot(
+    body: &str,
+    change: &str,
+    revision: u64,
+    note: &str,
+) -> jcode_applet_types::AgentApplets {
+    let source = format!(r#"root = ReviewChange("Draft isolation", "{body}", "{change}")"#);
+    serde_json::from_value(json!({"instances":[{
+        "id":"review","applet":"jcode.agent",
+        "scope":{"kind":"session","session_id":"current"},
+        "placement":{"kind":"inline","session_id":"current","anchor":{"kind":"tool_call","call_id":"key"}},
+        "document":{"title":"Draft isolation","revision":revision,"view":compile_express(&source).unwrap(),
+            "state":{"note":note}}
+    }]})).unwrap()
+}
+
+#[test]
+fn review_change_retains_the_edit_and_caret_but_replies_to_the_fresh_control_once() {
+    let (Shell { mut app, actions }, _) = header::populated(1160.);
+    let mut state = report(&mut app, REPORT, false);
+    let mut session = crate::surfaces::Session::default();
+    let refresh =
+        |app: &mut TestApp, state: &mut Json, session: &mut crate::surfaces::Session, body, rev| {
+            state["j"]["surfaces"] = json!(session.replace(
+                "current",
+                review_snapshot(body, "change-42", rev, ""),
+                None,
+                false
+            ));
+            publish(app, state);
+        };
+    refresh(&mut app, &mut state, &mut session, "Running checks", 7);
+    let note = r#"role:textbox "Optional note""#;
+    let change = r#"role:button "Request changes""#;
+    app.click(change);
+    app.frames(10);
+    app.fill(note, "Keep my drft");
+    app.keys("ArrowLeft");
+    app.keys("ArrowLeft");
+    app.frames(8);
+    let old = state["j"]["surfaces"][0].clone();
+    refresh(&mut app, &mut state, &mut session, "Three checks passed", 8);
+    assert!(app.texts().iter().any(|t| t == "Three checks passed"));
+    assert_eq!(app.text(note), "Keep my drft");
+    app.ui.dispatch(zgx::input::InputEvent::Text("a".into()));
+    app.frames(15);
+    assert_eq!(app.text(note), "Keep my draft");
+    let fresh = state["j"]["surfaces"][0].clone();
+    assert_ne!(old["id"], fresh["id"]);
+    refresh(&mut app, &mut state, &mut session, "Three checks passed", 8);
+    assert_eq!(app.text(note), "Keep my draft");
+    assert_eq!(state["j"]["surfaces"][0], fresh);
+    capture(&mut app, "express-live-revision", 1160, HEIGHT as u32);
+    app.click(change);
+    app.frames(15);
+    publish(&mut app, &state);
+    let events = actions.borrow();
+    let mut replies = events.iter().filter(|e| e["arg"]["kind"] == "surface");
+    let reply = &replies.next().unwrap()["arg"];
+    assert_eq!(reply["card"], fresh["id"]);
+    assert_eq!(reply["revision"], "8");
+    assert_eq!(reply["control"], fresh["view"]["children"][3]["control"]);
+    assert_eq!(reply["values"]["note"], "Keep my draft");
+    assert!(replies.next().is_none());
+}
+
+#[test]
+fn greeting_button_is_a_native_single_click_even_after_a_repeated_snapshot() {
+    let (Shell { mut app, actions }, _) = header::populated(1120.);
+    let state = report(
+        &mut app,
+        r#"root = GreetingButton("Continue", "hello", "reviewer")"#,
+        false,
+    );
+    publish(&mut app, &state);
+    let calls = || {
+        actions
+            .borrow()
+            .iter()
+            .filter(|e| e["arg"]["kind"] == "surface")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(calls().is_empty());
+    app.click(r#"role:button "Continue""#);
+    app.frames(12);
+    publish(&mut app, &state);
+    let sent = calls();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0]["arg"]["control"],
+        state["j"]["surfaces"][0]["view"]["control"]
+    );
+}
+
+#[test]
+fn pinned_review_retains_unsent_input_across_progress_then_resets_on_a_new_change() {
+    let (Shell { mut app, actions }, _) = header::populated(1350.);
+    let mut state = report(&mut app, REPORT, false);
+    let mut session = crate::surfaces::Session::default();
+    let mut update = |state: &mut Json, body, id, revision| {
+        state["j"]["surfaces"] = json!(session.replace(
+            "current",
+            review_snapshot(body, id, revision, ""),
+            None,
+            false
+        ));
+    };
+    update(&mut state, "Before", "first", 1);
+    publish(&mut app, &state);
+    app.click(r#"role:button "Pin report""#);
+    app.frames(50);
+    app.click(r#"role:button "Request changes""#);
+    app.frames(15);
+    let note = r#"role:textbox "Optional note""#;
+    app.fill(note, "Keep the draft.");
+    let mut away = state.clone();
+    away["j"]["rows"] = json!([{"id":"later","role":"assistant","text":"The next answer"}]);
+    publish(&mut app, &away);
+    assert!(app.find("#pinned-surface").is_some());
+    update(&mut away, "Checked", "first", 2);
+    publish(&mut app, &away);
+    assert!(app.find("#pinned-surface").is_some());
+    assert_eq!(app.text(note), "Keep the draft.");
+    app.fill(note, "Review this.");
+    update(&mut state, "Rechecked", "first", 3);
+    publish(&mut app, &state);
+    assert!(app.find("#pinned-surface").is_some());
+    assert_eq!(app.text(note), "Review this.");
+    app.click(r#"role:button "Return report to chat""#);
+    app.frames(48);
+    assert_eq!(app.text(note), "Review this.");
+    update(&mut state, "New change", "second", 4);
+    publish(&mut app, &state);
+    assert!(app.find(note).is_none());
+    assert!(
+        !actions
+            .borrow()
+            .iter()
+            .any(|e| e["arg"]["kind"] == "surface")
+    );
+}

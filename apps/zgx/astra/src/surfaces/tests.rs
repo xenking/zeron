@@ -385,3 +385,49 @@ fn oversized_malformed_and_external_images_never_gain_controls() {
         );
     }
 }
+
+#[test]
+fn drafts_and_files_can_follow_progress_but_never_a_new_recipient_or_action() {
+    let mut session = Session::default();
+    let mut spec = snapshot();
+    let first = session
+        .replace("a", spec.clone(), Some("m"), false)
+        .remove(0);
+    let field = first.input_key("note");
+    let old = approval(&first);
+    spec.instances[0].document.revision = 2;
+    spec.instances[0].document.view = compile_express(
+        r#"root = ReviewChange("Review patch", "Rechecked src/ui.rs", "change42")"#,
+    )
+    .unwrap();
+    let refreshed = session.replace("a", spec.clone(), None, false).remove(0);
+    assert!(refreshed.has_input(&field));
+    assert_ne!(refreshed.id, first.id);
+    assert!(session.mounts[0].prepare("a", &old).is_err());
+    let mut current = approval(&refreshed);
+    current.values = json!({"note":"[#draft-a]"});
+    current
+        .attach(&[refreshed.clone()], |k, text| {
+            assert_eq!(k, field);
+            assert_eq!(text, "[#draft-a]");
+            Ok(("file".into(), vec![]))
+        })
+        .unwrap();
+    assert_eq!(current.values["note"], "file");
+
+    spec.instances[0].document.revision = 3;
+    spec.instances[0].document.view = compile_express(
+        r#"root = ReviewChange("Review patch", "Rechecked src/ui.rs", "different")"#,
+    )
+    .unwrap();
+    let replaced = session.replace("a", spec.clone(), None, false).remove(0);
+    assert!(!replaced.has_input(&field));
+    assert!(session.mounts[0].prepare("a", &current).is_err());
+    let previous = replaced.input_key("note");
+    spec.requesters
+        .insert("review".into(), "new-recipient".into());
+    assert!(session.replace("a", spec.clone(), None, false).is_empty());
+    let forwarded = session.replace("a", spec, None, false).remove(0);
+    assert_ne!(forwarded.input_key("note"), previous);
+    assert!(!forwarded.has_input(&field));
+}

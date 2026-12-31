@@ -10,14 +10,17 @@ local Voice = require("@app/screens/chat/feedback_voice")
 local desktop = ui.shared("astra", {})
 local M = {}
 -- The transcript unmounts cards when switching tabs or virtualizing rows.
--- Keep only bounded, window-local drafts. A replacement or an acknowledged
--- reply gets a fresh opaque ID from Rust and can never inherit older input.
-local drafts = {}
+-- Rust reissues action handles on each revision. Only a compatible form
+-- can reuse its local draft key. Never migrate a submitted reply.
+local drafts, editing = {}, {}
+local function draft_key(card)
+	return card.draft_key or "surface/" .. card.id .. "/" .. card.revision
+end
 -- The inspector borrows the same form as the transcript. Only an opaque
 -- row key is reactive. Field values never leave the window.
 local inspector = ui.shared("astra.panel", "")
 local selected = ui.state("chat.jcode.pinned_report", "")
-local pinned
+local pinned, report
 
 local function dock(owner)
 	if pinned and not pinned.row then pinned.remember() end
@@ -33,8 +36,28 @@ function M.install()
 	local route = require("@app/screens/shell/route")
 	ui.effect(function()
 		if selected:get() == "" or not pinned then return end
-		if inspector:get() ~= "Report" or not pinned.current(desktop:get())
-			or route.current:get().name == "settings" or not fit.current:get().right then dock(nil) end
+		local s, first = desktop:get(), pinned.first
+		if inspector:get() ~= "Report" or route.current:get().name == "settings" or not fit.current:get().right then
+			dock(nil)
+			return
+		end
+		if pinned.current(s) then return end
+		-- A pinned row can be off screen. Keep it pinned across the same
+		-- validated form, even when there is no transcript editor to borrow.
+		if not first.html and first.token == s.token and s.j and s.j.online
+			and not s.j.read_only and not s.managed and s.j.session_id == first.session then
+			for _, card in ipairs(s.j.surfaces or {}) do
+				if card.draft_key == draft_key(first.card) and not card.disabled then
+					pinned.remember(true)
+					local active = editing[card.draft_key]
+					local block = {id = first.token .. "/surface/" .. card.id, token = first.token,
+						session = first.session, card = card}
+					dock(active or report(block))
+					return
+				end
+			end
+		end
+		dock(nil)
 	end)
 end
 
@@ -59,6 +82,10 @@ function M.attach(messages, rows, j, owner, passive)
 	end
 	local placed, replaced = {}, {}
 	for _, card in ipairs(j.surfaces) do
+		-- Save the caret before the virtual list tears down the old editor.
+		local previous = card.draft_key and editing[card.draft_key]
+		if previous and previous.first.token == owner and previous.first.session == j.session_id
+			and previous.first.card.id ~= card.id and not passive then previous.remember(true) end
 		local a = card.anchor or {}
 		local index = 0
 		if a.kind == "tool_call" then
@@ -144,6 +171,7 @@ local function bind(node, ctx)
 		if node.kind == "tabs" then initial = initial or node.options[1].value end
 		if node.mode == "multiple" then initial = initial or {} end
 		ctx.fields[node.bind] = node
+		ctx.initial[node.bind] = initial
 		ctx.values[node.bind] = ui.use_state(initial)
 	end
 	for _, child in ipairs(node.children or {}) do bind(child, ctx) end
@@ -290,6 +318,23 @@ local function content(node, ctx)
 		if not value then return words("Sensitive fields are unavailable in replies.", "caption", "dim") end
 		local editor = { value = value, label = if node.required then node.caption .. " *" else node.caption, placeholder = node.placeholder,
 			rows = 2, max_rows = 5, size = "sm", w_full = true, disabled = ctx.locked }
+		local ref = ui.ref()
+		editor.input_ref = ref
+		editor.on_focus_change = function(here)
+			if here then ctx.focus = { key = node.bind, ref = ref }
+			elseif ctx.focus and ctx.focus.ref == ref then ctx.focus = nil end
+		end
+		local caret = ctx.caret
+		if caret and caret.key == node.bind then
+			ctx.caret = nil
+			ui.after(0, function()
+				local el, s = ref:peek(), desktop:peek()
+				if not el or s.token ~= ctx.token or not s.j or s.j.session_id ~= ctx.session
+					or s.recording or (s.j.decisions or {})[1] or ctx.focus then return end
+				el:focus({ scroll = false })
+				if caret.a then el:set_selection(caret.a, caret.b) end
+			end)
+		end
 		if node.mode == "number" then return ds.TextField(editor) end
 		if not ctx.locked and not ctx.forwarded and table.find((desktop:peek().j or {}).capabilities or {}, "reply_attachments_v1") then
 			editor.reply = {scope="report", key=ctx.id .. "/" .. node.bind, button="attach-" .. ctx.voice[node.bind]}
@@ -315,19 +360,18 @@ local function content(node, ctx)
 	return M.presentation(node, ctx.render)
 end
 
-local function report(block)
-	local first = block:peek()
+report = function(first)
 	local card = first.card
 	local root = card.view
 	local title = if not first.html and (card.title == "" or card.title == "Applet") then root.title or "Interactive reply" else card.title
-	local owner = { first = first, title = title, expanded = ui.use_state(false), row = block }
+	local owner = { first = first, title = title, expanded = ui.use_state(false) }
 	local offset = ui.use_state(0)
 	local comment = ui.use_state(false)
 	local attempted = ui.use_state(false)
 	local sent = ui.use_state(card.notice == "Sent to Jcode")
 	local sending = ui.use_state(false)
-	local ctx = { forwarded = card.forwarded, locked = first.passive or card.disabled, values = {}, fields = {}, voice = {},
-		token = first.token, session = first.session, id = "surface/" .. card.id .. "/" .. card.revision }
+	local ctx = { forwarded = card.forwarded, locked = first.passive or card.disabled, values = {}, fields = {}, voice = {}, initial = {},
+		token = first.token, session = first.session, id = draft_key(card) }
 	function ctx.tasks()
 		if owner == pinned then return (desktop:get().j.todos or {}).todos end
 		return owner.row and owner.row:get().tasks
@@ -349,28 +393,45 @@ local function report(block)
 		return false
 	end
 	owner.current = current
-	if not ctx.locked and first.token then
+	if not ctx.locked and first.token and next(ctx.values) then
+		editing[ctx.id] = owner
 		for i = #drafts, 1, -1 do
 			local d = drafts[i]
-			if d.id == first.id and d.session == first.session and d.revision == card.revision then
+			if d.id == ctx.id and d.token == first.token and d.session == first.session then
 				table.remove(drafts, i)
 				comment:set(d.comment)
 				offset:set(d.offset)
 				sending:set(d.sending)
-				for key, value in pairs(ctx.values) do value:set(d.values[key]) end
+				ctx.caret = d.caret
+				for key, cell in pairs(d.edits) do
+					if ctx.values[key] then ctx.values[key]:set(cell.value) end
+				end
 				break
 			end
 		end
 	end
-	function owner.remember()
+	function owner.remember(refresh)
+		if editing[ctx.id] ~= owner then return end
+		editing[ctx.id] = nil
 		local s = desktop:peek()
-		if ctx.locked or not first.token or (s.token == first.token and not current(s)) then return end
-		if not next(ctx.values) and offset:peek() == 0 and not sending:peek() then return end
-		local values = {}
-		for key, value in pairs(ctx.values) do values[key] = value:peek() end
-		if #ui.json.encode(values) > 32 * 1024 then return end
-		table.insert(drafts, { id = first.id, session = first.session, revision = card.revision,
-			values = values, comment = comment:peek(), offset = offset:peek(), sending = sending:peek() })
+		if refresh then
+			if sending:peek() then return end
+		elseif s.token == first.token and not current(s) then return end
+		local edits = {}
+		for key, state in pairs(ctx.values) do
+			local value = state:peek()
+			if value ~= ctx.initial[key] then edits[key] = { value = value } end
+		end
+		if #ui.json.encode(edits) > 32 * 1024 then return end
+		local focus = refresh and ctx.focus
+		local ref = focus and focus.ref:peek()
+		local caret
+		if ref then
+			local a,b = ref:selection()
+			caret = { key = focus.key, a = a, b = b }
+		end
+		table.insert(drafts, { id = ctx.id, token = first.token, session = first.session, edits = edits,
+			comment = comment:peek(), offset = offset:peek(), sending = sending:peek(), caret = caret })
 		if #drafts > 64 then table.remove(drafts, 1) end
 	end
 	local function pending()
@@ -456,6 +517,7 @@ local function report(block)
 			note = table.remove(contentRows)
 		end
 	end
+	if not note and comment:peek() then comment:set(false) end
 	local function footer()
 		local buttons = {}
 		for _, action in ipairs(actions) do
@@ -537,7 +599,7 @@ function M.render(block)
 	local first = block:peek()
 	local owner = if pinned and pinned.first.id == first.id and not first.passive
 		and pinned.first.session == first.session and pinned.first.card.revision == first.card.revision
-		then pinned else report(block)
+		then pinned else report(first)
 	owner.row = block
 	ui.on_cleanup(function()
 		if owner.row ~= block then return end

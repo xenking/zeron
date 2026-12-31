@@ -1935,7 +1935,9 @@ impl Desktop {
                     (*text, *files) = tab.replies.take("queue", id, text)?;
                 }
                 if let Command::Surface(intent) = &mut command {
-                    intent.attach(|key, text| tab.replies.take("report", key, text))?;
+                    intent.attach(&tab.harness.view.surfaces, |key, text| {
+                        tab.replies.take("report", key, text)
+                    })?;
                 }
                 let invalidate = matches!(&command, Command::Remove { .. } | Command::Compact);
                 tab.harness.dispatch(command)?;

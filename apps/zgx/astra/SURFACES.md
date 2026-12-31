@@ -61,6 +61,10 @@ To finalize an accepted review, explicitly update its instance, remove old contr
 }
 ```
 
+A progress or state update to the same form keeps unsent edits, the caret and any files in their original fields. Untouched inputs follow the newest state. Changing an input definition, recipient, action arguments or placement starts a new form. Withdrawing or submitting a card also retires its editors. Every reply uses the latest revision and control handles.
+
+The two Jcode macros are `ReviewChange(title, body, change_id)` and `GreetingButton(label, event, recipient)`. The latter produces a single button. The named event reaches the owning applet only on a click.
+
 For a live task list, mount `root = TaskTable("Tasks")` once. It follows that session's todo events.
 
 ## Let the user choose the next check
@@ -122,7 +126,7 @@ restart checks the transcript and usage separately.
 
 ## Files in a reply
 
-On a host with `reply_attachments_v1`, the owner can insert pictures and files in an Ask answer, a choice comment or a personal applet text field. The control remains bound to the original field and revision. Sensitive fields and forwarded applets cannot upload files. An applet action names its files in a separate field receipt. Use the exact `session-file://` reference with Jcode's read tool in that same session. A file name or a typed marker alone grants no access.
+On a host with `reply_attachments_v1`, the owner can insert pictures and files in an Ask answer, a choice comment or a personal applet text field. Files stay bound to the original form and field. Stale reply revisions are rejected. Sensitive fields and forwarded applets cannot upload files. An applet action names its files in a separate field receipt. Use the exact `session-file://` reference with Jcode's read tool in that same session. A file name or a typed marker alone grants no access.
 
 On a host with `history_attachments_v1`, the desktop can retrieve an attachment from its exact stored row without asking the model to run again. A client without this capability can still show the name. Use `python3 -BI astra/fixtures/ask_files_live.py /path/to/jcode` with the matching bridge next to the daemon to exercise paste, drop, preview, restart, submission and reopening from history.
 
