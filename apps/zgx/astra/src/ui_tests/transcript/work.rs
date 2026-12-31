@@ -132,3 +132,58 @@ fn restored_failure_is_only_disclosed_in_full_even_when_unfolded() {
     assert!(app.shown("#tool-result-failed"));
     assert!(app.find("#turn-work-finished").is_none());
 }
+
+#[test]
+fn image_reads_and_partial_traces_never_interrupt_the_turn() {
+    let Shell { mut app, .. } = shell(1320.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    state["bookmark_key"] = json!("fixture:images");
+    state["j"]["running"] = json!(true);
+    state["j"]["rows"] = json!([
+        {"id":"question","role":"user","text":"Check the image and verify the export."},
+        {"id":"preview","role":"tool","text":"Read image","images":[{"name":"frame.png","ordinal":1,"tool":true}],
+         "detail":{"tool":{"id":"r1","name":"read","input":{"file_path":"frame.png"}}}},
+        {"id":"packet","role":"assistant","text":"","trace":{"turn":"partial","status":"unknown","steps":10}},
+        {"id":"progress","role":"assistant","text":"Checking the dimensions.","trace":{"turn":"ongoing","status":"unknown","steps":11}},
+        {"id":"check","role":"tool","text":"1920x1080","detail":{"tool":{"id":"t1","name":"bash","input":{"command":"identify frame.png"}}}}
+    ]);
+    publish(&mut app, &state);
+    app.click("#transcript-full");
+    app.frames(18);
+    for running in [true, false] {
+        state["j"]["running"] = json!(running);
+        publish(&mut app, &state);
+        assert!(app.find("#tool-result-check").is_some());
+        assert!(app.find("#trace-anchor-partial").is_none());
+        assert!(app.find("#trace-anchor-ongoing").is_none());
+        assert!(!app.tree().contains("Turn trace"));
+    }
+    state["j"]["rows"].as_array_mut().unwrap().push(json!({
+        "id":"answer","role":"assistant","text":"The image is ready at 1920 × 1080.",
+        "trace":{"turn":"final","status":"unknown","duration_ms":18200,"steps":12}
+    }));
+    for mode in ["#transcript-full", "#transcript-clean"] {
+        app.click(mode);
+        state["j"]["running"] = json!(true);
+        publish(&mut app, &state);
+        assert!(app.find("#trace-anchor-final").is_none());
+        state["j"]["running"] = json!(false);
+        publish(&mut app, &state);
+        assert!(app.find("#turn-work-final").is_some());
+        assert!(app.find("#tool-result-preview").is_none());
+        assert!(!app.tree().contains("Checking the dimensions."));
+        assert!(app.tree().contains("1920 × 1080"));
+        capture(&mut app, "image-turn-final", 1320, HEIGHT as u32);
+        app.click("#turn-work-final");
+        app.frames(22);
+        assert!(app.find("#tool-result-preview").is_some());
+        assert!(app.find("#tool-result-check").is_some());
+        assert!(app.find("#trace-anchor-ongoing").is_none());
+        assert!(app.find("#trace-anchor-partial").is_none());
+        assert!(app.tree().contains("Checking the dimensions."));
+        app.click("#turn-work-final");
+        app.frames(16);
+    }
+    assert_eq!(app.error(), None);
+}

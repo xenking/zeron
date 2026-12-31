@@ -495,6 +495,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			role_emoji = (c :: any).role_emoji,
 			role_color = (c :: any).role_color,
 			status = status :: any,
+			tab_status = (c :: any).tab_status,
 			time = if on_shelf == "asleep" and c.sleep_until then activity.wakes_in(c.sleep_until) else listed_time(c.updated),
 			shelf = on_shelf,
 			rank = rank,
@@ -750,7 +751,7 @@ local function foot_notes(): Node
 			mt = function(): any
 				return if notice_h:get() > 0 then "$zeron.list.gap" else 0
 			end,
-			if ui.shared("jcode",false):peek() then require("@app/screens/shell/jcode").connection() else star(),
+			star(),
 		},
 	}
 end
@@ -1060,6 +1061,11 @@ local function copies_menu(c: sessions.Chat): { any }
 			end,
 		},
 	}
+	if jcode then
+		table.insert(copies, { label = locale.s("shell.sidebar.menu.session_id"), icon = "document",
+			on_select = function() copy(c.id, locale.s("shell.sidebar.menu.session_id")) end })
+		return copies
+	end
 	table.insert(copies, {
 		label = locale.s("shell.sidebar.menu.zeron_link"),
 		icon = "arrow-up-right",
@@ -1620,6 +1626,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 			return here
 		end :: any,
 		user = user,
+		user_control = if jcode and not props.island then require("@app/screens/shell/jcode").connection() else nil,
 		top = props.top,
 		card = card,
 		on_new = function(project: string?, device: string?)
@@ -1664,9 +1671,12 @@ M.Sidebar = ui.component(function(props: Props): Node
 		end,
 		notice = if props.island
 			then nil
-			else ui.column { w_full = true, gap = "$zeron.list.gap",
-				project_filter(), filter_notice() },
-		tip = if props.island then nil else foot_notes(),
+			else ui.show(function(): boolean
+				return shared.details.project_filter:get() or narrow:get() ~= nil
+			end, function(): Node
+				return ui.column { w_full = true, gap = "$zeron.list.gap", project_filter(), filter_notice() }
+			end),
+		tip = if props.island or jcode then nil else foot_notes(),
 		offset = if props.island then nil else shared.offset,
 		folded = if props.island then nil else shared.folded,
 		expanded = if props.island then nil else shared.expanded,

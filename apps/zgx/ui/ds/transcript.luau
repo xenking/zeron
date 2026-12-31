@@ -718,7 +718,8 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			return require("@app/screens/chat/history_events").render(brow)
 		end
 		if b.kind == "jcode_tool" then
-			return require("@app/screens/chat/tool_result").render(brow)
+			return require("@app/screens/chat/tool_result").render(brow, if view then view.shown_pictures else nil,
+				function() return (now() :: any).history end)
 		end
 		if b.kind == "tools" or b.kind == "work" then
 			return Activity {
@@ -1213,7 +1214,9 @@ local function reply(
 		if (m :: any).trace_owner and view and view.shown_pictures then ui.column {
 			w_full = true, min_w = 0, mt = if m.tight then 0 else ui.raw(-12, "an empty media slot must not space out compact tool rows"),
 			ui.presence(function()
-				local media = (now() :: any).history
+				local msg = now() :: any
+				local media = msg.history
+				if media and msg.blocks and require("@app/screens/chat/tool_result").ownsImages(msg.blocks[1], media) then return nil end
 				return if media then media.key else nil
 			end, function()
 				local history = require("@app/screens/chat/history_media")

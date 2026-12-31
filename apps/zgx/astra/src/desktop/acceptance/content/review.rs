@@ -298,7 +298,7 @@ fn stored_result_uses_only_verified_bytes_in_the_current_session() {
     ui.capture("stored-result");
     ui.app.click(r#"role:button "Tool actions""#);
     ui.app.frames(20);
-    ui.app.click(r#"role:button "Copy result""#);
+    ui.app.click(r#"role:button "Copy original""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), output);
 
     // Revocation must hide previously expanded data even if the row remains.
@@ -444,7 +444,7 @@ fn stored_result_combines_the_original_lines_and_overlapping_byte_pages() {
     ui.capture("stored-lines");
     ui.app.click(r#"role:button "Tool actions""#);
     ui.app.frames(20);
-    ui.app.click(r#"role:button "Copy result""#);
+    ui.app.click(r#"role:button "Copy original""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), output);
     ui.app.click(r#"role:button "Show preview""#);
     ui.app.frames(16);

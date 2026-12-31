@@ -68,7 +68,7 @@ end
 local function tile(pictures, image, gallery, inline)
 	local items, i = gallery.items, gallery.index[image]
 	local reply = image.marker == "file"
-	if reply and (image.kind ~= "image" or not i) then
+	if not i or (reply and image.kind ~= "image") then
 		local props = {
 			max_w = "100%", min_w = 0, h = 26, px = "$space.2", rounded = "$radius.md",
 			bg = "$zeron.chip.bg", gap = "$space.1", items = "center",
@@ -187,6 +187,12 @@ local function group(media, pictures, items, first, last)
 				ui.column { grow = 1, min_w = 0, basis = 0, strip() } }
 		end),
 	}
+end
+
+-- Use the original gallery order for next/previous navigation, even when
+-- each attachment sits inside the call that produced it.
+function M.toolImage(media, pictures, index)
+	return tile(pictures, media.entries[index], galleryItems(media, media.entries), true)
 end
 
 function M.gallery(media, pictures)

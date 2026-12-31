@@ -290,9 +290,14 @@ fn tool_legacy_footer_preserves_literal_report_content_and_raw_access() {
     assert!(app.find("#tool-chevron-legacy-call-1").is_none());
     app.click("#tool-actions-legacy");
     app.frames(16);
-    app.click(r#"role:button "Raw output""#);
+    assert!(!app.tree().contains("Raw output"));
+    app.click(r#"role:button "Copy original""#);
     app.frames(16);
-    assert_eq!(app.text("#tool-text-legacy"), format!("{literal}{footer}"));
+    assert_eq!(
+        app.desktop.as_ref().unwrap().clipboard(),
+        format!("{literal}{footer}")
+    );
+    assert!(!app.text("#tool-text-legacy").contains("calls:"));
     assert_eq!(app.error(), None);
 }
 
@@ -340,4 +345,221 @@ fn tool_batch_requests_are_replaced_by_their_recorded_calls() {
     app.frames(20);
     assert!(app.find("#tool-guide-batch").is_none());
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn tool_batch_replay_pairs_input_and_output_by_dispatch_order() {
+    let Shell { mut app, .. } = shell(1320.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    let raw = "--- [1] bash ---\nmain\n\n--- [2] bash ---\nAll checks passed.\n\nCompleted: 2 succeeded, 0 failed";
+    let row = crate::harness::Row::replay_for_test(json!({
+        "id":"build","role":"tool","content":raw,"tool":{
+            "name":"batch","id":"parent","duration_ms":946,
+            "input":{"intent":"Review the current build","tool_calls":[
+                {"tool":"functions.bash","parameters":{"command":"git branch --show-current"}},
+                {"tool":"bash","intent":"Check the workspace","command":"justrust check --workspace"}
+            ]},
+            "codemode_status":"success","codemode_calls":[
+                {"tool":"bash","status":"success","duration_ms":9,"preview":"git"},
+                {"tool":"bash","status":"success","duration_ms":920,"preview":"justrust"}
+            ]}}
+    ));
+    state["j"]["rows"] = json!([{"id":"u","role":"user","text":"Which branch passed?"},row]);
+    publish(&mut app, &state);
+    app.click("#tool-result-build");
+    app.frames(16);
+    assert!(app.find("#tool-arguments-build").is_none());
+    assert!(!app.tree().contains("All checks passed."));
+    app.click("#tool-result-build-call-2");
+    app.frames(20);
+    assert_eq!(
+        app.text("#tool-input-build-call-2"),
+        "justrust check --workspace"
+    );
+    assert_eq!(app.text("#tool-text-build-call-2"), "All checks passed.");
+    assert!(app.find("#tool-text-build-call-1").is_none());
+    assert!(app.find("#tool-input-build-call-1").is_none());
+    assert!(app.find("#tool-text-build").is_none());
+    assert!(!app.texts().join("\n").lines().any(|text| text == "main"));
+    app.click("#tool-result-build-call-1");
+    app.frames(20);
+    assert_eq!(
+        app.text("#tool-input-build-call-1"),
+        "git branch --show-current"
+    );
+    assert_eq!(app.text("#tool-text-build-call-1"), "main");
+    let text = app.texts().join("\n");
+    assert_eq!(text.matches("All checks passed.").count(), 1);
+    for hidden in [
+        "tool_calls",
+        "--- [",
+        "Completed:",
+        "parameters",
+        "Arguments",
+    ] {
+        assert!(!text.contains(hidden), "{hidden} in {text}");
+    }
+    capture(&mut app, "tool-batch-commands", 1320, HEIGHT as u32);
+    // An embedded separator is indistinguishable from a real boundary. Leave
+    // the aggregate accessible without assigning its contents to a child.
+    state["j"]["rows"][1]["text"] = json!(raw.replace("main", "main\n\n--- [2] bash ---\nUnbound"));
+    publish(&mut app, &state);
+    assert!(app.find("#tool-text-build-call-1").is_none());
+    assert!(app.find("#tool-text-build-call-2").is_none());
+    assert!(app.text("#tool-text-build").contains("Combined result"));
+    app.click("#tool-actions-build");
+    app.frames(15);
+    app.click(r#"role:button "Copy original""#);
+    app.frames(12);
+    assert!(
+        app.desktop
+            .as_ref()
+            .unwrap()
+            .clipboard()
+            .contains("Unbound")
+    );
+    assert!(!app.text("#tool-text-build").contains("Unbound"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn tool_batch_images_use_only_the_bound_gallery_once() {
+    let Shell { mut app, .. } = shell(1320.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    let mut raw = String::new();
+    let mut images = Vec::new();
+    let mut calls = Vec::new();
+    let mut receipts = Vec::new();
+    for (i, (name, rgb)) in [
+        ("Before.png", [66, 117, 205, 255]),
+        ("During.png", [65, 150, 120, 255]),
+        ("After.png", [217, 145, 80, 255]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ordinal = i + 1;
+        let key = format!("fixture{ordinal}");
+        let image = zgx::image::ImageData::new(3, 2, rgb.repeat(6)).unwrap();
+        app.host.image(&key, Some(std::sync::Arc::new(image)));
+        let path = format!("/fixture/hidden/{name}");
+        images
+            .push(json!({"name":name,"ordinal":ordinal,"src":format!("jcode:{key}"),"tool":true}));
+        calls.push(json!({"tool":"read","parameters":{"file_path":path}}));
+        receipts.push(json!({"tool":"read","duration_ms":10,"status":"success",
+            "subject":{"key":"file_path","value":path}}));
+        raw.push_str(&format!("--- [{ordinal}] read ---\nImage: {path} (502.5 KB)\nDimensions: 1108x1428\nImage sent to model for vision analysis.\n\n"));
+    }
+    raw.push_str("Completed: 3 succeeded, 0 failed");
+    app.host.async_action("astra.history_image", |arg| {
+        let args: Json = serde_json::from_str(&arg.to_json()).unwrap();
+        let key = args["src"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("jcode:fixture")
+            .unwrap();
+        assert!(matches!(key, "1" | "2" | "3"));
+        let uri = format!("host:fixture{key}");
+        async move { Ok(Value::record([("src", Value::from(uri.as_str()))])) }
+    });
+    state["j"]["rows"] = json!([
+        {"id":"u","role":"user","text":"Compare the three screenshots."},
+        {"id":"compare","role":"tool","images":images,"text":raw,"detail":{"tool":{
+            "id":"batch","name":"batch","input":{"intent":"Compare the screenshots","tool_calls":calls},
+            "codemode_status":"success","codemode_calls":receipts}}}
+    ]);
+    publish(&mut app, &state);
+    app.click("#tool-result-compare");
+    app.frames(32);
+    assert_eq!(app.error(), None);
+    let tree = app.tree();
+    for hidden in [
+        "Arguments",
+        "tool_calls",
+        "file_path",
+        "parameters",
+        "/fixture/hidden/",
+        "Image sent to model",
+        "--- [",
+        "Viewed 3 images",
+        "Completed:",
+    ] {
+        assert!(!tree.contains(hidden), "{hidden} in {tree}");
+    }
+    for (i, name) in ["Before", "During", "After"].into_iter().enumerate() {
+        let label = format!("Open {name}.png");
+        assert_eq!(tree.matches(&label).count(), 1, "{tree}");
+        let title = app.bounds(&format!("#tool-title-compare-call-{}", i + 1));
+        let tile = app.bounds(&format!(r#"role:button "{label}""#));
+        assert!(tile.y >= title.y + title.height && tile.y - title.y < 40.);
+    }
+    capture(&mut app, "tool-batch-images", 1320, HEIGHT as u32);
+    app.click("#tool-result-compare-call-2");
+    app.frames(16);
+    assert_eq!(
+        app.text("#tool-input-compare-call-2"),
+        "file_path  /fixture/hidden/During.png"
+    );
+    assert!(app.find("#tool-input-compare-call-1").is_none());
+    assert!(app.find("#tool-input-compare-call-3").is_none());
+    assert!(app.find("#tool-text-compare").is_none());
+    assert_eq!(app.tree().matches("Open During.png").count(), 1);
+    app.click("#tool-result-compare-call-2");
+    app.frames(16);
+    // A mixed gallery cannot be moved wholesale into tool rows.
+    state["j"]["rows"][1]["detail"]["files"] = json!([
+        {"kind":"file", "name":"report.md", "ordinal":1}
+    ]);
+    publish(&mut app, &state);
+    assert!(app.tree().contains("Viewed 3 images"));
+    assert_eq!(app.tree().matches("Open During.png").count(), 1);
+    state["j"]["rows"][1]["detail"]["files"] = json!([]);
+    // Reordered/unmatched media should remain in the parent gallery only.
+    state["j"]["rows"][1]["images"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    publish(&mut app, &state);
+    let tree = app.tree();
+    assert!(tree.contains("Viewed 3 images"));
+    assert_eq!(tree.matches("Open Before.png").count(), 1);
+}
+
+#[test]
+fn tool_single_and_stored_search_show_literal_content_without_json_envelopes() {
+    let Shell { mut app, .. } = shell(1320.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    state["j"]["rows"] = json!([
+        {"id":"u","role":"user","text":"Find the release version."},
+        {"id":"run","role":"tool","text":"\u{1b}[32mRelease ready\u{1b}[0m",
+            "detail":{"name":"bash","complete":true,"input":{"intent":"Check release","command":"git describe --tags"}}},
+        {"id":"search","role":"tool","text":json!({"items":[
+            {"line":3,"byte_in_line":2,"preview":"version = 17"}],"next_offset":4}).to_string(),
+            "detail":{"name":"read_result","complete":true,
+                "input":{"handle":"result:private","select":{"kind":"search","query":"version"}}}},
+        {"id":"js","role":"tool","text":"result:\n{\"checks\":{\"passed\":12,\"failed\":0}}\n",
+            "detail":{"name":"exec","complete":true,"input":{"code":"return report()","intent":"Count checks"}}}
+    ]);
+    publish(&mut app, &state);
+    for selector in [
+        "#tool-result-run",
+        "#tool-arguments-run",
+        "#tool-result-search",
+        "#tool-result-js",
+        "#tool-arguments-js",
+    ] {
+        app.click(selector);
+        app.frames(16);
+    }
+    assert_eq!(app.text("#tool-input-run"), "git describe --tags");
+    assert_eq!(app.text("#tool-text-run"), "Release ready");
+    assert_eq!(app.text("#tool-text-search"), "4  version = 17");
+    assert_eq!(app.text("#tool-input-js"), "return report()");
+    assert!(app.text("#tool-text-js").contains("passed  12"));
+    assert!(!app.tree().contains("next_offset") && !app.tree().contains("result:private"));
+    assert_eq!(app.error(), None);
+    capture(&mut app, "tool-standalone", 1320, HEIGHT as u32);
 }

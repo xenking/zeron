@@ -849,7 +849,9 @@ impl Desktop {
     // A root can display a child's card, but never adopts its connection.
     // Compare both the route and the live host identity, never a worker label.
     fn decision_visible(&self, source: &Tab) -> bool {
-        let tab = self.tab();
+        self.decision_visible_from(self.tab(), source)
+    }
+    fn decision_visible_from(&self, tab: &Tab, source: &Tab) -> bool {
         let a = &tab.harness.view;
         let b = &source.harness.view;
         if tab.managed
@@ -1076,6 +1078,8 @@ impl Desktop {
             let title=seat_title.as_deref().unwrap_or(title);
             // The tab summarizes its whole group. Sidebar rows belong to a single session.
             let waiting=group.iter().map(|g|g.harness.view.decisions.len()).sum::<usize>();
+            let routed=waiting>0 && group.iter().any(|g| !g.harness.view.decisions.is_empty()
+                && self.decision_visible_from(t,g));
             let session_status=if !view.decisions.is_empty() {"waiting"} else if view.running {"running"} else {"idle"};
             let here=scope==active_scope
                 && view.host_id.as_ref().or(t.host.self_host_id.as_ref())
@@ -1099,6 +1103,7 @@ impl Desktop {
                 view.session_id.as_deref().and_then(|id| self.rig.role(view.host_id.as_deref().unwrap_or_default(), id))
             } else { None };
             json!({"id":t.id,"pane":t.pane,"here":here,"role":role,
+                "decision_routed":routed,
                 "provider":attached.then_some(&view.provider), "model":attached.then_some(&view.model),
                 "full_title":if here { t.expanded_tab_title(title) } else { None },"existing":t.target.is_some(),"session":session,"parked":parked.is_some(),"agent_label":parked.and_then(|p|p.role.as_deref()),"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"session_status":session_status,"update_deferred":update_deferred,"messages_pending":messages_pending,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
         }).collect::<Vec<_>>();
@@ -1131,7 +1136,12 @@ impl Desktop {
         }
         // A restoring pane may reuse the same machine's navigation only.
         // Keep its editor offline until history and the queue are reconciled.
-        let navigation = self.navigation_owner(tab);
+        let owner = self.navigation_owner(tab);
+        let navigation = owner
+            .or_else(|| (harness["online"] == true).then_some(tab))
+            .and_then(|source| self.sidebar_snapshot(source, &mut harness))
+            .or(owner)
+            .filter(|source| source.id != tab.id);
         if let Some(source) = navigation {
             harness["sidebar_catalog"] = json!(source.harness.view.catalog);
         } else if harness["online"] != true

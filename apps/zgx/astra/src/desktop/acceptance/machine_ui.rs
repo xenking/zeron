@@ -261,7 +261,6 @@ fn ssh(dir: &Path) {
     assert_eq!(ui.desk.borrow().tabs.len(), 1);
     let key = ui.desk.borrow().hosts[1].key();
     ui.app.click("#ssh-settings");
-    ui.app.click("#machine-default");
     ui.app.frames(20);
     ui.app.click(r#"role:button "Set default""#);
     ui.settle(|d| d.machines.default_host.as_ref() == Some(&key));
@@ -300,7 +299,6 @@ fn ssh(dir: &Path) {
     ui.app.click(r#"role:button "Choose host""#);
     ui.app.frames(44);
     assert!(ui.desk.borrow().tabs.iter().all(|t| !t.harness.view.online));
-    ui.app.click("#machine-default");
     ui.app.frames(20);
     ui.app.click(r#"role:button "Set default""#);
     ui.settle(|d| d.machines.default_host.is_none());

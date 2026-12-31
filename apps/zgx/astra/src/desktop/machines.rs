@@ -24,6 +24,8 @@ impl Desktop {
             .iter()
             .map(|r| r.host().key())
             .collect();
+        let in_use: std::collections::HashSet<_> =
+            self.tabs.iter().map(|tab| tab.host.key()).collect();
         self.hosts
             .iter()
             .enumerate()
@@ -32,7 +34,7 @@ impl Desktop {
                 json!({
                     "name":host.name, "key":key, "current":current == key,
                     "default":self.machines.default_host.as_ref().map_or(i == 0, |id| id == &key),
-                    "saved": saved.contains(&key),
+                    "saved": saved.contains(&key), "in_use":in_use.contains(&key),
                 })
             })
             .collect()

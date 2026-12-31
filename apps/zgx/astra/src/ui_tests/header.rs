@@ -267,3 +267,33 @@ fn context_files_only_open_for_the_requested_tab_session_and_root() {
         );
     }
 }
+
+#[test]
+fn title_menu_shares_real_session_actions_and_dismisses_on_focus_change() {
+    let (Shell { mut app, actions }, mut state) = populated(1440.);
+    app.hover("#chat-header-title");
+    app.frames(28);
+    assert!(!app.shown(".pane-grip"));
+    app.click("#chat-header-title");
+    app.frames(40);
+    let tree = app.tree();
+    assert!(
+        tree.contains("Rename") && tree.contains("Move to collection") && tree.contains("Copy"),
+        "{tree}"
+    );
+    assert!(!tree.contains("Mark as unread") && !tree.contains("Move to project"));
+    capture(&mut app, "chat-actions", 1440, HEIGHT as u32);
+    state["token"] = json!("next-pane");
+    app.host
+        .shared("astra", Value::Nil)
+        .set(Value::from_json(&state.to_string()).unwrap());
+    app.frames(32);
+    assert!(!app.tree().contains("Move to collection"));
+    assert!(
+        actions
+            .borrow()
+            .iter()
+            .all(|r| !matches!(r["op"].as_str(), Some("rename" | "send" | "open")))
+    );
+    assert_eq!(app.error(), None);
+}

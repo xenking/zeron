@@ -94,7 +94,8 @@ socket overrides and managed tabs require an explicit connection.
 
 Zeron looks for the Jcode launcher in `~/.local/bin`, Jcode.app,
 `/opt/homebrew/bin` and `/usr/local/bin`. Explicit sockets have no fallback.
-Use **Jcode → Connections** to choose another profile, enter an existing
+Use the **Local** row (or the connected machine name) in the lower left
+or **Jcode → Connections** to choose another profile, enter an existing
 session ID, or connect to a trusted Iroh endpoint using your Jcode identity
 and relay policy.
 
@@ -105,7 +106,7 @@ software or fall back to this Mac. Secondary channels for an open SSH tab
 reuse its authenticated connection. The tab owns the SSH connection and
 only the main chat advertises interactive cards. If it drops, reconnect before
 trying again. Use **Save profile** to keep a profile and
-**Default machine for new chats** to choose the destination of ⌘N.
+**Set default** beside a machine to choose the destination of ⌘N.
 A session and its permissions always stay on their original host.
 When available, the server identity also scopes private session drafts,
 reading positions and removed queue entries. Older peers without an
@@ -264,7 +265,11 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   restores the speed from this chat when you reconnect. Older servers
   may show Standard after a restart even when acceleration is still active.
   Select **Routing & limits** to inspect the active route and limit windows.
-  Refresh balances explicitly. A missing limit is unknown.
+  Search by account or provider. Quota cards include accounts that cannot
+  serve the selected model. Only compatible routes can be selected.
+  **Auto account** releases a pinned account for this chat. Use **Refresh
+  from providers** to check balances explicitly. Missing limits stay unknown.
+  Global fallback policies and saved resets are read-only here.
   The server creates a session on first send. If it rejects a setting,
   review the held draft and choose an available route before sending.
 * On supported ChatGPT sessions, choose **Persistent** to set the time
@@ -313,8 +318,8 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   images only in answers, or show saved names without a preview. Plain
   text previews are limited to 1 MiB. Other binary files show their size.
   OpenRig messaging accepts files only on a verified local Jcode route.
-* Click a chat title to rename it. The sidebar menu also lets you move
-  chats to a collection. **Active** shows work in progress and requests
+* Open the menu beside a chat title to rename it, move it to a
+  collection or copy the session ID. The sidebar shares the same menu. **Active** shows work in progress and requests
   that need a reply. Branches connect agents to their visible parent.
   Each agent row has a role name and icon.
 * Click the agent count below a reply to open linked work. In OpenRig
@@ -332,11 +337,15 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
 * Open **Worked for…** to read progress and tool calls above the answer.
   When elapsed time is unavailable the disclosure shows the number of
   steps. The small clock opens the [turn timeline](TRACE.md).
+  While the agent works, use the clock in the header for live activity.
+  Only a jump to a message, tool or diff leaves a return link in the chat.
 * Use `/cls` or `/clear-view` to hide the messages on this connection and
   remove this chat's bookmarks. **Earlier messages** brings the hidden
   messages back. The server history stays intact.
 * Expand a tool to inspect its output, error and nested calls. Open **Source**
-  or **Arguments** for input, and **⋯** for copy actions.
+  or **Arguments** for input, and **⋯** for copy actions. Expand a batch
+  step to see its command, output and attached image. **Copy original**
+  preserves the combined result if individual outputs cannot be matched.
   **Turn diff** opens the changes recorded for that turn. **Back to
   result** returns to the call.
 * **Connections** lets you copy unsent text and its pasted blocks to a
@@ -354,7 +363,8 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
 * Type `/btw` and a question for a separate topic on the selected host.
   **Follow-up** continues the same topic. **Open in sidechat** opens its
   transcript. Return to the parent to resume its draft.
-* The plus and the mode icons open the same menu. **Modes** pins a mode,
+* Use the mode icons to open **Modes** directly, or **+** for the full
+  menu. **Modes** pins a mode,
   **Skills** queues a skill for the next message and **MCP** lists the
   servers and tools reported for this session. Expand a server in place.
   Older hosts may expose only a total. Use the separate **/tools** panel
@@ -497,3 +507,9 @@ ZGX_OFFSCREEN=1 ZGX_NO_ACTIVATE=1 ZGX_CLIPBOARD=memory justrust test --local="Na
 | `tabs-hover`, `header-hover` | Check role and model identity, horizontal reveal of long titles and wrapped tooltips. For paged history, use a matching first owner prompt preview only. Preserve custom names. Never use a draft or a later page as the original prompt. |
 | `composer-pinned-modes`, `composer-add` | Mode glyphs open Modes directly. The plus button opens the full menu. |
 | `decisions-chat`, `decisions-narrow` | Check a saved Ask with two questions, choices, a comment and free text, a legacy receipt and a declined request. Each is a read-only decision. Pending questions still use the interactive composer. |
+| `tabs-background-requests`, `tabs-adjacent-badges`, `tabs-compact` | A routed question takes priority over running state on both surfaces. Check live, background and grouped tabs. Short tabs fit the title and hovering never displaces neighbors. |
+| `machine-sidebar-first`, `machine-sidebar-second` | Switch between partial catalogs on the same verified host. Row order follows activity and stable IDs, independent of focus. Check the gap below Files. |
+| `image-turn-final`, `r1-02-trace` | A preview followed by another call has no interim trace or blank row. Show the disclosure once at the completed answer. Follow a live diff from the header and return without disturbing a second draft. |
+| `tool-batch-commands`, `tool-batch-images`, `tool-standalone` | Expand each child separately. Confirm its input and matching output, code, image and time. Ambiguous boundaries must never attach output to an unrelated call. No raw protocol dumps in the transcript. |
+| `chat-actions`, `17-connections-832`, `17-connections-1320` | Check title actions, no single-pane grip, one footer and one row per profile, default management and no server internals. Check both widths and retain unsent drafts. |
+| `accounts-wide`, `accounts-narrow`, `picker-refreshed`, `routing-reasons` | Check remaining quota, reset times, unknown and exhausted windows, search, pin and automatic routing. Incompatible accounts show usage without a route action. Refresh requires a click. |

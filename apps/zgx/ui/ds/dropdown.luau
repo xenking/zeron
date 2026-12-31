@@ -50,7 +50,7 @@ export type Menu = {
 export type Action = { label: string | Message | () -> string, icon: Icon.Name, on_click: (() -> ())?, shown: (() -> boolean)? }
 export type Empty = { title: string | Message, hint: (string | Message)? }
 export type Tone = "filled" | "ghost" | "chip"
-export type ResizeSpec = { id: string, label: string, chrome: number?, side_height: (() -> number)? }
+export type ResizeSpec = { id: string, label: string, chrome: number?, initial: number?, side_height: (() -> number)? }
 export type Props = {
 	value: State<string?>,
 	items: { Item } | State<{ Item }> | () -> { Item },
@@ -514,7 +514,7 @@ return ui.component(function(props: Props): Node
 	end
 	local edge = if resize then Resize.new {
 		id = resize.id, label = resize.label, min = 94,
-		initial = function() return if props.search == false then 260 else VIEW end,
+		initial = function() return resize.initial or (if props.search == false then 260 else VIEW) end,
 		max = function() return Resize.maxHeight(resize.chrome or (if props.search == false then 24 else 60)) end,
 		content = function()
 			return math.max(whole:get(), if resize.side_height then resize.side_height() else 0)

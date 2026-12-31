@@ -3,7 +3,19 @@
 use super::*;
 
 type Windows = HashMap<String, Vec<sdk::RoutingWindowView>>;
-pub(super) type Pending = Receiver<Result<Windows>>;
+#[derive(Default)]
+pub(super) struct Usage {
+    windows: Windows,
+    reports: Vec<Value>,
+    routing: Option<Value>,
+}
+pub(super) type Pending = Receiver<Result<Usage>>;
+
+fn timestamp(value: Option<&str>) -> Option<i64> {
+    value
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.timestamp())
+}
 
 fn oauth_id(route: &sdk::ModelRouteInfo) -> Option<&str> {
     let id = route.account.as_deref()?;
@@ -22,13 +34,13 @@ fn oauth_id(route: &sdk::ModelRouteInfo) -> Option<&str> {
 
 fn window_name(name: &str) -> Option<&str> {
     match name.trim() {
-        "5-hour" | "5-hour window" => Some("5h"),
-        "7d" | "7-day" | "7-day window" | "Weekly" => Some("1w"),
+        "5-hour" | "5-hour window" | "5h window" => Some("5h"),
+        "7d" | "7-day" | "7-day window" | "Weekly" | "weekly" => Some("1w"),
         label
             if (1..=48).contains(&label.len())
                 && label
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b" -.()".contains(&b)) =>
+                    .all(|b| b.is_ascii_alphanumeric() || b" -.()[]/".contains(&b)) =>
         {
             Some(label)
         }
@@ -49,10 +61,7 @@ fn windows(snapshot: api::AccountUsageSnapshot) -> Vec<sdk::RoutingWindowView> {
         let Some(window) = window_name(name) else {
             return;
         };
-        let resets_at = reset
-            .as_deref()
-            .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
-            .map(|dt| dt.timestamp());
+        let resets_at = timestamp(reset.as_deref());
         out.push(sdk::RoutingWindowView {
             window: window.into(),
             unit: "percent".into(),
@@ -65,7 +74,15 @@ fn windows(snapshot: api::AccountUsageSnapshot) -> Vec<sdk::RoutingWindowView> {
     add(
         snapshot.primary_label.as_deref().unwrap_or("5h"),
         snapshot.five_hour_ratio,
-        snapshot.five_hour_resets_at,
+        snapshot.five_hour_resets_at.or_else(|| {
+            // Older snapshots supply only the first reset. With multiple
+            // windows it is ambiguous which one resets at that time.
+            snapshot
+                .seven_day_ratio
+                .is_none()
+                .then_some(snapshot.resets_at)
+                .flatten()
+        }),
     );
     add(
         snapshot.secondary_label.as_deref().unwrap_or("1w"),
@@ -78,33 +95,132 @@ fn windows(snapshot: api::AccountUsageSnapshot) -> Vec<sdk::RoutingWindowView> {
     out
 }
 
-fn fetch(peer: JcodeClient, mut allowed: HashSet<String>) -> Result<Windows> {
+fn fetch(peer: JcodeClient, allowed: HashSet<String>) -> Result<Usage> {
     let event = peer
         .request(ApiRequest::GetAccountUsage)
         .map_err(|_| "Could not refresh provider limits.")?
         .event;
+    let mut usage = project(event, allowed)?;
+    // Probing providers publishes OpenCode and Cursor readings into the daemon's
+    // routing cache. Read those exact key IDs on the same authenticated channel.
+    if peer.supports(sdk::ROUTING_CAPABILITY)
+        && let Ok(view) = peer.routing_view()
+    {
+        usage.routing = Some(json!(view));
+    }
+    Ok(usage)
+}
+
+fn project(event: ApiEvent, allowed: HashSet<String>) -> Result<Usage> {
     let ApiEvent::AccountUsage {
-        anthropic, openai, ..
+        anthropic,
+        openai,
+        providers,
     } = event
     else {
         return Err("This server did not return provider limits.".into());
     };
-    let mut out = Windows::new();
+    let mut out = Usage::default();
+    let mut metadata = std::collections::BTreeMap::new();
+    let mut seen = HashSet::new();
     for (prefix, entries) in [("claude", anthropic), ("openai", openai)] {
         for entry in entries {
             // Never join by email, display name, provider totals or label prefix.
             let id = format!("{prefix}:{}", entry.label);
-            if !allowed.remove(&id) {
-                // Duplicated labels make attribution ambiguous.
-                out.remove(&id);
+            if !allowed.contains(&id) {
                 continue;
             }
+            if !seen.insert(id.clone()) {
+                out.windows.remove(&id);
+                metadata.remove(&id);
+                continue;
+            }
+            let flags = json!({"account":id, "error":entry.error.is_some(),
+                "exhausted":entry.exhausted, "banked":entry.banked_resets,
+                "usable":entry.banked_usable, "cached":entry.banked_cached_source.is_some(),
+                "expires_at":timestamp(entry.banked_expires_at.as_deref()),
+                "next_at":timestamp(entry.banked_next_at.as_deref())});
+            metadata.insert(id.clone(), flags);
             let items = windows(entry);
             if !items.is_empty() {
-                out.insert(id, items);
+                out.windows.insert(id, items);
             }
         }
     }
+    // The SDK also returns API-key limits and spend separately from the
+    // legacy OAuth arrays. Reports without an exact identity are read-only
+    // provider cards, never candidates for account pinning.
+    let mut identified = HashMap::new();
+    for report in providers.unwrap_or_default() {
+        let account = report
+            .account
+            .as_ref()
+            .filter(|a| a.provider != "cursor")
+            .map(|a| format!("{}:{}", a.provider, a.label));
+        if account.as_ref().is_some_and(|id| !allowed.contains(id)) {
+            continue;
+        }
+        let mut data = json!({"error":report.error});
+        if !report.error {
+            let limits: Vec<_> = report
+                .limits
+                .into_iter()
+                .filter_map(|w| {
+                    let name = window_name(&w.name)?;
+                    (0.0..=100.0)
+                        .contains(&w.usage_percent)
+                        .then(|| sdk::RoutingWindowView {
+                            window: name.to_owned(),
+                            unit: "percent".into(),
+                            used: f64::from(w.usage_percent),
+                            limit: None,
+                            resets_at: timestamp(w.resets_at.as_deref()),
+                            model_class: None,
+                        })
+                })
+                .collect();
+            data["windows"] = json!(limits);
+            if let Some(credits) = report.credits {
+                data["credits"] = json!({"state":credits.state,"unit":credits.unit,
+                    "used":credits.used,"balance":credits.balance,"limit":credits.limit,
+                    "unlimited":credits.unlimited,"bonus":credits.bonus,"on_demand":credits.on_demand,
+                    "resets_at":timestamp(credits.resets_at.as_deref()),"estimated":credits.resets_estimated});
+            }
+        }
+        if let Some(id) = account {
+            if let Some(identity) = report.account {
+                data["plan"] = json!(identity.plan.as_deref().and_then(window_name));
+            }
+            identified
+                .entry(id)
+                .and_modify(|v| *v = None)
+                .or_insert(Some(data));
+        } else if let Some(name) = window_name(&report.provider_name) {
+            if !report.error
+                && data["credits"].is_null()
+                && data["windows"].as_array().is_none_or(Vec::is_empty)
+            {
+                continue;
+            }
+            data["provider"] = json!(name);
+            out.reports.push(data);
+        }
+    }
+    for (id, data) in identified {
+        let Some(mut data) = data else {
+            continue;
+        };
+        if let Some(primary) = metadata.remove(&id) {
+            let failed = data["error"] == true && primary["error"] == true;
+            for (k, v) in primary.as_object().into_iter().flatten() {
+                data[k] = v.clone();
+            }
+            data["error"] = json!(failed);
+        }
+        data["account"] = json!(id);
+        metadata.insert(id, data);
+    }
+    out.reports.extend(metadata.into_values());
     Ok(out)
 }
 
@@ -220,10 +336,16 @@ impl Worker {
             // connected. Two absent identities cannot authorize a new read.
             && (self.client.openrig_self_host_id().is_some()
                 || self.client.local_session_daemon().is_some())
-            && !ids.is_empty();
+            && !self.view.routes.is_empty();
         self.view
             .account_windows
             .retain(|id, _| ids.contains(id.as_str()));
+        self.view
+            .account_reports
+            .retain(|r| match r["account"].as_str() {
+                Some(id) => ids.contains(id),
+                None => !self.view.routes.is_empty(),
+            });
         if self.view.details["command"] == "usage" {
             self.view.details = self.view.cached_usage();
         }
@@ -232,7 +354,7 @@ impl Worker {
     pub(super) fn refresh_account_usage(&mut self) -> Result {
         self.usage_catalog();
         if !self.view.account_usage_available {
-            return Err("No OAuth accounts available on this connection.".into());
+            return Err("No provider accounts available on this connection.".into());
         }
         if self.session.usage.is_some() {
             return Err("Already checking provider limits.".into());
@@ -268,7 +390,6 @@ impl Worker {
         self.session.usage = Some(rx);
         self.view.account_usage_loading = true;
         self.view.account_usage_error = None;
-        self.view.account_windows.clear();
         Ok(())
     }
 
@@ -287,11 +408,27 @@ impl Worker {
             return true;
         }
         match result {
-            Ok(items) => self.view.account_windows = items,
+            Ok(items) => {
+                self.view.account_windows = items.windows;
+                self.view.account_reports = items.reports;
+                if let Some(routing) = items.routing {
+                    self.view.routing = routing;
+                    self.view.resolve_account();
+                }
+            }
             Err(message) => self.view.account_usage_error = Some(message),
         }
         self.usage_catalog();
-        if self.view.account_windows.is_empty() && self.view.account_usage_error.is_none() {
+        if self.view.account_windows.is_empty()
+            && self.view.account_reports.is_empty()
+            && !self.view.routing["api_keys"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|group| group["keys"].as_array().into_iter().flatten())
+                .any(|key| key["windows"].as_array().is_some_and(|w| !w.is_empty()))
+            && self.view.account_usage_error.is_none()
+        {
             self.view.account_usage_error =
                 Some("No current limits reported for these accounts.".into());
         }

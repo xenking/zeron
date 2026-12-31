@@ -18,6 +18,7 @@ pub(super) struct Pane {
     changed: bool,
     last_tick: Option<Instant>,
     jump: Option<Value>,
+    can_resume: bool,
     pub(super) notice: Option<String>,
 }
 
@@ -57,6 +58,7 @@ impl Pane {
             self.chat = TraceState::default();
         }
         self.jump = None;
+        self.can_resume = false;
         self.notice = None;
     }
     pub(super) fn blur(&mut self, journal: &Journal, flow: Option<&Journal>) {
@@ -116,6 +118,9 @@ impl Tab {
             return Err("Message is outside the available history.".into());
         }
         self.trace.jump = Some(json!({"kind":kind,"row":id,"call":target.call_id}));
+        // Only a jump from the timeline has a destination to return to.
+        // Closing the inspector is not a jump, even if a turn is selected.
+        self.trace.can_resume = true;
         self.trace.open = false;
         Ok(())
     }
@@ -157,7 +162,8 @@ impl Desktop {
         let mut out = json!({"token":tab.token(),"open":false,"suspended":p.suspended,"jump":p.jump,"notice":p.notice,
             "return_flow":p.return_flow.is_some()||(!p.viewing_flow && p.flow_key.is_some()),
             "return_chat":p.return_chat.is_some(),
-            "resume":!p.open && p.chat.turn.is_some() && tab.trace_ready(),
+            "resume":!p.open && p.can_resume && tab.trace_ready(),
+            "resume_session":p.chat.turn.is_none(),
         });
         if let Some(w) = flow {
             let state = p.flow.project(&w.journal);
@@ -360,6 +366,7 @@ impl Desktop {
             if action == "close" {
                 tab.trace.blur(&tab.harness.view.trace, None);
                 tab.trace.open = false;
+                tab.trace.can_resume = false;
                 tab.trace.inline = false;
             } else if !tab.trace_ready() {
                 return Err("Connect this session to see its trace.".into());

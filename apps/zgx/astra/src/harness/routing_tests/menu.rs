@@ -870,12 +870,20 @@ fn provider_balances_refresh_in_place_only_after_a_click() {
         app.frames(38);
         capture(app, "picker-refreshed", 1320, 846);
         assert_eq!(app.error(), None);
-        let text = app.texts().join(" ");
-        for label in ["63% left", "76% left"] {
-            assert!(text.contains(label), "Missing {label} in {text}");
+        // The incompatible Research account has 34% left. Match complete
+        // meter labels so that it cannot hide or mimic the expired 4% value.
+        let labels = app.texts();
+        for label in ["63% left", "76% left", "34% left"] {
+            assert!(
+                labels.iter().any(|s| s == label),
+                "Missing {label} in {labels:?}"
+            );
         }
         for old in ["92% left", "68% left", "4% left", "Quota unknown"] {
-            assert!(!text.contains(old), "Stale {old} in {text}");
+            assert!(
+                !labels.iter().any(|s| s == old),
+                "Stale {old} in {labels:?}"
+            );
         }
         assert_eq!(requests(), 1);
         assert!(
@@ -942,5 +950,95 @@ fn usage_inspector_shares_the_compact_limits_and_does_not_auto_refresh() {
         app.click("#usage-refresh");
         app.frames(8);
         assert_eq!(requests(), 1);
+    });
+}
+
+#[test]
+fn accounts_show_incompatible_active_limits_and_route_only_exact_matches() {
+    window(|app, state, trace| {
+        sample(state);
+        let viewport = app.ui.runtime.signal((1320., 846.));
+        app.host.window_size(viewport.clone());
+        let j = &mut state["j"];
+        j["serving_account"] = json!("claude:Studio");
+        j["account_usage_available"] = json!(true);
+        j["routing"]["accounts"][0]["on_limit"] = json!("switch");
+        j["account_windows"] = json!({"claude:Studio":[
+            {"window":"5h","unit":"percent","used":64,"resets_at":4103700000_i64}]});
+        j["account_reports"] = json!([
+            {"account":"claude:Studio","plan":"Max 20x","banked":2,"usable":1,
+             "credits":{"state":"known","unit":"usd","balance":42.5,"limit":100,"used":57.5}},
+            {"provider":"OpenCode Go (API key)","windows":[{"window":"month","unit":"percent","used":17.5}],
+             "credits":{"state":"known","unit":"credits","balance":635}},
+        ]);
+        publish(app, state);
+        app.frames(20);
+        app.click("#composer-routing");
+        app.frames(34);
+        let search = r#"role:textbox "Search accounts or providers""#;
+        for (width, height, shot) in [
+            (1320., 846., "accounts-wide"),
+            (802., 610., "accounts-narrow"),
+        ] {
+            viewport.set((width, height));
+            app.ui.scene.borrow_mut().resize(width, height);
+            app.frames(40);
+            let bounds = app.bounds(search);
+            assert!(
+                bounds.x >= 0. && bounds.x + bounds.width <= width + 1.,
+                "{bounds:?}"
+            );
+            assert_eq!(app.error(), None);
+            capture(app, shot, width as u32, height as u32);
+            let text = app.texts().join(" ");
+            for required in [
+                "Studio",
+                "In use",
+                "Not offered for gpt-5.4",
+                "36% left",
+                "83% left",
+                "$42.5 left / $100",
+                "57.5 used",
+                "2 saved resets",
+                "Switch at limit",
+                "reset Jan",
+            ] {
+                assert!(text.contains(required), "Missing {required} in {text}");
+            }
+        }
+        app.fill(search, "Studio");
+        app.frames(24);
+        app.keys("Enter");
+        app.frames(8);
+        assert!(!trace.borrow().iter().any(|v| v["arg"]["kind"] == "route"));
+        app.fill(search, "OpenCode");
+        app.frames(24);
+        capture(app, "accounts-provider", 802, 610);
+        let text = app.texts().join(" ");
+        assert!(
+            text.contains("635 left") && text.contains("82% left") && !text.contains("83% left"),
+            "{text}"
+        );
+        app.keys("Enter");
+        app.frames(8);
+        app.fill(search, "Team");
+        app.frames(24);
+        app.keys("ArrowDown");
+        app.keys("Enter");
+        app.frames(10);
+        let trace = trace.borrow();
+        let routes: Vec<_> = trace
+            .iter()
+            .filter(|v| v["arg"]["kind"] == "route")
+            .collect();
+        assert_eq!(routes.len(), 1, "{trace:?}");
+        assert_eq!(routes[0]["arg"]["account"], "openai:Team");
+        assert_eq!(routes[0]["arg"]["provider"], "OpenAI");
+        assert_eq!(routes[0]["arg"]["api_method"], "native");
+        assert!(
+            !trace
+                .iter()
+                .any(|v| v["op"] == "send" || v["arg"]["kind"] == "refresh_account_usage")
+        );
     });
 }

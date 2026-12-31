@@ -21,7 +21,7 @@ fn barrier(base: &Path, signal: &str, reply: &str) {
 fn copy(ui: &mut Window) -> String {
     ui.app.click(r#"role:button "Tool actions""#);
     ui.app.frames(20);
-    ui.app.click(r#"role:button "Copy result""#);
+    ui.app.click(r#"role:button "Copy original""#);
     ui.app.frames(8);
     ui.app.desktop.as_ref().unwrap().clipboard().to_owned()
 }

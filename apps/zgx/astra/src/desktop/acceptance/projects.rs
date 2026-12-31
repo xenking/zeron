@@ -1028,3 +1028,102 @@ fn decision_draft_survives_native_shutdown_but_not_an_acknowledged_reply() {
     assert_eq!(log.iter().filter(|e| e["req"] == "ask_response").count(), 1);
     assert_eq!(log.iter().filter(|e| e["req"] == "send_message").count(), 1);
 }
+
+#[test]
+fn machine_sidebar_keeps_latest_catalog_across_focus_and_honors_recency() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(Store::open(temp.path().join("profile")).unwrap()).unwrap();
+    let machine = |name: &str| Host {
+        profile: Profile::Local {
+            socket: temp.path().join(format!("{name}.sock")),
+        },
+        name: name.to_owned(),
+        self_host_id: Some(name.to_owned()),
+    };
+    let row = |id: &str, updated: i64| {
+        crate::harness::Session::from(
+            serde_json::from_value::<jcode_sdk::SessionInfo>(json!({
+                "session_id":id, "title":format!("Work on {id}"), "status":"idle",
+                "working_dir":format!("/fixture/{id}"), "saved":true,
+                "updated_at_ms":1_800_000_000_000i64 + updated
+            }))
+            .unwrap(),
+        )
+    };
+    desk.tabs[0].host = machine("Museum");
+    desk.tabs[0].target = Some("alpha".into());
+    desk.select(machine("Museum"), Some("zeta".into()), false, false)
+        .unwrap();
+    desk.select(machine("Studio"), Some("remote".into()), false, false)
+        .unwrap();
+    let now = Instant::now();
+    for (i, t) in desk.tabs.iter_mut().enumerate() {
+        let v = &mut t.harness.view;
+        v.online = true;
+        v.host_id = t.host.self_host_id.clone();
+        v.session_id = t.target.clone();
+        v.status = "Idle".into();
+        v.working_dir = Some(format!("/fixture/{}", t.target.as_deref().unwrap()));
+        v.catalog_at = Some(now + Duration::from_millis(i as u64));
+        v.catalog = match i {
+            0 => vec![row("alpha", 30), row("zeta", 0)],
+            // alpha is on the previous page. Preserve its own timestamp
+            // while sorting the new page, down to the millisecond.
+            1 => vec![row("delta", 2), row("beta", 2), row("zeta", 31)],
+            _ => vec![row("remote", 999)],
+        }
+        .into();
+    }
+    desk.focus(0);
+    let mut ui = Window::new(desk);
+    let focus = |ui: &mut Window, i: usize| {
+        let mut desk = ui.desk.borrow_mut();
+        desk.focus(i);
+        let state = desk.state();
+        drop(desk);
+        ui.app
+            .host
+            .shared("astra", Lua::Nil)
+            .set(Lua::from_json(&state.to_string()).unwrap());
+        ui.app.frames(48);
+        assert_eq!(ui.app.error(), None);
+    };
+    let selector = |id: &str| format!(r#"#shell-sidebar >> role:button "Work on {id}""#);
+    let positions = |ui: &mut Window| {
+        assert!(!ui.app.shown(&selector("remote")));
+        ["zeta", "alpha", "beta", "delta"].map(|id| ui.app.bounds(&selector(id)).y)
+    };
+    focus(&mut ui, 0);
+    ui.capture("machine-sidebar-first");
+    let original = positions(&mut ui);
+    assert!(
+        original.windows(2).all(|pair| pair[0] < pair[1]),
+        "{original:?}"
+    );
+    focus(&mut ui, 1);
+    assert_eq!(positions(&mut ui), original);
+    ui.capture("machine-sidebar-second");
+    focus(&mut ui, 2);
+    assert!(ui.app.shown(&selector("remote")));
+    assert!(!ui.app.shown(&selector("alpha")));
+    focus(&mut ui, 0);
+    assert_eq!(positions(&mut ui), original);
+    {
+        let mut desk = ui.desk.borrow_mut();
+        let v = &mut desk.tabs[0].harness.view;
+        v.catalog_at = Some(now + Duration::from_millis(10));
+        v.catalog = vec![
+            row("delta", 100),
+            row("alpha", 30),
+            row("beta", 2),
+            row("zeta", 31),
+        ]
+        .into();
+    }
+    focus(&mut ui, 1);
+    let reordered = positions(&mut ui);
+    assert!(
+        reordered[3] < reordered[0] && reordered[0] < reordered[1],
+        "{reordered:?}"
+    );
+}

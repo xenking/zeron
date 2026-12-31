@@ -72,6 +72,18 @@ function M.working(value)
     return working[value] == true
 end
 
+-- A collapsed group can surface a child's live card only where the
+-- desktop routes answers. Catalog-only worker states stay on their owner.
+function M.tab_status(tab, own)
+    if not tab then return own end
+    local direct = string.lower(tab.session_status or "")
+    if own == "input" or M.needs_reply(direct)
+        or ((tab.waiting or 0) > 0 and tab.decision_routed ~= false) then
+        return "input"
+    end
+    return own or (if tab.running or M.working(direct) then "working" else nil)
+end
+
 function M.for_session(state, id, agent_label, parent_id, title)
     local seat = state and state.seat_by_session and state.seat_by_session[id]
     local label = string.match((seat and seat.role) or agent_label or "", "^%s*(.-)%s*$")

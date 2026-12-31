@@ -133,7 +133,7 @@ fn code_mode_summary_error_and_copy_contain_one_result() {
     assert_eq!(tree.matches("exited 7").count(), 1);
     ui.app.click(r#"role:button "Tool actions""#);
     ui.app.frames(20);
-    ui.app.click(r#"role:button "Copy result""#);
+    ui.app.click(r#"role:button "Copy original""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), body);
     ui.capture("13-group");
 }
@@ -162,8 +162,8 @@ fn code_mode_single_todo_and_exact_report_boundaries() {
     assert!(ui.app.tree().contains("Missing test task"));
     ui.app.click(r#"role:button "Copy result""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), result);
-    ui.app.click(r#"role:button "Full output""#);
-    ui.app.click(r#"role:button "Copy result""#);
+    ui.app.click(r#"role:button "Copy original""#);
+    assert!(!ui.app.tree().contains("0.1s"));
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), raw);
     ui.app.click(r#"role:button "Copy source""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), "listTasks()");
@@ -196,7 +196,7 @@ fn compact_tool_invalid_boundary_and_omitted_calls_keep_all_text() {
         assert!(tree.contains(part), "{part} in {tree}");
     }
     assert_eq!(tree.matches("exit 7").count(), 1);
-    assert!(!tree.contains("Full output"));
+    assert!(!tree.contains("Copy original"));
     ui.app.click(r#"role:button "Copy result""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), output);
 }
@@ -389,7 +389,7 @@ fn inline_failure_opens_only_its_turn_and_returns_to_result() {
     assert_eq!(ui.desk.borrow().tab().draft.text, "unfinished response");
     ui.app.click(r#"role:button "Tool actions""#);
     ui.app.frames(20);
-    ui.app.click(r#"role:button "Copy result""#);
+    ui.app.click(r#"role:button "Copy original""#);
     assert_eq!(
         ui.app.desktop.as_ref().unwrap().clipboard(),
         "output-second"

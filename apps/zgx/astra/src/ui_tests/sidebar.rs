@@ -3,6 +3,8 @@ use super::*;
 
 #[path = "tab_identity.rs"]
 mod tab_identity;
+#[path = "tab_states.rs"]
+mod tab_states;
 
 const REVIEW: &str = r#"#shell-sidebar >> role:button "Review API changes""#;
 const BUILD: &str = r#"#shell-sidebar >> role:button "Update sidebar""#;

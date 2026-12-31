@@ -40,7 +40,7 @@ fn shell_with_storage(width: f32, storage: Option<&std::path::Path>) -> Shell {
     let mut state = Desktop::new(store).unwrap().state();
     let actions = Rc::new(RefCell::new(Vec::new()));
     let capture = actions.clone();
-    let app = TestApp::new(|rt| {
+    let app = TestApp::with_desktop(|rt| {
         let host = ScriptHost::new(
             rt,
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/app.luau"),
@@ -190,6 +190,11 @@ fn native_sidebar_single_line_search_active_and_account_actions_are_separate() {
     let search = r#"#shell-sidebar >> role:button "Search""#;
     let header = app.bounds("#jcode-active");
     let find = app.bounds(search);
+    let top = app.bounds("#sidebar-actions");
+    assert!(
+        (0.0..=10.0).contains(&(header.y - top.y - top.height)),
+        "{top:?} {header:?}"
+    );
     let pending = app.bounds(WAITING);
     let current = app.bounds(CURRENT);
     let account = app.bounds("#connect");
@@ -562,7 +567,14 @@ fn connection_tools_reuse_zeron_panel_and_never_cover_inbox_or_erase_the_draft()
         let mut state: Json = serde_json::from_str(&signal.get().to_json()).unwrap();
         state["name"] = json!("This Mac");
         state["j"]["status"] = json!("Waiting for capacity");
-        state["j"]["revision"] = json!("revision-hidden-until-requested");
+        state["j"]["revision"] = json!("revision-private");
+        state["j"]["machine"] =
+            json!({"sharing":"ready","can_restore":true,"transport":"This Mac"});
+        state["machine_list"] = json!([
+            {"name":"This Mac","key":"here","current":true,"default":true},
+            {"name":"Lab","key":"lab","current":false,"saved":true},
+            {"name":"SSH · Lab","key":"ssh","current":false,"saved":true,"in_use":true}
+        ]);
         state["j"]["capabilities"] = json!(["internal-test-capability"]);
         signal.set(Value::from_json(&state.to_string()).unwrap());
         app.frames(22);
@@ -593,9 +605,24 @@ fn connection_tools_reuse_zeron_panel_and_never_cover_inbox_or_erase_the_draft()
             width as u32,
             HEIGHT as u32,
         );
-        app.click("#host-details");
-        app.frames(10);
-        assert!(app.tree().contains("internal-test-capability"));
+        assert!(app.find("#host-details").is_none());
+        assert!(app.find("#machine-default").is_none());
+        assert!(!tree.contains("revision-private") && !tree.contains("Jcode · This Mac"));
+        assert!(tree.contains("Tabs & drafts · Synced"));
+        for label in ["Lab", "SSH · Lab"] {
+            assert_eq!(
+                app.texts().iter().filter(|s| s.as_str() == label).count(),
+                1
+            );
+        }
+        assert!(
+            app.find(r##"#machine-2 >> role:button "Forget profile""##)
+                .is_some()
+        );
+        assert!(
+            app.find(r##"#machine-3 >> role:button "Forget profile""##)
+                .is_none()
+        );
         assert!(app.host.run_command("dismiss"));
         app.frames(45);
         assert!(app.find("#jcode-inspector").is_none());

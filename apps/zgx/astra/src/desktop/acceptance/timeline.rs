@@ -118,6 +118,7 @@ fn t1_turn_action_to_retry_and_replay() {
     assert_eq!(p["data"]["totals"], totals);
     click(&mut w, "#trace-close");
     assert!(w.app.find("#trace-page").is_none());
+    assert!(w.app.find("#trace-resume").is_none());
 }
 #[test]
 fn s1_session_expands_the_exact_turn_then_restores_from_a_fresh_journal() {

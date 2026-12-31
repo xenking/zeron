@@ -42,6 +42,58 @@ impl Catalog {
 }
 
 impl Desktop {
+    // Catalog reads are per connection, navigation is per machine. Changing
+    // focus must not reload an older page or lose background worker states.
+    pub(super) fn sidebar_snapshot(&self, owner: &Tab, harness: &mut Value) -> Option<&Tab> {
+        let view = &owner.harness.view;
+        let host = view.host_id.as_deref().filter(|id| !id.is_empty())?;
+        let scope = owner.host.session_scope();
+        let same_machine = self.tabs.iter().filter(|t| {
+            let v = &t.harness.view;
+            !t.managed
+                && !v.read_only
+                && v.online
+                && v.session_id == t.target
+                && !matches!(t.host.profile, Profile::Private { .. })
+                && v.host_id.as_deref() == Some(host)
+                && t.host.self_host_id.as_deref().is_none_or(|id| id == host)
+                && t.host.session_scope() == scope
+        });
+        if !same_machine.clone().any(|t| t.id == owner.id) {
+            return None;
+        }
+        let latest = same_machine
+            .clone()
+            .filter(|t| t.harness.view.catalog_at.is_some() || !t.harness.view.catalog.is_empty())
+            .max_by_key(|t| (t.harness.view.catalog_at, t.id));
+        // The tab strip collapses a whole swarm into one representative.
+        // Publish activity by owner, without sharing any of the request text.
+        let mut activity = Vec::new();
+        let mut workers = std::collections::BTreeMap::new();
+        for t in same_machine {
+            let v = &t.harness.view;
+            if let Some(id) = &v.session_id {
+                let row = v.catalog.iter().find(|r| &r.id == id);
+                activity.push(json!({"id": id, "working_dir": v.working_dir,
+                    "title":row.map(|r| &r.title), "parent_id":row.and_then(|r| r.parent_id.as_ref()),
+                    "updated_at_ms":row.and_then(|r| r.updated_at_ms),
+                    "agent_label":row.and_then(|r| r.agent_label.as_ref()),
+                    "running":v.running, "waiting":!v.decisions.is_empty()}));
+            }
+            for w in &v.workers {
+                workers.insert(
+                    &w.session_id,
+                    json!({"session_id":w.session_id,
+                    "status":w.status, "working_dir":w.working_dir,
+                    "parent_session_id":w.parent_session_id, "agent_label":w.agent_label}),
+                );
+            }
+        }
+        harness["sidebar_sessions"] = Value::Array(activity);
+        harness["sidebar_workers"] = Value::Array(workers.into_values().collect());
+        latest
+    }
+
     // An OpenRig seat can expose only its own row. Navigation still belongs
     // to the verified personal connection. Never use a different machine's
     // catalog, and never grant the seat a writable session or a search result.

@@ -71,14 +71,55 @@ local function hosts(c)
     local function external()
         if id:peek()~="" then c.open(id:peek()) end
     end
+    local function current()
+        for _,m in ipairs(machines()) do if m.current then return m end end
+        return {name=c.state:get().name, current=true}
+    end
+    local function otherHosts()
+        local list={}
+        for i,m in ipairs(machines()) do
+            if not m.current then
+                local entry=table.clone(m)
+                entry.index=i
+                table.insert(list,entry)
+            end
+        end
+        return list
+    end
+    local function preference(get)
+        return ui.show(function()return get().key~=nil end,function()
+            return ui.show(function()return get().default end,function()
+                return ui.row {gap="$space.1",items="center",shrink=0,
+                    ds.Icon {name="check",size=14,color="$zeron.tone.accent.ink"},
+                    ds.Text {"Default",style="caption",tone="secondary"}}
+            end,function()
+                return c.button("Set default",function()c.fire("default_host",{key=get().key})end)
+            end)
+        end)
+    end
+    local function status()
+        local j=c.j()
+        local text=j.status
+        if j.online and (not text or text=="" or text=="Idle") then text="Connected" end
+        if not text or text=="" then text="Offline" end
+        local transport=(j.machine or {}).transport
+        if transport and transport~="This Mac" and transport~="Local" and not string.find(c.state:get().name,transport,1,true) then
+            return transport.." · "..text
+        end
+        return text
+    end
+    local function sharing()
+        local state=(c.j().machine or {}).sharing
+        if state=="ready" then return "Tabs & drafts · Synced" end
+        if state=="full" then return "Tabs & drafts · Storage full" end
+        if state=="unavailable" then return "Tabs & drafts · Reconnect" end
+        return "Tabs & drafts · Connecting…"
+    end
     return column(card(
-        title(function()return c.state:get().name end),
-        line(function()
-            local j=c.j()
-            local status=if j.status and j.status~="" then j.status elseif j.online then "Connected" else "Offline"
-            local transport=(j.machine or {}).transport
-            return if transport and transport~=c.state:get().name then transport.." · "..status else status
-        end),
+        ui.row {w_full=true,items="center",gap="$space.2",
+            ds.Icon {name="remote-server",size=17,color="$zeron.tone.accent.ink"},
+            ui.column {grow=1,min_w=0,title(function()return current().name end),line(status)},
+            preference(current)},
         ui.show(function()return c.j().online end,function()
             return row(c.button("Reconnect",function()c.fire("reconnect")end,"secondary"),
                 c.button("Disconnect",function()c.fire("disconnect")end))
@@ -88,15 +129,7 @@ local function hosts(c)
                     return c.button("Start Jcode",function()c.fire("start_jcode")end,"primary","start-jcode")
                 end))
         end),
-        ui.show(function()return (c.j().machine or {}).sharing ~= nil end,function()
-            return line(function()
-                local state = (c.j().machine or {}).sharing
-                if state == "ready" then return "Tabs & drafts · Synced" end
-                if state == "full" then return "Tabs & drafts · Storage full" end
-                if state == "unavailable" then return "Tabs & drafts · Reconnect" end
-                return "Tabs & drafts · Connecting…"
-            end)
-        end),
+        ui.show(function()return (c.j().machine or {}).sharing~=nil end,function()return line(sharing) end),
         ui.show(function()return (c.j().machine or {}).can_restore end,function()
             return ui.show(function()return (c.j().machine or {}).restoring end,function()
                 return line("Reading Desktop tabs…")
@@ -107,16 +140,31 @@ local function hosts(c)
         ui.show(function()return (c.j().machine or {}).note~=nil end,function()
             return line(function()return (c.j().machine or {}).note or ""end)
         end)),
-        each(machines,function(machine,index,now)
-            return ui.show(function()return not now:get().current end,function()
-                return row(c.button(machine.name,function()c.fire("host",{index=index,key=machine.key})end,"secondary"),
+        ui.show(function()return #otherHosts()>0 end,function()
+            return column(title("Other machines"),each(otherHosts,function(machine,_,now)
+                local function get()return now:get()end
+                local function switch(copy)
+                    local m=get()
+                    c.fire("host",{index=m.index,key=m.key,copy_text=copy})
+                end
+                return ui.column {id="machine-"..machine.index,w_full=true,px="$space.1",py="$space.1",rounded="$radius.lg",hover={bg="$hover"},
+                    ui.row {items="center",gap="$space.1",w_full=true,
+                        ui.button {label=machine.name,h=30,grow=1,min_w=0,cursor="pointer",direction="row",items="center",
+                            gap="$space.2",px="$space.1",on_click=function()switch(nil)end,
+                            ds.Icon {name="remote-server",size=15,color="$text.secondary"},
+                            ui.text {machine.name,literal=true,min_w=0,truncate=true,grow=1,text_size="$font.size.sm"}},
+                        preference(get),
+                        ui.show(function()return get().saved and not get().default and not get().in_use end,function()
+                            return ds.IconButton {label="Forget profile",tooltip="Forget profile",icon="trash-bin-minimalistic",tone="quiet",size="sm",
+                                on_click=function()c.fire("forget_host",{key=get().key})end}
+                        end)},
                     ui.show(function()
                         local s=c.state:get()
                         return s.new_draft and s.draft.text~="" and not s.draft.uncertain
                     end,function()
-                        return c.button("Copy draft here",function()c.fire("host",{index=index,key=machine.key,copy_text=true})end,"ghost","copy-draft-"..index)
-                    end))
-            end)
+                        return row(c.button("Copy draft here",function()switch(true)end,"ghost","copy-draft-"..machine.index))
+                    end)}
+            end,function(machine)return machine.key end))
         end),
         ui.show(function()return c.j().online and c.state:get().new_draft end,function()
             return column(title("Project"),field(c.cwd,"Absolute path on this host"),
@@ -140,29 +188,6 @@ local function hosts(c)
                 line("Uses your Jcode device and pairing permissions."),
                 row(c.button("Connect with Iroh",function()iroh(false)end,"secondary"),
                     c.button("Save profile",function()iroh(true)end)))
-        end),
-        disclosure("Default machine for new chats","machine-default",function()
-            return each(machines,function(machine,_,now)
-                return row(title(machine.name),
-                    ui.show(function()return now:get().default end,function()
-                        return line("Default")
-                    end,function()
-                        return c.button("Set default",function()c.fire("default_host",{key=machine.key})end,"secondary")
-                    end),
-                    ui.show(function()return now:get().saved and not now:get().default end,function()
-                        return c.button("Forget profile",function()c.fire("forget_host",{key=machine.key})end)
-                    end))
-            end,function(machine)return machine.key end)
-        end),
-        ui.show(function()return c.j().online end,function()
-            return disclosure("Connection details","host-details",function()
-                return column(line(function()return c.j().revision or c.j().server or ""end),
-                    line(function()
-                        return if (c.j().machine or {}).can_restore
-                            then "Restores tabs, pasted text and PNG/JPEG images. Existing drafts stay unchanged."
-                            else "Desktop tab restore is unavailable on this connection."
-                    end),line(function()return table.concat(c.j().capabilities or {},", ")end))
-            end)
         end))
 end
 

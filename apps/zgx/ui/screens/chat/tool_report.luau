@@ -57,48 +57,241 @@ local function preview(raw, ref)
     return raw
 end
 
-local function lines(text)
-    -- read_result returns physical lines, including their original endings.
-    if #text > 65536 or not string.match(text, "^%s*{") then return text end
-    local page = decode(text)
-    if not page or type(page.items) ~= "table" or #page.items == 0 then return text end
-    for k in pairs(page) do
-        if k ~= "items" and k ~= "next_offset" then return text end
-    end
-    for i, part in ipairs(page.items) do
-        if type(part) ~= "string" or (i < #page.items and string.sub(part, -1) ~= "\n") then return text end
-    end
-    return table.concat(page.items)
+local function clean(text)
+    text = string.gsub(text, "\27%[[0-9;?]*[A-Za-z]", "")
+    text = string.gsub(text, "\r\n", "\n")
+    text = string.gsub(text, "\t", "    ")
+    local last = #text
+    while last > 0 and string.byte(text, last) == 10 do last -= 1 end
+    return string.sub(text, 1, last)
 end
 
-function M.display(row, name, stored)
+-- Keep strings (especially commands and scripts) literal. An object or a
+-- selected JSON record is a list of fields, not a second encoded JSON string.
+local function describe(value, depth)
+    if type(value) ~= "table" then return tostring(value) end
+    if depth >= 8 then return "…" end
+    local keys, parts = {}, {}
+    for k in pairs(value) do table.insert(keys, k) end
+    if #keys == 0 then return "Empty" end
+    table.sort(keys, function(a, b)
+        if type(a) == "number" and type(b) == "number" then return a < b end
+        return tostring(a) < tostring(b)
+    end)
+    for _, k in ipairs(keys) do
+        local v = describe(value[k], depth + 1)
+        local label = if type(k) == "number" then k .. "." else tostring(k)
+        if type(value[k]) == "table" or string.find(v, "\n", 1, true) then
+            table.insert(parts, label .. "\n  " .. string.gsub(v, "\n", "\n  "))
+        else
+            table.insert(parts, label .. "  " .. v)
+        end
+    end
+    return table.concat(parts, "\n")
+end
+
+local function page(text, name, input)
+    if name == "read" or not string.match(text, "^%s*[{%[]") then return text end
+    local envelope = name == "read_result" or name == "batch" or string.match(text, '^%s*{%s*"items"%s*:')
+    if #text > 65536 then
+        return if envelope then "Large result · Copy the original to inspect all data." else text
+    end
+    local data = decode(text)
+    if not data then
+        return if envelope and string.match(text, '^%s*{%s*"') then "Incomplete result · Copy the original to inspect it." else text
+    end
+    if name == "read_result" then
+        if data.encoding == "base64" and type(data.bytes) == "number" and type(data.offset) == "number" then
+            return data.bytes .. " bytes at offset " .. data.offset .. " · Binary data available in the original"
+        end
+        if type(data.hint) == "string" then return data.hint end
+        if data.value ~= nil then return describe(data.value, 0) end
+    end
+    if type(data.items) == "table" and (name == "read_result" or name == "exec" or name == "codemode") then
+        -- An arbitrary script can also return a field called "items". Only
+        -- unwrap the page shape without discarding any other script output.
+        for key in pairs(data) do
+            if key ~= "items" and key ~= "next_offset" then return describe(data, 0) end
+        end
+        local kind = if type(input) == "table" and type(input.select) == "table" then input.select.kind else nil
+        if #data.items == 0 and name == "read_result" then return "No matching items" end
+        if kind == "json" then return describe(data.items, 0) end
+        local lines = {}
+        for i, part in ipairs(data.items) do
+            if type(part) == "string" then
+                table.insert(lines, part)
+                if i < #data.items and string.sub(part, -1) ~= "\n" then table.insert(lines, "\n") end
+            elseif type(part) == "table" and type(part.line) == "number" and type(part.preview) == "string" then
+                table.insert(lines, (part.line + 1) .. "  " .. part.preview .. "\n")
+            else
+                return describe(data.items, 0)
+            end
+        end
+        if #lines > 0 then return table.concat(lines) end
+    end
+    return describe(data, 0)
+end
+
+function M.arguments(name, args, inline)
+    if type(args) ~= "table" then
+        if type(args) ~= "string" or string.match(args, "^%s*[{%[]") then return "" end
+        return args
+    end
+    local fields, code = {}, nil
+    for k, v in pairs(args) do
+        if name == "batch" and k == "tool_calls" then continue end
+        if name == "read_result" and k == "handle" then continue end
+        if inline and k == "intent" then continue end
+        if type(v) == "string" and (k == "code" or k == "script" or k == "source"
+            or k == "js" or k == "command" or k == "cmd") and not code then
+            code = v
+        else
+            fields[k] = v
+        end
+    end
+    local rest = if next(fields) then describe(fields, 0) else ""
+    if not code or code == "" then return rest end
+    return if rest == "" then code else code .. "\n\n" .. rest
+end
+
+-- The Jcode batch renderer emits the original dispatch order followed by
+-- exact totals. Validate the entire frame before matching even one section.
+-- A tool can itself print a delimiter, so ambiguous output stays together.
+local function batchSections(raw, steps)
+    local finish, ok, errors = string.match(raw, "^.*()\n\nCompleted: (%d+) succeeded, (%d+) failed\n?$")
+    if not finish or tonumber(ok) + tonumber(errors) ~= #steps then return nil end
+    local positions, sections = {}, {}
+    for pos, ordinal, name, from in string.gmatch(raw, "()%-%-%- %[(%d+)%] ([^\n]+) %-%-%-\n()") do
+        if pos ~= 1 and string.sub(raw, pos - 2, pos - 1) ~= "\n\n" then continue end
+        local i = #positions + 1
+        if tonumber(ordinal) ~= i or not steps[i] or steps[i].tool ~= name then return nil end
+        table.insert(positions, {start=pos, from=from})
+    end
+    if #positions ~= #steps or not positions[1] or positions[1].start ~= 1 then return nil end
+    for i, pos in ipairs(positions) do
+        local stop = if positions[i + 1] then positions[i + 1].start - 2 else finish
+        if stop < pos.from then return nil end
+        sections[i] = string.sub(raw, pos.from, stop - 1)
+    end
+    return sections
+end
+
+local function batchInput(args)
+    if type(args) ~= "table" or type(args.tool_calls) ~= "table" or #args.tool_calls > 10 then return {} end
+    local list = {}
+    for i, req in ipairs(args.tool_calls) do
+        if type(req) ~= "table" or type(req.tool or req.name) ~= "string" then return {} end
+        local name = string.gsub(req.tool or req.name, "^functions%.", "")
+        local fields = req.parameters or req.arguments or req.args or req.input
+        if type(fields) ~= "table" then
+            fields = table.clone(req)
+            fields[if req.tool then "tool" else "name"] = nil
+        end
+        list[i] = {tool=name, intent=req.intent or fields.intent, input=fields}
+    end
+    return list
+end
+
+local function batch(info, args, body)
+    local requested, recorded = batchInput(args), info.codemode_calls or {}
+    local complete = (info.codemode_calls_omitted or 0) == 0
+    local matched = complete and #requested == #recorded
+    for i, call in ipairs(recorded) do
+        if not requested[i] or requested[i].tool ~= call.tool then matched = false break end
+    end
+    local steps = if #recorded > 0 then recorded else requested
+    local sections = if complete then batchSections(body, steps) else nil
+    local result = {}
+    if not sections and string.match(body, "^%-%-%- %[%d+%] ") then
+        body = "Combined result · Copy the original to inspect it."
+    end
+    for i, step in ipairs(steps) do
+        local x = table.clone(step)
+        if matched then
+            x.input = requested[i].input
+            x.intent = x.intent or requested[i].intent
+        end
+        if sections then x.output = sections[i] end
+        x.requested = not sections and #recorded == 0
+        result[i] = x
+    end
+    return result, if sections then "" else body
+end
+
+-- read.rs labels successful vision results with the original path. The
+-- filename can only position an already attached image. It is never opened.
+local function imageInfo(body)
+    local path, bytes, dimensions, note = string.match(body,
+        "^Image: ([^\n]+) %(([%d%.]+ [A-Za-z]+)%)\nDimensions: ([^\n]+)\n([^\n]*)Image sent to model for vision analysis%.\n?$")
+    if not path then return nil end
+    local basename = string.match(path, "([^/\\]+)$")
+    if not basename then return nil end
+    return {name=basename, description=string.gsub(dimensions, "(%d)x(%d)", "%1 × %2") .. " · " .. bytes,
+        note=if note ~= "" then note else nil}
+end
+
+local function wrapperBody(body, info, stored, nested)
+    if (stored or info.report_body_bytes == nil) and (string.match(body, "^console:\n")
+        or string.match(body, "^result:") or string.match(body, "^Result stored %(")) then
+        local report, old = legacy(body)
+        if #nested == 0 and old then nested = old end
+        body = report
+    end
+    if string.match(body, "^console:\n") then
+        body = string.sub(body, 10)
+        body = string.gsub(body, "\n\n?result: undefined\n?$", "")
+        body = string.gsub(body, "\n\nresult:\n", "\n\n", 1)
+    elseif string.match(body, "^result:\n") then
+        body = string.sub(body, 9)
+    elseif string.match(body, "^result: undefined\n?$") then body = "" end
+    return body, nested
+end
+
+function M.display(row, name, stored, args, media)
     local detail = row.detail or {}
     local info = detail.receipts or detail.tool or {}
-    local body = stored or M.body(row)
-    local nested = info.codemode_calls or {}
-    local wrapper = name == "codemode" or name == "exec" or name == "desktop"
-    if wrapper then
-        if (stored or info.report_body_bytes == nil) and (string.match(body, "^console:\n")
-            or string.match(body, "^result:") or string.match(body, "^Result stored %(")) then
-            local report, old = legacy(body)
-            if #nested == 0 and old then nested = old end
-            body = report
-        end
-        if string.match(body, "^console:\n") then
-            body = string.sub(body, 10)
-            body = string.gsub(body, "\n\n?result: undefined\n?$", "")
-            body = string.gsub(body, "\n\nresult:\n", "\n\n", 1)
-        elseif string.match(body, "^result:\n") then
-            body = string.sub(body, 9)
-        elseif string.match(body, "^result: undefined\n?$") then body = "" end
+    local body, nested = stored or M.body(row), info.codemode_calls or {}
+    if name == "batch" then
+        nested, body = batch(info, args, body)
+    elseif name == "codemode" or name == "exec" or name == "desktop" then
+        body, nested = wrapperBody(body, info, stored, nested)
         if not stored then body = preview(body, row.result_ref) end
     end
-    if name == "read_result" or wrapper then body = lines(body) end
-    body = string.gsub(body, "\27%[[0-9;?]*[A-Za-z]", "")
-    body = string.gsub(body, "\r\n", "\n")
-    body = string.gsub(body, "\t", "    ")
-    body = string.gsub(body, "\n+$", "")
-    return {text = body, calls = nested}
+    local images, steps = {}, {}
+    for i, original in ipairs(nested) do
+        local step = table.clone(original)
+        local text = step.output or ""
+        if step.tool == "read" then step.image = imageInfo(text) end
+        if step.image then
+            table.insert(images, step.image)
+            step.output = nil
+        elseif text ~= "" then
+            step.output = clean(page(text, step.tool, step.input))
+        end
+        steps[i] = step
+    end
+    local image = if name == "read" then imageInfo(body) else nil
+    if image then
+        table.insert(images, image)
+        body = ""
+    end
+    -- Only take ownership of a complete, matching gallery. Mixing files
+    -- and images or losing a frame must leave the original gallery intact.
+    local entries = if media then media.entries else {}
+    local bound = #images > 0 and #images == #entries and #images == #(row.images or {})
+    if bound then
+        for i, entry in ipairs(entries) do
+            if not entry.tool or entry.marker ~= "image" or entry.src ~= row.images[i].src
+                or entry.name ~= images[i].name then
+                bound = false
+                break
+            end
+        end
+    end
+    if bound then
+        for i, entry in ipairs(images) do entry.index = i end
+    end
+    return {text=clean(page(body, name, args)), calls=steps, image=image, bound=bound}
 end
 
 return M

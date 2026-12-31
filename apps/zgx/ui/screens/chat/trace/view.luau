@@ -371,7 +371,7 @@ function M.navigation()
 	return ui.row { w_full = true, min_w = 0, gap = "$space.1", items = "center", flex_wrap = true,
 		button("return_flow","←  Workflow trace","return_flow"),
 		button("return_chat","←  Parent trace","return_chat"),
-		button("resume","←  Turn trace","resume"),
+		button("resume",function() return if current().resume_session then "←  Session trace" else "←  Turn trace" end,"resume"),
 		ui.show(function() local p = current() return not p.open and p.notice ~= nil end, function()
 			return S.caption(function() return current().notice or "" end, "$danger")
 		end),

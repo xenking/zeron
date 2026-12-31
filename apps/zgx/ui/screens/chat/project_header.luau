@@ -129,7 +129,7 @@ local function header(peer, active)
 		local function hover(value) hovered:set(value) end
 		local function can_rename()
 			local s = desktop:get()
-			return not peer and not s.managed and s.j.online and not s.j.read_only and s.j.session_id ~= nil
+			return not peer and not s.managed and not s.new_draft and s.j.online and not s.j.read_only and s.j.session_id ~= nil
 		end
 		local function room()
 			return ui.raw(if compact() then math.max(10, width() - 24) else math.min(width() * 0.24, 295), "room for repository actions")
@@ -138,17 +138,26 @@ local function header(peer, active)
 			return ds.FadeText { title, min_w = 0, scroll_hover = hovered, text_size = "$font.size.sm",
 				weight = "$font.weight.semibold", color = "$text.primary" }
 		end
-		return ui.presence(function() return if can_rename() then "edit" else "label" end, function(mode)
+		return ui.presence(function() return if can_rename() then desktop:get().token else "label" end, function(mode)
 			if mode == "label" then
 				return ui.row { min_w = 0, h = 26, px = "$space.1", items = "center", max_w = room,
 					tooltip = Tooltip.of(title), on_hover = hover, caption() }
 			end
-			return ui.button {
-				id = "chat-header-title", label = title, tooltip = Tooltip.of(title), on_hover = hover, h = 26, px = "$space.1", py = 0,
-				min_w = 0, max_w = room, bg = "#00000000", hover = { bg = "$hover" }, rounded = "$radius.sm",
-				items = "center", on_click = function()
-					if can_rename() then require("@app/screens/shell/sidebar").rename(desktop:peek().j.session_id) end
-				end, caption(),
+			local menu = ui.use_state(false)
+			return require("@ds/context_menu") {
+				open = menu, label = "Chat actions", min_w = 0, max_w = room,
+				items = function()
+					if not can_rename() or mode ~= desktop:peek().token then return nil end
+					return require("@app/screens/shell/sidebar").session_menu(desktop:peek().j.session_id)
+				end,
+				ui.button {
+					id = "chat-header-title", label = title, tooltip = Tooltip.of(title), on_hover = hover,
+					h = 26, px = "$space.2", py = 0, direction = "row", gap = "$space.1",
+					min_w = 0, max_w = room, bg = "#00000000", hover = { bg = "$hover" }, rounded = "$radius.full",
+					items = "center", cursor = "pointer", on_click = function()
+						if can_rename() and mode == desktop:peek().token then menu:toggle() end
+					end, caption(), ds.Icon { name = "alt-arrow-down", size = 13, color = "$text.secondary" },
+				},
 			}
 		end)
 	end

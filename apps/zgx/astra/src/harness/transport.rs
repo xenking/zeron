@@ -718,7 +718,6 @@ mod policy_tests {
             app.click(r#"role:button "Save profile""#);
             app.frames(12);
             app.click("#ssh-settings");
-            app.click("#machine-default");
             app.frames(18);
             app.click(r#"role:button "Set default""#);
             app.frames(10);

@@ -12,7 +12,7 @@ function M.exact(j)
 end
 
 function M.can_pick(j)
-	if not j.online or j.running or (j.session_id and j.pending_model) then return false end
+	if not j.online or j.read_only or j.running or (j.session_id and j.pending_model) then return false end
 	return M.exact(j) and (not j.route_pin or j.route_pin.scope ~= "server")
 end
 
@@ -71,28 +71,50 @@ function M.source(j, route)
 	return M.provider_source(route.provider)
 end
 
-local function latest(windows)
-	if not windows then return nil end
-	local now, items = os.time(), {}
-	for _, w in ipairs(windows) do
-		if w.resets_at and w.resets_at > 0 and w.resets_at <= now then continue end
-		table.insert(items, w)
-	end
-	return if #items == 0 then nil else items
-end
-
-function M.windows(j, id)
-	local recent = latest((j.account_windows or {})[id])
-	if recent then return recent end
-	for _, group in ipairs((j.routing or {}).api_keys or {}) do
-		for _, key in ipairs(group.keys or {}) do
-			if key.account == id and latest(key.windows) then return latest(key.windows) end
+-- Precedence is per period, unit and model class. An expired fresh window
+-- must not resurrect an older copy, but other periods can still be useful.
+function M.windows(j, id, report)
+	local now, items, seen = os.time(), {}, {}
+	local function add(windows)
+		for _, w in ipairs(windows or {}) do
+			local key = table.concat({ w.window, w.unit, w.model_class or "" }, "/")
+			if seen[key] then continue end
+			seen[key] = true
+			if w.resets_at and w.resets_at <= now then continue end
+			table.insert(items, w)
 		end
 	end
-	for _, a in ipairs((j.routing or {}).accounts or {}) do
-		if a.id == id then return latest(a.windows) end
+	if id then
+		add((j.account_windows or {})[id])
+		for _, info in ipairs(j.account_reports or {}) do
+			if id == info.account then report = info break end
+		end
 	end
-	return nil
+	if report then
+		add(report.windows)
+		local credits = report.credits
+		if credits and credits.state == "known" then
+			local function spend(label, data)
+				if not data or not (data.used or data.balance or data.unlimited or data.limit) then return end
+				add({ { window = label, unit = credits.unit, balance = data.balance, used = data.used,
+					limit = data.limit, unlimited = data.unlimited, bonus = data.bonus,
+					resets_at = credits.resets_at, estimated = credits.estimated } })
+			end
+			spend("Balance", credits)
+			spend("On demand", credits.on_demand)
+		end
+	end
+	if id then
+		for _, group in ipairs((j.routing or {}).api_keys or {}) do
+			for _, key in ipairs(group.keys or {}) do
+				if key.account == id then add(key.windows) end
+			end
+		end
+		for _, a in ipairs((j.routing or {}).accounts or {}) do
+			if a.id == id then add(a.windows) end
+		end
+	end
+	return if #items > 0 then items else nil
 end
 
 function M.cap(meter)
@@ -101,7 +123,9 @@ end
 
 function M.left(meter)
 	local cap = M.cap(meter)
-	if not cap or cap <= 0 or not meter.used then return nil end
+	if not cap or cap <= 0 or meter.unlimited then return nil end
+	if meter.balance then return math.clamp(meter.balance / cap, 0, 1) end
+	if not meter.used then return nil end
 	return math.clamp((cap - meter.used) / cap, 0, 1)
 end
 
@@ -147,35 +171,64 @@ local function amount(v)
 	return (string.format("%.2f", v):gsub("%.?0+$", ""))
 end
 
+local function units(meter, n)
+	if meter.unit == "usd" then return "$" .. amount(n) end
+	return amount(n) .. (if meter.unit == "percent" then "%" else "")
+end
+
 local function balance(meter)
 	local left, cap = M.left(meter), M.cap(meter)
-	local function units(n)
-		if meter.unit == "usd" then return "$" .. amount(n) end
-		return amount(n) .. (if meter.unit == "percent" then "%" else "")
-	end
-	if not left then return if meter.used then units(meter.used) .. " used" else "—" end
+	if meter.unlimited then return "Unlimited" end
+	if meter.balance then return units(meter, meter.balance) .. " left" .. (if cap then " / " .. units(meter, cap) else "") end
+	if not left then return if cap then units(meter, cap) .. " limit" elseif meter.used then units(meter, meter.used) .. " used" else "—" end
 	if meter.unit == "percent" then return M.percent(left) .. " left" end
-	return units(math.max(0, cap - meter.used)) .. " left / " .. units(cap)
+	return units(meter, math.max(0, cap - meter.used)) .. " left / " .. units(meter, cap)
+end
+
+local function date(at)
+	local ok, value = pcall(os.date, "%b %d %H:%M", at)
+	return if ok and value then value else "unknown"
 end
 
 local function window(meter)
 	local left = M.left(meter)
-	local period = if meter.window == "month" then "Month" else meter.window
-	if meter.unit == "credits" or meter.unit == "tokens" then period ..= " · " .. meter.unit end
-	local label = if meter.model_class then period .. " · " .. meter.model_class else period
-	local reset
-	if meter.resets_at then
-		local ok, date = pcall(os.date, "%b %d %H:%M", meter.resets_at)
-		if ok then reset = date end
-	end
-	return ui.row { w_full = true, py = 2, items = "center", gap = "$space.2",
-		ui.text { label, max_w = 123, truncate = true, color = "$text.secondary", text_size = "$font.size.sm" },
-		if left then ds.ProgressBar { label = label .. " left", value = function() return left end, grow = 1,
-			tone = if left < .1 then "danger" elseif left < .35 then "warning" else "success" }
-			else ui.div { grow = 1 },
-		ui.text { balance(meter), color = M.tone(left), text_size = "$font.size.sm" },
-		if reset then ui.text { "↻ " .. reset, color = "$text.tertiary", text_size = "$font.size.sm" } else nil,
+	local period = ({ month = "Monthly", ["1w"] = "Weekly" })[meter.window] or meter.window
+	if period == "Balance" and meter.unit == "credits" then period = "Credits"
+	elseif meter.unit == "credits" or meter.unit == "tokens" then period ..= " · " .. meter.unit end
+	local label = M.mask(if meter.model_class then period .. " · " .. meter.model_class else period)
+	local note = {}
+	if meter.used and (left or meter.unlimited or meter.balance) then table.insert(note, units(meter, meter.used) .. " used") end
+	if meter.bonus then table.insert(note, units(meter, meter.bonus) .. " bonus") end
+	if meter.resets_at then table.insert(note, (if meter.estimated then "reset ≈ " else "reset ") .. date(meter.resets_at)) end
+	return ui.column { w_full = true, gap = "$zeron.space.hair", py = "$zeron.space.hair",
+		ui.row { w_full = true, items = "center", gap = "$space.2", flex_wrap = true,
+			ui.text { label, color = "$text.primary", text_size = "$font.size.sm", wrap = true },
+			if #note > 0 then ui.text { table.concat(note, " · "), color = "$text.secondary", text_size = "$font.size.xs", wrap = true } else nil,
+			ui.div { grow = 1 },
+			ui.text { balance(meter), tabular = true, color = if left then M.tone(left) else "$text.primary", text_size = "$font.size.sm", weight = "$font.weight.medium" },
+		},
+		if left then ds.ProgressBar { label = label .. " left", value = function() return left end, w_full = true,
+			tone = if left < .1 then "danger" elseif left < .35 then "warning" else "success" } else nil,
 	}
+end
+
+function M.note(a)
+	local report = a.report or {}
+	local parts = {}
+	if report.plan then table.insert(parts, report.plan) end
+	if report.error then table.insert(parts, if a.windows then "Refresh failed · cached limits" else "Refresh failed")
+	elseif report.exhausted then table.insert(parts, "Limit reached") end
+	if report.banked then
+		local saved = tostring(report.banked) .. (if report.banked == 1 then " saved reset" else " saved resets")
+		if report.usable then saved ..= " · " .. tostring(report.usable) .. " usable" end
+		if report.cached then saved ..= " (cached)" end
+		if report.next_at then saved ..= " · next " .. date(report.next_at) end
+		if report.expires_at then saved ..= " · expire " .. date(report.expires_at) end
+		table.insert(parts, saved)
+	end
+	if a.policy then table.insert(parts, a.policy) end
+	if not a.windows and not report.error then table.insert(parts, if a.reason and not a.offered and not a.login then "No limits reported" else "Quota unknown") end
+	return table.concat(parts, " · ")
 end
 
 function M.meters(row)
@@ -184,8 +237,25 @@ function M.meters(row)
 		return if item then item.windows or {} else {}
 	end), window, { w_full = true, key = function(v, i)
 		return table.concat({ tostring(i), v.window, v.unit or "", v.model_class or "", tostring(v.used),
-			tostring(v.limit), tostring(v.resets_at) }, "/")
+			tostring(v.limit), tostring(v.resets_at), tostring(v.balance), tostring(v.unlimited), tostring(v.bonus), tostring(v.estimated) }, "/")
 	end })
+end
+
+-- Keep meters at full contrast even if routing to this account is disabled.
+function M.card(row, heading)
+	local function notes()
+		local a = row()
+		return if a then M.note(a) else ""
+	end
+	return ui.column { w_full = true, rounded = "$radius.md", bg = "$zeron.secondary.bg",
+		heading,
+		ui.column { w_full = true, px = "$space.3", pb = "$space.2", gap = "$space.1",
+			M.meters(row),
+			ui.show(function() return notes() ~= "" end, function()
+				return ui.text { notes, color = "$text.secondary", text_size = "$font.size.sm", wrap = true, w_full = true }
+			end),
+		},
+	}
 end
 
 function M.refresh(c, id)

@@ -51,11 +51,26 @@ local function project(s)
     local v=s.j
     local chats,archived,projects,children={},{},{},{}
     local seen,found={},{}
-    local requests={}
+    local requests,running,tabs={},{},{}
     for _,card in ipairs(v.decisions or {}) do
         if card.owner then requests[card.owner]=true end
     end
+    -- A strip tab can represent several sessions. Keep the badges on the
+    -- actual owners, even when a different member or project is selected.
+    for _,live in ipairs(v.sidebar_sessions or {}) do
+        if live.waiting then requests[live.id]=true end
+        if live.running then running[live.id]=true end
+    end
+    for _,t in ipairs(s.tabs or {}) do
+        if t.here and t.online and t.session then
+            local status=string.lower(t.session_status or "")
+            tabs[t.session]=t
+            if roles.needs_reply(status) then requests[t.session]=true end
+            if roles.working(status) then running[t.session]=true end
+        end
+    end
     local device="jcode-"..s.name
+    local active_cwd=if s.managed and v.sidebar_catalog then nil else v.working_dir
     local function add(path)
         if not path or path=="" then return nil end
         if not seen[path] then
@@ -68,15 +83,17 @@ local function project(s)
         if found[row.id] then return end
         found[row.id]=true
         local here=row.id==v.session_id
-        local cwd=row.working_dir or (if here then v.working_dir else nil)
-        local updated=math.floor((row.updated_at_ms or row.archived_at_ms or 0)/1000)
-        local seat=s.seat_by_session and s.seat_by_session[row.id]
-        local status=string.lower(row.swarm_status or row.status or "")
+        local cwd=row.working_dir or (if here then active_cwd else nil)
+        local updated=(row.updated_at_ms or row.archived_at_ms or 0)/1000
+        local tab=tabs[row.id]
+        local seat=(s.seat_by_session and s.seat_by_session[row.id]) or (tab and tab.role)
+        local status=string.lower(row.status or "")
+        local swarm=string.lower(row.swarm_status or "")
         local activity=string.lower((seat and seat.status) or "")
-        local waiting=requests[row.id] or roles.needs_reply(status) or roles.needs_reply(activity)
-        local busy=(here and v.running) or roles.working(status) or roles.working(activity)
+        local waiting=requests[row.id] or roles.needs_reply(status) or roles.needs_reply(swarm) or roles.needs_reply(activity)
+        local busy=running[row.id] or (here and v.running) or roles.working(status) or roles.working(swarm) or roles.working(activity)
         local title=if row.title and row.title~="" and row.title~=row.id then row.title else row.agent_label or row.id
-        local role=roles.for_session(s,row.id,row.agent_label,row.parent_id,title)
+        local role=roles.for_session(s,row.id,(seat and seat.role) or row.agent_label,row.parent_id,title)
         title=roles.sidebar_title(title,row.id,role,seat)
         local c={id=row.id, title=title,project=add(cwd),cwd=cwd,device=device,
             role_name=if role and title~=role.name then role.name else nil,
@@ -86,6 +103,7 @@ local function project(s)
             provider_mark=if here then routes.mark(v.provider,v.model) else nil,
             status=if waiting then "input" elseif busy then "working" else nil,
             model=if here then v.model else nil, branch=if here then s.workspace.branch else nil}
+        c.tab_status=roles.tab_status(tab,c.status)
         if row.archived then
             table.insert(archived,c)
             return
@@ -111,36 +129,43 @@ local function project(s)
         for _,row in ipairs(v.sidebar_catalog or v.catalog) do remember(row) end
         if s.managed and v.sidebar_catalog then
             for _,row in ipairs(v.catalog or {}) do
-                if row.id==v.session_id then remember(row) end
+                -- Only the personal catalog can give an off-page seat a
+                -- project. The seat's private cwd disappears on blur.
+                if row.id==v.session_id and not by_id[row.id] then
+                    remember({id=row.id,title=row.title,agent_label=row.agent_label})
+                end
             end
         end
         if not s.managed or v.sidebar_catalog then
+            for _,live in ipairs(v.sidebar_sessions or {}) do
+                local row=remember(live)
+                if row then row.working_dir=live.working_dir or row.working_dir end
+            end
             -- The active catalog may omit a tab outside its first page.
             -- Only overlay sessions from this connection's own machine.
             for _, t in ipairs(s.tabs or {}) do
-                if t.here and (t.online or t.parked) and not t.managed then
+                if t.here and (t.online or t.parked) then
                     add(t.cwd)
                     local item=remember({id=t.session,title=t.title,working_dir=t.cwd,agent_label=t.agent_label})
                     if item then
+                        if not item.title or item.title=="" then item.title=t.title end
                         item.working_dir=t.cwd or item.working_dir
-                        item.status=t.session_status or item.status
                         if not item.agent_label or item.agent_label=="" then item.agent_label=t.agent_label end
                     end
                 end
             end
         end
-        if not s.managed then
-            for _,w in ipairs(v.workers or {}) do
+        if not s.managed or v.sidebar_workers then
+            for _,w in ipairs(v.sidebar_workers or v.workers or {}) do
                 local r=remember({id=w.session_id,title=w.agent_label,working_dir=w.working_dir})
                 if r then
                     r.parent_id=w.parent_session_id or r.parent_id
                     r.swarm_status=w.status
                     if w.agent_label and w.agent_label~="" then r.agent_label=w.agent_label end
-                    r.status=w.status
                 end
             end
         end
-        local current=remember({id=v.session_id,working_dir=v.working_dir})
+        local current=remember({id=v.session_id,working_dir=active_cwd})
         if s.managed and current and (not current.title or current.title=="" or current.title==current.id) then
             -- An attached OpenRig chat can have no catalog. Its own tab
             -- already has the verified seat label for this connection.
@@ -341,22 +366,40 @@ function M.install()
     end)
 end
 function M.connection()
-    local function start()return j().can_start_jcode and j().status=="Offline"end
-    local function label()return if start() then "Start Jcode" else "Connect to Jcode"end
-    return ui.row {w_full=true,h=30,shrink=0,pl="$space.2",pr="$space.1",gap="$zeron.space.tight",items="center",
-        rounded="$radius.lg",bg=function()return if j().online then "$zeron.secondary.bg" else "$zeron.tone.accent.wash" end,color=function()return if j().online then "$text.secondary" else "$zeron.tone.accent.ink" end,
-        ds.Icon {name="remote-server",size=13},
-        ui.button {id="connect",label=label,grow=1,min_w=0,h_full=true,cursor="pointer",items="center",
-            on_click=function(e)
-                if j().online then show("Hosts")
-                elseif start() then
-                    -- A second click on Connect must not start a process.
-                    if not e or (e.clicks or 1)==1 then fire("start_jcode")end
-                elseif j().status~="Connecting" then fire("connect")end
-            end,
-            ui.text {function()local s=state:get() return if s.j.online then "Jcode · "..s.name elseif s.j.status=="Recovering" then "Reconnecting…" elseif s.j.status=="Connecting" then "Connecting…" else label() end,
-              text_size="$font.size.xs",weight="$font.weight.medium",grow=1,min_w=0,truncate=true}},
-        ds.IconButton {icon="list",label="Choose host",size="sm",tone="quiet",on_click=function()show("Hosts")end}}
+    local function start() return j().can_start_jcode and j().status=="Offline" end
+    local function choose() show("Hosts") end
+    local function connect(e)
+        if j().online then choose()
+        elseif start() then
+            if not e or (e.clicks or 1)==1 then fire("start_jcode") end
+        elseif j().status~="Connecting" and j().status~="Recovering" then fire("connect") end
+    end
+    local function host()
+        local s=state:get()
+        return if (s.j.machine or {}).transport=="This Mac" or s.name=="This Mac" then "Local" else s.name or "Local"
+    end
+    local function caption()
+        if j().online then return host() end
+        if start() then return "Start Jcode" end
+        if j().status=="Recovering" then return "Reconnecting…" end
+        if j().status=="Connecting" then return "Connecting…" end
+        return if host()=="Local" then "Connect to Jcode" else "Connect to "..host()
+    end
+    local function label() return if j().online then "Choose host" else caption() end
+    return ui.row {grow=1,min_w=0,h=30,items="center",gap="$zeron.space.hair",
+        ui.button {id="connect",label=label,grow=1,min_w=0,h_full=true,px="$space.1",
+            rounded="$radius.lg",cursor="pointer",items="center",direction="row",gap="$space.2",
+            bg=function()return if panel:get()=="Hosts" then "$zeron.secondary.bg" else "#00000000" end,
+            hover={bg="$hover"},on_click=connect,
+            ui.presence(host,function(seed) return require("@ds/avatar"){seed=seed,size=20,label=seed} end),
+            ui.text {caption,text_size="$font.size.sm",weight="$font.weight.medium",grow=1,min_w=0,truncate=true,
+                color=function()return if j().online then "$text.primary" else "$zeron.tone.accent.ink" end},
+            ui.show(function()return j().online end,function()
+                return ds.Icon {name="alt-arrow-down",size=13,color="$text.secondary"}
+            end)},
+        ui.show(function()return not j().online end,function()
+            return ds.IconButton {icon="alt-arrow-down",label="Choose host",size="sm",tone="quiet",on_click=choose}
+        end)}
 end
 function M.controls(size)
     return ui.row {gap="$zeron.island.gap",items="center",

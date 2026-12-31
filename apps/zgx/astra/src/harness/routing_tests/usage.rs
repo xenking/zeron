@@ -27,9 +27,20 @@ fn usage() -> Value {
     };
     json!({"ev":"account_usage",
     "anthropic":[snapshot("work")],
+    "providers":[
+        {"provider_name":"private@other.test","error":false,
+        "account":{"provider":"openai","label":"work","display_name":"hidden@mail.test","plan":"Team","kind":"credits"},
+        "limits":[{"name":"Fast (5h)","usage_percent":37.25}],
+        "credits":{"unit":"usd","state":"known","balance":42.5,"limit":100,"resets_at":"2030-01-01T00:00:00Z"}},
+        {"provider_name":"OpenCode Go (API key) [work]","error":false,
+        "limits":[{"name":"Monthly","usage_percent":84.5},{"name":"invalid","usage_percent":-1}]},
+        {"provider_name":"unrelated@hidden.test","error":false,"limits":[],"credits":{"unit":"credits","state":"known","balance":55}},
+        {"provider_name":"Other","error":false,"limits":[],
+        "account":{"provider":"openai","label":"foreign","display_name":"private@other.test","kind":"subscription"}}
+    ],
     "openai":[
         {"label":"work","email":"hidden@mail.test","exhausted":false,
-        "primary_label":"5-hour","five_hour_ratio":0.5,"five_hour_resets_at":"2030-01-01T00:00:00Z",
+        "banked_resets":3,"banked_usable":1,"primary_label":"5-hour","five_hour_ratio":0.5,"five_hour_resets_at":"2030-01-01T00:00:00Z",
         "secondary_label":"7d","seven_day_ratio":0.125,"seven_day_resets_at":"not a date",
         "additional_windows":[{"label":"Spark (5h)","usage_ratio":1.0},
             {"label":"invalid","usage_ratio":1.5},{"label":"some@hidden.test","usage_ratio":0.8}]},
@@ -99,6 +110,12 @@ fn check_refresh(
                             ]})
                         }
                         "ping" => json!({"ev":"pong"}),
+                        "get_routing_view" => json!({"ev":"routing_view","view":{
+                            "mode":"auto","paid":"off","api_keys":[{"provider":"opencode-go","keys":[{
+                                "account":"opencode-go:work","source":"stored","active":true,"routed":true,
+                                "windows":[{"window":"month","unit":"percent","used":84.5}]
+                            }]}]
+                        }}),
                         "get_account_usage" => {
                             ready.send(()).unwrap();
                             go.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -127,7 +144,10 @@ fn check_refresh(
             done(w);
             let methods = peer.join().unwrap();
             if host == "test" {
-                assert_eq!(methods, ["hello", "ping", "get_account_usage"]);
+                assert_eq!(
+                    methods,
+                    ["hello", "ping", "get_account_usage", "get_routing_view"]
+                );
             } else {
                 assert_eq!(methods, ["hello", "ping"]);
             }
@@ -226,8 +246,27 @@ fn explicit_refresh_only_publishes_exact_oauth_windows_and_keeps_chat_responsive
             assert_eq!(openai[1].used, 12.5);
             assert_eq!(openai[1].resets_at, None);
             assert_eq!(openai[2].window, "Spark (5h)");
+            let reports = &w.view.account_reports;
+            let team = reports
+                .iter()
+                .find(|r| r["account"] == "openai:work")
+                .unwrap();
+            assert_eq!(team["credits"]["balance"], 42.5);
+            assert_eq!(team["credits"]["resets_at"], 1893456000);
+            assert_eq!(team["windows"][0]["used"], 37.25);
+            assert_eq!(team["banked"], 3);
+            assert_eq!(team["usable"], 1);
+            assert_eq!(team["plan"], "Team");
+            assert_eq!(reports[0]["provider"], "OpenCode Go (API key) [work]");
+            assert!(reports[0]["account"].is_null());
+            assert_eq!(reports[0]["windows"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                w.view.routing["api_keys"][0]["keys"][0]["windows"][0]["used"],
+                84.5
+            );
             let public = json!(w.view).to_string();
             for secret in [
+                "foreign",
                 "other.test",
                 "example.org",
                 "mail.test",
@@ -239,6 +278,7 @@ fn explicit_refresh_only_publishes_exact_oauth_windows_and_keeps_chat_responsive
             w.view.routes.clear();
             w.usage_catalog();
             assert!(w.view.account_windows.is_empty());
+            assert!(w.view.account_reports.is_empty());
             assert!(!w.view.account_usage_available);
             assert_eq!(w.view.details["message"], "No cached OAuth limits.");
             assert_eq!(w.view.details["data"]["openai"], json!([]));
@@ -309,5 +349,25 @@ fn read_only_and_managed_cannot_trigger_provider_network_calls() {
             assert!(w.command(Command::RefreshAccountUsage).is_err());
             assert!(!w.view.account_usage_loading);
         }
+    });
+}
+
+#[test]
+fn api_key_only_catalog_can_refresh_without_any_oauth_route() {
+    exercise(|w| {
+        w.client
+            .capabilities
+            .push("openrig_self_host_id=test".into());
+        w.usage_profile = Some(Profile::Local {
+            socket: "/unused".into(),
+        });
+        w.view.routes = serde_json::from_value(json!([{
+            "provider":"OpenCode Go", "model":"deepseek", "api_method":"opencode-go",
+            "account":"opencode-go", "available":true, "detail":"API key"
+        }]))
+        .unwrap();
+        w.usage_catalog();
+        assert!(w.view.account_usage_available);
+        assert!(w.session.usage.is_none());
     });
 }

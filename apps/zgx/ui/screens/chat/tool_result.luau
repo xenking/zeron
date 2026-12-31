@@ -67,7 +67,12 @@ local function presentation(row)
 	return item
 end
 
-function M.render(block)
+function M.ownsImages(block, media)
+	return block and block.kind == "jcode_tool" and expanded:get()[block.id] == "result"
+		and Results.ownsImages(block.row, media)
+end
+
+function M.render(block, pictures, media)
 	local first = block:peek()
 	local owner, key = first.token, first.id
 	local now = ui.computed(function() return block:get().row end)
@@ -112,7 +117,7 @@ function M.render(block)
 					else ui.column { w_full = true, h = 240, Diff { raw = result.diff } },
 				}
 			end
-			return Results.detail({button = button}, now, turn, true)
+			return Results.detail({button = button}, now, turn, true, pictures, media)
 		end, { w_full = true }),
 	}
 end

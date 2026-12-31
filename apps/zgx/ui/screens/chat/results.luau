@@ -202,36 +202,16 @@ local function scriptLabel(args)
     return if #names > 0 then table.concat(names, " + ") else "Run script"
 end
 
--- Batch inputs predate the receipt extension. List these as requests only,
--- without attributing a duration, outcome or result to an unrecorded call.
-local function requestedCalls(args)
-    local items = {}
-    if type(args) ~= "table" or type(args.tool_calls) ~= "table" then return items end
-    for i, req in ipairs(args.tool_calls) do
-        if i > 10 then break end
-        if type(req) ~= "table" or type(req.tool) ~= "string" or not icons[nameOf(req.tool)] then continue end
-        local fields = if type(req.parameters) == "table" then req.parameters else req
-        local step = {tool=req.tool, requested=true, intent=req.intent or fields.intent}
-        for _, key in ipairs({"file_path", "path", "command", "cmd"}) do
-            if type(fields[key]) == "string" then
-                step.subject = {key=key, value=fields[key]}
-                break
-            end
-        end
-        table.insert(items, step)
-    end
-    return items
-end
-
 local function receipt(step)
     local name = nameOf(step.tool)
-    local args = {intent = step.intent, action = step.action}
+    local args = table.clone(step.input or {})
+    args.intent, args.action = step.intent or args.intent, step.action or args.action
     local field = step.subject or {}
-    if field.key then args[field.key] = field.value
-    elseif name == "bash" then args.command = step.preview end
+    if field.key then args[field.key] = args[field.key] or field.value
+    elseif name == "bash" and not args.command then args.command = step.preview end
     local label = title(name, args, step.status == "running", step.requested or failed(step))
     if label == "" then label = intent(step.target) or "" end
-    return {name = name, icon = iconOf(name), title = label, failed = failed(step),
+    return {name = name, icon = if step.image then "gallery" else iconOf(name), title = label, failed = failed(step),
         state = if step.requested then "requested" else nil,
         running = step.status == "running", ms = step.duration_ms, start = step.started_at_ms}
 end
@@ -344,29 +324,69 @@ local function mono(value, id)
         line_height="$font.line.md", color="$text.primary", w_full=true, min_w=0, wrap=true, selectable=true}
 end
 
-local function receipts(now, report)
+local function mediaRow(image, pictures, media, header)
+    return ui.show(function() return image() ~= nil end, function()
+        return ui.row {w_full=true, min_w=0, items="center", gap="$space.2",
+            if pictures and media then ui.presence(function()
+                local entry, gallery = image(), media()
+                return if entry and entry.index and gallery then gallery.key .. "/" .. entry.index else nil
+            end, function()
+                return require("@app/screens/chat/history_media").toolImage(media(), pictures, image().index)
+            end) else nil,
+            ui.text {function()
+                local entry = image()
+                if not entry then return "" end
+                local prefix = if header and string.find(header(), entry.name, 1, true) then "" else entry.name .. " · "
+                return prefix .. entry.description .. (if entry.note then " · " .. entry.note else "")
+            end, literal=true, wrap=true, selectable=true, min_w=0, text_size="$font.size.sm", color="$text.secondary"},
+        }
+    end)
+end
+
+local function resultText(value, id)
+    return ui.show(function() return value() ~= "" end, function()
+        return ui.column {w_full=true, shrink=0, bg="$zeron.secondary.bg", rounded="$radius.md", p="$space.2",
+            mono(value, "tool-text-" .. id)}
+    end)
+end
+
+local function receipts(now, report, pictures, media)
     local id = now:peek().id
     local rows = ui.each(ui.computed(function()
         return report:get().calls
     end), function(_, index, item)
+        local key = id .. "-call-" .. index
         local info = ui.computed(function() return receipt(item:get()) end)
         local open = ui.use_state(false)
-        local function detail()
-            local x, parts = item:get(), {}
+        local detail = ui.computed(function()
+            local x = item:get()
+            if x.input then return Report.arguments(x.tool, x.input, true) end
             local field = x.subject or {}
-            if field.value then table.insert(parts, (field.key or "Value") .. ": " .. field.value) end
-            if x.preview and x.preview ~= field.value then table.insert(parts, x.preview) end
-            return table.concat(parts, "\n")
-        end
+            if field.key and field.value then
+                return Report.arguments(x.tool, {[field.key]=field.value}, true)
+            end
+            return x.preview or ""
+        end)
+        local function output() return item:get().output or "" end
         local function diagnostic()
-            local msg = item:get().diagnostic
-            return if msg and not string.find(now:get().text or "", msg, 1, true) then msg else ""
+            local x = item:get()
+            local msg = x.diagnostic
+            return if msg and not string.find(output(), msg, 1, true)
+                and not string.find(report:get().text, msg, 1, true) then msg else ""
         end
+        local function hasDetail() return detail:get() ~= "" or output() ~= "" end
         return ui.column {w_full=true, shrink=0,
-            M.header(id .. "-call-" .. index, info, function() open:toggle() end, function() return open:get() end,
-                nil, function() return detail() ~= "" end),
+            M.header(key, info, function() open:toggle() end, function() return open:get() end, nil, hasDetail),
             ui.show(function() return diagnostic() ~= "" end, function() return text(diagnostic, "danger") end),
-            ui.show(function() return open:get() and detail() ~= "" end, function() return mono(detail) end),
+            ui.show(function() return item:get().image ~= nil or (open:get() and hasDetail()) end, function()
+                return ui.column {w_full=true, min_w=0, shrink=0, pl="$space.5", gap="$space.1",
+                    mediaRow(function() return item:get().image end, pictures, media, function() return info:get().title end),
+                    ui.show(function() return open:get() and detail:get() ~= "" end, function()
+                        return mono(function() return detail:get() end, "tool-input-" .. key)
+                    end),
+                    ui.show(open, function() return resultText(output, key) end),
+                }
+            end),
         }
     end, {w_full=true})
     return ui.show(function() return #report:get().calls > 0 end, function()
@@ -378,7 +398,7 @@ local function receipts(now, report)
     end)
 end
 
-local function actions(id, copy, link, source, toggle, raw)
+local function actions(id, original, link, source)
     local menu = ui.use_state(false)
     local function action(label, icon, click)
         return Menu.Row {label=label, icon=icon, role="button", on_click=function()
@@ -392,7 +412,7 @@ local function actions(id, copy, link, source, toggle, raw)
             label="Tool actions", tooltip="Tool actions", on_click=function() menu:toggle() end},
         build=function()
             return ui.column {w_full=true, p="$space.1",
-                action("Copy result","copy",copy),
+                action("Copy original","copy",original),
                 ui.show(function() return link() ~= nil end,function()
                     return action("Copy result link","paperclip",function()
                         local ref = link()
@@ -402,14 +422,21 @@ local function actions(id, copy, link, source, toggle, raw)
                 ui.show(function() return source() ~= "" end,function()
                     return action("Copy source","file-code",function() ui.clipboard.write(source()) end)
                 end),
-                action(if raw:peek() then "Formatted output" else "Raw output","document",toggle),
             }
         end,
     })
 end
 
-function M.detail(c, now, turn, inline)
-    local open, full = ui.use_state(inline == true), ui.use_state(false)
+function M.ownsImages(row, media)
+    if not media or #media.entries == 0 or #(row.images or {}) ~= #media.entries then return false end
+    local d = row.detail or {}
+    local name = nameOf(d.name or (d.tool or {}).name)
+    if name ~= "read" and name ~= "batch" then return false end
+    return Report.display(row, name, nil, input(row), media).bound
+end
+
+function M.detail(c, now, turn, inline, pictures, media)
+    local open = ui.use_state(inline == true)
     local function tool() return now:get().role == "tool" end
     local original = desktop:peek()
     local owner, host, session = original.token, original.j.host_id, original.j.session_id
@@ -448,7 +475,7 @@ function M.detail(c, now, turn, inline)
     local function output(row)
         local data = expanded()
         if data and data.text then return data.text end
-        return if full:get() or row.role ~= "tool" then row.text or "" else Report.body(row)
+        return if row.role ~= "tool" then row.text or "" else Report.body(row)
     end
     local function chips()
         local items = {}
@@ -468,27 +495,20 @@ function M.detail(c, now, turn, inline)
         local src = value.code or value.script or value.source or value.js or value.command or value.cmd
         return if type(src) == "string" then src else ""
     end
-    local function fields()
-        local value = args:get()
-        if type(value) == "string" then return value end
-        if type(value) ~= "table" then return ui.json.encode(value) end
-        local parts = {}
-        for key, v in pairs(value) do
-            local item = if type(v) == "string" then v else ui.json.encode(v)
-            table.insert(parts, tostring(key) .. (if string.find(item, "\n", 1, true) then "\n" else "  ") .. item)
-        end
-        table.sort(parts)
-        return table.concat(parts, "\n")
-    end
+    local fields = ui.computed(function()
+        local d = now:get().detail or {}
+        return Report.arguments(nameOf(d.name or (d.tool or {}).name), args:get(), inline)
+    end)
     local function link()
         return if allowed() then now:get().result_ref else nil
     end
     local function copy() ui.clipboard.write(output(now:peek())) end
-    local function toggleRaw() full:toggle() end
+    local function copyOriginal()
+        ui.clipboard.write((expanded() or {}).text or now:peek().text or "")
+    end
     local function disclosure()
         return ui.show(function()
-            local value = args:get()
-            return value ~= nil and (type(value) ~= "table" or next(value) ~= nil)
+            return fields:get() ~= ""
         end, function()
             local function label() return if source() ~= "" then "Source" else "Arguments" end
             return ui.button {id="tool-arguments-" .. id, label=label, expanded=arguments,
@@ -505,14 +525,10 @@ function M.detail(c, now, turn, inline)
             local row = now:get()
             local d = row.detail or {}
             local name = nameOf(d.name or (d.tool or {}).name)
-            local result = Report.display(row, name, (expanded() or {}).text)
-            if name == "batch" and #result.calls == 0 and (calls(row).codemode_calls_omitted or 0) == 0 then
-                result.calls = requestedCalls(args:get())
-            end
-            return result
+            return Report.display(row, name, (expanded() or {}).text, args:get(), if media then media() else nil)
         end)
         local function displayed()
-            return if full:get() then output(now:get()) else report:get().text
+            return report:get().text
         end
         local function metadata()
             local d, parts = now:get().detail or {}, {}
@@ -532,7 +548,8 @@ function M.detail(c, now, turn, inline)
             return if message and not string.find(row.text or "", message, 1, true) then message else ""
         end
         local body = ui.column {w_full=true, min_w=0, shrink=0, gap="$space.1",
-            ui.show(arguments, function() return mono(fields) end),
+            ui.show(arguments, function() return mono(function() return fields:get() end, "tool-input-" .. id) end),
+            mediaRow(function() return report:get().image end, pictures, media),
             ui.show(function() return (calls(now:get()).codemode_calls_omitted or 0) > 0 end,function()
                 return text(function() return "Call details omitted by Jcode · " .. (calls(now:get()).codemode_calls_omitted or 0) end)
             end),
@@ -548,10 +565,7 @@ function M.detail(c, now, turn, inline)
                     return "Full output unavailable for this session."
                 end)
             end),
-            ui.show(function() return displayed() ~= "" end, function()
-                return ui.column {w_full=true, shrink=0, bg="$zeron.secondary.bg", rounded="$radius.md", p="$space.2",
-                    mono(displayed, "tool-text-" .. id)}
-            end),
+            resultText(displayed, id),
             ui.show(function() return metadata() ~= "" end,function() return text(metadata, "tertiary") end),
         }
         if not inline then return ui.column {w_full=true, receipts(now, report), body} end
@@ -560,7 +574,7 @@ function M.detail(c, now, turn, inline)
         return ui.scroll {id="tool-output-" .. id, w_full=true, min_w=0, offset=offset, shrink=0,
             max_h=280, fade={8, 10}, fade_overflow=true,
             ui.column {w_full=true, min_w=0, shrink=0, gap="$space.1",
-                receipts(now, report),
+                receipts(now, report, pictures, media),
                 ui.column {w_full=true, min_w=0, shrink=0, pl="$space.5", body},
             },
         }
@@ -583,7 +597,7 @@ function M.detail(c, now, turn, inline)
         ui.row {w_full=true, gap="$space.1", flex_wrap=true, items="center", shrink=0, pl=if inline then "$space.5" else nil,
             if inline then disclosure() else ui.show(tool,function()
                 return c.button(function() return if open:get() then "Collapse" else "Show result" end,
-                    function() open:toggle() arguments:set(false) full:set(false) stored:set(nil) end, "secondary")
+                    function() open:toggle() arguments:set(false) stored:set(nil) end, "secondary")
             end),
             if inline then nil else ui.show(function() return not tool() or open:get() end,function()
                 return c.button("Copy result", copy)
@@ -605,22 +619,19 @@ function M.detail(c, now, turn, inline)
             if inline then nil else ui.show(function()
                 return tool() and open:get() and not (expanded() or {}).text and #Report.body(now:get()) < #now:get().text
             end, function()
-                return c.button(function()
-                    if full:get() then return "Report only" end
-                    return if now:get().result_ref then "Show receipt" else "Full output"
-                end, toggleRaw)
+                return c.button("Copy original",copyOriginal)
             end),
             if turn then ui.show(function() return now:get().turn_diff == true end, function()
                 return c.button("Turn diff",turn)
             end) else nil,
             if inline then ui.div {grow=1, min_w=0} else nil,
-            if inline then actions(id, copy, link, source, toggleRaw, full) else nil,
+            if inline then actions(id, copyOriginal, link, source) else nil,
         },
         if inline then nil else ui.show(function() return not tool() or open:get() end, function()
             if not tool() then return text(function() return output(now:get()) end, "primary") end
             return ui.column {w_full=true, min_w=0, shrink=0, gap="$space.1",
                 content(),
-                ui.show(function() return args:get() ~= nil end, function()
+                ui.show(function() return fields:get() ~= "" end, function()
                     return ui.row {w_full=true, gap="$space.1", flex_wrap=true,
                         ui.show(function()return source() ~= "" end,function()
                             return c.button("Copy source",function() ui.clipboard.write(source()) end)

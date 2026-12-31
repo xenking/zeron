@@ -110,9 +110,17 @@ fn r1_split_trace_diff_preserves_other_draft_and_layout() {
         (edit.turn.clone().unwrap(), edit.id.clone())
     };
     let before = trace(root, "Trace").len();
-    ui.app.click(&format!("#turn-trace-{turn}"));
+    // The live question must not inject a premature completion marker.
+    // The header still reaches its exact tool and diff through Session trace.
+    assert!(ui.app.find(&format!("#turn-trace-{turn}")).is_none());
+    ui.app.click("#trace-open");
     ui.settle(|d| d.tab().trace.open);
     ui.app.frames(24);
+    if ui.app.find(&format!("#trace-row-{edit}")).is_none() {
+        ui.app.click(&format!("#trace-tree-{turn}"));
+        ui.settle(|_| true);
+        ui.app.frames(24);
+    }
     ui.app.click(&format!("#trace-row-{edit}"));
     ui.settle(|_| true);
     ui.app.frames(24);
@@ -148,6 +156,7 @@ fn r1_split_trace_diff_preserves_other_draft_and_layout() {
     ui.app.frames(34);
     assert!(ui.app.find(back_to_result).is_none());
     assert!(ui.app.find(r#"role:button "Tool actions""#).is_some());
+    assert!(ui.app.tree().contains("Session trace"));
     ui.app.click("#trace-resume");
     ui.settle(|d| d.tab().trace.open);
     ui.app.frames(24);
@@ -157,6 +166,8 @@ fn r1_split_trace_diff_preserves_other_draft_and_layout() {
     );
     ui.app.click("#trace-back");
     ui.settle(|d| !d.tab().trace.open);
+    ui.app.frames(16);
+    assert!(ui.app.find("#trace-resume").is_none());
     viewport.set((1320., 846.));
     ui.app.ui.scene.borrow_mut().resize(1320., 846.);
     ui.app.frames(54);

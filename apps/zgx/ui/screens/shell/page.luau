@@ -348,7 +348,7 @@ return function(props: Props): Node
 			if splits.dragging:get() then
 				return held:get()
 			end
-			return near() and (#splits.members:get() >= 2 or #splits.tabs:get() > 1)
+			return near() and (#splits.members:get() >= 2 or (not jcode and #splits.tabs:get() > 1))
 		end
 		local face: { [any]: any } = {
 			class = "pane-grip",

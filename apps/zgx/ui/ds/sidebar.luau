@@ -43,6 +43,7 @@ export type Session = {
 	role_emoji: string?,
 	role_color: string?,
 	status: status.Kind?,
+	tab_status: status.Kind?,
 	time: (number | string)?,
 	agent: Mark.Name?,
 	device: string?,
@@ -111,6 +112,7 @@ export type Props = {
 	before_catalog: { keys: () -> { string }, row: (string) -> Node }?,
 	activity: State<boolean>?,
 	on_activity_settings: (() -> ())?,
+	user_control: Node?,
 	on_user: (() -> ())?,
 	user_open: (() -> boolean)?,
 	on_settings: (() -> ())?,
@@ -1067,6 +1069,13 @@ return ui.component(function(props: Props): Node
 		local row = ui.computed(function(): Session
 			local all = index:get()
 			last = all.by_id[s.id] or all.archived[s.id] or last
+			-- Projects mirrors the group tab. Active and its counter use
+			-- the underlying session state, counting each owner once.
+			if last.tab_status and last.tab_status ~= last.status and not (props.active_only and props.active_only:get()) then
+				local shown = table.clone(last)
+				shown.status = last.tab_status
+				return shown
+			end
 			return last
 		end)
 		return function(): Session
@@ -1705,9 +1714,18 @@ return ui.component(function(props: Props): Node
 		local needs_input: { [Group]: boolean } = {}
 		for i, g in groups do
 			rank[g] = i
-			local first = listed(g.sessions)[1]
+			local members = listed(g.sessions)
+			local first = members[1]
 			needs_input[g] = waiting(first)
 			newest[g] = if first then age_at(first, made, now) else math.huge
+			-- A tree is parent-first, so its first row need not be
+			-- the newest chat or the one with a pending question.
+			if props.waiting_first then
+				for _, member in members do
+					needs_input[g] = needs_input[g] or waiting(member)
+					newest[g] = math.min(newest[g], age_at(member, made, now))
+				end
+			end
 		end
 		if #groups > 1 then
 			table.sort(groups, function(a: Group, b: Group): boolean
@@ -1717,6 +1735,8 @@ return ui.component(function(props: Props): Node
 				if newest[a] ~= newest[b] then
 					return newest[a] < newest[b]
 				end
+				-- Equal or absent timestamps must not depend on tab order.
+				if props.waiting_first then return a.key < b.key end
 				return rank[a] < rank[b]
 			end)
 		end
@@ -3998,7 +4018,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 		local function name(): string
 			return who().name
 		end
-		local you = row {
+		local you = props.user_control or row {
 			name = name,
 			on_click = props.on_user,
 			selected = props.user_open,
@@ -4629,7 +4649,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 				else function(): number
 					return ui.raw(top_inset() + 4, "the title bar's strip over it, then its own inset")
 				end,
-			gap = "$space.2",
+			gap = if props.catalog_bar then "$zeron.space.hair" else "$space.2",
 			top,
 		}
 		if props.notice then

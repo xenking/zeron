@@ -42,8 +42,7 @@ local function publicReply(text)
 	return nil
 end
 
--- A failed receipt may be folded only when the final trace includes a
--- visible failure count and a shortcut to those errors.
+-- Failures are inspected in Full, including when work is expanded.
 local function toolState(detail)
 	local tool = detail.tool or {}
 	local receipt = detail.receipts or tool
@@ -72,7 +71,7 @@ function M.visible(row)
 		local body = publicReply(row.text)
 		if body ~= nil then
 			return body:find("%S") ~= nil or (row.images and #row.images > 0)
-				or (detail.files and #detail.files > 0) or row.trace ~= nil, body
+				or (detail.files and #detail.files > 0), body
 		end
 	end
 	if role ~= "tool" or row.html_report or (row.images and #row.images > 0)
@@ -123,20 +122,44 @@ local function publicRows(j, clean)
 				row = table.clone(row)
 				row.text = body
 			end
-			if not (row.text or ""):find("%S") and not row.images and not d.files and not row.trace
-				and not (j.running and row == j.rows[#j.rows]) then continue end
+			if not (row.text or ""):find("%S") and #(row.images or {}) == 0 and #(d.files or {}) == 0
+				and not (j.running and row.id == j.rows[#j.rows].id) then continue end
 		end
 		table.insert(result, row)
 	end
 	return events.project(result, clean)
 end
 
--- Trace ownership comes from Jcode, including for historical status=unknown.
--- Only fold the contiguous work preceding a final answer. A user, decision,
--- error, independent media or a live step always breaks the run.
+-- The journal follows the latest assistant packet while work is in flight.
+-- Only a final reply can own an inline disclosure. Keep the original trace
+-- available to the timeline, never transfer its timing to another message.
+local function finalReplies(rows, running)
+	local final, atEnd = {}, not running
+	for i = #rows, 1, -1 do
+		local row = rows[i]
+		local role, d = string.lower(row.role), row.detail or {}
+		local t = row.trace or {}
+		local reply = role == "assistant" or (role == "tool" and (d.tool or {}).name == "user_response")
+		if atEnd and reply and (row.text or ""):find("%S") and not d.command
+			and t.status ~= "running" and t.status ~= "waiting" and t.status ~= "queued" then
+			final[i] = true
+		elseif row.trace then
+			rows[i] = table.clone(row)
+			rows[i].trace = nil
+			rows[i].grouped = true
+		end
+		if prompt(role) then atEnd = true
+		elseif not (row.event and row.event.full_only) then atEnd = false end
+	end
+	return final
+end
+
+-- A tool's preview belongs with its receipt. Decisions, independent
+-- attachments, reports and live work remain visible outside the fold.
 local function canFold(row)
 	local role, d = string.lower(row.role), row.detail or {}
-	if row.trace or d.ask or (row.images and #row.images > 0) or (d.files and #d.files > 0) or row.html_report then return false end
+	if row.trace or d.ask or row.html_report or (d.files and #d.files > 0) then return false end
+	if role ~= "tool" and row.images and #row.images > 0 then return false end
 	if row.event then return row.event.full_only end
 	if role == "assistant" then return not d.command end
 	if role ~= "tool" then return false end
@@ -148,12 +171,8 @@ end
 function M.rows(j, scope, reveal)
 	local clean = M.enabled(j, scope)
 	local rows, open = publicRows(j, clean), unfolded:get()
-	local result, first, lastPrompt, receipt, failed = {}, 1, 0, false, false
-	if j.running then
-		for i = #rows, 1, -1 do
-			if prompt(string.lower(rows[i].role)) then lastPrompt = i break end
-		end
-	end
+	local final = finalReplies(rows, j.running)
+	local result, first, receipt, failed = {}, 1, false, false
 	local function emit(a, b, all)
 		for k = a, b do
 			local row = rows[k]
@@ -162,20 +181,15 @@ function M.rows(j, scope, reveal)
 	end
 	for i, row in ipairs(rows) do
 		local role, trace = string.lower(row.role), row.trace
-		local nextRow = rows[i + 1]
-		local lastReply = not nextRow or prompt(string.lower(nextRow.role))
 		local fold, errorReceipt = canFold(row)
-		if fold and not (role == "assistant" and lastReply) then
+		if fold and not final[i] then
 			if errorReceipt then failed = true end
 			if role == "tool" and ((row.detail or {}).tool or {}).id then receipt = true end
 		else
 			local d = row.detail or {}
 			local duration = (d.stats or {}).duration_secs or d.observed_turn_secs
-			local finished = role == "assistant" and (row.text or ""):find("%S")
-				and not (j.running and i >= lastPrompt) and (not trace or
-					(trace.status ~= "running" and trace.status ~= "waiting" and trace.status ~= "queued"))
 			local covered = not failed or (trace and (trace.failures or 0) > 0)
-			if covered and finished and first < i and (trace or (lastReply and (duration or receipt))) then
+			if covered and final[i] and first < i and (trace or duration or receipt) then
 				local id = (trace and trace.turn) or row.id
 				local key = ui.json.encode({scope or j.session_id, id})
 				local expanded = open[key] == true

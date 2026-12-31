@@ -291,9 +291,15 @@ function M.picker(j,model)
         row.default=row.default or default
         return row
     end
-    for _,a in ipairs(routing.accounts or {}) do add(a.id,a.windows) end
+    for _,a in ipairs(routing.accounts or {}) do
+        local item=add(a.id,a.windows)
+        item.policy=({switch="Switch at limit",ask="Ask at limit",block="Block at limit"})[a.on_limit]
+    end
     for _,group in ipairs(routing.api_keys or {}) do
-        for _,k in ipairs(group.keys or {}) do add(k.account,k.windows,k.active) end
+        for _,k in ipairs(group.keys or {}) do
+            local item=add(k.account,k.windows,k.active)
+            item.provider=group.provider
+        end
     end
     for _,r in ipairs(j.routes or {}) do
         if not r.account then continue end
@@ -319,7 +325,12 @@ function M.picker(j,model)
             if string.find(r.detail,"(runtime-error",1,true) then row.reason="Waiting after a runtime error" end
         end
     end
+    for _,report in ipairs(j.account_reports or {}) do
+        if report.account and seen[report.account] then seen[report.account].report=report end
+    end
     for _,row in ipairs(rows) do
+        row.provider=row.provider or string.match(row.id,"^([^:]+)") or ""
+        row.report=seen[row.id].report
         row.windows=Accounts.windows(j,row.account)
         row.left=Accounts.remaining(row.windows)
         row.used=if row.left then 1-row.left else nil
@@ -334,12 +345,26 @@ function M.picker(j,model)
         row.active=serving(j,row.id)
         row.plan=if row.id==choice.pending then "Pending"
             elseif row.pinned and pin and pin.scope=="server" then "Server"
-            elseif row.active then "In use" elseif row.id==choice.account then "Next" else nil
+            elseif row.active then "In use" elseif row.pinned then "Pinned"
+            elseif row.id==choice.account then "Next" elseif row.default then "Default" else nil
         row.can_switch=row.available and canPin
         row.disabled=not row.can_switch
         local info=if row.id==choice.account then choice.reason else row.info
         row.reason=if not row.available then Accounts.mask(hold(row,model)) else nil
         row.detail=row.reason or Accounts.mask((if info and info~="" then info.." · " else "")..usage(row.windows))
+    end
+    return rows
+end
+
+-- Keep provider totals out of every list of selectable routing identities.
+function M.accounts(j)
+    local rows=M.picker(j,j.pending_model or j.model)
+    for i,report in ipairs(j.account_reports or {}) do
+        if not report.account and report.provider then
+            local name=Accounts.mask(report.provider)
+            table.insert(rows,{key="report/"..i.."/"..name,name=name,provider=name,report=report,
+                windows=Accounts.windows(j,nil,report),plan="Provider",disabled=true,can_switch=false})
+        end
     end
     return rows
 end
@@ -373,33 +398,46 @@ local function action(c,r)
     end)
 end
 
-function M.usage(c)
-    local list = ui.computed(function()
-        local j, rows = c.j(), {}
-        for _, a in ipairs(M.picker(j,j.model)) do
-            if a.windows and #a.windows>0 then table.insert(rows,a) end
+local function accountList(c, routing)
+    local q=ui.use_state("")
+    local list=ui.computed(function()
+        local matches={}
+        local needle=string.lower(q:get())
+        for _,a in ipairs(M.accounts(c.j())) do
+            local label=a.name.." "..a.provider.." "..(a.plan or "").." "..Accounts.note(a)
+            if string.find(string.lower(label),needle,1,true) then table.insert(matches,a) end
         end
-        return rows
+        return matches
     end)
     return column(
+        ds.TextField {value=q,placeholder="Search accounts or providers",input_id="account-search",w_full=true},
+        Accounts.refresh(c,if routing then "routing-refresh" else "usage-refresh"),
         ui.show(function()return #list:get()==0 end,function()
             return text(function()
-                local j=c.j()
-                if not j.session_id then return "Open a session to see usage." end
-                local d=j.details or {}
-                return if d.command=="usage" and d.message then d.message else "No cached limits."
+                if q:get()~="" then return "No matching accounts." end
+                return if c.j().session_id then "No accounts reported." else "Open a session to see usage."
             end)
         end),
-        ui.each(list,function(a,_,current)
+        ui.each(list,function(a,_,now)
             local mark=M.mark(a.provider)
-            return column(
-                row(if mark then ds.Mark {name=mark,bare=true,size=15} else nil,
-                    ds.Text {function()return current:get().name end, grow=1, min_w=0, truncate=true,
-                        style="body",weight="$font.weight.medium"},
-                    ui.show(function()return current:get().active end,function()return ds.Icon {name="check",size=14} end)),
-                Accounts.meters(function()return current:get() end))
-        end,{w_full=true,gap="$space.3",key=function(a)return a.key end}),
-        Accounts.refresh(c,"usage-refresh"))
+            local function current() return now:get() end
+            return Accounts.card(current,ui.column {w_full=true,px="$space.3",pt="$space.2",gap="$space.1",
+                ui.row {w_full=true,items="center",gap="$space.2",
+                    if mark then ds.Mark {name=mark,bare=true,size=16} else nil,
+                    ds.Text {function()
+                        local v=current()
+                        local name=if v.account then Accounts.mask(v.account) else v.name
+                        return name..(if v.active then " · Serving" elseif v.default then " · Default" elseif v.plan then " · "..v.plan else "")
+                    end,grow=1,min_w=0,wrap=true,style="body",weight="$font.weight.semibold"},
+                    if routing and a.account and a.available then action(c,a) else nil},
+                ui.show(function()return current().reason~=nil end,function()
+                    return text(function()return current().reason or "" end)
+                end)})
+        end,{w_full=true,gap="$space.2",key=function(a)return a.key.."/"..tostring(a.can_switch) end}))
+end
+
+function M.usage(c)
+    return accountList(c,false)
 end
 
 function M.routing(c)
@@ -411,17 +449,9 @@ function M.routing(c)
         ui.show(function()return #((c.j().routing or {}).problems or {})>0 end,function()
             return text(function()return Accounts.mask(table.concat((c.j().routing or {}).problems or {},"\n"))end)
         end),
-        each(function()local j=c.j() return M.picker(j,j.model)end,function(a,_,now)
-            return ui.row {w_full=true,items="start",py="$space.2",gap="$space.2",
-                ui.column {grow=1,min_w=0,basis=0,gap="$space.1",
-                    title(function()
-                        return Accounts.mask(a.account)..(if now:get().active then " · Serving" elseif now:get().default then " · Default" else "")
-                    end),
-                    text(function()local v=now:get() return v.reason or usage(v.windows)end)},
-                action(c,a)}
-        end,function(a)return a.key.."/"..tostring(a.can_switch)end),
+        accountList(c,true),
         each(function()return (c.j().routing or {}).budgets or {} end,function(a,_,now)
-            return column(title(a.name.." · "..a.scope), text(function()return window(now:get())end))
+            return column(title(Accounts.mask(a.name.." · "..a.scope)), text(function()return window(now:get())end))
         end,function(a)return a.scope.."/"..a.name end))
 end
 

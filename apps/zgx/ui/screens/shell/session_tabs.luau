@@ -24,7 +24,7 @@ end) else nil
 
 local TAB_H, SLOT, LABEL_MAX, TILE = 28, 20, 160, 20
 local SLIDE = { duration = 150, ease = "out(3)" }
-local FADE, FADE_RATE = 36, 12
+local FADE, FADE_RATE = if jcode then 12 else 36, 12
 local STACK = 3
 local FAN = { { x = 0, turn = -3 }, { x = 6, turn = 3 }, { x = 10, turn = 7 } }
 
@@ -38,7 +38,11 @@ end
 local function chat_of(id: string): any
     if jcode then
         local t=splits.tab(id)
-        if t then return {id=id,title=t.title,status=if t.waiting>0 then "waiting" elseif t.running then "working" else nil} end
+        if t then
+            local row = t.here and t.session and by_session:get()[t.session]
+            local status = roles.tab_status(t, row and row.status)
+            return {id=id,title=t.title,status=status}
+        end
         return nil
     end
 	for _, c in sessions.now:get().chats do
@@ -357,10 +361,10 @@ local function still_face(key: string): Node
 		h_full = true,
 		pl = ui.raw(4, "as far in as the tile is from its top"),
 		pr = ui.raw(4, "the tab's inset"),
-		gap = "$zeron.space.tight",
+		gap = if jcode then "$zeron.space.hair" else "$zeron.space.tight",
 		items = "center",
 		ui.div(places),
-		ds.FadeText { title(key), max_w = LABEL_MAX, min_w = 0, grow = 1, text_size = "$font.size.sm", weight = "$font.weight.medium" },
+		ds.FadeText { title(key), fade = if jcode then 6 else nil, max_w = LABEL_MAX, min_w = 0, grow = 1, text_size = "$font.size.sm", weight = "$font.weight.medium" },
 	}
 end
 
@@ -380,6 +384,14 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 		if jcode and require("@app/screens/rig").active() then return false end
 		local s = if jcode then chat_of(splits.focused:get()) else route.session:get()
 		return s ~= nil and splits.current_key() == id
+	end
+	local function close_button(): Node
+		return ds.IconButton {
+			label = "Close tab", tooltip = false, size = "sm", tone = "quiet",
+			w = SLOT, h = SLOT, rounded = "$radius.sm",
+			on_click = function() close(id) end,
+			ds.Icon { name = "close", size = 12 },
+		}
 	end
 	return ContextMenu {
 		label = ui.t("panel.tab.actions"),
@@ -421,9 +433,10 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 			selected = active,
 			h = TAB_H,
 			shrink = 0,
+			min_w = if jcode then 52 else nil,
 			pl = ui.raw(4, "as far in as the tile is from its top"),
 			pr = ui.raw(4, "the tab's inset"),
-			gap = "$zeron.space.tight",
+			gap = if jcode then "$zeron.space.hair" else "$zeron.space.tight",
 			items = "center",
 			rounded = "$radius.lg",
 			cursor = "pointer",
@@ -507,47 +520,46 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 			TabStrip.Wash(function(): boolean
 				return (hovered:get() or held:get()) and not active()
 			end),
-			tile(id),
+			-- Reuse the leading icon on hover. The close target never
+			-- clips the title, hides a question or moves adjacent tabs.
+			if jcode then ui.row {
+				relative = true, shrink = 0, items = "center",
+				ui.row { opacity = function() return if hovered:get() then 0 else 1 end, tile(id) },
+				ui.show(function() return hovered:get() end, function()
+					return ui.div { absolute = true, left = 0, top = 0, close_button() }
+				end),
+			} else tile(id),
 			ds.FadeText {
 				function(): string
 					return title(id)
 				end,
 				scroll_hover = if jcode then hovered else nil,
+				fade = if jcode then 6 else nil,
 				max_w = LABEL_MAX,
 				min_w = 0,
 				text_size = "$font.size.sm",
 				weight = "$font.weight.medium",
 			},
-			ui.row {
-				w = SLOT,
-				h = SLOT,
-				shrink = 0,
-				items = "center",
-				justify = "center",
-				ui.presence(function(): string
-					return if hovered:get() then "close" else tab_state(id) or ""
-				end, function(which: string): Node
-					if which == "" then
-						return ui.div {}
-					end
-					if which ~= "close" then
-						return ui.div { id = `session-tab-{id}-state`, SessionRow.state(which :: any) }
-					end
-					return ds.IconButton {
-						label = "Close tab",
-						tooltip = false,
-						size = "sm",
-						tone = "quiet",
-						w = SLOT,
-						h = SLOT,
-						rounded = "$radius.sm",
-						on_click = function()
-							close(id)
-						end,
-						ds.Icon { name = "close", size = 12 },
-					}
-				end, { shrink = 0 }),
-			},
+			ui.show(function() return not jcode or tab_state(id) ~= nil end, function()
+				return ui.row {
+					w = if jcode then 16 else SLOT,
+					h = SLOT,
+					shrink = 0,
+					items = "center",
+					justify = "center",
+					ui.presence(function(): string
+						return if not jcode and hovered:get() then "close" else tab_state(id) or ""
+					end, function(which: string): Node
+						if which == "" then
+							return ui.div {}
+						end
+						if which ~= "close" then
+							return ui.div { id = `session-tab-{id}-state`, SessionRow.state(which :: any) }
+						end
+						return close_button()
+					end, { shrink = 0 }),
+				}
+			end),
 		},
 	}
 end)

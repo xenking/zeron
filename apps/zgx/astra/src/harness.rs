@@ -478,7 +478,7 @@ pub struct View {
     pub capabilities: Vec<String>,
     pub catalog: SnapshotList<Session>,
     #[serde(skip)]
-    catalog_at: Option<Instant>,
+    pub(crate) catalog_at: Option<Instant>,
     pub session_id: Option<String>,
     pub working_dir: Option<String>,
     pub read_only: bool,
@@ -535,6 +535,7 @@ pub struct View {
     pub account_usage_loading: bool,
     pub account_usage_error: Option<String>,
     pub account_windows: HashMap<String, Vec<sdk::RoutingWindowView>>,
+    pub account_reports: Vec<Value>,
     pub route_decision: Value,
     pub effort: Option<String>,
     pub speed: Option<api::SpeedMode>,
