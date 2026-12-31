@@ -140,7 +140,10 @@ impl Profile {
 
     fn ping(client: JcodeClient) -> Result<JcodeClient> {
         let frame = client.request(ApiRequest::Ping).map_err(reason)?;
-        if frame.v != api::API_VERSION_MAJOR || !matches!(frame.event, ApiEvent::Pong) {
+        if frame.v != api::API_VERSION_MAJOR {
+            return Err(UNSUPPORTED_PROTOCOL.into());
+        }
+        if !matches!(frame.event, ApiEvent::Pong) {
             return Err("Expected a Harness v1 pong".into());
         }
         Ok(client)
@@ -409,7 +412,7 @@ fn can_discover(socket: &Path) -> bool {
     default_route(socket) && local_start::missing(socket)
 }
 
-const SDK_REVISION: &str = "a5b18b39d09d0f78476257462837d23091e8395d";
+pub(crate) const SDK_REVISION: &str = "a5b18b39d09d0f78476257462837d23091e8395d";
 const BUNDLE_075: &str = "cd555c0c089eacd5fac80b7bc21821fe98412150";
 const BUNDLE_074: &str = "3227174fa150bbedc6533988b0b3926a3af5ccee";
 const BUNDLE_073: &str = "0d3dd9499e3a1b3fb4adc9bcc37e1cb31f4169fc";
@@ -510,13 +513,17 @@ impl<R: BufRead> Read for HelloReader<R> {
                 .read_until(b'\n', &mut line)?;
             let hello: api::ServerFrame = serde_json::from_slice(&line)?;
             if hello.v != api::API_VERSION_MAJOR
-                || !line.ends_with(b"\n")
+                || matches!(&hello.event, ApiEvent::HelloOk { version, .. } if *version != api::API_VERSION_MAJOR)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    UNSUPPORTED_PROTOCOL,
+                ));
+            }
+            if !line.ends_with(b"\n")
                 || !matches!(
                     hello.event,
-                    ApiEvent::HelloOk {
-                        version: api::API_VERSION_MAJOR,
-                        ..
-                    } | ApiEvent::Error { .. }
+                    ApiEvent::HelloOk { .. } | ApiEvent::Error { .. }
                 )
             {
                 return Err(io::Error::new(

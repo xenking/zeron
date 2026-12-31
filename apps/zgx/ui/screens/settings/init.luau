@@ -18,6 +18,7 @@ if ui.shared("jcode",false):peek() then
     settings.add {id="voice",title="Voice",icon="microphone",group="Personal",view=services.voice}
     settings.add {id="jcode",title="Jcode",icon="remote-server",group="Workspace",before="appearance",view=services.workspace}
     settings.add {id="agent-controls",title="Agent controls",icon="shield-check",group="Workspace",before="appearance",view=require("@app/screens/shell/agent_controls").page}
+    settings.add {id="about",title="About",icon="info-square",group="Zeron",view=require("@app/screens/settings/jcode_about").view}
     return {}
 end
 

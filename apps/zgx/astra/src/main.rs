@@ -230,6 +230,18 @@ mod ui_tests;
 // Legacy optional services are not registered in the client. Their UI callers
 // need an explicit unavailable response, including while restoring appearance.
 fn shell_services(host: &ScriptHost) {
+    use zgx_script::Value;
+    host.shared(
+        "jcode.build",
+        Value::record([
+            ("version", Value::from(env!("CARGO_PKG_VERSION"))),
+            ("revision", Value::from(harness::SDK_REVISION)),
+            (
+                "protocol",
+                Value::Num(jcode_sdk::api::API_VERSION_MAJOR.into()),
+            ),
+        ]),
+    );
     #[cfg(target_os = "macos")]
     host.action("sound.play", |kind| {
         let zgx_script::Value::Str(kind) = kind else {

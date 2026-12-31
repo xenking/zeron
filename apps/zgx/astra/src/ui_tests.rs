@@ -296,6 +296,7 @@ fn native_markers_follow_message_ids_across_page_and_profile_changes() {
     assert_eq!(earlier.get(), 3);
 }
 
+mod about;
 mod composer_menu;
 mod file_mentions;
 mod layout;

@@ -47,6 +47,7 @@ mod trace;
 mod transcript;
 mod transport;
 pub use transport::Profile;
+pub(crate) use transport::SDK_REVISION;
 
 type Result<T = ()> = std::result::Result<T, String>;
 
@@ -463,6 +464,7 @@ impl<T: Serialize> Serialize for SnapshotList<T> {
 #[derive(Clone, Default, Serialize)]
 pub struct View {
     pub online: bool,
+    pub unsupported_protocol: bool,
     pub can_start_jcode: bool,
     pub generation: u64,
     pub server: String,
@@ -1074,6 +1076,7 @@ impl Harness {
 fn offline(generation: u64, message: String) -> View {
     View {
         generation,
+        unsupported_protocol: message == UNSUPPORTED_PROTOCOL,
         status: "Offline".into(),
         error: Some(message),
         ..View::default()
@@ -1552,6 +1555,7 @@ impl Worker {
 
 const PAIR_REVOKED: &str =
     "Access revoked. Pair this device again, then reopen Zeron with the updated profile.";
+const UNSUPPORTED_PROTOCOL: &str = "Incompatible Jcode protocol. Check the server version.";
 
 fn reason(error: sdk::Error) -> String {
     // OpenSSH diagnostics may include private paths, usernames or remote text.
@@ -1579,6 +1583,11 @@ fn reason(error: sdk::Error) -> String {
         .into();
     }
     match error.kind {
+        sdk::ErrorKind::Harness(api::ErrorCode::UnsupportedVersion)
+        | sdk::ErrorKind::Paired(sdk::PairedFailure::TooOld) => UNSUPPORTED_PROTOCOL.into(),
+        sdk::ErrorKind::Protocol if error.message.contains(UNSUPPORTED_PROTOCOL) => {
+            UNSUPPORTED_PROTOCOL.into()
+        }
         sdk::ErrorKind::Paired(sdk::PairedFailure::Revoked) => PAIR_REVOKED.into(),
         sdk::ErrorKind::Paired(sdk::PairedFailure::AtCapacity) => {
             "Host at capacity. Try again later.".into()

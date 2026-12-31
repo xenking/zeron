@@ -277,7 +277,30 @@ fn guarded_hello_rejects_wrong_major_before_catalog() {
     h.connect(profile);
     until(&mut h, |v| v.error.is_some());
     assert!(!h.view.online);
+    assert!(h.view.unsupported_protocol);
+    assert_eq!(h.view.error.as_deref(), Some(UNSUPPORTED_PROTOCOL));
     assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
+fn only_version_refusals_are_reported_as_an_incompatible_pair() {
+    for (kind, unsupported) in [
+        (
+            sdk::ErrorKind::Harness(api::ErrorCode::UnsupportedVersion),
+            true,
+        ),
+        (sdk::ErrorKind::Paired(sdk::PairedFailure::TooOld), true),
+        (sdk::ErrorKind::Paired(sdk::PairedFailure::Revoked), false),
+        (sdk::ErrorKind::Protocol, false),
+        (sdk::ErrorKind::Timeout, false),
+    ] {
+        let error = reason(sdk::Error::new(kind, "untrusted peer text"));
+        let status = offline(7, error);
+        assert_eq!(status.unsupported_protocol, unsupported);
+        if unsupported {
+            assert_eq!(status.error.as_deref(), Some(UNSUPPORTED_PROTOCOL));
+        }
+    }
 }
 
 #[test]

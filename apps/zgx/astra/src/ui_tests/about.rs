@@ -1,0 +1,136 @@
+use super::skills::{apply, fixture};
+use super::*;
+
+fn open_about(app: &mut TestApp) {
+    assert!(app.host.run_command("shell.settings"));
+    app.frames(36);
+    app.click(r#"role:tab "About""#);
+    app.frames(36);
+    assert_eq!(app.error(), None);
+    assert!(app.texts().join("\n").contains("About Zeron Jcode"));
+}
+
+fn check(app: &mut TestApp) -> String {
+    app.click("#about-check");
+    app.frames(12);
+    assert_eq!(app.error(), None);
+    app.texts().join("\n")
+}
+
+fn assert_local(events: &[serde_json::Value]) {
+    for event in events {
+        assert!(
+            !matches!(
+                event["op"].as_str(),
+                Some("send" | "command" | "connect" | "reconnect" | "start_jcode" | "open" | "new")
+            ),
+            "{event}"
+        );
+    }
+}
+
+#[test]
+fn release_notes_stay_in_settings_and_preserve_the_draft() {
+    let (mut app, mut state, events) = fixture(1024.);
+    state["j"]["server"] = json!("jcode-harness-api-bridge/1.2.3");
+    state["j"]["revision"] = json!(&harness::SDK_REVISION[..9]);
+    apply(&mut app, &state);
+    assert!(!app.texts().join("\n").contains("Release notes"));
+    app.fill("#draft", "Keep this unsent.");
+    app.frames(12);
+    events.borrow_mut().clear();
+    for _ in 0..2 {
+        open_about(&mut app);
+        let page = app.texts().join("\n");
+        assert_eq!(page.matches("Release notes").count(), 1, "{page}");
+        assert!(page.contains("0.8.1") && page.contains("0.8.0"));
+        assert!(page.contains(env!("CARGO_PKG_VERSION")));
+        assert!(page.contains("Jcode Server 1.2.3"), "{page}");
+        assert!(check(&mut app).contains("Server revision matches the SDK."));
+        assert!(check(&mut app).contains("Check again"));
+        app.click(r#"role:button "Back to chats""#);
+        app.frames(36);
+        app.click("#draft");
+        assert_eq!(
+            app.ui.focused_editor().unwrap().value().get(),
+            "Keep this unsent."
+        );
+    }
+    assert_local(&events.borrow());
+}
+
+#[test]
+fn compatibility_review_tracks_the_selected_host_and_reports_missing_data() {
+    let (mut app, mut state, events) = fixture(1024.);
+    state["j"]["revision"] = json!(harness::SDK_REVISION);
+    apply(&mut app, &state);
+    events.borrow_mut().clear();
+    open_about(&mut app);
+    assert!(check(&mut app).contains("Server revision matches the SDK."));
+    state["token"] = json!("second-2");
+    state["j"]["revision"] = json!("123456789");
+    apply(&mut app, &state);
+    assert!(!app.texts().join("\n").contains("Checked locally"));
+    let page = check(&mut app);
+    assert!(
+        page.contains("Revisions differ") && page.contains("connected"),
+        "{page}"
+    );
+    state["j"]["revision"] = json!("untrusted-text");
+    state["j"]["server"] = json!("unexpected/untrusted-text");
+    apply(&mut app, &state);
+    let page = check(&mut app);
+    assert!(page.contains("Revision comparison unavailable."));
+    assert!(!page.contains("untrusted-text"));
+    state["j"]["online"] = json!(false);
+    apply(&mut app, &state);
+    assert!(app.find("#about-check").is_none());
+    assert!(app.texts().join("\n").contains("Connect to a server"));
+    state["j"]["unsupported_protocol"] = json!(true);
+    apply(&mut app, &state);
+    assert!(app.texts().join("\n").contains("Incompatible protocol"));
+    app.click(r#"role:button "Connections""#);
+    app.frames(36);
+    assert!(app.find("#host-details").is_none());
+    assert!(
+        app.find(r##"#jcode-inspector >> role:button "Connect""##)
+            .is_some()
+    );
+    assert_local(&events.borrow());
+}
+
+#[test]
+fn update_review_distinguishes_active_chats_from_an_actual_server_hold() {
+    let (mut app, mut state, events) = fixture(1320.);
+    prepare_text(&mut app, 1320, 840);
+    state["tabs"][0]["online"] = json!(true);
+    state["tabs"][0]["here"] = json!(false);
+    state["tabs"][0]["session_status"] = json!("waiting");
+    apply(&mut app, &state);
+    events.borrow_mut().clear();
+    open_about(&mut app);
+    assert!(app.texts().join("\n").contains("No update hold reported"));
+    state["tabs"][0]["here"] = json!(true);
+    apply(&mut app, &state);
+    assert!(app.texts().join("\n").contains("Request pending"));
+    state["tabs"][0]["session_status"] = json!("running");
+    apply(&mut app, &state);
+    assert!(app.texts().join("\n").contains("Active chats"));
+    state["j"]["running"] = json!(true);
+    state["j"]["rollout"] = json!("Saving a checkpoint for the active turn.");
+    apply(&mut app, &state);
+    assert!(app.find(r#"role:button "Review queue""#).is_none());
+    state["j"]["cancellable_rollout"] = json!("hold-1");
+    apply(&mut app, &state);
+    let page = check(&mut app);
+    assert!(page.contains("Update deferred"));
+    assert!(page.contains("Saving a checkpoint for the active turn."));
+    capture(&mut app, "about-update-review", 1320, 840);
+    app.click(r#"role:button "Review queue""#);
+    app.frames(36);
+    assert!(
+        app.find(r##"#jcode-inspector >> role:button "Cancel wait""##)
+            .is_some()
+    );
+    assert_local(&events.borrow());
+}
