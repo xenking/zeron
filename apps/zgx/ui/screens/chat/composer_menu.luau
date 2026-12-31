@@ -86,30 +86,46 @@ return function(c, allowed, pins, catalog, actions)
 		}
 	end
 
-	local function popup(owner, place, trigger)
+	local function popup(owner, place, trigger, primary)
 		local open = ui.use_state(false)
 		local function active() return owner == scope() and allowed() end
 		local function close() open:set(false) end
 		local view = { j = j, active = active, cmd = c.cmd, has = has }
-		local function build()
-			local page = ui.use_state("Add")
-			local function choose(value)
-				if owner ~= scope() then return end
-				if value == "attach" then close() actions.attach() return end
-				if not active() then return end
-				if value == "Modes" or value == "Skills" then
-					page:set(value)
-					Skills.refresh(c)
-				elseif value == "MCP" then
-					page:set(value)
-					MCP.refresh(view)
-				else
-					close()
-					if value == "folder" then actions.folder()
-					elseif value == "mention" then actions.files.start()
-					elseif value == "Swarm" or value == "Topics" then actions.show(value) end
-				end
+		local page = ui.use_state("Add")
+		local function choose(value)
+			if owner ~= scope() then return end
+			if value == "attach" then close() actions.attach() return end
+			if not active() then return end
+			if value == "Modes" or value == "Skills" then
+				page:set(value)
+				Skills.refresh(c)
+			elseif value == "MCP" then
+				page:set(value)
+				MCP.refresh(view)
+			else
+				close()
+				if value == "folder" then actions.folder()
+				elseif value == "mention" then actions.files.start()
+				elseif value == "Swarm" or value == "Topics" then actions.show(value) end
 			end
+		end
+		if primary then
+			local anchor = { open = open, page = page }
+			for _, name in ipairs({"Add", "Modes", "Skills", "MCP"}) do
+				require("@app/screens/chat/agent_menu").bind(name, anchor, function()
+					if not active() then return false end
+					if name == "Add" then return true end
+					for _, entry in ipairs(choices()) do
+						if entry.value == name then return true end
+					end
+					return false
+				end, function(target)
+					if target == "Add" then page:set("Add") else choose(target) end
+					open:set(true)
+				end)
+			end
+		end
+		local function build()
 			return ui.presence(function() return page:get() end, function(name)
 				if name == "Add" then
 					return Dropdown {
@@ -138,7 +154,10 @@ return function(c, allowed, pins, catalog, actions)
 		end
 		return ui.popover(Menu.panel {
 			open = open, w = 294, placement = place,
-			anchor = trigger(function() open:toggle() end, open), build = build,
+			anchor = trigger(function()
+				if not open:peek() then page:set("Add") end
+				open:toggle()
+			end, open), build = build,
 		})
 	end
 
@@ -148,7 +167,7 @@ return function(c, allowed, pins, catalog, actions)
 				return ds.Button { id = "composer-attach", tone = "secondary", shape = "pill",
 					size = "sm", icon = true, label = "Add", disabled = disabled, focus_on_press = false,
 					on_click = toggle, ds.Icon { name = "plus", size = 18 } }
-			end)
+			end, true)
 		end)
 	end
 	local function control(view)

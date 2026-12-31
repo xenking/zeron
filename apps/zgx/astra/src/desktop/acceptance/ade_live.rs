@@ -90,6 +90,17 @@ fn check_preferences(w: &mut Window, dir: &Path) {
     let mut expected: Value = serde_json::from_slice(&before).unwrap();
     let wrap = expected["preferences"]["word_wrap"].as_bool().unwrap();
     expected["preferences"]["word_wrap"] = json!(!wrap);
+    let draft = w.desk.borrow().tab().draft.text.clone();
+    prompt(w, dir, "menu", None);
+    assert!(
+        w.app.find("#model-sources").is_some(),
+        "{:?}",
+        w.app.texts()
+    );
+    w.capture("ade-live-menu");
+    w.app.keys("Escape");
+    refresh(w);
+    assert_eq!(w.desk.borrow().tab().draft.text, draft);
     prompt(w, dir, "propose", None);
     assert_eq!(w.desk.borrow().agent_view()["pending"]["preferences"], true);
     click(w, "#agent-show");

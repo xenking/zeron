@@ -42,6 +42,9 @@ return function(c, chip)
 			preview:set(false)
 			if measured() then c.cmd("details", { panel = "context" }) end
 		end
+		require("@app/screens/chat/agent_menu").bind("Context", { open = open }, c.active, function()
+			if not open:peek() then open:set(true) refresh() end
+		end)
 		local function confirmation()
 			local d = details()
 			return if preview:get() and d.kind == "preview" then d.confirmation else nil

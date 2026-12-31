@@ -22,6 +22,7 @@ use std::{
 
 mod decisions;
 mod panel;
+pub(crate) use panel::section_names;
 mod trace;
 pub(crate) use trace::WorkflowTrace;
 #[cfg(test)]

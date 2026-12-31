@@ -195,7 +195,7 @@ local function earlier(instance, s, rows, kind, remaining)
 end
 
 -- A trace link is a row identity, never a search by text or ordinal.
-function M.present_card(token, card)
+function M.present_card(token, card, pin)
 	local s = current()
 	if not s or s.token ~= token or not active or active.which() ~= s.j.session_id then return false end
 	local key = token .. "/surface/" .. card
@@ -204,7 +204,7 @@ function M.present_card(token, card)
 	if not i or not list then return false end
 	list:scroll_to_row(i,{align="start"})
 	M.viewport:set(M.viewport:peek() + 1)
-	ui.shared("astra.show.card",""):set(key)
+	ui.shared("astra.show.card",""):set(if pin then "pin:" .. key else key)
 	return true
 end
 

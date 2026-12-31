@@ -116,6 +116,10 @@ impl Card {
         contains(&self.view, bind)
     }
 
+    pub(crate) fn accepts_presentation(&self, id: &str, pin: bool) -> bool {
+        self.id == id && (!pin || !self.disabled)
+    }
+
     pub(crate) fn desktop_label(&self) -> Value {
         serde_json::json!({"id": self.id,"title":crate::trace::safe(&self.title,96)})
     }

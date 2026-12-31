@@ -51,6 +51,7 @@ return function(c, chip)
 			resize = { id = "routing-resize", label = "Resize routing list", chrome = 56 },
 			width = 440, placement = c.place, open_with = c.open_routes,
 			trigger = function(menu)
+				require("@app/screens/chat/agent_menu").bind("Accounts", menu, c.active)
 				return chip("composer-routing", label, menu.toggle,
 					ds.Icon { name = function()
 						local j = c.j()

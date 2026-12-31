@@ -41,8 +41,9 @@ STEPS = {
               ["empty", "foreign"]),
     "revoked": ("Can you still see this window?", "Window access has ended.",
                 ["empty", "foreign"]),
+    "menu": ("Show the model selector.", "The model menu is open.", ["full", "anchors", "picker"]),
     "propose": ("Propose a change to line wrapping.", "Review the setting before applying it.",
-                ["full", "preferences", "send", "access", "change"]),
+                ["preferences", "send", "access", "change"]),
 }
 
 
@@ -82,11 +83,16 @@ def check_result(server, step, result):
             assert panel["file"] is None
         if step == "current":
             assert panel["file"]["start"] == 2 and panel["file"]["end"] == 4
+    elif step == "anchors":
+        panel = data["panel"]
+        assert panel["policy"] == "full"
+        assert "Model picker" in panel["menus"] and "Add" in panel["menus"]
+        assert "Cost" in panel["rig_sections"]
     elif step == "preferences":
         assert data["panel"]["policy"] == "full"
         server.wrap = data["panel"]["preferences"]["word_wrap"]
         assert type(server.wrap) is bool
-    elif step == "highlight":
+    elif step in {"highlight", "picker"}:
         assert data["status"] == "scheduled" and data["sent"] is False
     elif step in {"offer", "change"}:
         assert data["status"] == "pending" and data["requires_user"] is True
@@ -98,7 +104,7 @@ def command(server, step):
     if step in {"empty", "list", "full"}:
         return dict(action="list")
     target = server.target
-    if step in {"state", "current", "paused", "foreign", "preferences"}:
+    if step in {"state", "current", "paused", "foreign", "preferences", "anchors"}:
         return dict(action="state", target=target)
     if step == "send":
         return dict(action="send", target=target, allow_user_window=True)
@@ -106,6 +112,7 @@ def command(server, step):
         return dict(action="click", target=target, selector="setting:word_wrap=" + json.dumps(not server.wrap))
     selector = {
         "access": "setting:access=full",
+        "picker": "menu:Model picker",
         "highlight": "code:src/guide.rs#L2-L4",
         "offer": "code:src/guide.rs#L1",
         "settings": "setting:access=full",

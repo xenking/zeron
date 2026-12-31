@@ -70,6 +70,9 @@ local function quick(c, kind)
 					and not j.persistent_budget and c.has("persistent_budget_v1") then c.cmd("models") end
 			end,
 			trigger = function(menu)
+				require("@app/screens/chat/agent_menu").bind(if speed then "Speed" else "Effort", menu, function()
+					return c.active() and (not speed or Routes.show_speed(c.j()))
+				end)
 				return ds.Button {
 					id = "composer-" .. kind, label = hint, on_click = menu.toggle,
 					disabled = function() return speed and not Routes.show_speed(c.j()) end,
@@ -118,6 +121,7 @@ local function model(c, picker)
 		return Routes.mark(provider, id)
 	end
 	return picker(function(menu)
+		require("@app/screens/chat/agent_menu").bind("Model picker", menu, c.active)
 		return ds.Button {
 			id = "composer-model", label = "Model", tooltip = hint, size = "xs", tone = "ghost",
 			gap = "$space.1", px = "$space.1", on_click = menu.toggle, color = "$text.secondary",

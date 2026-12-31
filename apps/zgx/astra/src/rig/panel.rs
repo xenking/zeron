@@ -22,8 +22,12 @@ const SECTIONS: &[SectionKind] = &[
     SectionKind::Cost,
 ];
 
+pub(crate) fn section_names() -> impl Iterator<Item = String> {
+    SECTIONS.iter().map(|k| format!("{k:?}"))
+}
+
 pub(super) fn supported(name: &str) -> bool {
-    SECTIONS.iter().any(|k| format!("{k:?}") == name)
+    section_names().any(|k| k == name)
 }
 
 fn private(text: &str) -> bool {

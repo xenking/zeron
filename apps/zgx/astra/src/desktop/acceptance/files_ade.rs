@@ -8,6 +8,9 @@ use jcode_sdk::desktop_control::{
 };
 use serde_json::Value;
 
+#[path = "files_ade_panels.rs"]
+mod panels;
+
 fn refresh(w: &mut Window) {
     w.settle(|_| true);
     w.app.frames(15);

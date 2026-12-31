@@ -28,8 +28,13 @@ An example with placeholder IDs follows. Replace the entire target with the obje
 | `diff:<row>` | Open the recorded changes for a turn in the transcript. Use the row's `diff` selector when present. **Back to result** returns to that tool's output. |
 | `card:<id>` | A mounted [interactive report](SURFACES.md). Create and revise reports with the separate Jcode `applet` tool. |
 | `trace:session`, `trace:turn`, `trace:turn:<id>` | Session history, latest eligible turn, or a loaded turn ID from state. |
-| `panel:Model picker`, `panel:Files`, `panel:Close` | Open a specific control or dismiss the work panel. Read `panels` for other names. |
+| `pin:<id>` | Pin an existing, interactive report alongside the conversation. Use the current card ID. |
+| `panel:Model picker`, `panel:Files`, `panel:Close` | Open a control or dismiss the foremost panel. Read `panels` for other names, including Find, Sidebar, Hide sidebar, Expand panel, Restore panel and Replies. |
+| `menu:<name>` | Open a visible composer menu. Choose from `menus` in the current state, e.g. Add, Modes, Skills, MCP, Context, Effort, Speed, Model picker or Accounts. The user makes the selection. Accounts requires review. |
+| `rig:<section>` | Offer to open an OpenRig view from `rig_sections`. The user must choose **Show me**. No command is executed. |
 | `settings:appearance`, `setting:word_wrap=false` | Request navigation to a settings page, or propose one preference. Read `settings_pages` and `preferences` in state. |
+
+Check `active_panel`, `sidebar` and `panel_expanded` after navigation. While a question, a confirmation, dictation, the command palette or the project picker is active, wait for the user to finish. An unavailable menu cannot be invoked by guessing its name.
 
 A text search must have one match. The only accepted key action is Escape in workspace control. `set_composer` requires `allow_user_window: true`, an empty, available composer and at most 32 KiB. The original draft wins a race. Sending, recording, saving files, changing grants, refreshing provider balances, running a terminal, submitting reports and answering requests require user actions. The endpoint does not expose general keyboard injection, shell access or coordinate clicks.
 

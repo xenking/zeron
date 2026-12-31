@@ -184,46 +184,98 @@ local function mirror()
 	end)
 end
 
-local function showRequest(show, token, step)
-	if step.kind == "panel" then
+local menus = require("@app/screens/chat/agent_menu")
+local view = require("@app/screens/shell/view")
+
+local function showRequest(show, showRig, token, step)
+	local s = state:peek()
+	if s.recording or s.j.transcribing or s.j.transcript or (s.j.decisions or {})[1]
+		or view.add_project:peek() or view.palette:peek() or (s.rig or {}).prompt then return false end
+	if step.kind == "menu" then return menus.show(step.menu) end
+	if step.kind == "panel" and step.panel == "Close" then
+		if menus.close() then return true end
+		local find = require("@app/screens/chat/find")
+		if find.shown:peek() then find.close() return true end
+		if require("@app/screens/chat/media_preview").close() then return true end
+		if require("@app/screens/chat/trace/view").key({key="Escape"}) then return true end
+		if panel:peek() == "" and not require("@app/screens/rig").active() then
+			if view.files:peek() then view.set_files(false) end
+		else show("") end
+		return true
+	end
+	menus.close()
+	if step.kind == "rig" then
+		showRig(step.section)
+	elseif step.kind == "panel" then
 		if step.panel == "Model picker" then
 			return require("@app/screens/chat/shared").open_model_picker()
+		elseif step.panel == "Find" then
+			return require("@app/screens/chat/find").open()
+		elseif step.panel == "Sidebar" or step.panel == "Hide sidebar" then
+			view.collapsed:set(step.panel == "Hide sidebar")
+		elseif step.panel == "Expand panel" or step.panel == "Restore panel" then
+			if not view.files:peek() then return false end
+			if view.expanded:peek() ~= (step.panel == "Expand panel") then view.toggle_expanded() end
+		else
+			show(step.panel)
 		end
-		show(if step.panel == "Close" then "" else step.panel)
 	elseif step.kind == "row" or step.kind == "diff" then
 		return require("@app/screens/chat/markers").reveal(token, {
 			row=step.row, kind=if step.kind == "diff" then "turn_diff" elseif step.result then "result" else "message" },0) == true
 	elseif step.kind == "settings" then
 		route.settings(step.page)
 	elseif step.kind == "card" then
-		return require("@app/screens/chat/markers").present_card(token,step.card)
+		return require("@app/screens/chat/markers").present_card(token,step.card,step.pin)
 	else
 		return false
 	end
 	return true
 end
 
-function M.install(show)
+function M.install(show, showRig)
 	mirror()
 	local display = require("@app/screens/chat/display_mode")
 	local shared = require("@app/screens/chat/shared")
 	local trace = ui.shared("astra.trace", {})
 	local seen, previous
+	local pending_card = ui.shared("astra.show.card","")
+	ui.effect(function()
+		local s = state:get()
+		local key = pending_card:get()
+		if key == "" then return end
+		local id = string.gsub(key,"^pin:","")
+		local prefix = tostring(s.token) .. "/surface/"
+		if not s.ade or not s.ade.granted or string.sub(id,1,#prefix) ~= prefix
+			or s.recording or s.j.transcribing or (s.j.decisions or {})[1] then pending_card:set("") end
+	end)
 	ui.effect(function()
 		local s, a = state:get(), data()
 		if not s.j or not s.token or not a.granted then previous=nil return end
 		local place = ui.shared("astra.rig.place",""):get()
-        local active = if place == "Inbox" then "Mail" elseif place == "Files" then "Shared files" elseif place ~= "" then place else panel:get()
+		local active = if place == "Inbox" then "Mail" elseif place == "Files" then "Shared files" elseif place ~= "" then place else panel:get()
 		local clean = display.enabled(s.j,s.bookmark_key)
 		local page = route.current:get()
 		local t = trace:get()
 		local current = place == "" and page.name == "session" and page.session == s.j.session_id and shared.shown:get() == s.bookmark_key
 		local visible = if current and not (t.open and not t.inline) then shared.visible:get() else {}
-		local focus = if page.name=="settings" then "settings:" .. (page.page or "") else active
-		local signature = s.token .. "/" .. focus .. "/" .. tostring(clean) .. "/" .. table.concat(visible, "\0")
+		local names, menu = {}, nil
+		if current and a.access == "full" and not view.inline_answer() and not (t.open and not t.inline) then
+			names, menu = menus.snapshot()
+		end
+		local focus = if page.name == "settings" then "settings:" .. (page.page or "")
+			elseif menu then "menu:" .. menu
+			elseif t.open and not t.inline then "Trace"
+			elseif active == "OpenRig" then "rig:" .. (s.rig.section or "")
+			elseif active ~= "" then active
+			elseif require("@app/screens/chat/find").shown:get() then "Find"
+			elseif view.files:get() then "Files" else ""
+		local sidebar, expanded = not view.collapsed:get(), view.expanded:get()
+		local modal = view.add_project:get() or view.palette:get()
+		local signature = table.concat({s.token, focus, tostring(sidebar), tostring(expanded), tostring(modal), tostring(clean),
+			table.concat(names, ","), table.concat(visible, "\0")}, "/")
 		if signature == previous then return end
 		previous = signature
-		send("observed",{panel=focus, clean=clean, visible=visible},s.token)
+		send("observed",{panel=focus, clean=clean, visible=visible, menus=names, sidebar=sidebar, expanded=expanded, modal=modal},s.token)
 	end)
 	ui.effect(function()
 		local request = data().presentation
@@ -233,7 +285,7 @@ function M.install(show)
 		ui.after(0,function()
 			local s = state:peek()
 			if s.token~=token or not s.ade or not s.ade.granted or (s.ade.presentation or {}).id~=request.id then return end
-			local ok = showRequest(show,token,request.nav)
+			local ok = showRequest(show,showRig,token,request.nav)
 			send("ack",{id=request.id, ok=ok},token)
 		end)
 	end)

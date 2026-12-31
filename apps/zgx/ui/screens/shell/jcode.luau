@@ -23,18 +23,19 @@ local function cmd(kind, arg)
 end
 local places = require("@app/screens/rig")
 local sectionRequested=false
+local function showRig(section)
+    places.close()
+    sectionRequested=panel:peek()~="OpenRig"
+    fire("rig",{action="show",value=section})
+    panel:set("OpenRig")
+end
 local function show(name)
     if name=="Mail" then places.go("Inbox") return end
     if name=="Shared files" then places.go("Files") return end
-    if name=="Press" or name=="People" or name=="Agents" or name=="Sent" or name=="Messages" then places.go(name) return end
+    if name=="Press" or name=="People" or name=="Agents" or name=="Sent" or name=="Messages" or name=="Replies" then places.go(name) return end
+    if name=="Fleet" or name=="Inbox" or name=="Needs" or name=="Work" then showRig(name) return end
     places.close()
-    if name=="Fleet" or name=="Inbox" or name=="Needs" or name=="Work" then
-        sectionRequested=panel:peek()~="OpenRig"
-        fire("rig",{action="show",value=name})
-        panel:set("OpenRig")
-    else
-        panel:set(name)
-    end
+    panel:set(name)
 end
 function M.work() show("Work") end
 function M.fleet() show("Fleet") end
@@ -169,7 +170,7 @@ local Trace = require("@app/screens/chat/trace/view")
 function M.install()
     preview.install()
     Trace.install()
-    require("@app/screens/shell/agent_controls").install(show)
+    require("@app/screens/shell/agent_controls").install(show, showRig)
     chat.install()
     require("@app/screens/files/jcode").install()
     route.launched:set(true)

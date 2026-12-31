@@ -371,6 +371,7 @@ local function report(block)
 		for _, id in pairs(ctx.voice) do if Voice.pending(id) then return true end end
 		return false
 	end
+	owner.pending = pending
 	local function problem()
 		if not attempted:get() then return nil end
 		for key, field in pairs(ctx.fields) do
@@ -538,10 +539,16 @@ function M.render(block)
 	end)
 	local wanted = ui.shared("astra.show.card","")
 	ui.effect(function()
-		if first.passive or wanted:get() ~= first.id then return end
-		local s = desktop:peek()
-		if s.token == first.token and s.ade and s.ade.granted and owner ~= pinned then owner.expanded:set(true) end
+		if first.html or first.passive then return end
+		local key = wanted:get()
+		local pin = key == "pin:" .. first.id
+		if not pin and key ~= first.id then return end
 		wanted:set("")
+		local s = desktop:peek()
+		if s.token ~= first.token or not s.ade or not s.ade.granted or owner == pinned then return end
+		if pin then
+			if s.ade.access == "full" and owner.current(s) and not owner.pending() then dock(owner) end
+		else owner.expanded:set(true) end
 	end)
 	return ui.column { w_full = true,
 		ui.show(function() return selected:get() == first.id and not first.passive end, function()

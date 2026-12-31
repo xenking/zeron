@@ -8,6 +8,11 @@ const PANELS: &[&str] = &[
     "Files",
     "Git",
     "Results",
+    "Find",
+    "Sidebar",
+    "Hide sidebar",
+    "Expand panel",
+    "Restore panel",
     "Model picker",
     "Models",
     "Usage",
@@ -30,6 +35,7 @@ const PANELS: &[&str] = &[
     "People",
     "Messages",
     "Sent",
+    "Replies",
     "Fleet",
     "Work",
     "Inbox",
@@ -43,6 +49,7 @@ const SETTINGS: &[&str] = &[
     "voice",
     "jcode",
     "agent-controls",
+    "about",
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -52,7 +59,9 @@ pub(super) enum Navigation {
     Trace { turn: Option<String> },
     Row { row: String, result: bool },
     Diff { row: String },
-    Card { card: String },
+    Card { card: String, pin: bool },
+    Menu { menu: String },
+    Rig { section: String },
     Panel { panel: String },
     Settings { page: String },
     Preference { values: Value },
@@ -69,14 +78,15 @@ impl Navigation {
             Self::Row { result: true, .. } => "Show tool result".into(),
             Self::Row { .. } => "Show message".into(),
             Self::Diff { .. } => "Show turn diff".into(),
+            Self::Card { pin: true, .. } => "Pin report beside chat".into(),
             Self::Card { .. } => "Show interactive report".into(),
-            Self::Panel { panel } => {
-                if panel == "Close" {
-                    "Close panel".into()
-                } else {
-                    format!("Open {panel}")
-                }
-            }
+            Self::Menu { menu } => format!("Open {menu}"),
+            Self::Rig { section } => format!("Open OpenRig  ·  {section}"),
+            Self::Panel { panel } => match panel.as_str() {
+                "Close" => "Close panel".into(),
+                "Hide sidebar" | "Expand panel" | "Restore panel" => panel.clone(),
+                _ => format!("Open {panel}"),
+            },
             Self::Settings { page } => format!("Open settings  ·  {page}"),
             Self::Preference { .. } => "Review settings".into(),
             Self::Draft { .. } => "Add text to the draft".into(),
@@ -84,7 +94,8 @@ impl Navigation {
     }
     pub(super) fn needs_review(&self) -> bool {
         match self {
-            Self::Preference { .. } | Self::Settings { .. } => true,
+            Self::Preference { .. } | Self::Settings { .. } | Self::Rig { .. } => true,
+            Self::Menu { menu } => menu == "Accounts",
             Self::Panel { panel } => matches!(
                 panel.as_str(),
                 "Hosts"
@@ -101,6 +112,7 @@ impl Navigation {
                     | "Agents"
                     | "Messages"
                     | "Sent"
+                    | "Replies"
             ),
             _ => false,
         }
@@ -234,7 +246,14 @@ impl Tab {
         }
         let full = self.ade.access() == Access::Full;
         if full {
-            selectors.extend(["panel:<name>", "settings:<page>", "setting:<key>=<value>"]);
+            selectors.extend([
+                "panel:<name>",
+                "settings:<page>",
+                "setting:<key>=<value>",
+                "rig:<section>",
+                "menu:<name>",
+                "pin:<id>",
+            ]);
         }
         let mut state = json!({"window_id":target.window_id,"session_id":target.session_id,"panel":{
             "status":if v.running {"running"}else{"idle"},
@@ -246,6 +265,10 @@ impl Tab {
         }});
         if full {
             state["panel"]["preferences"] = prefs.current();
+            state["panel"]["rig_sections"] = json!(crate::rig::section_names().collect::<Vec<_>>());
+            state["panel"]["menus"] = json!(self.ade.menus);
+            state["panel"]["sidebar"] = json!(self.ade.sidebar);
+            state["panel"]["panel_expanded"] = json!(self.ade.expanded);
         }
         let mut remaining = (16 * 1024_usize).saturating_sub(item_bytes(&state));
         let mut cards = vec![];
@@ -320,6 +343,9 @@ impl Tab {
             && self.draft.pastes.is_empty()
             && self.draft.skill.is_none()
             && !self.draft.uncertain
+            && self.harness.view.decisions.is_empty()
+            && !self.harness.view.transcribing
+            && self.harness.view.transcript.is_none()
             && self.sending.is_none()
             && !self.managed
             && !self.harness.view.read_only
@@ -435,9 +461,27 @@ impl Tab {
                     result: kind != "row",
                 })
             }
-            "card" if v.surfaces.iter().any(|c| c.desktop_label()["id"] == id) => {
-                Ok(Navigation::Card { card: id.into() })
+            "card" | "pin" if kind == "card" || full => {
+                let pin = kind == "pin";
+                if !v.surfaces.iter().any(|c| c.accepts_presentation(id, pin)) {
+                    return Err("Choose a current report.".into());
+                }
+                Ok(Navigation::Card {
+                    card: id.into(),
+                    pin,
+                })
             }
+            "menu" if full => self
+                .ade
+                .menus
+                .iter()
+                .find(|name| name.eq_ignore_ascii_case(id))
+                .map(|menu| Navigation::Menu { menu: menu.clone() })
+                .ok_or_else(|| "Choose a menu available in the current composer.".into()),
+            "rig" if full => crate::rig::section_names()
+                .find(|name| name.eq_ignore_ascii_case(id))
+                .map(|section| Navigation::Rig { section })
+                .ok_or_else(|| "Choose a current OpenRig section.".into()),
             "panel" if full => {
                 let panel = PANELS
                     .iter()

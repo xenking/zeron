@@ -83,6 +83,10 @@ pub(super) struct Agent {
     pending: Option<Offer>,
     follow: bool,
     panel: String,
+    menus: Vec<String>,
+    sidebar: bool,
+    expanded: bool,
+    modal: bool,
     visible: std::collections::HashSet<String>,
     clean: bool,
     presentation: Option<Value>,
@@ -146,6 +150,8 @@ impl Tab {
             self.ade.presentation = None;
             self.ade.last = None;
             self.ade.follow = false;
+            self.ade.menus.clear();
+            self.ade.modal = false;
         }
     }
     fn current_grant(&self) -> Option<&Grant> {
@@ -244,6 +250,32 @@ impl Desktop {
         if op == "observed" {
             let agent = &mut self.tabs[self.active].ade;
             agent.panel = text("panel").to_owned();
+            agent.sidebar = arg["sidebar"] == true;
+            agent.expanded = arg["expanded"] == true;
+            agent.modal = arg["modal"] == true;
+            // Only mounted, session-bound popovers. These names can request
+            // presentation, never the action of an item inside the popover.
+            agent.menus = arg["menus"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|name| {
+                    matches!(
+                        *name,
+                        "Add"
+                            | "Modes"
+                            | "Skills"
+                            | "MCP"
+                            | "Context"
+                            | "Accounts"
+                            | "Effort"
+                            | "Speed"
+                            | "Model picker"
+                    )
+                })
+                .map(str::to_owned)
+                .collect();
             agent.visible = arg["visible"]
                 .as_array()
                 .into_iter()
@@ -335,7 +367,24 @@ impl Desktop {
         Ok(())
     }
 
+    fn user_is_answering(&self) -> bool {
+        let v = &self.tab().harness.view;
+        self.tab().ade.modal
+            || self.recording.is_some()
+            || self.role_voice.is_some()
+            || self.rig.view().prompt.is_some()
+            || v.transcribing
+            || v.transcript.is_some()
+            || self
+                .tabs
+                .iter()
+                .any(|t| !t.harness.view.decisions.is_empty() && self.decision_visible(t))
+    }
+
     fn present(&mut self, nav: Navigation) -> Result<Value, String> {
+        if self.user_is_answering() {
+            return Err("Finish the current request or dictation first.".into());
+        }
         let tab = &mut self.tabs[self.active];
         let label = nav.describe();
         match &nav {
@@ -408,7 +457,17 @@ impl Desktop {
             _ => return Err("Unavailable for this action, window or session.".into()),
         }
         if matches!(action, Action::State { .. }) {
-            return Ok(tab.accessible(&target, &self.control.settings).0);
+            let mut state = tab.accessible(&target, &self.control.settings).0;
+            if self.user_is_answering() {
+                state["panel"]["draft_available"] = json!(false);
+                if tab.ade.access() == Access::Full {
+                    state["panel"]["menus"] = json!([]);
+                }
+            }
+            return Ok(state);
+        }
+        if self.user_is_answering() {
+            return Err("Finish the current request or dictation first.".into());
         }
         if tab.ade.presentation.is_some() || tab.ade.pending.is_some() {
             return Err("A previous request is still pending.".into());
@@ -417,7 +476,6 @@ impl Desktop {
         if tab.ade.panel.starts_with("settings:")
             || !tab.ade.follow
             || nav.needs_review()
-            || self.recording.is_some()
             || self.active_flow().is_some()
         {
             self.dirty = true;
