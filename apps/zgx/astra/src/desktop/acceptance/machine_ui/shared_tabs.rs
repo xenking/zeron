@@ -535,6 +535,25 @@ fn move_split(ui: &mut Window, left: &str, dx: f32) -> f32 {
     width
 }
 
+// Opening a split and dragging its divider can arrive in separate revisions.
+// Both clients must reach the final width, even if a half-width frame was drawn.
+fn expect_split_width(ui: &mut Window, left: &str, expected: f32) {
+    let lane = format!("#split-lane-{left}");
+    let start = Instant::now();
+    loop {
+        ui.settle(|_| true);
+        let actual = ui.app.bounds(&lane).width;
+        if (actual - expected).abs() < 3. {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(6),
+            "expected shared split width {expected}, got {actual}"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
+}
+
 fn split_owner(base: &Path, ui: &mut Window, a: &str, b: &str) {
     use zgx_script::driver::{middle, right_click_at};
     let panes = lanes(ui, a, b);
@@ -557,17 +576,7 @@ fn split_owner(base: &Path, ui: &mut Window, a: &str, b: &str) {
     checkpoint(ui, 2);
     fs::write(base.join("left"), width.to_string()).unwrap();
     wait(&base.join("moved"), || ui.settle(|_| true));
-    let mut ok = false;
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(6) {
-        ui.settle(|_| true);
-        if (ui.app.bounds(&format!("#split-lane-{}", panes[0])).width - width - 98.).abs() < 3. {
-            ok = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(30));
-    }
-    assert!(ok, "viewer resize did not reach owner");
+    expect_split_width(ui, &panes[0], width + 98.);
     assert_eq!(ui.desk.borrow().tab().target.as_deref(), Some(b));
     ui.capture("iroh-owner-split");
 }
@@ -586,11 +595,7 @@ fn split_viewer(base: &Path, ui: &mut Window, a: &str, b: &str) {
                 .any(|t| t.harness.view.session_id.as_deref() == Some(b))
     });
     ui.app.frames(26);
-    let actual = ui.app.bounds(&format!("#split-lane-{}", panes[0])).width;
-    assert!(
-        (actual - width).abs() < 3.,
-        "owner resize {width} != {actual}"
-    );
+    expect_split_width(ui, &panes[0], width);
     assert_eq!(ui.desk.borrow().tab().target.as_deref(), Some(a));
     ui.capture("iroh-viewer-split");
     move_split(ui, &panes[0], 98.);

@@ -67,6 +67,44 @@ fn drag(app: &mut TestApp, by: f32) -> f32 {
 }
 
 #[test]
+fn a_drag_after_a_peer_split_is_a_new_edit_before_the_next_host_refresh() {
+    let (Shell { mut app, actions }, mut state) = header::populated(1500.);
+    state["peers"] = json!({"second":{"online":false,"files":[],"text":"Other draft"}});
+    state["shared_layout"] = json!({"version":"19","trees":[{
+        "kind":"row","shares":[0.45,0.55],
+        "children":[{"kind":"leaf","id":"second"},{"kind":"leaf","id":state["pane"]}]
+    }]});
+    actions.borrow_mut().clear();
+    app.host
+        .shared("astra", Value::Nil)
+        .set(Value::from_json(&state.to_string()).unwrap());
+    app.frames(30);
+    let edits = || {
+        actions
+            .borrow()
+            .iter()
+            .filter(|v| v["op"] == "tab_layout")
+            .map(|v| v["arg"].clone())
+            .collect::<Vec<_>>()
+    };
+    let ack = edits();
+    assert_eq!(ack.len(), 1);
+    assert_eq!(ack[0]["version"], "19");
+    // Leave the inbound snapshot on screen. The host consumed its version
+    // synchronously, so reusing it for a pointer event would lose the drag.
+    actions.borrow_mut().clear();
+    let (x, y) = middle(app.bounds("#split-divider-row:/1"));
+    zgx_script::driver::drag_between(&mut app.ui, (x, y), (x + 72., y));
+    app.frames(40);
+    let changed = edits();
+    assert!(!changed.is_empty());
+    assert!(changed.iter().all(|v| v["version"] == ""));
+    let shares = &changed.last().unwrap()["trees"][0]["shares"];
+    assert!(shares[0].as_f64().unwrap() > 0.49);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn panel_resize_temporarily_shows_the_focused_chat_when_the_split_no_longer_fits() {
     let (Shell { mut app, actions }, mut state) = header::populated(1500.);
     let active = format!("#split-lane-{}", state["pane"].as_str().unwrap());

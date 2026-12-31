@@ -460,11 +460,13 @@ end
 
 local applied: string? = nil
 local sent: any = nil
-local function publish(list: { Node }, state: any)
-    local version = if state.shared_layout then state.shared_layout.version else ""
+-- Only the acknowledgement of a peer layout carries its version. Rust
+-- consumes it immediately, before desktop:peek() necessarily refreshes.
+local function publish(list: { Node }, state: any, ack: string?)
+    local version = ack or ""
     local nodes = {}
     for _, tree in list do table.insert(nodes, geometry(tree)) end
-    if sent and sent.version == version and same(sent.trees, nodes) then return end
+    if sent and (not ack or sent.version == version) and same(sent.trees, nodes) then return end
     sent = {trees=nodes, version=version}
     ui.invoke("astra", {op="tab_layout", token=state.token, arg=sent})
 end
@@ -517,7 +519,11 @@ ui.effect(function()
         end
         if not same(trees:peek(),list) then trees:set(list) end
         -- A new revision may match the current geometry. Acknowledge it once.
-        if accept or not sent then publish(list, state) end
+        if accept then
+            publish(list, state, incoming.version)
+        elseif not sent then
+            publish(list, state, nil)
+        end
         return
     end
 	local id = M.focused:get()
@@ -576,7 +582,7 @@ if jcode then
     ui.effect(function()
         local list = trees:get()
         local state = desktop:peek()
-        if state.tabs then publish(list, state) end
+        if state.tabs then publish(list, state, nil) end
     end)
 end
 
