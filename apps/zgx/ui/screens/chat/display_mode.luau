@@ -17,9 +17,15 @@ function M.enabled(j, scope)
 	return if mode == nil then prefs.clean_chat:get() else mode
 end
 
-local function visible(row)
+function M.visible(row)
+	local role = string.lower(row.role)
 	local detail = row.detail or {}
-	if string.lower(row.role) ~= "tool" or row.html_report or (row.images and #row.images > 0)
+	-- Jcode also uses the system role for a person's settled Ask response.
+	-- Filter by metadata so quoted examples in ordinary messages survive.
+	if role == "system" then return detail.ask ~= nil end
+	if role == "compaction" or role == "file_activity" or role == "background_task"
+		or role == "memory" or detail.memory or detail.hidden then return false end
+	if role ~= "tool" or row.html_report or (row.images and #row.images > 0)
 		or (detail.files and #detail.files > 0) then return true end
 	local tool = detail.tool or {}
 	local receipt = detail.receipts or tool
@@ -34,12 +40,12 @@ end
 
 function M.rows(j, scope)
 	local rows = j.rows or {}
-	if not M.enabled(j, scope) then return rows end
+	if not M.enabled(j, scope) then return rows, false end
 	local result = {}
 	for _, row in ipairs(rows) do
-		if visible(row) then table.insert(result, row) end
+		if M.visible(row) then table.insert(result, row) end
 	end
-	return result
+	return result, true
 end
 
 local function set(enabled)

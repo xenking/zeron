@@ -67,6 +67,56 @@ fn local_clean_keeps_live_text_errors_answers_and_expanded_results_in_their_chat
 }
 
 #[test]
+fn clean_hides_system_and_compaction_but_keeps_answers_and_tightens_turns() {
+    let Shell { mut app, actions } = shell(1320.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    state["bookmark_key"] = json!("local:project");
+    state["j"]["rows"] = json!([
+        {"id":"u","role":"user","text":"Prepare a short release report."},
+        {"id":"a","role":"assistant","text":"I checked the changes."},
+        {"id":"s","role":"system","text":"[elided xml block 198 lines; use read_result]"},
+        {"id":"c","role":"compaction","text":"compacted · shake · 198k→169k\n\nCheckpoint detail"},
+        {"id":"q","role":"system","text":"Answered\nInclude screenshots","detail":{"ask":{}}},
+        {"id":"last","role":"assistant","text":"The report is ready."}
+    ]);
+    publish(&mut app, &state);
+    let prompt = r#"~"Prepare a short release report.""#;
+    let reply = r#"~"I checked the changes.""#;
+    let distance = |app: &mut TestApp| app.bounds(reply).y - app.bounds(prompt).y;
+    let full = distance(&mut app);
+    assert!(app.tree().contains("elided xml block"));
+    assert!(app.find("#compaction-c").is_some());
+    capture(&mut app, "history-full", 1320, HEIGHT as u32);
+    app.click("#transcript-clean");
+    app.frames(32);
+    capture(&mut app, "history-chat", 1320, HEIGHT as u32);
+    let chat = distance(&mut app);
+    assert!(chat > 30. && chat <= full - 16., "chat={chat} full={full}");
+    assert!(!app.tree().contains("elided xml block"));
+    assert!(app.find("#compaction-c").is_none());
+    assert!(app.tree().contains("Include screenshots"));
+    state["j"]["rows"].as_array_mut().unwrap().extend([
+        json!({"id":"sys","role":"System","text":"internal note"}),
+        json!({"id":"pending","role":"compaction","text":"compacting…","detail":{"running":true}}),
+        json!({"id":"mem","role":"Memory read","text":"hidden context","detail":{"hidden":true}}),
+        json!({"id":"next","role":"user","text":"Explain the read_result placeholder."}),
+    ]);
+    publish(&mut app, &state);
+    let tree = app.tree();
+    assert!(tree.contains("Explain the read_result placeholder."));
+    assert!(!tree.contains("internal note") && !tree.contains("hidden context"));
+    assert!(app.find("#compaction-pending").is_none());
+    app.click("#transcript-full");
+    app.frames(32);
+    assert!(app.tree().contains("internal note"));
+    assert!(app.find("#compaction-pending").is_some());
+    assert!(app.find("#compaction-c").is_some());
+    assert_eq!(app.text("#draft"), "Keep this draft");
+    assert!(!actions.borrow().iter().any(|e| e["arg"]["kind"] == "clean"));
+}
+
+#[test]
 fn user_rail_projects_prompts_and_bookmarks_jump_to_rows_and_the_tail() {
     let Shell { mut app, actions } = shell(1320.);
     let signal = app.host.shared("astra", Value::Nil);
@@ -123,6 +173,35 @@ fn user_rail_projects_prompts_and_bookmarks_jump_to_rows_and_the_tail() {
             .iter()
             .any(|e| e["arg"]["kind"] == "earlier")
     );
+}
+
+#[test]
+fn clean_preserves_the_reader_when_only_spacing_changes() {
+    let Shell { mut app, .. } = shell(1320.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    state["j"]["rows"] = Json::Array(
+        (0..40)
+            .map(|n| {
+                json!({"id":format!("line-{n}"),"role":if n%2==0 {"user"}else{"assistant"},
+                "text":format!("Review note {n}")})
+            })
+            .collect(),
+    );
+    publish(&mut app, &state);
+    app.click(r#"role:button "Message 11""#);
+    app.frames(35);
+    let row = r#"~"Review note 10""#;
+    let delta = app.bounds(row).y - app.bounds("#transcript").y - 10.;
+    app.scroll("#transcript", delta);
+    app.frames(35);
+    let before = app.bounds(row);
+    for mode in ["#transcript-clean", "#transcript-full"] {
+        app.click(mode);
+        app.frames(50);
+        let now = app.bounds(row);
+        assert!((before.y - now.y).abs() < 3., "{mode}: {before:?} {now:?}");
+    }
 }
 
 #[test]

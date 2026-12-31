@@ -27,6 +27,8 @@ export type Message = {
 	attachments: { UserMessage.Attachment }?,
 	at: string?,
 	turn_label: string?,
+	tight: boolean?,
+	full_only: boolean?,
 	copy: string?,
 	dictated: boolean?,
 	reply_owner: string?,
@@ -162,6 +164,11 @@ end
 local LANE = 32
 local LANE_TOP = 8
 
+-- Keep the full action hit area on hover without moving the next message.
+local function lane_height(m: Message): number
+	return if m.tight and not m.streaming then LANE - LANE_TOP else LANE
+end
+
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
 
 local function strip(m: Message, row: State<Message>, hovered: () -> boolean, action: ((string) -> Node)?): Node
@@ -192,8 +199,8 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ac
 	end
 	return ui.row {
 		w_full = true,
-		h = LANE,
-		pt = ui.raw(LANE_TOP, "Zeron's 8 over the lane's 24-point line"),
+		h = function() return lane_height(row:get()) end,
+		pt = function() return ui.raw(lane_height(row:get()) - 24, "inset above the 24-point actions") end,
 		items = "center",
 		justify = if mine then "end" else "start",
 		selectable = false,
@@ -1208,7 +1215,7 @@ local function reply(
 		} else nil,
 		if m.blocks and m.blocks[1] and m.blocks[1].kind == "jcode_tool" then nil else ui.overlay {
 			w_full = true,
-			h = LANE,
+			h = function() return lane_height(now()) end,
 			mt = ui.raw(-12, "the lane sits under the text, not a block gap below it"),
 			ui.presence(function()
 				if not now().streaming then
@@ -1714,7 +1721,7 @@ local function Transcript(props: Props): Node
 	local returning: { id: string, dy: number }? = nil
 	local function hold_on(at: { id: string, dy: number }): boolean
 		local r = rows[at.id]
-		local row_el = r and r.outer:peek()
+		local row_el = r and r.inner:peek()
 		local list_el = list:peek()
 		if not row_el or not list_el or row_el.y == nil or list_el.y == nil then
 			return false
@@ -1840,10 +1847,10 @@ local function Transcript(props: Props): Node
 						if r.m.role == "user" then user_visible = true end
 						if visible and row.height > 0 then table.insert(visible, id) end
 					end
-					-- A tool at the top can disappear in Clean chat. Keep the
-					-- first visible turn's text at its original screen position.
-					local block = r.m.blocks and r.m.blocks[1]
-					if (not block or block.kind ~= "jcode_tool") and row.y < el.y + el.height - foot()
+					-- Prefer a row that survives a switch to Clean chat.
+					local message = r.state:peek()
+					local block = message.blocks and message.blocks[1]
+					if not message.full_only and (not block or block.kind ~= "jcode_tool") and row.y < el.y + el.height - foot()
 						and (not stable or row.y < stable.y) then stable = item end
 				end
 			end
@@ -1867,9 +1874,12 @@ local function Transcript(props: Props): Node
 			props.first_visible:set(if best and not (at_end:peek() and user_visible) then best.id else nil)
 		end
 		best = if at_end:peek() then nil else stable or best
-		here = if best then { id = best.id, dy = best.y - el.y, index = best.index } else nil
+		-- Anchor the content, since the top padding changes between modes.
+		local content = best and rows[best.id].inner:peek()
+		local dy = if best then ((content and content.y) or best.y) - el.y else 0
+		here = if best then { id = best.id, dy = dy, index = best.index } else nil
 		if keep then
-			keep:set(if best then { id = best.id, dy = best.y - el.y } else nil)
+			keep:set(if best then { id = best.id, dy = dy } else nil)
 		end
 	end
 	-- A filtered list or programmatic jump can replace the visible rows
@@ -2196,6 +2206,20 @@ local function Transcript(props: Props): Node
 		end
 	end)
 
+	local function top_gap(i: number, m: Message): number
+		if m.role == "wake" then return 0 end
+		if m.blocks and m.blocks[1] and m.blocks[1].kind == "rig_decision" then return 8 end
+		if i == 1 then return TURN_GAP end
+		local prev = messages:at(i - 1)
+		if m.role == "user" and prev and prev.role == "switch" then return SEAM_GAP end
+		-- Tools have no action strip. Adjacent tool disclosures share a group.
+		if prev and prev.blocks and prev.blocks[1] and prev.blocks[1].kind == "jcode_tool" then
+			if m.blocks and m.blocks[1] and m.blocks[1].kind == "jcode_tool" then return 0 end
+			if m.tight then return 8 end
+		end
+		return if m.tight then 4 else TURN_GAP
+	end
+
 	local function row(m: Message, index: State<number>, state: State<Message>): Node
 		local mine = m.role == "user"
 		local function need(): number
@@ -2222,7 +2246,7 @@ local function Transcript(props: Props): Node
 				return 0
 			end
 			local sw_h = switch_height_above(i - 1)
-			local prompt_pt = if switch_above_index(i - 1) then SEAM_GAP else TURN_GAP
+			local prompt_pt = top_gap(i - 1, prompt)
 			return math.max(0, (list.height or 0) - (p.h + prompt_pt) - sw_h)
 		end
 		local function last(): boolean
@@ -2231,29 +2255,13 @@ local function Transcript(props: Props): Node
 		local inner = ui.ref()
 		local outer = ui.ref()
 		local row_w: number? = nil
+		local tight = m.tight
 		rows[m.id] = { outer = outer, inner = inner, index = index, m = m, state = state }
 		ui.on_cleanup(function()
 			rows[m.id] = nil
 		end)
 		local function pt(): number
-			if m.blocks and m.blocks[1] and m.blocks[1].kind == "rig_decision" then
-				return 8
-			end
-			if m.role == "wake" then
-				return 0
-			end
-			-- Consecutive tool disclosures already have their own row height.
-			if m.blocks and m.blocks[1] and m.blocks[1].kind == "jcode_tool" and index:get() > 1 then
-				local prev = messages:at(index:get() - 1)
-				if prev and prev.blocks and prev.blocks[1] and prev.blocks[1].kind == "jcode_tool" then return 0 end
-			end
-			if mine and index:get() > 1 then
-				local prev = messages:at(index:get() - 1)
-				if prev and prev.role == "switch" then
-					return SEAM_GAP
-				end
-			end
-			return TURN_GAP
+			return top_gap(index:get(), state:get())
 		end
 		local function hovered(): boolean
 			return hover:get() == m.id
@@ -2304,6 +2312,13 @@ local function Transcript(props: Props): Node
 				end
 				size_row(m.id, size.h)
 				put_back(m.id)
+				-- A density switch can reflow the same rows without an index change.
+				if state:peek().tight ~= tight then
+					tight = state:peek().tight
+					if here and here.id == m.id and not returning and not gliding:peek() then
+						hold_on(here)
+					end
+				end
 				local width_changed = row_w ~= nil and math.abs(size.w - (row_w :: number)) >= 0.5
 				row_w = size.w
 				if not end_held and reading and reading.row == m.id and (width_changed or ui.now() < resizing_until) then

@@ -256,7 +256,8 @@ function M.messages(j, owner, scope, passive)
 	local messages, live, reply = {}, { id = "", text = "" }, nil
 	local tool, images
 	j = require("@app/screens/chat/markers").view(j, owner, scope)
-	local rows = require("@app/screens/chat/display_mode").rows(j, scope)
+	local display = require("@app/screens/chat/display_mode")
+	local rows, clean = display.rows(j, scope)
 	for i, row in ipairs(rows) do
 		local role = string.lower(row.role)
 		local report = row.html_report
@@ -308,7 +309,8 @@ function M.messages(j, owner, scope, passive)
 		local copyable = not passive and (mine or role == "assistant") and not streaming and not detail.hidden
 			and not detail.memory and not detail.command and not detail.tool and not detail.ask
 			and body and string.find(body, "%S")
-		messages[i] = { id = row.id, role = if mine then "user" else "assistant", text = body,
+		messages[i] = { id = row.id, role = if mine then "user" else "assistant", text = body, tight = clean,
+			full_only = not clean and not display.visible(row),
 			copy = if copyable then fileLabels(body, detail.files, false) else nil,
 			trace = if not passive and not detail.hidden then row.trace else nil, trace_owner = if not passive then owner else nil,
 			turn_label = if role == "assistant" and not row.trace then Results.turn(detail) else nil,

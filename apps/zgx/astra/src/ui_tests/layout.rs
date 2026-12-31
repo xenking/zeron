@@ -656,6 +656,12 @@ fn delayed_earlier_page_preserves_the_visible_message_after_reversing_scroll() {
     app.scroll("#transcript", 430.);
     app.frames(35);
     let row = r#"~"Review item 108 in scope.""#;
+    // The modes have different row heights. Place this prompt at the top
+    // so the invariant concerns the reader's anchor in both layouts.
+    let top = app.bounds("#transcript").y;
+    let delta = app.bounds(row).y - top - 10.;
+    app.scroll("#transcript", delta);
+    app.frames(35);
     let before = app.bounds(row);
     assert_eq!(count(), 1);
     state["j"]["rows"] = rows(0);
@@ -680,13 +686,7 @@ fn delayed_earlier_page_preserves_the_visible_message_after_reversing_scroll() {
         .find(|e| e["arg"]["kind"] == "clean")
         .unwrap()
         .clone();
-    assert!(
-        toggle["arg"]["anchor"]
-            .as_str()
-            .is_some_and(|id| id.starts_with("row-")),
-        "{toggle:?} {:?}",
-        trace(&app)
-    );
+    assert_eq!(toggle["arg"]["anchor"], "row-108", "{:?}", trace(&app));
     assert_eq!(toggle["arg"]["enabled"], false);
     state["j"]["clean"] = json!(false);
     for idx in (0..100).step_by(4).rev() {
@@ -698,7 +698,12 @@ fn delayed_earlier_page_preserves_the_visible_message_after_reversing_scroll() {
     signal.set(Value::from_json(&state.to_string()).unwrap());
     app.frames(60);
     assert!(app.find(row).is_some(), "{:?}", trace(&app));
-    assert!((before.y - app.bounds(row).y).abs() < 3.);
+    let restored = app.bounds(row);
+    assert!(
+        (before.y - restored.y).abs() < 3.,
+        "{before:?} {restored:?} {:?} {toggle:?}",
+        trace(&app)
+    );
     assert_eq!(app.text("#draft"), "Keep this draft");
     assert!(!actions.borrow().iter().any(|e| e["op"] == "open"));
     assert_eq!(app.error(), None);
