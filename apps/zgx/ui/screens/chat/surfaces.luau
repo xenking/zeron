@@ -20,11 +20,11 @@ end
 -- row key is reactive. Field values never leave the window.
 local inspector = ui.shared("astra.panel", "")
 local selected = ui.state("chat.jcode.pinned_report", "")
-local pinned, report
+local pinned, report, refreshing
 
 local function dock(owner)
 	if pinned and not pinned.row then pinned.remember() end
-	pinned = owner
+	pinned, refreshing = owner, nil
 	ui.batch(function()
 		selected:set(if owner then owner.first.id else "")
 		if owner then inspector:set("Report") elseif inspector:peek() == "Report" then inspector:set("") end
@@ -49,10 +49,11 @@ function M.install()
 			for _, card in ipairs(s.j.surfaces or {}) do
 				if card.draft_key == draft_key(first.card) and not card.disabled then
 					pinned.remember(true)
-					local active = editing[card.draft_key]
 					local block = {id = first.token .. "/surface/" .. card.id, token = first.token,
 						session = first.session, card = card}
-					dock(active or report(block))
+					-- Component state must be allocated by a mounted view.
+					refreshing = block
+					selected:set(block.id)
 					return
 				end
 			end
@@ -61,8 +62,16 @@ function M.install()
 	end)
 end
 
+local function refresh_pin(id)
+	if refreshing and refreshing.id == id then
+		pinned = editing[refreshing.card.draft_key] or report(refreshing)
+		refreshing = nil
+	end
+end
+
 function M.inspector()
 	return ui.presence(function() return selected:get() end, function(id)
+		refresh_pin(id)
 		if not pinned or pinned.first.id ~= id then return ui.div {} end
 		return pinned.panel("side")
 	end, { w_full = true, grow = 1, basis = 0, min_h = 0 })
@@ -597,6 +606,7 @@ end
 
 function M.render(block)
 	local first = block:peek()
+	if not first.passive then refresh_pin(first.id) end
 	local owner = if pinned and pinned.first.id == first.id and not first.passive
 		and pinned.first.session == first.session and pinned.first.card.revision == first.card.revision
 		then pinned else report(first)
