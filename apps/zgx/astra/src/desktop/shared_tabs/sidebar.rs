@@ -118,16 +118,16 @@ impl Desktop {
         }).collect());
     }
 
-    pub(in crate::desktop) fn shared_titles<'a>(
+    pub(in crate::desktop) fn tab_labels<'a>(
         &'a self,
-    ) -> impl Fn(&Tab, &str) -> Option<&'a str> {
+        current: &'a Tab,
+    ) -> impl Fn(&Tab, &str) -> (Option<&'a crate::harness::Session>, Option<&'a str>) {
         let online: HashSet<_> = self
             .tabs
             .iter()
             .filter(|t| can_share(t))
             .map(|t| (t.id, t.harness.view.generation))
             .collect();
-        let current = self.tab();
         let active = current.host.session_scope();
         // The first reconnected tab has the machine's catalog even when
         // shared layouts are unavailable. A sibling need not open a stream
@@ -147,36 +147,49 @@ impl Desktop {
             HashMap::new()
         };
         move |t, scope| {
+            // Local labels and permission to share a tab have different
+            // boundaries. A worker visible in this machine's sidebar can
+            // identify a sleeping tab, but never joins the shared document.
             if verified
                 && scope == active
                 && !t.harness.view.online
+                && !t.pending
+                && !matches!(t.host.profile, Profile::Private { .. })
+                && t.host.self_host_id == v.host_id
                 && t.harness
                     .view
                     .host_id
                     .as_ref()
                     .is_none_or(|id| Some(id) == v.host_id.as_ref())
-                && let Some(row) = t.target.as_deref().and_then(|id| latest.get(id))
+                && let Some(&row) = t.target.as_deref().and_then(|id| latest.get(id))
                 && !row.archived
-                && row.worker.is_none()
-                && row.parent_id.is_none()
                 && !row.title.trim().is_empty()
-                && t.shareable(&self.rig)
+                && row.title != row.id
+                && (if t.managed {
+                    v.host_id
+                        .as_deref()
+                        .is_some_and(|host| self.rig.role(host, &row.id).is_some())
+                } else {
+                    !t.harness.view.read_only && allowed(&self.rig, v.host_id.as_ref(), &row.id)
+                })
             {
-                return Some(row.title.as_str());
+                return (Some(row), None);
             }
-            let link = self.shared.links.get(scope)?;
-            if !online.contains(&link.anchor) || t.managed || t.harness.view.read_only {
-                return None;
-            }
-            let row = link.doc.as_ref()?.session(t.target.as_deref()?)?;
-            if !self.listed(t, row) {
-                return None;
-            }
-            if scope == active {
-                row.current_title(&latest)
-            } else {
-                Some(row.title.as_str())
-            }
+            let shared = self.shared.links.get(scope).and_then(|link| {
+                if !online.contains(&link.anchor) || t.managed || t.harness.view.read_only {
+                    return None;
+                }
+                let row = link.doc.as_ref()?.session(t.target.as_deref()?)?;
+                if !self.listed(t, row) {
+                    return None;
+                }
+                if scope == active {
+                    row.current_title(&latest)
+                } else {
+                    Some(row.title.as_str())
+                }
+            });
+            (None, shared)
         }
     }
 

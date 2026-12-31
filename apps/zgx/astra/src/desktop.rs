@@ -1055,67 +1055,6 @@ impl Desktop {
             });
             groups[index].push(t);
         }
-        let shared_title = self.shared_titles();
-        let tabs=groups.iter().map(|group|{
-            let t=group.iter().find(|t|t.id==tab.id).copied().unwrap_or(group[0]);
-            let view=&t.harness.view;
-            let scope=t.host.session_scope();
-            let title=match t.target.as_deref() {
-                None => t.draft_title(),
-                Some(id) => view.catalog.iter().find(|r|view.online && r.id==id)
-                    .map(|r|r.title.as_str())
-                    .or_else(|| shared_title(t,&scope))
-                    .or_else(|| if t.managed || view.read_only {None} else {t.sharing.last_title.as_deref()})
-                    .unwrap_or(if view.online {id} else {"Offline"}),
-            };
-            let seat_title = view.session_id.as_deref()
-                .filter(|id| t.managed && view.online && t.target.as_deref() == Some(*id)
-                    && (title.trim().is_empty() || title == *id))
-                .map(|id| self.rig.role(view.host_id.as_deref().unwrap_or_default(), id)
-                    .map(crate::rig::SessionRole::chat_name)
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| "Agent chat".into()));
-            let title=seat_title.as_deref().unwrap_or(title);
-            // The tab summarizes its whole group. Sidebar rows belong to a single session.
-            let waiting=group.iter().map(|g|g.harness.view.decisions.len()).sum::<usize>();
-            let routed=waiting>0 && group.iter().any(|g| !g.harness.view.decisions.is_empty()
-                && self.decision_visible_from(t,g));
-            let session_status=if !view.decisions.is_empty() {"waiting"} else if view.running {"running"} else {"idle"};
-            let here=scope==active_scope
-                && view.host_id.as_ref().or(t.host.self_host_id.as_ref())
-                    ==tab.harness.view.host_id.as_ref().or(tab.host.self_host_id.as_ref());
-            let update_deferred=here && group.iter().any(|g| {
-                let v=&g.harness.view;
-                g.id!=tab.id && v.online && v.rollout.is_some()
-            });
-            let messages_pending=here && group.iter().any(|g| {
-                let v=&g.harness.view;
-                g.id!=tab.id && v.online && !g.managed && !v.read_only
-                    && (v.unconfirmed_id.is_some() || !v.queue.is_empty())
-            });
-            let parked=t.sharing.parked.as_ref().filter(|_|here && !t.managed && !view.read_only && view.session_id.is_none());
-            let session=view.session_id.as_deref().or_else(|| parked.and(t.target.as_deref()));
-            let cwd=if here && !t.managed { view.working_dir.as_deref()
-                .or_else(||parked.and_then(|p|p.cwd.as_deref()))
-                .or_else(||t.target.is_none().then_some(t.draft.cwd.as_str())) }else{None};
-            let attached = here && view.online && t.target == view.session_id;
-            let role = if attached && t.managed {
-                view.session_id.as_deref().and_then(|id| self.rig.role(view.host_id.as_deref().unwrap_or_default(), id))
-            } else { None };
-            json!({"id":t.id,"pane":t.pane,"here":here,"role":role,
-                "decision_routed":routed,
-                "provider":attached.then_some(&view.provider), "model":attached.then_some(&view.model),
-                "full_title":if here { t.expanded_tab_title(title) } else { None },"existing":t.target.is_some(),"session":session,"parked":parked.is_some(),"agent_label":parked.and_then(|p|p.role.as_deref()),"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"session_status":session_status,"update_deferred":update_deferred,"messages_pending":messages_pending,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
-        }).collect::<Vec<_>>();
-        let workspace_tokens = self
-            .tabs
-            .iter()
-            .filter(|t| t.harness.view.online && !t.managed && t.workspace.view.can_browse)
-            .map(Tab::token)
-            .collect::<Vec<_>>();
-        let root = self
-            .root_for(tab, &active_scope, &mut routes)
-            .filter(|id| Some(id) != tab.target.as_ref());
         let mut harness = serde_json::to_value(&tab.harness.view).expect("serializable harness");
         if tab.harness.view.session_id.is_some() {
             harness["session_efforts"] = json!(tab.harness.view.session_efforts());
@@ -1149,6 +1088,71 @@ impl Desktop {
         {
             harness["sidebar_catalog"] = json!(catalog);
         }
+        let labels = self.tab_labels(navigation.unwrap_or(tab));
+        let tabs=groups.iter().map(|group|{
+            let t=group.iter().find(|t|t.id==tab.id).copied().unwrap_or(group[0]);
+            let view=&t.harness.view;
+            let scope=t.host.session_scope();
+            let (listed,shared_title)=labels(t,&scope);
+            let title=match t.target.as_deref() {
+                None => t.draft_title(),
+                Some(id) => view.catalog.iter().find(|r|view.online && r.id==id)
+                    .map(|r|r.title.as_str())
+                    .or_else(|| listed.map(|r| r.title.as_str())).or(shared_title)
+                    .or_else(|| if t.managed || view.read_only {None} else {t.sharing.last_title.as_deref()})
+                    .unwrap_or(if view.online {id} else {"Offline"}),
+            };
+            let seat_title = view.session_id.as_deref()
+                .filter(|id| t.managed && view.online && t.target.as_deref() == Some(*id)
+                    && (title.trim().is_empty() || title == *id))
+                .map(|id| self.rig.role(view.host_id.as_deref().unwrap_or_default(), id)
+                    .map(crate::rig::SessionRole::chat_name)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| "Agent chat".into()));
+            let title=seat_title.as_deref().unwrap_or(title);
+            // The tab summarizes its whole group. Sidebar rows belong to a single session.
+            let waiting=group.iter().map(|g|g.harness.view.decisions.len()).sum::<usize>();
+            let routed=waiting>0 && group.iter().any(|g| !g.harness.view.decisions.is_empty()
+                && self.decision_visible_from(t,g));
+            let session_status=if !view.decisions.is_empty() {"waiting"} else if view.running {"running"} else {"idle"};
+            let here=scope==active_scope
+                && view.host_id.as_ref().or(t.host.self_host_id.as_ref())
+                    ==tab.harness.view.host_id.as_ref().or(tab.host.self_host_id.as_ref());
+            let update_deferred=here && group.iter().any(|g| {
+                let v=&g.harness.view;
+                g.id!=tab.id && v.online && v.rollout.is_some()
+            });
+            let messages_pending=here && group.iter().any(|g| {
+                let v=&g.harness.view;
+                g.id!=tab.id && v.online && !g.managed && !v.read_only
+                    && (v.unconfirmed_id.is_some() || !v.queue.is_empty())
+            });
+            let parked=t.sharing.parked.as_ref().filter(|_|here && !t.managed && !view.read_only && view.session_id.is_none());
+            let session=view.session_id.as_deref().or_else(|| parked.and(t.target.as_deref()));
+            // A catalog match is for the strip only. Keep the routing session
+            // unset until the user attaches or the shared layout parks a tab.
+            let label_session=listed.map(|r|r.id.as_str());
+            let cwd=if here && !t.managed { view.working_dir.as_deref()
+                .or_else(||parked.and_then(|p|p.cwd.as_deref()))
+                .or_else(||t.target.is_none().then_some(t.draft.cwd.as_str())) }else{None};
+            let attached = here && view.online && t.target == view.session_id;
+            let role = if attached && t.managed {
+                view.session_id.as_deref().and_then(|id| self.rig.role(view.host_id.as_deref().unwrap_or_default(), id))
+            } else { None };
+            json!({"id":t.id,"pane":t.pane,"here":here,"role":role,"catalog_session":label_session,
+                "decision_routed":routed,
+                "provider":attached.then_some(&view.provider), "model":attached.then_some(&view.model),
+                "full_title":if here { t.expanded_tab_title(title) } else { None },"existing":t.target.is_some(),"session":session,"parked":parked.is_some(),"agent_label":parked.and_then(|p|p.role.as_deref()),"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"session_status":session_status,"update_deferred":update_deferred,"messages_pending":messages_pending,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
+        }).collect::<Vec<_>>();
+        let workspace_tokens = self
+            .tabs
+            .iter()
+            .filter(|t| t.harness.view.online && !t.managed && t.workspace.view.can_browse)
+            .map(Tab::token)
+            .collect::<Vec<_>>();
+        let root = self
+            .root_for(tab, &active_scope, &mut routes)
+            .filter(|id| Some(id) != tab.target.as_ref());
         harness["machine"] = self.machine_info();
         if !harness["online"].as_bool().unwrap_or(false) && tab.target.is_none() {
             harness["pending_model"] = json!(tab.draft.route.model);

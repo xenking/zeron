@@ -39,7 +39,8 @@ local function chat_of(id: string): any
     if jcode then
         local t=splits.tab(id)
         if t then
-            local row = t.here and t.session and by_session:get()[t.session]
+            local session = t.session or t.catalog_session
+            local row = t.here and session and by_session:get()[session]
             local status = roles.tab_status(t, row and row.status)
             return {id=id,title=t.title,status=status}
         end
@@ -215,17 +216,18 @@ local function tab_tile(id: string, place: number): Node
 		local pane = stack_of(id)[place]
 		local tab = pane and splits.tab(pane)
 		if not tab then return "" end
-		local c = tab.here and tab.session and by_session:get()[tab.session]
+		local session = tab.session or tab.catalog_session
+		local c = tab.here and session and by_session:get()[session]
 		local role = roles.tab_role(tab)
 		local icon = (role and role.icon) or (c and c.role_icon)
-		local emoji = (c and c.role_emoji) or roles.tab_emoji(tab.session)
+		local emoji = (c and c.role_emoji) or roles.tab_emoji(session)
 		if icon and (icon ~= "bot" or not emoji) then
 			return "icon:" .. icon .. ":" .. (if role then role.color else c.role_color)
 		end
 		if emoji then return "emoji:" .. emoji end
 		local mark = routes.mark(tab.provider, tab.model) or (c and c.provider_mark)
 		if mark then return "mark:" .. mark end
-		return if tab.session then "icon:chat-round-line:$text.secondary" else "icon:pen-new-square:$text.secondary"
+		return if session then "icon:chat-round-line:$text.secondary" else "icon:pen-new-square:$text.secondary"
 	end, function(key: string): Node
 		local kind, name, color = string.match(key, "^([^:]+):([^:]+):?(.*)$")
 		if kind == "emoji" then

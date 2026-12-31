@@ -923,6 +923,25 @@ fn restored_idle_tab_uses_its_own_verified_machine_catalog_without_connecting() 
         assert_eq!(title(&d), "Project B");
         assert!(!d.tabs[0].harness.view.online && !d.tabs[0].pending);
         assert_eq!(d.tab().target.as_deref(), Some("session-a"));
+        // A worker can have a tab but must never enter the shared layout.
+        // Resolve only the same label already visible on the personal sidebar.
+        let b = d.tabs[1]
+            .harness
+            .view
+            .catalog
+            .iter()
+            .position(|r| r.id == "session-b")
+            .unwrap();
+        d.tabs[1].harness.view.catalog[b].parent_id = Some("session-a".into());
+        let state = d.state();
+        assert_eq!(state["tabs"][0]["title"], "Project B");
+        assert_eq!(state["tabs"][0]["catalog_session"], "session-b");
+        assert!(state["tabs"][0]["session"].is_null());
+        assert!(!d.tabs[0].harness.view.online && !d.tabs[0].pending);
+        d.tabs[1].harness.view.catalog[b].archived = true;
+        assert_eq!(title(&d), "Offline");
+        d.tabs[1].harness.view.catalog[b].archived = false;
+        d.tabs[1].harness.view.catalog[b].parent_id = None;
         d.tabs[0].host.self_host_id = Some("other".into());
         assert_eq!(title(&d), "Offline");
         d.tabs[0].host.self_host_id = Some("DraftResume".into());
