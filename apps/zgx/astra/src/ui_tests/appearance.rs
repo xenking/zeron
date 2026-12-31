@@ -168,3 +168,97 @@ fn ristretto_keeps_text_code_controls_and_terminal_legible_and_restores_zeron() 
         .unwrap();
     assert_eq!(read()["asked"], base["asked"]);
 }
+
+#[test]
+fn reviewed_values_and_undo_survive_a_round_trip_through_native_controls() {
+    let (mut app, mut state, events) = fixture(1320.);
+    let mirrored = || {
+        events
+            .borrow()
+            .iter()
+            .rev()
+            .find(|e| e["op"] == "ade" && e["arg"]["action"] == "preferences")
+            .expect("an observed preference snapshot")["arg"]["values"]
+            .clone()
+    };
+    let original = mirrored();
+    let mut proposal = original.clone();
+    // Include inverted booleans, grouped selections, the automatic width
+    // sentinel and picker defaults. The profile must see each change once.
+    for key in [
+        "sidebar_by_project",
+        "sidebar_by_device",
+        "sidebar_device_first",
+        "sidebar_compact",
+        "sidebar_show_branch",
+        "sidebar_show_pr",
+        "sidebar_show_harness",
+        "sidebar_show_project_icon",
+        "sidebar_show_location",
+        "sidebar_show_archived",
+        "sidebar_show_project_filter",
+        "sidebar_show_empty_projects",
+        "sidebar_keep_active",
+        "files_tree",
+        "diff_split",
+        "diff_wrap",
+        "markdown_code_fit",
+        "escape_stops",
+        "render_math",
+    ] {
+        proposal[key] = json!(!original[key].as_bool().unwrap());
+    }
+    for (key, value) in [
+        ("send_with", "mod_enter"),
+        ("sidebar_sort", "created"),
+        ("theme_dark", "ristretto"),
+        ("interface_font", "Avenir Next"),
+        ("code_font", "Menlo"),
+        ("math_font", "euler"),
+    ] {
+        proposal[key] = json!(value);
+    }
+    for (key, value) in [
+        ("sidebar_width", 315),
+        ("panel_width", 550),
+        ("preview_width", 390),
+        ("math_size", 135),
+    ] {
+        proposal[key] = json!(value);
+    }
+    for (revision, values) in [(1, &proposal), (2, &original)] {
+        events.borrow_mut().clear();
+        state["ade"]["settings"] = json!({"revision":revision, "apply":values});
+        apply(&mut app, &state);
+        assert_eq!(&mirrored(), values);
+        assert!(
+            !events
+                .borrow()
+                .iter()
+                .any(|e| e["op"] == "send" || e["op"] == "command")
+        );
+    }
+}
+
+#[test]
+fn active_jcode_reply_obeys_math_size_and_falls_back_to_code_when_disabled() {
+    let (mut app, mut state, _) = fixture(1320.);
+    state["j"]["rows"] = json!([
+        {"id":"intro", "role":"user", "text":"Show a formula."},
+        {"id":"math", "role":"assistant", "text":"```math\nx^2\n```"}
+    ]);
+    apply(&mut app, &state);
+    app.frames(32);
+    let formula = r#"role:img "x^2""#;
+    let initial = app.bounds(formula);
+    app.host.set_state("math_size", Value::from(150.0)).unwrap();
+    app.frames(16);
+    assert!(app.bounds(formula).height > initial.height);
+    app.host
+        .set_state("math_render", Value::Bool(false))
+        .unwrap();
+    app.frames(24);
+    assert!(app.find(formula).is_none());
+    assert!(app.tree().contains("x^2"), "{}", app.tree());
+    assert_eq!(app.error(), None);
+}
