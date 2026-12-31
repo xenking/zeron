@@ -5,7 +5,7 @@ sit beside the timeline in a wide window and below it in a narrow one.
 
 | Start | Inspect | Return |
 | --- | --- | --- |
-| The activity line on a response | **Turn** shows requests, tools, overlaps and available results for that turn. A recorded patch opens in the existing viewer. | **Back to result** returns to the tool. Follow the trace link to the original step. |
+| The clock beside **Worked for…** or the activity line on a response | **Turn** shows requests, tools, overlaps and available results for that turn. A recorded patch opens in the existing viewer. | **Back to result** returns to the tool. Follow the trace link to the original step. |
 | The clock in the header or ⌥⌘T | **Session** groups the loaded history into turns. Choose a row, then **Open turn**. | **Back** restores the session selection. Close the trace to return to chat. |
 | **Work → Workflows → Trace** | **Workflow** follows a run, including its dependencies and retries. Choose a packet and **Open executing session** when available. | Open the session trace, inspect a turn, then use the workflow return link in the managed chat. |
 

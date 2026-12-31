@@ -19,6 +19,8 @@ fn barrier(base: &Path, signal: &str, reply: &str) {
 }
 
 fn copy(ui: &mut Window) -> String {
+    ui.app.click(r#"role:button "Tool actions""#);
+    ui.app.frames(20);
     ui.app.click(r#"role:button "Copy result""#);
     ui.app.frames(8);
     ui.app.desktop.as_ref().unwrap().clipboard().to_owned()
@@ -93,7 +95,7 @@ fn isolated_stored_result() {
     let back = r#"role:button "Show preview""#;
     assert!(ui.app.find(open).is_none());
     ui.app.click(&format!("#tool-result-{row}"));
-    wait(&mut ui, "Copy result");
+    wait(&mut ui, "Tool actions");
     ui.app.frames(24);
     assert_eq!(copy(&mut ui), spec["preview"]);
     ui.capture("stored-live-preview");

@@ -77,8 +77,10 @@ local function project(s)
         local busy=(here and v.running) or roles.working(status) or roles.working(activity)
         local title=if row.title and row.title~="" and row.title~=row.id then row.title else row.agent_label or row.id
         local role=roles.for_session(s,row.id,row.agent_label,row.parent_id,title)
+        title=roles.sidebar_title(title,row.id,role,seat)
         local c={id=row.id, title=title,project=add(cwd),cwd=cwd,device=device,
-            role_name=role and role.name,role_icon=role and role.icon,role_color=role and role.color,
+            role_name=if role and title~=role.name then role.name else nil,
+            role_icon=role and role.icon,role_color=role and role.color,role_emoji=role and role.emoji,
             swarm_project=if depth>0 and root and not root.archived then add(root.working_dir) else nil,
             updated=updated,created=updated,agent="jcode",harness="jcode",harness_session=row.id,
             provider_mark=if here then routes.mark(v.provider,v.model) else nil,
@@ -117,6 +119,7 @@ local function project(s)
                     if item then
                         item.working_dir=t.cwd or item.working_dir
                         item.status=t.session_status or item.status
+                        if not item.agent_label or item.agent_label=="" then item.agent_label=t.agent_label end
                     end
                 end
             end
@@ -125,7 +128,7 @@ local function project(s)
                 if r then
                     r.parent_id=w.parent_session_id or r.parent_id
                     r.swarm_status=w.status
-                    r.agent_label=w.agent_label or r.agent_label
+                    if w.agent_label and w.agent_label~="" then r.agent_label=w.agent_label end
                     r.status=w.status
                 end
             end

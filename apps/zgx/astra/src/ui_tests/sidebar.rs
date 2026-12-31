@@ -13,6 +13,124 @@ fn publish(app: &mut TestApp, state: &Json) {
 }
 
 #[test]
+fn restored_and_live_fleet_roles_keep_their_identity() {
+    use zgx::scene::{Color, NodeKind};
+
+    // Inspect the painted glyph and text, not just the accessible row name.
+    fn badge(app: &mut TestApp, title: &str, role: &str) -> (Color, Vec<u8>) {
+        let row = format!(r#"#shell-sidebar >> role:button "{title}""#);
+        let bounds = app.bounds(&row);
+        assert!(
+            (39.0..=41.0).contains(&bounds.height),
+            "{title}: {bounds:?}"
+        );
+        let mut stack = vec![app.find(&row).unwrap()];
+        let scene = app.ui.scene.borrow();
+        let mut ink = None;
+        let mut icons = Vec::new();
+        while let Some(id) = stack.pop() {
+            stack.extend(scene.children(id).iter().copied());
+            if scene.visible_bounds(id).is_none() {
+                continue;
+            }
+            match scene.kind(id) {
+                NodeKind::Text { text, color, .. } if text.as_ref() == role => ink = Some(*color),
+                NodeKind::Svg(svg) => icons.push(svg),
+                _ => {}
+            }
+        }
+        let ink = ink.unwrap_or_else(|| panic!("Missing {role} under {title}"));
+        let icon = icons
+            .iter()
+            .find(|svg| svg.color().or(svg.tint()) == Some(ink))
+            .unwrap_or_else(|| panic!("Missing matching icon for {role}"));
+        (ink, icon.bytes().to_vec())
+    }
+
+    let Shell { mut app, actions } = shell(1380.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    state["name"] = json!("This Mac");
+    state["new_draft"] = json!(false);
+    state["tabs"] = json!([{
+        "id":state["id"],"pane":state["pane"],"session":"current","here":true,"online":false,
+        "title":"Coordinate release","name":"This Mac","cwd":"/fixture/zeron","waiting":0,"running":false
+    },{
+        "id":2,"pane":"press","session":"press","here":true,"parked":true,"online":false,
+        "title":"Release notes","name":"This Mac","agent_label":"press-editor@lab",
+        "cwd":"/fixture/zeron","waiting":0,"running":false
+    }]);
+    state["j"]["working_dir"] = json!("/fixture/zeron");
+    state["j"]["online"] = json!(false);
+    state["j"]["catalog"] = json!([]);
+    state["j"]["sidebar_catalog"] = json!([
+        {"id":"current","title":"Coordinate release","working_dir":"/fixture/zeron","agent_label":"orch.lead"},
+        {"id":"press","title":"Release notes","working_dir":"/fixture/zeron"},
+        {"id":"qa","title":"Verify package","working_dir":"/fixture/zeron","agent_label":"qa.verify"},
+        {"id":"review","title":"Check changes","working_dir":"/fixture/review","agent_label":"review.r1"},
+        {"id":"session_fox_1234_a","parent_id":"current","title":"Check upgrade","agent_label":"Check upgrade"},
+        {"id":"session_owl_1235_b","parent_id":"session_fox_1234_a","title":"Audit signing"}
+    ]);
+    publish(&mut app, &state);
+    capture(&mut app, "fleet-restored", 1380, HEIGHT as u32);
+    let badges = |app: &mut TestApp| {
+        let marks = [
+            badge(app, "Coordinate release", "Orchestrator"),
+            badge(app, "Release notes", "Press Editor"),
+            badge(app, "Verify package", "QA Verifier"),
+            badge(app, "Check changes", "Reviewer 1"),
+        ];
+        for (i, (ink, icon)) in marks.iter().enumerate() {
+            for (other, glyph) in &marks[..i] {
+                assert_ne!(ink, other);
+                assert_ne!(icon, glyph);
+            }
+        }
+        let fox = app.bounds(r#"#shell-sidebar >> role:button "Check upgrade" >> ~"Fox""#);
+        let owl = app.bounds(r#"#shell-sidebar >> role:button "Audit signing" >> ~"Owl""#);
+        assert!(owl.x > fox.x && owl.y > fox.y, "{fox:?} {owl:?}");
+        for glyph in ["🦊", "🦉"] {
+            assert!(
+                app.find(&format!(r#"#shell-sidebar >> ~"{glyph}""#))
+                    .is_some()
+            );
+        }
+        marks
+    };
+    let restored = badges(&mut app);
+    state["j"]["online"] = json!(true);
+    state["j"]["catalog"] = state["j"]["sidebar_catalog"].take();
+    state["j"]["catalog"][0]["agent_label"] = json!("Builder");
+    state["tabs"].as_array_mut().unwrap().pop();
+    state["tabs"][0]["online"] = json!(true);
+    state["seat_by_session"] = json!({
+        "current":{"seat":"orch-lead@lab","role":"orch.lead"},
+        "press":{"seat":"press-editor@lab","role":"press.editor"}
+    });
+    state["j"]["workers"] = json!([
+        {"session_id":"qa","agent_label":"qa-verify@lab","status":"running"},
+        {"session_id":"session_owl_1235_b","parent_session_id":"session_fox_1234_a","status":"running"}
+    ]);
+    publish(&mut app, &state);
+    assert_eq!(badges(&mut app), restored);
+    assert!(app.host.run_command("theme"));
+    app.frames(40);
+    capture(&mut app, "fleet-live", 1380, HEIGHT as u32);
+    for ((ink, glyph), (before, icon)) in badges(&mut app).iter().zip(restored) {
+        assert_ne!(*ink, before);
+        assert_eq!(*glyph, icon);
+    }
+    app.click(r#"#shell-sidebar >> role:button "Audit signing""#);
+    app.frames(12);
+    assert!(
+        actions
+            .borrow()
+            .iter()
+            .any(|event| { event["op"] == "open" && event["arg"]["id"] == "session_owl_1235_b" })
+    );
+}
+
+#[test]
 fn roles_belong_to_the_session_and_active_groups_keep_native_navigation() {
     let Shell { mut app, actions } = shell(1380.);
     let signal = app.host.shared("astra", Value::Nil);

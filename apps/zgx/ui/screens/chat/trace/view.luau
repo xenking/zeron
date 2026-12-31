@@ -287,34 +287,61 @@ local function summary(t)
 	return table.concat(parts,"  ·  ")
 end
 
+function M.workLabel(m)
+	local t, work = m.trace or {}, m.work
+	local ms = t.duration_ms or work.duration_ms
+	if t.status == "failed" or t.status == "interrupted" or t.status == "cancelled" then
+		return S.status(t) .. (if ms then " after " .. S.time(ms) else "")
+	end
+	if not ms then return S.count(work.count, "step") end
+	return "Worked for " .. S.time(if ms >= 60000 then math.floor(ms / 1000) * 1000 else ms)
+end
+
 function M.row(state)
 	local ref = ui.ref()
 	local function t() return state:get().trace or {} end
 	local function active()
 		local m = state:get()
-		return m.trace ~= nil and m.trace_owner == desktop:get().token
+		return (m.trace ~= nil or m.work ~= nil) and m.trace_owner == desktop:get().token
 	end
 	local function inline()
 		local p = current()
-		return active() and p.inline and p.open and (p.data or {}).turn == t().turn
+		return active() and t().turn and p.inline and p.open and (p.data or {}).turn == t().turn
 	end
 	local function open()
-		if not active() then return end
+		if not active() or not t().turn then return end
 		if inline() then send("close") return end
 		fire(state:peek().trace_owner, "open_turn", t().turn, ((ref:peek() or {}).width or 0) >= 642)
 	end
 	return ui.show(active, function()
-		local first = t().turn
-		return ui.column { id="trace-anchor-" .. first, ref = ref, w_full = true, gap = "$space.1", pb = "$space.1", min_w = 0,
+		local work = state:peek().work
+		local first = t().turn or (work and work.id)
+		local function label()
+			if work then return M.workLabel(state:get()) end
+			return if inline() then "Hide steps" else summary(t())
+		end
+		local function toggle()
+			if not active() then return end
+			if not work then open() return end
+			if inline() then send("close") end
+			require("@app/screens/chat/display_mode").toggle_work(work.key)
+		end
+		return ui.column { id="trace-anchor-" .. first, ref = ref, w_full = true, gap = "$space.1",
+			pb = if work then 0 else "$space.1", min_w = 0,
 			ui.row { w_full = true, min_w = 0, items = "center", gap = "$space.1",
-				ui.button { id = "turn-trace-" .. first, label = function() return if inline() then "Hide steps" else summary(t()) end,
-					h = 26, gap = "$space.1", min_w = 0, px = "$space.1", py = 0, items = "center",
+				ui.button { id = (if work then "turn-work-" else "turn-trace-") .. first, label = label,
+					h = 24, gap = "$space.1", min_w = 0, px = 0, py = 0, items = "center",
 					rounded = "$radius.sm", hover = { bg = "$hover" }, bg = "#00000000",
-					on_click = open, cursor = "pointer", tooltip = require("@ds/tooltip").of(function() return S.clock(t()) end),
-					ds.Icon { name = function() return if inline() then "alt-arrow-down" else "alt-arrow-right" end,
-						size = 13, color = "$text.secondary" },
-					S.caption(function() return if inline() then "Hide steps" else summary(t()) end),
+					on_click = toggle, cursor = "pointer", tooltip = require("@ds/tooltip").of(function() return if work and not t().turn then "Show work" else S.clock(t()) end),
+					ui.text { label, literal=true, text_size="$font.size.sm", color="$text.secondary", min_w=0, truncate=true },
+					ds.Icon { name = function()
+						local expanded = if work then (state:get().work or {}).expanded else inline()
+						return if expanded then "alt-arrow-down" else "alt-arrow-right"
+					end, size = 13, color = "$text.secondary" },
 				},
+				if work and t().turn then ds.IconButton { id = "turn-trace-" .. first,
+					icon = "clock-circle", label = "Turn timeline", tooltip = "Turn timeline",
+					w = 24, h = 24, size = "sm", tone = "quiet", on_click = open, lit = inline } else nil,
 				ui.show(function() return not inline() and (t().failures or 0) > 0 end, function()
 					return S.chip("failed-" .. first, function() return t().failures .. " failed" end, function()
 						if not inline() then open() end

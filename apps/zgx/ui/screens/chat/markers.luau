@@ -112,7 +112,7 @@ end
 
 local function private(item)
 	local detail = item.detail or {}
-	return detail.hidden or detail.memory or item.role == "memory" or string.sub(item.role, 1, 7) == "Memory "
+	return item.work or detail.hidden or detail.memory or item.role == "memory" or string.sub(item.role, 1, 7) == "Memory "
 		or string.lower(detail.name or (detail.tool or {}).name or "") == "memory"
 end
 
@@ -211,6 +211,10 @@ end
 function M.reveal(token, jump, remaining)
 	local s = current()
 	if not s or s.token ~= token or not active or active.which() ~= s.j.session_id then return end
+	if jump.row and mode.rows(s.j, s.bookmark_key, jump.row) then
+		ui.after(0, function() M.reveal(token, jump, remaining) end)
+		return true
+	end
 	local rows = store.messages:peek()
 	for i, item in ipairs(projected(s)) do
 		if item.id == jump.row and rows[i] and rows[i].id == jump.row and not private(item) then

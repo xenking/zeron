@@ -28,6 +28,7 @@ export type Message = {
 	at: string?,
 	turn_label: string?,
 	tight: boolean?,
+	work: any?,
 	full_only: boolean?,
 	copy: string?,
 	dictated: boolean?,
@@ -95,7 +96,7 @@ export type TranscriptFind = {
 export type Draft = { id: string, text: string, part: string?, part_text: string?, thought: string?, thought_text: string? }
 export type Block = {
 	id: string,
-	kind: "text" | "tools" | "jcode_tool" | "jcode_surface" | "rig_decision" | "work" | "visual" | "display_failed" | "images" | "delegated",
+	kind: "text" | "tools" | "jcode_tool" | "jcode_event" | "jcode_surface" | "rig_decision" | "work" | "visual" | "display_failed" | "images" | "delegated",
 	text: string?,
 	images: { { id: string, path: string, name: string? } }?,
 	path: string?,
@@ -162,11 +163,13 @@ local function trace(what: string, ...: any)
 end
 
 local LANE = 32
-local LANE_TOP = 8
+local COMPACT_LANE = 18
 
 -- Keep the full action hit area on hover without moving the next message.
 local function lane_height(m: Message): number
-	return if m.tight and not m.streaming then LANE - LANE_TOP else LANE
+	if not m.tight or m.streaming then return LANE end
+	if m.reply_owner then return 24 end
+	return if m.copy or m.at or m.turn_label then COMPACT_LANE else 0
 end
 
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
@@ -200,7 +203,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ac
 	return ui.row {
 		w_full = true,
 		h = function() return lane_height(row:get()) end,
-		pt = function() return ui.raw(lane_height(row:get()) - 24, "inset above the 24-point actions") end,
+		pt = function() return ui.raw(math.max(0, lane_height(row:get()) - 24), "inset above message actions") end,
 		items = "center",
 		justify = if mine then "end" else "start",
 		selectable = false,
@@ -219,7 +222,9 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ac
 				items = "center",
 				ui.text {
 					function(): string
-						return row:get().turn_label or row:get().at or ""
+						local n = row:get()
+						if n.at and n.turn_label then return n.at .. "  ·  " .. n.turn_label end
+						return n.at or n.turn_label or ""
 					end,
 					min_w = 0, truncate = true,
 					text_size = "$font.size.sm",
@@ -235,7 +240,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ac
 						shrink = 0,
 						tooltip = locale.s("ds.transcript.copy_message"),
 						w = 24,
-						h = 24,
+						h = if m.tight then COMPACT_LANE else 24,
 						p = 0,
 						items = "center",
 						justify = "center",
@@ -675,7 +680,7 @@ local function guess_block(b: Block): number
 		end
 		paragraph()
 		return math.max(24, h - 16)
-	elseif b.kind == "jcode_tool" then
+	elseif b.kind == "jcode_tool" or b.kind == "jcode_event" then
 		return 28
 	elseif b.kind == "tools" or b.kind == "work" then
 		return if b.live then 26 * math.max(1, #(b.tools or {})) else 26
@@ -708,6 +713,9 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 		end
 		if b.kind == "rig_decision" then
 			return require("@app/screens/chat/rig_decision").render(b)
+		end
+		if b.kind == "jcode_event" then
+			return require("@app/screens/chat/history_events").render(brow)
 		end
 		if b.kind == "jcode_tool" then
 			return require("@app/screens/chat/tool_result").render(brow)
@@ -1107,6 +1115,11 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 	})
 end
 
+local function disclosure(m: Message): boolean
+	local b = m.blocks and m.blocks[1]
+	return b ~= nil and (b.kind == "jcode_tool" or b.kind == "jcode_event")
+end
+
 local function reply(
 	m: Message,
 	row: State<Message>,
@@ -1135,7 +1148,7 @@ local function reply(
 		class = "message message-assistant",
 		provide = { message = m.id },
 		w_full = true,
-		gap = "$space.3",
+		gap = if m.tight then 0 else "$space.3",
 		if m.runs ~= nil or (m.blocks ~= nil and m.streaming)
 			then ui.presence(function(): string
 				local n = now()
@@ -1198,7 +1211,7 @@ local function reply(
 			track = if view and view.blocks then track(view.blocks, m.id) else nil,
 		},
 		if (m :: any).trace_owner and view and view.shown_pictures then ui.column {
-			w_full = true, min_w = 0, mt = ui.raw(-12, "an empty media slot must not space out compact tool rows"),
+			w_full = true, min_w = 0, mt = if m.tight then 0 else ui.raw(-12, "an empty media slot must not space out compact tool rows"),
 			ui.presence(function()
 				local media = (now() :: any).history
 				return if media then media.key else nil
@@ -1213,10 +1226,10 @@ local function reply(
 					history.gallery(media, view.shown_pictures) }
 			end, { w_full = true, min_w = 0 }),
 		} else nil,
-		if m.blocks and m.blocks[1] and m.blocks[1].kind == "jcode_tool" then nil else ui.overlay {
+		if disclosure(m) then nil else ui.overlay {
 			w_full = true,
 			h = function() return lane_height(now()) end,
-			mt = ui.raw(-12, "the lane sits under the text, not a block gap below it"),
+			mt = if m.tight then 0 else ui.raw(-12, "the lane sits under the text, not a block gap below it"),
 			ui.presence(function()
 				if not now().streaming then
 					return nil
@@ -1849,8 +1862,7 @@ local function Transcript(props: Props): Node
 					end
 					-- Prefer a row that survives a switch to Clean chat.
 					local message = r.state:peek()
-					local block = message.blocks and message.blocks[1]
-					if not message.full_only and (not block or block.kind ~= "jcode_tool") and row.y < el.y + el.height - foot()
+					if not message.full_only and not message.work and not disclosure(message) and row.y < el.y + el.height - foot()
 						and (not stable or row.y < stable.y) then stable = item end
 				end
 			end
@@ -2209,12 +2221,12 @@ local function Transcript(props: Props): Node
 	local function top_gap(i: number, m: Message): number
 		if m.role == "wake" then return 0 end
 		if m.blocks and m.blocks[1] and m.blocks[1].kind == "rig_decision" then return 8 end
-		if i == 1 then return TURN_GAP end
+		if i == 1 then return if m.tight then 8 else TURN_GAP end
 		local prev = messages:at(i - 1)
 		if m.role == "user" and prev and prev.role == "switch" then return SEAM_GAP end
 		-- Tools have no action strip. Adjacent tool disclosures share a group.
-		if prev and prev.blocks and prev.blocks[1] and prev.blocks[1].kind == "jcode_tool" then
-			if m.blocks and m.blocks[1] and m.blocks[1].kind == "jcode_tool" then return 0 end
+		if prev and (disclosure(prev) or prev.work) then
+			if disclosure(m) then return 0 end
 			if m.tight then return 8 end
 		end
 		return if m.tight then 4 else TURN_GAP
@@ -2362,7 +2374,7 @@ local function Transcript(props: Props): Node
 						end
 					end,
 				if not mine and (m :: any).trace_owner then require("@app/screens/chat/trace/view").row(state) else nil,
-				if m.role == "switch" then seam(m)
+				if m.work then nil elseif m.role == "switch" then seam(m)
 					elseif m.role == "wake" then ui.column {
 						w_full = true,
 						provide = { message = m.id },

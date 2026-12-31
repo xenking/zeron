@@ -35,21 +35,19 @@ fn whole_turn_time_is_separate_from_tool_time_and_not_copied() {
 }
 
 #[test]
-fn compaction_is_an_inline_disclosure_after_history_reload() {
+fn compaction_stays_out_of_the_feed_after_history_reload() {
     let row = Row::replay_for_test(json!({"role":"compaction","content":
         "compacted · 12400→3210 · 2.1 s\n\nPreserved the branch and pending changes."}));
     assert_eq!(row.role, "compaction");
     let mut ui = content(&row.text, &row.role, row.detail);
-    wait(&mut ui, "12400→3210");
-    assert!(!ui.app.tree().contains("Preserved the branch"));
-    ui.app.click("#compaction-row-1");
-    wait(&mut ui, "Preserved the branch");
-    ui.app.frames(24);
-    ui.capture("compaction");
-    ui.app.click("#compaction-row-1");
-    ui.app.frames(24);
-    assert!(!ui.app.tree().contains("Preserved the branch"));
-    assert_eq!(ui.app.error(), None);
+    for mode in ["#transcript-full", "#transcript-clean"] {
+        ui.app.click(mode);
+        ui.app.frames(24);
+        assert!(ui.app.find("#compaction-row-1").is_none());
+        assert!(!ui.app.tree().contains("12400→3210"));
+        assert!(!ui.app.tree().contains("Preserved the branch"));
+        assert_eq!(ui.app.error(), None);
+    }
 }
 
 #[test]
@@ -218,12 +216,16 @@ fn stored_result_uses_only_verified_bytes_in_the_current_session() {
     ui.app.click("#tool-result-row-1");
     wait(&mut ui, "Open stored result");
     ui.app.frames(24);
+    ui.app.click(r#"role:button "Tool actions""#);
+    ui.app.frames(20);
     ui.app.click(r#"role:button "Copy result link""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), handle);
     ui.app.click(r#"role:button "Open stored result""#);
     wait(&mut ui, "All checks passed.");
     ui.app.frames(24);
     ui.capture("stored-result");
+    ui.app.click(r#"role:button "Tool actions""#);
+    ui.app.frames(20);
     ui.app.click(r#"role:button "Copy result""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), output);
 
@@ -368,6 +370,8 @@ fn stored_result_combines_the_original_lines_and_overlapping_byte_pages() {
     ui.app.frames(18);
     assert!(!ui.app.tree().contains("Turn diff"));
     ui.capture("stored-lines");
+    ui.app.click(r#"role:button "Tool actions""#);
+    ui.app.frames(20);
     ui.app.click(r#"role:button "Copy result""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), output);
     ui.app.click(r#"role:button "Show preview""#);

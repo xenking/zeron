@@ -40,6 +40,7 @@ export type Session = {
 	title: string,
 	summary: string?,
 	role_icon: Icon.Name?,
+	role_emoji: string?,
 	role_color: string?,
 	status: status.Kind?,
 	time: (number | string)?,
@@ -870,6 +871,7 @@ return ui.component(function(props: Props): Node
 		if compact:get() or detail(s, by) == "" then
 			return SLOT
 		end
+		if props.catalog_bar and s.role_icon then return 40 end
 		return TALL
 	end
 	local list_offset = props.offset or ui.use_state(0)
@@ -1075,11 +1077,16 @@ return ui.component(function(props: Props): Node
 		local current = cur or now_of(s)
 		if not props.catalog_bar then return SessionRow.mark(current, strong) end
 		return ui.show(function() return current().role_icon ~= nil or not current().agent end, function()
-			return Icon {
+			return ui.show(function() return current().role_emoji ~= nil end, function()
+				return ui.text {
+					function() return current().role_emoji or "" end,
+					text_size = "$font.size.md", line_height = 16, h = 16, aria_hidden = true,
+				}
+			end, Icon {
 				name = function() return current().role_icon or "chat-round-line" end,
 				color = function() return current().role_color or "$text.tertiary" end,
 				size = 15,
-			}
+			})
 		end, function() return SessionRow.mark(current, strong) end)
 	end
 	local function session_glyph(s: Session, strong: () -> boolean, row: (() -> Session)?): Node

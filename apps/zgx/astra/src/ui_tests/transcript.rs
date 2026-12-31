@@ -3,6 +3,10 @@ use super::*;
 
 #[path = "transcript/disclosures.rs"]
 mod disclosures;
+#[path = "transcript/events.rs"]
+mod events;
+#[path = "transcript/work.rs"]
+mod work;
 
 fn publish(app: &mut TestApp, state: &Json) {
     app.host
@@ -67,7 +71,7 @@ fn local_clean_keeps_live_text_errors_answers_and_expanded_results_in_their_chat
 }
 
 #[test]
-fn clean_hides_system_and_compaction_but_keeps_answers_and_tightens_turns() {
+fn both_modes_hide_system_and_compaction_but_keep_answers_and_tight_turns() {
     let Shell { mut app, actions } = shell(1320.);
     let mut state: Json =
         serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
@@ -85,14 +89,17 @@ fn clean_hides_system_and_compaction_but_keeps_answers_and_tightens_turns() {
     let reply = r#"~"I checked the changes.""#;
     let distance = |app: &mut TestApp| app.bounds(reply).y - app.bounds(prompt).y;
     let full = distance(&mut app);
-    assert!(app.tree().contains("elided xml block"));
-    assert!(app.find("#compaction-c").is_some());
+    assert!(!app.tree().contains("elided xml block"));
+    assert!(app.find("#compaction-c").is_none());
     capture(&mut app, "history-full", 1320, HEIGHT as u32);
     app.click("#transcript-clean");
     app.frames(32);
     capture(&mut app, "history-chat", 1320, HEIGHT as u32);
     let chat = distance(&mut app);
-    assert!(chat > 30. && chat <= full - 16., "chat={chat} full={full}");
+    assert!(
+        chat > 30. && chat <= 70. && (chat - full).abs() < 2.,
+        "chat={chat} full={full}"
+    );
     assert!(!app.tree().contains("elided xml block"));
     assert!(app.find("#compaction-c").is_none());
     assert!(app.tree().contains("Include screenshots"));
@@ -109,15 +116,15 @@ fn clean_hides_system_and_compaction_but_keeps_answers_and_tightens_turns() {
     assert!(app.find("#compaction-pending").is_none());
     app.click("#transcript-full");
     app.frames(32);
-    assert!(app.tree().contains("internal note"));
-    assert!(app.find("#compaction-pending").is_some());
-    assert!(app.find("#compaction-c").is_some());
+    assert!(!app.tree().contains("internal note"));
+    assert!(app.find("#compaction-pending").is_none());
+    assert!(app.find("#compaction-c").is_none());
     assert_eq!(app.text("#draft"), "Keep this draft");
     assert!(!actions.borrow().iter().any(|e| e["arg"]["kind"] == "clean"));
 }
 
 #[test]
-fn clean_skips_wakes_and_marked_reasoning_without_hiding_the_answer() {
+fn both_modes_skip_wakes_and_marked_reasoning_without_hiding_the_answer() {
     let Shell { mut app, .. } = shell(1320.);
     let mut state: Json =
         serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
@@ -139,8 +146,8 @@ fn clean_skips_wakes_and_marked_reasoning_without_hiding_the_answer() {
     app.click("#transcript-full");
     app.frames(24);
     let tree = app.tree();
-    assert!(tree.contains("Internal worker digest") && tree.contains("Hidden step"));
-    assert!(tree.contains("Private detail") && tree.contains("Public answer."));
+    assert!(!tree.contains("Internal worker digest") && !tree.contains("Hidden step"));
+    assert!(!tree.contains("Private detail") && tree.contains("Public answer."));
 }
 
 #[test]

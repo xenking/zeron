@@ -321,13 +321,20 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   **Work**, filter by owner and state. Inspect a workflow to open the
   current executor. **Back to Fleet** returns to that seat when it can
   be matched to a single verified route.
-* **Settings → Jcode → Clean chat by default** hides successful tool calls.
-  The stock Full and Clean buttons override that preference for one chat.
-  Jcode errors and requests stay visible in either view.
+* **Full** and **Clean** hide system reminders, wake events, compaction
+  records and marked scratch text. Both keep questions and errors visible.
+  **Full** includes tool activity and groups adjacent setting changes.
+  **Clean** hides routine tool calls and setting changes. Change the default
+  in **Settings → Jcode → Clean chat by default** or switch one chat from
+  its header.
+* Open **Worked for…** to read progress and tool calls above the answer.
+  When elapsed time is unavailable the disclosure shows the number of
+  steps. The small clock opens the [turn timeline](TRACE.md).
 * Use `/cls` or `/clear-view` to hide the messages on this connection and
   remove this chat's bookmarks. **Earlier messages** brings the hidden
   messages back. The server history stays intact.
-* Expand a tool in the conversation to inspect its output or error.
+* Expand a tool to inspect its output, error and nested calls. Open **Source**
+  or **Arguments** for input, and **⋯** for copy actions.
   **Turn diff** opens the changes recorded for that turn. **Back to
   result** returns to the call.
 * **Connections** lets you copy unsent text and its pasted blocks to a
@@ -464,3 +471,21 @@ effective account, limits and model come from the running server.
 Model availability, microphone permissions and provider transcription
 need verification on the intended setup. There is no automatic cutover.
 Quit this app and use the previous client to return.
+
+## Native chat acceptance
+
+Run from `apps/zgx` with a disposable directory in `ASTRA_TEST_RENDER`
+to save the native screenshots. The fixtures contain synthetic messages.
+
+```sh
+ZGX_OFFSCREEN=1 ZGX_NO_ACTIVATE=1 ZGX_CLIPBOARD=memory justrust test --local="Native Zeron chat" --locked --rerun --bin astra -- transcript:: sidebar:: layout::tool_result desktop::acceptance::content:: desktop::acceptance::timeline:: desktop::acceptance::projects:: --test-threads=3
+```
+
+| Fixture | Check before shipping |
+| --- | --- |
+| `history-folded`, `history-unfolded` | Reopen existing history in both modes. One disclosure shows the work. The final answer appears once. Switching modes preserves the draft and reading position. |
+| `history-full`, `history-chat` | No internal XML, wake, compaction or empty rows. Retain settled answers, fenced examples and copy controls. |
+| `tool-receipts`, `tool-lines` | Check live and replayed results. Icons, subject, time and duration line up. Long output scrolls inside the result. Reveal source and copy explicitly. |
+| `history-failover` | One expandable route change in Full. Both views keep the worker limit error and its diagnostic. |
+| `fleet-restored`, `fleet-live` | Confirm Press Editor, QA Verifier and Orchestrator have distinct glyphs and tints. Nested workers retain their tree and identity after reconnect. |
+| `03-split`, `04-background-ask` | Verify focus, reply order, queue, attachment, draft and scroll position through a two-project restart. |

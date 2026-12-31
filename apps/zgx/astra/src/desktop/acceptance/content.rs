@@ -118,6 +118,8 @@ fn code_mode_summary_error_and_copy_contain_one_result() {
     let tree = ui.app.tree();
     assert!(tree.find("Prepare").unwrap() < tree.find("Command failed").unwrap());
     assert_eq!(tree.matches("exited 7").count(), 1);
+    ui.app.click(r#"role:button "Tool actions""#);
+    ui.app.frames(20);
     ui.app.click(r#"role:button "Copy result""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), body);
     ui.capture("13-group");
@@ -265,8 +267,12 @@ fn copy_message_is_absent_on_commands_memory_and_empty_replies() {
     ] {
         let mut ui = content(text, role, detail);
         ui.app.frames(24);
-        ui.app.hover("#transcript >> .message-assistant");
-        ui.app.frames(24);
+        if text.trim().is_empty() {
+            assert!(ui.app.find("#transcript >> .message-assistant").is_none());
+        } else {
+            ui.app.hover("#transcript >> .message-assistant");
+            ui.app.frames(24);
+        }
         assert!(!ui.app.tree().contains("button \"Copy message\""), "{role}");
         assert_eq!(ui.app.error(), None);
     }
@@ -364,6 +370,8 @@ fn inline_failure_opens_only_its_turn_and_returns_to_result() {
     );
     assert!(!ui.app.tree().contains("changed-second"));
     assert_eq!(ui.desk.borrow().tab().draft.text, "unfinished response");
+    ui.app.click(r#"role:button "Tool actions""#);
+    ui.app.frames(20);
     ui.app.click(r#"role:button "Copy result""#);
     assert_eq!(
         ui.app.desktop.as_ref().unwrap().clipboard(),

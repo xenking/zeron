@@ -7,6 +7,7 @@ fn compact_file_rows_use_only_safe_arguments_and_complete_receipts() {
     let mut state: Json = serde_json::from_str(&signal.get().to_json()).unwrap();
     let patch = "Saved\n\nFile diff:\n```diff\n--- a/app.rs\n+++ b/app.rs\n@@ -1,2 +1,3 @@\n kept\n-old\n+new\n+more\n@@ -11 +12 @@\n-last\n+done\n```";
     let input = json!({"file_path":"/private/FIXTURE_OWNER/app.rs","old_string":"HIDDEN_INPUT","intent":"PRIVATE_GOAL"});
+    state["j"]["running"] = json!(true);
     state["j"]["rows"] = json!([
         {"id":"request","role":"user","text":"Check the project"},
         {"id":"file","role":"tool","detail":{"tool":{"id":"saved","name":"read","input":{"file_path":"src/config.rs"}}}},
@@ -46,7 +47,7 @@ fn compact_file_rows_use_only_safe_arguments_and_complete_receipts() {
     app.click("#tool-result-check");
     app.frames(20);
     assert!(app.tree().contains("PRIVATE_OUTPUT"));
-    app.click(r#"role:button "Show arguments""#);
+    app.click("#tool-arguments-check");
     app.frames(12);
     assert_eq!(app.error(), None);
     assert!(app.tree().contains("PRIVATE_COMMAND"));

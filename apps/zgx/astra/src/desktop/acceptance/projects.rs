@@ -383,7 +383,12 @@ fn two_projects_reverse_creation_queue_and_restart() {
     ui.settle(|d| d.tab().id == a);
     ui.app.frames(42);
     ui.capture("05-ask");
-    assert!(ui.app.tree().contains("Keep the edit in project A?"));
+    assert!(
+        ui.app
+            .texts()
+            .iter()
+            .any(|line| line.contains("Keep the edit in project A?"))
+    );
     if ui.app.find("#jcode-inspector").is_some() {
         ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
         ui.app.frames(46);
@@ -394,15 +399,31 @@ fn two_projects_reverse_creation_queue_and_restart() {
     assert!(ui.app.find(result).is_some(), "{}", ui.app.tree());
     ui.app.click(result);
     ui.app.frames(28);
-    assert!(ui.app.tree().contains("Exit status 7"), "{}", ui.app.tree());
+    assert!(
+        ui.app
+            .texts()
+            .iter()
+            .any(|line| line.contains("Exit status 7")),
+        "{}",
+        ui.app.tree()
+    );
     ui.capture("06-error");
     ui.app.click(r#"role:button "Turn diff""#);
     ui.app.frames(30);
-    assert!(ui.app.tree().contains("after-a"), "{}", ui.app.tree());
+    assert!(
+        ui.app.texts().iter().any(|line| line.contains("after-a")),
+        "{}",
+        ui.app.tree()
+    );
     ui.capture("07-diff");
     ui.app.click(r#"role:button "Back to result""#);
     ui.app.frames(34);
-    assert!(ui.app.tree().contains("Test failed in project A"));
+    assert!(
+        ui.app
+            .texts()
+            .iter()
+            .any(|line| line.contains("Test failed in project A"))
+    );
     ui.app.click(&right);
     ui.settle(|d| d.tab().id == b);
     ui.app.frames(40);

@@ -7,6 +7,8 @@ local desktop = ui.shared("astra", {})
 local clean = ui.persist("chat.jcode.clean", {})
 local prefs = require("@app/screens/settings/prefs")
 local M = {}
+local events = require("@app/screens/chat/history_events")
+local unfolded = ui.shared("chat.jcode.unfolded", {})
 local function limited(j)
 	return j.clean and not table.find(j.capabilities or {}, "bounded_history_v1")
 end
@@ -18,7 +20,7 @@ function M.enabled(j, scope)
 end
 
 -- Jcode history wraps reasoning lines in emphasis with invisible delimiters.
--- Leave normal Markdown, fenced samples and the original Full rows intact.
+-- Leave normal Markdown, fenced samples and the underlying history intact.
 local marker = utf8.char(0x2063)
 local reasoning = "^%s*%*" .. marker .. ".*" .. marker .. "%*%s*$"
 local function publicReply(text)
@@ -40,7 +42,25 @@ local function publicReply(text)
 	return nil
 end
 
+-- A failed receipt may be folded only when the final trace includes a
+-- visible failure count and a shortcut to those errors.
+local function toolState(detail)
+	local tool = detail.tool or {}
+	local receipt = detail.receipts or tool
+	local name = detail.name or tool.name
+	if detail.ask or tool.ask or name == "ask" or detail.complete == false
+		or receipt.codemode_status == "running" then return "visible" end
+	local failed = detail.failed or detail.error or tool.is_error or receipt.codemode_status == "error"
+		or receipt.codemode_status == "failed" or receipt.codemode_status == "interrupted"
+	for _, call in ipairs(receipt.codemode_calls or {}) do
+		if call.status == "running" then return "visible" end
+		if call.status == "error" or call.status == "interrupted" or call.status == "failed" then failed = true end
+	end
+	return if failed then "failed" else "ok"
+end
+
 function M.visible(row)
+	if row.event then return not row.event.full_only end
 	local role = string.lower(row.role)
 	local detail = row.detail or {}
 	-- Jcode also uses the system role for a person's settled Ask response.
@@ -57,32 +77,112 @@ function M.visible(row)
 	end
 	if role ~= "tool" or row.html_report or (row.images and #row.images > 0)
 		or (detail.files and #detail.files > 0) then return true end
-	local tool = detail.tool or {}
-	local receipt = detail.receipts or tool
-	if detail.ask or tool.ask or detail.name == "ask" or tool.name == "ask"
-		or detail.failed or detail.error or tool.is_error or detail.complete == false
-		or receipt.codemode_status == "error" or receipt.codemode_status == "interrupted" then return true end
-	for _, call in ipairs(receipt.codemode_calls or {}) do
-		if call.status == "error" or call.status == "interrupted" or call.status == "running" then return true end
-	end
-	return false
+	return toolState(detail) ~= "ok"
 end
 
-function M.rows(j, scope)
-	local rows = j.rows or {}
-	if not M.enabled(j, scope) then return rows, false end
+function M.toggle_work(key)
+	unfolded:set_key({key}, if unfolded:peek()[key] then nil else true)
+end
+
+local function prompt(role)
+	return role == "user" or role == "human" or role == "jarvis_user"
+end
+
+-- Skip private runtime records before either view measures its rows. Never
+-- match arbitrary prose: a user may be explaining a system or XML example.
+local function publicRows(j, clean)
 	local result = {}
-	for _, row in ipairs(rows) do
-		local visible, body = M.visible(row)
-		if visible then
+	for _, row in ipairs(j.rows or {}) do
+		local role, d = string.lower(row.role), row.detail or {}
+		if role == "compaction" or role == "background_task" or role == "file_activity" then continue end
+		if (role == "system" or role:match("^wake:%d+$")) and not d.ask then continue end
+		if d.hidden or d.memory or role == "memory" or role:match("^memory ") then
+			if clean or not role:match("^memory ") or not d.hidden then continue end
+			-- Only the masked label supplied by the host can enter Full.
+			row = {id=row.id, role=row.role, detail=d, text="", event={summary=row.role, icon="clock-circle", full_only=true}}
+		elseif role == "assistant" then
+			local body = publicReply(row.text)
 			if body ~= nil then
 				row = table.clone(row)
 				row.text = body
 			end
-			table.insert(result, row)
+			if not (row.text or ""):find("%S") and not row.images and not d.files and not row.trace
+				and not (j.running and row == j.rows[#j.rows]) then continue end
+		end
+		table.insert(result, row)
+	end
+	return events.project(result, clean)
+end
+
+-- Trace ownership comes from Jcode, including for historical status=unknown.
+-- Only fold the contiguous work preceding a final answer. A user, decision,
+-- error, independent media or a live step always breaks the run.
+local function canFold(row)
+	local role, d = string.lower(row.role), row.detail or {}
+	if row.trace or d.ask or (row.images and #row.images > 0) or (d.files and #d.files > 0) or row.html_report then return false end
+	if row.event then return row.event.full_only end
+	if role == "assistant" then return not d.command end
+	if role ~= "tool" then return false end
+	local state = toolState(d)
+	local name = d.name or (d.tool or {}).name
+	return state ~= "visible" and name ~= "applet" and name ~= "user_response", state == "failed"
+end
+
+function M.rows(j, scope, reveal)
+	local clean = M.enabled(j, scope)
+	local rows, open = publicRows(j, clean), unfolded:get()
+	local result, first, lastPrompt, receipt, failed = {}, 1, 0, false, false
+	if j.running then
+		for i = #rows, 1, -1 do
+			if prompt(string.lower(rows[i].role)) then lastPrompt = i break end
 		end
 	end
-	return result, true
+	local function emit(a, b, all)
+		for k = a, b do
+			local row = rows[k]
+			if all or not clean or M.visible(row) then table.insert(result, row) end
+		end
+	end
+	for i, row in ipairs(rows) do
+		local role, trace = string.lower(row.role), row.trace
+		local nextRow = rows[i + 1]
+		local lastReply = not nextRow or prompt(string.lower(nextRow.role))
+		local fold, errorReceipt = canFold(row)
+		if fold and not (role == "assistant" and lastReply) then
+			if errorReceipt then failed = true end
+			if role == "tool" and ((row.detail or {}).tool or {}).id then receipt = true end
+		else
+			local d = row.detail or {}
+			local duration = (d.stats or {}).duration_secs or d.observed_turn_secs
+			local finished = role == "assistant" and (row.text or ""):find("%S")
+				and not (j.running and i >= lastPrompt) and (not trace or
+					(trace.status ~= "running" and trace.status ~= "waiting" and trace.status ~= "queued"))
+			local covered = not failed or (trace and (trace.failures or 0) > 0)
+			if covered and finished and first < i and (trace or (lastReply and (duration or receipt))) then
+				local id = (trace and trace.turn) or row.id
+				local key = ui.json.encode({scope or j.session_id, id})
+				local expanded = open[key] == true
+				if reveal and not expanded then
+					for k = first, i - 1 do
+						if rows[k].id == reveal then M.toggle_work(key) return true end
+					end
+				end
+				table.insert(result, { id = "work:" .. key, role = "work", text = "", trace = trace,
+					work = {id=id, key=key, expanded=expanded, count=i-first,
+						duration_ms=if duration then duration * 1000 else nil} })
+				if expanded then emit(first, i - 1, true) end
+				row = table.clone(row)
+				row.trace, row.grouped = nil, true
+			else
+				emit(first, i - 1, false)
+			end
+			if not clean or M.visible(row) then table.insert(result, row) end
+			first, receipt, failed = i + 1, false, false
+		end
+	end
+	if reveal then return false end
+	emit(first, #rows, false)
+	return result, clean
 end
 
 local function set(enabled)

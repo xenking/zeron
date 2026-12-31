@@ -307,11 +307,24 @@ mod skills;
 
 mod appearance;
 
+// Use the packaged monospace face when measuring code and tool receipts.
+fn window_renderer(width: u32, height: u32) -> zgx_gpu::GpuRenderer {
+    let gpu = zgx_gpu::GpuRenderer::new(width, height).unwrap();
+    for bytes in [
+        &include_bytes!("../../fonts/GeistMono.ttf")[..],
+        include_bytes!("../../fonts/GeistMono-Medium.ttf"),
+    ] {
+        let font = zgx_gpu::text::FontData::new(std::sync::Arc::<[u8]>::from(bytes)).unwrap();
+        gpu.context().add_font(&font);
+    }
+    gpu
+}
+
 // Caret placement depends on shaped text, so install the same metrics as
 // the window before starting a dictation in a recorded scenario.
 pub(crate) fn prepare_text(app: &mut TestApp, width: u32, height: u32) {
     if std::env::var_os("ASTRA_TEST_RENDER").is_some() {
-        let gpu = zgx_gpu::GpuRenderer::new(width, height).unwrap();
+        let gpu = window_renderer(width, height);
         gpu.install_text(&mut app.ui.scene.borrow_mut());
         app.ui.refresh_text_geometry();
         app.frames(6);
@@ -322,7 +335,7 @@ pub(crate) fn capture(app: &mut TestApp, name: &str, width: u32, height: u32) {
     let Some(dir) = std::env::var_os("ASTRA_TEST_RENDER") else {
         return;
     };
-    let mut gpu = zgx_gpu::GpuRenderer::new(width, height).unwrap();
+    let mut gpu = window_renderer(width, height);
     // This scene was mounted before Metal could measure the window's text.
     gpu.install_text(&mut app.ui.scene.borrow_mut());
     app.ui.refresh_text_geometry();
