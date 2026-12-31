@@ -412,7 +412,7 @@ fn can_discover(socket: &Path) -> bool {
     default_route(socket) && local_start::missing(socket)
 }
 
-pub(crate) const SDK_REVISION: &str = "100370f776ec4580da80f1b950584e3de4e1bb9e";
+pub(crate) const SDK_REVISION: &str = "6780266a4450b95a8d0620dd5127005662460425";
 const BUNDLE_080: &str = "a5b18b39d09d0f78476257462837d23091e8395d";
 const BUNDLE_075: &str = "cd555c0c089eacd5fac80b7bc21821fe98412150";
 const BUNDLE_074: &str = "3227174fa150bbedc6533988b0b3926a3af5ccee";
