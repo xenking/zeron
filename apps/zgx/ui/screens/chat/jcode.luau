@@ -259,6 +259,15 @@ function M.messages(j, owner, scope, passive)
 	local rows = require("@app/screens/chat/display_mode").rows(j, scope)
 	for i, row in ipairs(rows) do
 		local role = string.lower(row.role)
+		local report = row.html_report
+		if role == "tool" and report and report.session == j.session_id then
+			local key = tostring(owner) .. "/html/" .. report.id
+			messages[i] = { id = key, role = "assistant", text = "", blocks = {
+				{ id = key, kind = "jcode_surface", card = report, token = owner, html = true,
+					session = j.session_id, passive = passive or j.read_only },
+			} }
+			continue
+		end
 		local mine = role == "user" or role == "human"
 		local body = if role == "tool" then Results.summary(row, (j.background or {}).tasks) else row.text
 		local history, attachments, blocks

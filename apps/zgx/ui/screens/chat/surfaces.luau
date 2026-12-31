@@ -319,7 +319,7 @@ local function report(block)
 	local first = block:peek()
 	local card = first.card
 	local root = card.view
-	local title = if card.title == "" or card.title == "Applet" then root.title or "Interactive reply" else card.title
+	local title = if not first.html and (card.title == "" or card.title == "Applet") then root.title or "Interactive reply" else card.title
 	local owner = { first = first, title = title, expanded = ui.use_state(false), row = block }
 	local offset = ui.use_state(0)
 	local comment = ui.use_state(false)
@@ -336,6 +336,13 @@ local function report(block)
 	local function current(s)
 		if s.token ~= first.token or s.managed or not s.j or not s.j.online
 			or s.j.read_only or s.j.session_id ~= first.session then return false end
+		if first.html then
+			for _, row in ipairs(s.j.rows or {}) do
+				local doc = row.html_report
+				if doc and doc.session == first.session and doc.id == card.id then return true end
+			end
+			return false
+		end
 		for _, c in ipairs(s.j.surfaces or {}) do
 			if c.id == card.id and c.revision == card.revision and not c.disabled then return true end
 		end
@@ -420,7 +427,7 @@ local function report(block)
 			ui.row { ctx.action(node, label, "secondary") } }
 	end
 	local contentRows = if root.kind == "card" then table.clone(root.children) else { root }
-	local subtitle
+	local subtitle = if first.html then "Static HTML" else nil
 	if contentRows[1] and contentRows[1].kind == "text" and contentRows[1].style == "caption"
 		and #contentRows[1].text <= 156 then subtitle = table.remove(contentRows, 1).text end
 	local actions = {}

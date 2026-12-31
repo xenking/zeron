@@ -27,6 +27,7 @@ mod draft_route;
 pub(crate) mod folders;
 mod history_files;
 mod history_images;
+mod inline_html;
 mod input;
 #[cfg(test)]
 mod park_tests;
@@ -339,6 +340,8 @@ pub struct Row {
     pending_images: Option<Box<history_images::Pending>>,
     #[serde(skip_serializing_if = "Value::is_null")]
     pub detail: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    html_report: Option<inline_html::Report>,
     pub timestamp_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace: Option<Value>,

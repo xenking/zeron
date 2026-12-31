@@ -19,7 +19,7 @@ end
 
 local function visible(row)
 	local detail = row.detail or {}
-	if string.lower(row.role) ~= "tool" or (row.images and #row.images > 0)
+	if string.lower(row.role) ~= "tool" or row.html_report or (row.images and #row.images > 0)
 		or (detail.files and #detail.files > 0) then return true end
 	local tool = detail.tool or {}
 	local receipt = detail.receipts or tool

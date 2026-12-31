@@ -186,6 +186,7 @@ impl Profile {
             client_name: format!("astra-zgx/{}", env!("CARGO_PKG_VERSION")),
             ensure_runtime: false,
             supports_user_response: supports_applets,
+            supports_inline_html: supports_applets,
             supports_applets,
             request_timeout: Some(Duration::from_secs(15)),
             ..ConnectOptions::default()
@@ -263,6 +264,7 @@ impl Profile {
                 sdk::SharedSshTransport::connect_primary(sdk::SshConnectOptions {
                     client_name: options.client_name,
                     supports_user_response: options.supports_user_response,
+                    supports_inline_html: options.supports_inline_html,
                     supports_applets,
                     request_timeout: options.request_timeout,
                     connect_timeout: Duration::from_secs(15),
@@ -866,7 +868,7 @@ for line in sys.stdin:
             assert_eq!(paths[0], paths[1]);
             assert_eq!(
                 fs::read_to_string(Path::new(&path).join("capabilities")).unwrap(),
-                "1 1 0\n0 0 0\n"
+                "1 1 1\n0 0 0\n"
             );
             assert!(
                 Profile::Ssh {

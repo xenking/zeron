@@ -215,11 +215,20 @@ impl Worker {
             }
         }
         let mut detail = json!({});
+        let html_report = if role == "tool" && !self.private {
+            inline_html::saved(&self.view, &message)
+        } else {
+            None
+        };
         if !pasted.is_empty() {
             detail["pastes"] = json!(pasted);
         }
-        if let Some(tool) = message.tool {
+        if let Some(mut tool) = message.tool {
             // HistoryMessage.content already contains the result, verbatim.
+            if tool.name == api::inline_html::NAME {
+                detail["complete"] = json!(true);
+                tool.input = Value::Null;
+            }
             detail["tool"] = json!(tool);
             text = message.content;
         }
@@ -260,6 +269,7 @@ impl Worker {
             trace_origin,
             history_trace: None,
             detail,
+            html_report,
             live: false,
         }
     }
@@ -385,6 +395,13 @@ impl Worker {
                 rows.append(&mut live);
             }
         }
+        // A stored result and a replayed stream can overlap away from the
+        // page boundary. The stored receipt is authoritative for its call.
+        let mut html_calls = HashSet::new();
+        rows.retain(|row| {
+            row.html_call()
+                .is_none_or(|id| html_calls.insert(id.to_owned()))
+        });
         self.session.before = before;
         self.view.earlier = self.session.before.is_some();
         self.view.rows = rows.into();
@@ -438,7 +455,7 @@ impl Worker {
             .view
             .rows
             .iter()
-            .rposition(|r| r.live && r.id == id)
+            .rposition(|r| (r.live && r.id == id) || (!r.live && r.html_call() == Some(&call_id)))
             .unwrap_or_else(|| {
                 self.view.rows.push(Row {
                     id,
@@ -673,10 +690,12 @@ impl Worker {
                 memory,
                 ask,
             } if session_id == id => {
+                let allow_html = !self.private && name == api::inline_html::NAME;
                 let row = self.tool(call_id);
                 if row.detail["complete"] == true {
                     return;
                 }
+                let html = allow_html && row.detail["name"] == api::inline_html::NAME;
                 row.detail["complete"] = json!(true);
                 row.detail["name"] = json!(name);
                 // Harness v1 sends zero or more prefix chunks and a final
@@ -700,6 +719,10 @@ impl Worker {
                     row.images.clear();
                 }
                 row.detail["ask"] = json!(ask);
+                if html {
+                    row.html_report = inline_html::live(&session_id, row);
+                    row.detail["input"] = Value::Null;
+                }
             }
             SessionRenamed {
                 session_id,

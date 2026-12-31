@@ -196,7 +196,7 @@ fn surfaces_harness_binds_click_to_session_and_sends_exactly_one_typed_action() 
         let trace = server.join().unwrap();
         assert_eq!(trace[0]["supports_applets"], true);
         assert_eq!(trace[0]["supports_user_response"], true);
-        assert_ne!(trace[0]["supports_inline_html"], true);
+        assert_eq!(trace[0]["supports_inline_html"], true);
         let actions = trace
             .iter()
             .filter(|v| v["req"] == "applet_action")
@@ -437,6 +437,7 @@ fn bound_host_is_checked_before_catalog_and_seats_do_not_list() {
     let trace = server.join().unwrap();
     assert_ne!(trace[0]["supports_applets"], true);
     assert_ne!(trace[0]["supports_user_response"], true);
+    assert_ne!(trace[0]["supports_inline_html"], true);
     assert!(!trace.iter().any(|r| r["req"] == "list_sessions"));
 }
 
