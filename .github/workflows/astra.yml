@@ -1,5 +1,9 @@
 name: Zeron Jcode
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
+# A branch in this fork can trigger both push and pull_request.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -15,8 +19,6 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 180
     env:
-      # The app icon needs the Xcode 26 asset compiler.
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -43,5 +45,7 @@ jobs:
       - run: scripts/ci/test-zgx.sh tests
       - run: scripts/ci/test-zgx.sh ui
       - name: Verify native app on a clean Mac
-        if: github.event_name == 'push' && github.repository == 'xenking/zeron'
+        if: >-
+          github.repository == 'xenking/zeron' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         run: python3 scripts/ci/verify-zgx-macos.py
