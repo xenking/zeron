@@ -86,6 +86,27 @@ fn workspace_shows_the_native_menu_and_reviews_rig_without_overwriting_the_draft
     );
     assert_eq!(open(&mut w, &target, "panel:Sidebar")["sidebar"], true);
     assert_eq!(
+        open(&mut w, &target, "panel:Files")["active_panel"],
+        "Files"
+    );
+    assert_eq!(
+        open(&mut w, &target, "panel:Expand panel")["panel_expanded"],
+        true
+    );
+    assert_eq!(
+        open(&mut w, &target, "panel:Restore panel")["panel_expanded"],
+        false
+    );
+    open(&mut w, &target, "panel:Close");
+    assert_eq!(
+        ok(&mut w, select(&target, "settings:about"))["status"],
+        "pending"
+    );
+    assert!(w.app.find("#about-check").is_none());
+    click(&mut w, "#agent-show");
+    assert!(w.app.find("#about-check").is_some());
+    click(&mut w, r#"role:button "Back to chats""#);
+    assert_eq!(
         ok(&mut w, select(&target, "rig:Build"))["status"],
         "pending"
     );

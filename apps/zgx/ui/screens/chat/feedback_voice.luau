@@ -159,8 +159,18 @@ function M.field(props, slot, multiline, disabled, context)
 		Media.prepare(props, props.reply, multiline, disabled or props.disabled)
 		props.trailing, recovery = button { props = props, slot = slot, disabled = disabled or props.disabled, context = context }
 	end
+	-- In a compact row it is the column that shares space with the action
+	-- buttons. The inner editor must fit the column, even below its default width.
+	local grow = props.grow
+	if recovery and grow then
+		props.grow = nil
+		props.w_full = true
+	end
 	local input = if multiline or props.media then ds.TextArea(props) else ds.TextField(props)
-	return if recovery then ui.column { w_full = true, input, recovery } else input
+	return if recovery then ui.column {
+		w_full = if grow then nil else true, min_w = 0, grow = grow, basis = if grow then 0 else nil,
+		input, recovery,
+	} else input
 end
 
 -- Core can be displaying a different seat or a managed attachment. Require

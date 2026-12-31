@@ -397,7 +397,7 @@ function M.view(): Node
 					control = ds.Select {
 						value = ds.look.text_size,
 						name = ui.t("settings.appearance.text_size.label"),
-						w = 132,
+						w = 162,
 						options = function(): { any }
 							local out = {}
 							for _, n in ds.look.TEXT_SIZES do

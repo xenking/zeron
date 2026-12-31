@@ -272,7 +272,16 @@ fn exercise_input(ui: &mut Window, root: &std::path::Path) {
 import os, select, time, tty
 from pathlib import Path
 tty.setraw(0)
-os.write(1, b'\x1b[?1000h\x1b[?1006h')
+# A cursor reply confirms the emulator has applied both mouse modes.
+os.write(1, b'\x1b[?1000h\x1b[?1006h\x1b[6n')
+reply = b''
+while not reply.endswith(b'R'):
+    if not select.select([0], [], [], 3)[0]:
+        raise TimeoutError("No terminal cursor reply")
+    part = os.read(0, 128)
+    if not part or len(reply) > 256:
+        raise ValueError("Invalid terminal cursor reply")
+    reply += part
 initial = os.get_terminal_size(0)
 Path('initial').write_text(str(tuple(initial)))
 until = time.monotonic() + 15

@@ -382,6 +382,7 @@ fn inline_other_and_comment_keep_caret_files_and_place_controls_at_the_right_edg
 fn compact_card_switches_to_stacked_options_and_retains_per_question_attachments() {
     window(|app, state, trace| {
         app.ui.scene.borrow_mut().resize(820., 740.);
+        state["j"]["capabilities"] = json!(["transcribe_v1", "reply_attachments_v1"]);
         let mut d = request();
         d["can_attach"] = json!(true);
         state["j"]["decisions"] = json!([d]);
@@ -397,6 +398,11 @@ fn compact_card_switches_to_stacked_options_and_retains_per_question_attachments
         assert!(app.bounds("#ask-option-2-1").y < app.bounds("#ask-option-2-2").y);
         assert!(app.tree().contains("focus.png"));
         assert!(app.bounds("#ask-other-2").width > 96.);
+        let attach = app.bounds("#ask-attach-2-other");
+        let discard = app.bounds("#ask-decline");
+        let mic = app.bounds("#dictate-answer-q-2");
+        assert!(attach.width > 0. && attach.x + attach.width <= mic.x + 1.);
+        assert!(mic.width > 0. && mic.x + mic.width <= discard.x);
         crate::ui_tests::capture(app, "ask-narrow", 820, 740);
         click(app, "#ask-attach-2-other");
         click(app, "#ask-remove-f");
