@@ -42,31 +42,56 @@ impl Tab {
         let view = &self.harness.view;
         if !title.ends_with('…')
             || !view.online
-            || view.earlier
             || self.managed
             || view.read_only
             || self.target.as_ref()? != view.session_id.as_ref()?
         {
             return None;
         }
-        let first = view
-            .rows
-            .iter()
-            .find(|row| jcode_sdk::transcript::is_human(&row.role) || row.role == "human")?;
-        if first.detail["hidden"] == true
-            || !first.detail["memory"].is_null()
-            || !first.images.is_empty()
-            || !first.files.is_empty()
-            || first.text.contains("[#img_")
-            || first.text.contains("[#draft-")
+        let text = if view.earlier {
+            view.title_preview.as_deref()?
+        } else {
+            let first = view
+                .rows
+                .iter()
+                .find(|row| jcode_sdk::transcript::is_human(&row.role) || row.role == "human")?;
+            if first.detail["hidden"] == true
+                || !first.detail["memory"].is_null()
+                || !first.images.is_empty()
+                || !first.files.is_empty()
+            {
+                return None;
+            }
+            &first.text
+        };
+        if [
+            "[#img_",
+            "[#draft-",
+            "[#file ",
+            "[#image ",
+            "[attachment]",
+            "session-file://",
+        ]
+        .iter()
+        .any(|tag| text.contains(tag))
         {
             return None;
         }
-        let prompt = jcode_sdk::transcript::user_prompt_text(&first.text)?;
+        let prompt = jcode_sdk::transcript::user_prompt_text(text)?;
         if jcode_session_types::prompt_title(prompt)? != title {
             return None;
         }
         let clean = jcode_session_types::clean_prompt_text(prompt)?;
+        // When the server has only a clipped preview, use the first complete
+        // sentence that extends the title, without trailing task instructions.
+        if view.earlier && clean.ends_with('…') {
+            for (i, ch) in clean.match_indices(['.', '!', '?']) {
+                let end = i + ch.len();
+                if end > title.len() && clean[end..].starts_with(' ') {
+                    return Some(clean[..end].into());
+                }
+            }
+        }
         // The SDK clips its model input at 600 characters. An ordinary
         // visible prompt can be longer. Never undo its wrapper/lane filtering.
         if let Some(prefix) = clean.strip_suffix('…')
@@ -296,6 +321,17 @@ fn tab_identity_expands_only_the_same_sessions_visible_prompt_fallback() {
     tab.harness.view.rows[0].text = long.clone();
     assert_eq!(tab.expanded_tab_title(&fallback), Some(long));
     tab.harness.view.earlier = true;
+    assert!(tab.expanded_tab_title(&fallback).is_none());
+    tab.harness.view.title_preview = Some(format!("{prompt}. Additional text…"));
+    assert_eq!(
+        tab.expanded_tab_title(&fallback),
+        Some(format!("{prompt}."))
+    );
+    assert!(tab.expanded_tab_title("Renamed…").is_none());
+    tab.harness.view.read_only = true;
+    assert!(tab.expanded_tab_title(&fallback).is_none());
+    tab.harness.view.read_only = false;
+    tab.harness.view.title_preview = Some(format!("{prompt} [attachment]"));
     assert!(tab.expanded_tab_title(&fallback).is_none());
     tab.harness.view.earlier = false;
     tab.harness.view.rows[0].detail = json!({"hidden":true});

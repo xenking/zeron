@@ -488,6 +488,9 @@ pub struct View {
     pub running: bool,
     pub clean: bool,
     pub earlier: bool,
+    // Server-scoped, cleared on detach. Never persist or publish the preview itself.
+    #[serde(skip)]
+    pub title_preview: Option<String>,
     pub decisions: Vec<Decision>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub surfaces: Vec<crate::surfaces::Card>,
@@ -1519,6 +1522,26 @@ impl Worker {
             // A partial snapshot must never unlock the composer.
             let _ = self.detach(self.view.generation);
             return Err(e);
+        }
+        // A long session opens at its last page. Fetch just the first owner
+        // prompt for a clipped fallback title, once at attach, never on redraw.
+        if self.view.earlier
+            && !self.view.read_only
+            && !self.private
+            && self.client.supports("prompt_previews_v1")
+            && let Some(entry) = self.view.catalog.iter().find(|r| r.id == id)
+            && entry.title.ends_with('…')
+            && entry.title.chars().count() <= 65
+            && let Ok((_, previews)) = self.client.get_prompt_previews(id, 0, 1)
+            && let Some(first) = previews.into_iter().next()
+            && first.ordinal == 0
+            && !first.ask
+            && sdk::transcript::user_prompt_text(&first.text)
+                .and_then(jcode_session_types::prompt_title)
+                .as_deref()
+                == Some(entry.title.as_str())
+        {
+            self.view.title_preview = Some(first.text);
         }
         if let Some(ids) = pending {
             self.view.status = if ids.is_empty() {

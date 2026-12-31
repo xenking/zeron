@@ -494,6 +494,6 @@ ZGX_OFFSCREEN=1 ZGX_NO_ACTIVATE=1 ZGX_CLIPBOARD=memory justrust test --local="Na
 | `message-times`, `turn-time` | Prompt and reply clocks share the right edge. Hover shows no extra toolbar or gap. Selected text copies without metadata. Never fabricate missing historical times. |
 | `source-anthropic`, `source-openai` | Check account models through the parent provider and the specific account. An ambiguous ID must use an explicit route. |
 | `sidebar-managed-projects`, `sidebar-personal-projects` | Switch from a personal chat to a managed seat and back. Other projects remain available on the same verified host. Preserve the draft and exclude a foreign machine. |
-| `tabs-hover`, `header-hover` | Check role and model identity, horizontal reveal of long titles and wrapped tooltips. Preserve custom names and never infer a title from a draft or partial transcript. |
+| `tabs-hover`, `header-hover` | Check role and model identity, horizontal reveal of long titles and wrapped tooltips. For paged history, use a matching first owner prompt preview only. Preserve custom names. Never use a draft or a later page as the original prompt. |
 | `composer-pinned-modes`, `composer-add` | Mode glyphs open Modes directly. The plus button opens the full menu. |
 | `decisions-chat`, `decisions-narrow` | Check a saved Ask with two questions, choices, a comment and free text, a legacy receipt and a declined request. Each is a read-only decision. Pending questions still use the interactive composer. |
