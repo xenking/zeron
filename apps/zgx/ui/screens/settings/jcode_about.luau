@@ -93,12 +93,22 @@ local function readiness()
 	if personal and (j.unconfirmed_id or #(j.queue or {}) > 0) then
 		return { label = "Messages pending", text = "Check delivery before updating.", target = "Queue", action = "Review queue" }
 	end
-	local running = false
+	local pending, waiting, running = false, false, false
 	for _, tab in ipairs(s.tabs or {}) do
-		if tab.here and tab.online and tab.session_status == "waiting" then
-			return { label = "Request pending", text = "Answer open requests on this host before updating." }
+		if not tab.here then continue end
+		if tab.update_deferred then
+			return { label = "Update deferred", text = "Another chat on this host is holding the update." }
 		end
-		if tab.here and tab.online and tab.session_status == "running" then running = true end
+		if tab.messages_pending then pending = true end
+		if not tab.online then continue end
+		if tab.session_status == "waiting" or (tab.waiting or 0) > 0 then waiting = true end
+		if tab.session_status == "running" or tab.running then running = true end
+	end
+	if pending then
+		return { label = "Messages pending", text = "Check delivery in other chats on this host." }
+	end
+	if waiting then
+		return { label = "Request pending", text = "Answer open requests on this host before updating." }
 	end
 	if j.running then return { label = "Turn in progress", text = "Wait for this turn to finish before updating." } end
 	if running then return { label = "Active chats", text = "Wait for turns on this host to finish before updating." } end

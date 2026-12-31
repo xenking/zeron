@@ -104,6 +104,45 @@ fn compatibility_review_tracks_the_selected_host_and_reports_missing_data() {
 }
 
 #[test]
+fn background_holds_report_the_host_without_opening_the_current_queue() {
+    let (mut app, mut state, events) = fixture(1320.);
+    let tab = &mut state["tabs"][0];
+    tab["online"] = json!(true);
+    tab["here"] = json!(false);
+    tab["messages_pending"] = json!(true);
+    tab["update_deferred"] = json!(true);
+    apply(&mut app, &state);
+    events.borrow_mut().clear();
+    open_about(&mut app);
+    assert!(app.texts().join("\n").contains("No update hold reported"));
+    state["tabs"][0]["here"] = json!(true);
+    for (field, label) in [
+        ("update_deferred", "Update deferred"),
+        ("messages_pending", "Messages pending"),
+    ] {
+        apply(&mut app, &state);
+        assert!(app.texts().join("\n").contains(label));
+        assert!(app.find(r#"role:button "Review queue""#).is_none());
+        if field == "update_deferred" {
+            capture(&mut app, "about-background-hold", 1320, 840);
+        }
+        state["tabs"][0][field] = json!(false);
+    }
+    for (field, value, idle, label) in [
+        ("waiting", json!(1), json!(0), "Request pending"),
+        ("running", json!(true), json!(false), "Active chats"),
+    ] {
+        state["tabs"][0][field] = value;
+        apply(&mut app, &state);
+        assert!(app.texts().join("\n").contains(label));
+        state["tabs"][0][field] = idle;
+    }
+    apply(&mut app, &state);
+    assert!(app.texts().join("\n").contains("No update hold reported"));
+    assert_local(&events.borrow());
+}
+
+#[test]
 fn update_review_distinguishes_active_chats_from_an_actual_server_hold() {
     let (mut app, mut state, events) = fixture(1320.);
     prepare_text(&mut app, 1320, 840);

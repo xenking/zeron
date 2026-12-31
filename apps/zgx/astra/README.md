@@ -15,6 +15,8 @@ The internal Rust workspace member and bridge key are called `astra`.
   handshake. **Check again** reads the current connection locally.
   A revision mismatch can still allow a working protocol. Reconnect
   after a manual update. Review pending turns and queue holds first.
+  Background chats on the same host report holds without exposing their
+  message text. **Review queue** only opens the current chat's queue.
 * Under [Agent controls](AGENT-CONTROL.md), **Control workspace** lets
   the current session show composer menus, resize the work panel, pin a
   report and request a switch to an OpenRig view. You review changes to

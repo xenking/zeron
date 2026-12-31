@@ -1061,12 +1061,21 @@ impl Desktop {
             let here=scope==active_scope
                 && view.host_id.as_ref().or(t.host.self_host_id.as_ref())
                     ==tab.harness.view.host_id.as_ref().or(tab.host.self_host_id.as_ref());
+            let update_deferred=here && group.iter().any(|g| {
+                let v=&g.harness.view;
+                g.id!=tab.id && v.online && v.rollout.is_some()
+            });
+            let messages_pending=here && group.iter().any(|g| {
+                let v=&g.harness.view;
+                g.id!=tab.id && v.online && !g.managed && !v.read_only
+                    && (v.unconfirmed_id.is_some() || !v.queue.is_empty())
+            });
             let parked=t.sharing.parked.as_ref().filter(|_|here && !t.managed && !view.read_only && view.session_id.is_none());
             let session=view.session_id.as_deref().or_else(|| parked.and(t.target.as_deref()));
             let cwd=if here && !t.managed { view.working_dir.as_deref()
                 .or_else(||parked.and_then(|p|p.cwd.as_deref()))
                 .or_else(||t.target.is_none().then_some(t.draft.cwd.as_str())) }else{None};
-            json!({"id":t.id,"pane":t.pane,"here":here,"existing":t.target.is_some(),"session":session,"parked":parked.is_some(),"agent_label":parked.and_then(|p|p.role.as_deref()),"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"session_status":session_status,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
+            json!({"id":t.id,"pane":t.pane,"here":here,"existing":t.target.is_some(),"session":session,"parked":parked.is_some(),"agent_label":parked.and_then(|p|p.role.as_deref()),"cwd":cwd,"managed":t.managed,"online":view.online,"title":title,"name":t.host.name,"session_status":session_status,"update_deferred":update_deferred,"messages_pending":messages_pending,"waiting":waiting,"running":group.iter().any(|g|g.harness.view.running)})
         }).collect::<Vec<_>>();
         let workspace_tokens = self
             .tabs
@@ -2297,6 +2306,53 @@ mod guard_tests {
         let detached = d.state();
         assert!(detached["root"].is_null());
         assert_eq!(detached["tabs"].as_array().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn background_update_holds_include_children_but_never_expose_another_chat() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
+        d.tabs[0].target = Some("root".into());
+        let host = d.hosts[0].clone();
+        for id in ["child", "sibling", "elsewhere", "offline"] {
+            d.select(host.clone(), Some(id.into()), false, false)
+                .unwrap();
+        }
+        d.focus(0);
+        for t in &mut d.tabs {
+            let id = t.target.as_deref().unwrap();
+            let v = &mut t.harness.view;
+            v.host_id = Some(if id == "elsewhere" { "B" } else { "A" }.into());
+            v.online = id != "offline";
+            v.session_id = t.target.clone();
+            if id == "root" {
+                v.workers = serde_json::from_value(json!([
+                    {"session_id":"child","parent_session_id":id,"status":"running"}
+                ]))
+                .unwrap();
+            } else if id == "sibling" {
+                v.unconfirmed_id = Some("other-delivery-id".into());
+            } else {
+                v.rollout = Some("other-rollout-detail".into());
+            }
+        }
+        let state = d.state();
+        let tabs = state["tabs"].as_array().unwrap();
+        assert_eq!(tabs.len(), 4);
+        assert_eq!(tabs[0]["update_deferred"], true);
+        assert_eq!(tabs[1]["messages_pending"], true);
+        assert!(tabs[1..].iter().all(|t| t["update_deferred"] == false));
+        assert!(!state.to_string().contains("other-rollout-detail"));
+        assert!(!state.to_string().contains("other-delivery-id"));
+        d.tabs[1].harness.view.rollout = None;
+        d.tabs[2].harness.view.read_only = true;
+        assert!(
+            d.state()["tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| { t["update_deferred"] == false && t["messages_pending"] == false })
+        );
     }
 
     #[test]
