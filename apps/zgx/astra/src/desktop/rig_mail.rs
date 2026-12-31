@@ -29,8 +29,8 @@ const NEEDS: &str = "/api/places/needs/";
 const NETWORK: &str = "/api/studio/network";
 const MAX_RESPONSE: u64 = 4 * 1024 * 1024;
 
-// The configured Studio is a local endpoint, independent of Core. No discovery,
-// forwarding, credentials from a web browser or fallback to another machine.
+// Only the local Studio receives requests. Studio resolves a paired machine
+// through its own registry. No browser credentials or alternative origin.
 pub(super) fn origin(studio: &str) -> Result<String, String> {
     const INVALID: &str = "Set a local OpenRig Studio address in profiles.json.";
     let url = url::Url::parse(studio).map_err(|_| INVALID)?;
@@ -112,6 +112,13 @@ fn studio_bytes(
         }
         _ => false,
     };
+    let paired_agent = matches!(
+        pieces.as_slice(),
+        ["", "api", "studio", "machines", machine, "agents", seat, verb]
+            if route == path && valid_machine(machine)
+                && seat.split_once("%40").is_some_and(|(a, r)| valid_part(a) && valid_part(r))
+                && matches!((body.is_some(), *verb), (false, "current") | (true, "send" | "send-with-files"))
+    );
     let allowed = if frame {
         path.strip_prefix("/api/places/home/press/frame/")
             .is_some_and(|rest| {
@@ -123,6 +130,8 @@ fn studio_bytes(
                             })
                     })
             })
+    } else if paired_agent {
+        true
     } else if body.is_some() {
         matches!(
             pieces.as_slice(),
@@ -210,18 +219,26 @@ fn studio_bytes(
     Ok(bytes)
 }
 
+fn valid_part(part: &str) -> bool {
+    !part.is_empty()
+        && part.len() <= 120
+        && !part.contains("..")
+        && part != "."
+        && part
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+}
+
+fn valid_machine(id: &str) -> bool {
+    id != "local"
+        && id.len() <= 64
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && valid_part(id)
+}
+
 pub(super) fn agent_path(address: &str) -> Option<String> {
     let (seat, rig) = address.split_once('@')?;
-    [seat, rig]
-        .iter()
-        .all(|part| {
-            !part.is_empty()
-                && part.len() <= 120
-                && part
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
-        })
-        .then(|| format!("{seat}%40{rig}"))
+    (valid_part(seat) && valid_part(rig)).then(|| format!("{seat}%40{rig}"))
 }
 
 // "Your replies" can name the next actor, not necessarily the asker.
@@ -234,7 +251,7 @@ pub(super) fn requests_for_agent(
     let seat = agent_path(address).ok_or(CHANGED)?;
     let page = load(studio, if answered { "decided" } else { "current" }, "")?;
     Ok(page.cards.iter()
-        .filter(|c|c.agent.as_deref()==Some(seat.as_str()))
+        .filter(|c| c.machine.is_none() && c.agent.as_deref() == Some(seat.as_str()))
         .take(32)
         .map(|c|json!({"title":c.ui["title"],"ref":c.ui["ref"],"text":clip(string(&c.ui["text"]),500)}))
         .collect())
@@ -396,6 +413,9 @@ impl Mail {
                 .iter()
                 .find(|r| r.ui["id"] == arg["id"])
                 .ok_or(CHANGED)?;
+            if !files.is_empty() && !row.ui["attach"].is_string() {
+                return Err(CHANGED.into());
+            }
             if action == "messages" && row.ui["messages"] == true {
                 Action::Thread(row.clone())
             } else {
@@ -506,16 +526,27 @@ impl Action {
                     return Err(CHANGED.into());
                 }
                 if !files.is_empty() {
+                    if !matching[0].allow_files {
+                        return Err(CHANGED.into());
+                    }
                     let mut fresh = matching[0].clone();
                     fresh.conversation(host)?;
                     if write.action != "ask"
                         || row.ui["attach"].is_null()
                         || fresh.ui["attach"] != row.ui["attach"]
                         || fresh.binding != row.binding
+                        || fresh.endpoint != row.endpoint
+                        || fresh.attachment_binding != row.attachment_binding
                     {
                         return Err(CHANGED.into());
                     }
                     write.route.push_str("-with-files");
+                    if let Some(endpoint) = &fresh.endpoint {
+                        write.body["endpoint"] = json!(endpoint);
+                    }
+                    if let Some(proof) = &fresh.attachment_binding {
+                        write.body["attachmentBinding"] = json!(proof);
+                    }
                     write.body["files"] = Value::Array(ReplyFile::rig_packets(&files)?);
                 }
                 if cancel.load(Ordering::Acquire) {
@@ -534,6 +565,7 @@ impl Action {
                     "request" => reply["ok"] == true && !string(&reply["id"]).is_empty(),
                     "ask" => {
                         reply["delivered"] == true
+                            && reply["ok"] != false
                             && (files.is_empty() || reply["files"] == files.len())
                     }
                     "layer" => reply["ok"] == true,
@@ -549,7 +581,9 @@ impl Action {
                 }
                 let refreshed = load(host, layer, "").map(|mut p| {
                     let mut note = None;
-                    if let Some(next) = p.cards.iter_mut().find(|r| r.same_item(&row)) {
+                    if let Some(next) = p.cards.iter_mut().find(|r| {
+                        r.same_item(&row) && (write.action != "ask" || r.agent == row.agent)
+                    }) {
                         p.selected = next.ui["id"].as_str().map(str::to_owned);
                         if matches!(write.action.as_str(), "request" | "ask") {
                             note = Some(

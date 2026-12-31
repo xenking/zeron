@@ -26,8 +26,12 @@ def stop(proc):
 
 def connect(stack, address):
     client = stack.enter_context(socket.socket(socket.AF_UNIX))
-    client.settimeout(10)
     client.connect(str(address))
+    return handshake(stack, client)
+
+
+def handshake(stack, client):
+    client.settimeout(10)
     replies = stack.enter_context(client.makefile("rb"))
     serial = 0
 
@@ -119,6 +123,21 @@ def verify(stack, base, daemon, bridge, routes=False):
         spawn(address, bridge, address, legacy, JCODE_API_SOCKET=str(address), **config)
         return connect(stack, address)
 
+    def owner_stdio():
+        client, server = socket.socketpair()
+        stack.enter_context(client)
+        with server, (base / "stdio.log").open("ab") as log:
+            child = subprocess.Popen(
+                ["/usr/bin/sandbox-exec", "-p", policy, daemon, "--no-update", "api", "--stdio"],
+                cwd=base, env={**env, "JCODE_HARNESS_OWNER_STDIO": "1"},
+                stdin=server, stdout=server, stderr=log,
+            )
+        stack.callback(stop, child)
+        request, caps = handshake(stack, client)
+        assert {"session_git_head_v1", "session_git_view_v1", "session_git_index_v1",
+                "session_file_replace_v1"}.issubset(caps)
+        return request
+
     def native_test(test, socket, **config):
         # Keep local toolchain caches. All application paths point to the
         # private temporary directory. Neither test submits a prompt.
@@ -186,6 +205,37 @@ def verify(stack, base, daemon, bridge, routes=False):
     assert owner("session_git_head", session_id=sid)["ev"] == "error"
     assert git_op(owner, "status")["ev"] == "error"
     assert replace(owner, "denied") == "error"
+    other = base / "second"
+    other.mkdir()
+    sibling = other / source.name
+    sibling.write_text("original")
+    git("-C", str(other), "init", "--quiet", "-b", "feature/second")
+    git("-C", str(other), "add", source.name)
+    git("-C", str(other), "commit", "--quiet", "-m", "Second workspace")
+    left, right = owner_stdio(), owner_stdio()
+    assert left("attach_session", session_id=sid)["ev"] == "attached"
+    created = right("create_session", working_dir=str(other))
+    assert created["ev"] == "attached"
+    second = created["session"]["session_id"]
+    assert sid != second and right("rename_session", session_id=second, title="Second")["ev"] == "ok"
+    assert left("session_git_head", session_id=sid)["branch"] == "feature/remote"
+    info = right("session_git_head", session_id=second)
+    assert info["branch"] == "feature/second"
+    assert replace(left, "wrong", session_id=second) == "error"
+    assert replace(right, "wrong") == "error"
+    assert replace(left, None) == "ok"
+    assert replace(right, "second only", session_id=second) == "ok"
+    action = dict(kind="stage", path="edit.rs", status=" M", expected_head=info["head"])
+    assert left("session_git", session_id=second, action=action)["ev"] == "error"
+    assert right("session_git", session_id=second, action=action)["ev"] == "session_git"
+    assert git("-C", str(other), "diff", "--cached", "--name-only") == "edit.rs"
+    assert source.read_text() == "original" and git("status", "--porcelain") == ""
+    assert sibling.read_text() == "second only"
+    assert left("attach_session", session_id=second)["ev"] == "attached"
+    assert left("session_git_head", session_id=second)["branch"] == "feature/second"
+    assert replace(left, "after switch") == "error"
+    print("PASS two owner stdio chats, separate worktrees, stage, save and reattach", flush=True)
+
     granted = dict(JCODE_HARNESS_GIT_SESSION=sid, JCODE_HARNESS_GIT_ROOT=str(project))
     meta, caps = open_bridge("metadata", **granted)
     assert "session_git_view_v1" not in caps and "session_git_index_v1" not in caps

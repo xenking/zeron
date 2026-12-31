@@ -120,7 +120,9 @@ fn decision_uses_server_owned_view_revision_and_machine_once() {
     let view = mail.view();
     let rows = &view["items"];
     assert_ne!(rows[0]["draft"], rows[1]["draft"]);
-    assert!(rows[1]["messages"] == false);
+    assert_eq!(rows[1]["messages"], true);
+    assert_eq!(rows[1]["ask"], false);
+    assert!(rows[1]["attach"].is_null());
     for field in [
         "private-person",
         "private-revision",
@@ -211,6 +213,237 @@ fn files_are_not_posted_after_a_binding_or_capability_change() {
         assert!(mail.sent_key().is_none());
         assert!(peer.calls.join().unwrap().is_empty());
     }
+}
+
+const PAIRED_CURRENT: &str =
+    "GET /api/studio/machines/office-1/agents/review%40private-rig/current";
+const PAIRED_SEND: &str =
+    "POST /api/studio/machines/office-1/agents/review%40private-rig/send-with-files";
+
+fn paired_need() -> Value {
+    let mut page = need();
+    let row = &mut page["items"][0];
+    row["machine"] = json!("office-1");
+    row["machineName"] = json!("Build server");
+    row["evidence"] = json!("/files/shared/other-project/notes.txt");
+    row["title"] = json!("Check [#file 7]");
+    page
+}
+
+fn paired_snapshot() -> Value {
+    json!({"machine":"office-1","seat":"review@private-rig","endpoint":"compute-2",
+        "canSend":true,"canAttach":true,"state":"working","messages":[],
+        "binding":"a".repeat(64),"attachmentBinding":"b".repeat(64)})
+}
+
+fn open_discussion(peer: &Studio, index: usize) -> (Mail, Value) {
+    let mut mail = open_mail(peer, "current");
+    let id = mail.view()["items"][index]["id"].clone();
+    mail.act(&peer.url, &json!({"action":"messages","id":id}))
+        .unwrap();
+    settle(&mut mail);
+    let item = mail.view()["items"][index].clone();
+    assert_eq!(item["loaded"], true);
+    (mail, item)
+}
+
+fn send_file(mail: &mut Mail, peer: &Studio, item: &Value) {
+    let key = format!("rig-mail-tab-{}", item["attach"].as_str().unwrap());
+    assert!(mail.owns_attachment("tab", item["id"].as_str(), &key));
+    // Only the opaque card id and the file owner come from this editor.
+    let arg = json!({"action":"ask","id":item["id"],"reply_key":key,
+        "text":"Check [#file 1]", "agent":"other@rig","machine":"fake","endpoint":"wrong",
+        "binding":"c".repeat(64), "attachmentBinding":"d".repeat(64)});
+    let file = ReplyFile {
+        id: "opaque".into(),
+        name: "notes.txt".into(),
+        bytes: Arc::from(&b"abc"[..]),
+    };
+    mail.act_with_files(&peer.url, &arg, vec![file]).unwrap();
+    settle(mail);
+}
+
+#[test]
+fn files_follow_only_the_selected_queue_machine_and_named_endpoint() {
+    for (paired, named) in [(false, true), (true, false), (true, true)] {
+        let mut page = paired_need();
+        let mut snap = paired_snapshot();
+        let (thread, send, index) = if paired {
+            // Same id and seat on this computer. The local row must never receive the files.
+            page["items"]
+                .as_array_mut()
+                .unwrap()
+                .insert(0, need()["items"][0].clone());
+            (PAIRED_CURRENT, PAIRED_SEND, 1)
+        } else {
+            page["items"][0]["machine"] = Value::Null;
+            snap["machine"] = Value::Null;
+            snap["attachmentBinding"] = Value::Null;
+            (
+                "GET /api/studio/agents/review%40private-rig/conversation",
+                "POST /api/studio/agents/review%40private-rig/send-with-files",
+                0,
+            )
+        };
+        if !named {
+            snap["endpoint"] = Value::Null;
+        }
+        let peer = studio(vec![
+            (INBOX, page.clone()),
+            (thread, snap.clone()),
+            (INBOX, page.clone()),
+            (thread, snap.clone()),
+            (send, json!({"delivered":true,"files":1})),
+            (INBOX, page),
+            (thread, snap),
+        ]);
+        let (mut mail, item) = open_discussion(&peer, index);
+        assert!(item["links"].is_null());
+        let exposed = mail.view().to_string();
+        for value in [
+            "office-1",
+            "compute-2",
+            "review@private-rig",
+            &"a".repeat(64),
+            &"b".repeat(64),
+        ] {
+            assert!(!exposed.contains(value));
+        }
+        send_file(&mut mail, &peer, &item);
+        assert!(mail.sent_key().is_some());
+        let mut expected = json!({"text":"Check [#file 1]","binding":"a".repeat(64),
+            "about":{"item":"qitem-0123456789","ref":"EX-1024","title":"Check [#file 7]"},
+            "files":[{"name":"notes.txt","mime":"text/plain","data":"YWJj"}]});
+        if paired {
+            expected["attachmentBinding"] = json!("b".repeat(64));
+        }
+        if named {
+            expected["endpoint"] = json!("compute-2");
+        }
+        assert_eq!(peer.calls.join().unwrap(), vec![expected]);
+    }
+}
+
+#[test]
+fn stale_paired_queues_or_changed_recipients_never_upload() {
+    for (field, value) in [
+        ("machine", json!("another")),
+        (
+            "from",
+            json!({"kind":"agent","address":"other@private-rig"}),
+        ),
+        ("network", json!({"fromId":"network-1"})),
+        ("permission", json!({"command":"verify"})),
+        ("asOf", json!("2026-12-29T00:00:00Z")),
+        ("readOnly", json!(true)),
+        ("revision", json!("another")),
+    ] {
+        let mut changed = paired_need();
+        changed["items"][0][field] = value;
+        let peer = studio(vec![
+            (INBOX, paired_need()),
+            (PAIRED_CURRENT, paired_snapshot()),
+            (INBOX, changed),
+        ]);
+        let (mut mail, item) = open_discussion(&peer, 0);
+        send_file(&mut mail, &peer, &item);
+        assert_eq!(mail.view()["notice"], CHANGED, "{field}");
+        assert!(mail.sent_key().is_none());
+        assert!(peer.calls.join().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn paired_file_send_revalidates_both_bindings_and_capabilities() {
+    for (field, value) in [
+        ("machine", json!("another")),
+        ("machine", Value::Null),
+        ("seat", json!("other@private-rig")),
+        ("endpoint", json!("other")),
+        ("endpoint", Value::Null),
+        ("canAttach", json!(false)),
+        ("canSend", json!(false)),
+        ("state", json!("waiting")),
+        ("binding", json!("c".repeat(64))),
+        ("attachmentBinding", json!("d".repeat(64))),
+        ("attachmentBinding", Value::Null),
+        ("attachmentBinding", json!("not-a-binding")),
+    ] {
+        let mut changed = paired_snapshot();
+        changed[field] = value;
+        let peer = studio(vec![
+            (INBOX, paired_need()),
+            (PAIRED_CURRENT, paired_snapshot()),
+            (INBOX, paired_need()),
+            (PAIRED_CURRENT, changed),
+        ]);
+        let (mut mail, item) = open_discussion(&peer, 0);
+        send_file(&mut mail, &peer, &item);
+        assert_eq!(mail.view()["notice"], CHANGED, "{field}");
+        assert!(mail.sent_key().is_none());
+        assert!(peer.calls.join().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn paired_files_require_a_current_queue_and_an_exact_receipt() {
+    let mut stale = paired_need();
+    stale["servedFrom"] = json!("2026-12-29T00:00:00Z");
+    let mut legacy = paired_snapshot();
+    legacy["attachmentBinding"] = Value::Null;
+    for (page, snap) in [(stale, paired_snapshot()), (paired_need(), legacy)] {
+        let peer = studio(vec![(INBOX, page), (PAIRED_CURRENT, snap)]);
+        let (_, item) = open_discussion(&peer, 0);
+        assert!(item["attach"].is_null());
+        assert!(peer.calls.join().unwrap().is_empty());
+    }
+    let peer = studio(vec![
+        (INBOX, paired_need()),
+        (PAIRED_CURRENT, paired_snapshot()),
+        (INBOX, paired_need()),
+        (PAIRED_CURRENT, paired_snapshot()),
+        (PAIRED_SEND, json!({"delivered":true,"files":0})),
+    ]);
+    let (mut mail, item) = open_discussion(&peer, 0);
+    send_file(&mut mail, &peer, &item);
+    assert_eq!(mail.view()["notice"], UNKNOWN);
+    assert!(mail.sent_key().is_none());
+    assert_eq!(peer.calls.join().unwrap().len(), 1);
+}
+
+#[test]
+fn only_concrete_queue_agents_can_open_a_paired_file_discussion() {
+    let mut page = paired_need();
+    let mut items = vec![];
+    for (field, value) in [
+        ("id", json!("other-0123456789")),
+        ("machine", json!("local")),
+        ("machine", json!("office%2fcopy")),
+        ("machine", json!("../office")),
+        ("network", json!({})),
+        ("permission", json!({"command":"verify"})),
+        ("contextRepair", json!({})),
+        ("linkRequest", json!({})),
+        ("from", json!({"kind":"agent","name":"No address"})),
+        ("from", json!({"kind":"agent","address":"review@rig@other"})),
+        ("from", json!({"kind":"person","address":"review@rig"})),
+    ] {
+        let mut row = page["items"][0].clone();
+        row[field] = value;
+        items.push(row);
+    }
+    page["items"] = json!(items);
+    let peer = studio(vec![(INBOX, page)]);
+    let mail = open_mail(&peer, "current");
+    let view = mail.view();
+    let rows = view["items"].as_array().unwrap();
+    assert_eq!(rows.len(), items.len());
+    for row in rows {
+        assert_eq!(row["messages"], false);
+        assert!(row["attach"].is_null());
+        assert!(row["links"].is_null());
+    }
+    assert!(peer.calls.join().unwrap().is_empty());
 }
 
 #[test]
@@ -311,6 +544,26 @@ fn only_local_studio_and_known_routes_are_allowed() {
     ] {
         assert!(studio_press_frame(local, route).is_err());
         assert!(studio_json(local, route, Some(json!({}))).is_err());
+    }
+    for (route, write) in [
+        ("/api/studio/machines/local/agents/a%40rig/current", false),
+        ("/api/studio/machines/a%2fb/agents/a%40rig/current", false),
+        (
+            "/api/studio/machines/a/agents/a%40rig%40other/current",
+            false,
+        ),
+        (
+            "/api/studio/machines/a/agents/a%40rig/send-with-files",
+            false,
+        ),
+        ("/api/studio/machines/a/agents/a%40rig/current", true),
+        ("/api/studio/machines/a/agents/a%40rig/send?host=b", true),
+        ("/api/studio/machines/a/agents/a%40rig/terminal", true),
+    ] {
+        assert_eq!(
+            studio_json(local, route, write.then(|| json!({}))).unwrap_err(),
+            "Unknown Studio route."
+        );
     }
 }
 

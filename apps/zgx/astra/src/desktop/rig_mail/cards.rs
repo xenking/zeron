@@ -37,13 +37,15 @@ pub(super) struct Card {
     pub ui: Value,
     // All server-owned identifiers and current permissions stay out of the UI.
     pub id: String,
-    machine: Option<String>,
+    pub machine: Option<String>,
     view: Value,
     revision: Value,
     pub agent: Option<String>,
     pub network: Option<String>,
     pub binding: Option<String>,
-    pub local: bool,
+    pub endpoint: Option<String>,
+    pub attachment_binding: Option<String>,
+    pub allow_files: bool,
     questions: Vec<Value>,
 }
 
@@ -65,9 +67,13 @@ fn network_id(v: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn local_agent(card: &Value) -> Option<String> {
+fn queue_agent(card: &Value) -> Option<&Value> {
     let suffix = card["id"].as_str()?.strip_prefix("qitem-")?;
-    if !card["machine"].is_null()
+    if (!card["machine"].is_null() && !valid_machine(string(&card["machine"])))
+        || !card["network"].is_null()
+        || !card["permission"].is_null()
+        || !card["contextRepair"].is_null()
+        || !card["linkRequest"].is_null()
         || !(8..=80).contains(&suffix.len())
         || !suffix
             .bytes()
@@ -82,11 +88,7 @@ fn local_agent(card: &Value) -> Option<String> {
     } else {
         &card["from"]
     };
-    if who["kind"] != "agent" {
-        return None;
-    }
-    let address = who["address"].as_str()?;
-    agent_path(address)
+    (who["kind"] == "agent").then_some(who)
 }
 
 fn questions(ask: &Value) -> Vec<Value> {
@@ -218,7 +220,9 @@ impl Card {
             agent: None,
             network: None,
             binding: None,
-            local: false,
+            endpoint: None,
+            attachment_binding: None,
+            allow_files: false,
             questions: vec![],
             ui: json!({
                 "id":Uuid::new_v4().to_string(),"title":clip(string(&row["title"]),240),
@@ -403,11 +407,28 @@ impl Card {
                             "text":clip(t,4000),"at":clip(string(&ask["recorded"]["at"]),48)}]);
                     }
                 }
-                if result.machine.is_none() && row["network"].is_null() && !permission {
-                    result.local = true;
+                if result.machine.is_none()
+                    && row["network"].is_null()
+                    && !permission
+                    && row["linkRequest"].is_null()
+                {
                     local_files(ui, string(&row["evidence"]));
                 }
-                result.agent = local_agent(row);
+                if let Some(who) = queue_agent(row)
+                    && let Some(agent) = agent_path(string(&who["address"]))
+                {
+                    result.agent = Some(agent);
+                    // The Ask button must name the seat that gets the message,
+                    // including a parked task's assignee instead of its author.
+                    ui["author"] = json!(clip(nonempty(&who["name"]).unwrap_or("Agent"), 120));
+                    result.allow_files = active
+                        && revision
+                        && page["stale"] != true
+                        && page["servedFrom"].is_null()
+                        && row["asOf"].is_null()
+                        && row["stale"] != true
+                        && row["unreadNow"] != true;
+                }
                 json!([
                     row["from"]["address"],
                     row["asker"]["address"],
@@ -444,6 +465,14 @@ impl Card {
         self.id == old.id && self.view == old.view && self.machine == old.machine
     }
 
+    pub(super) fn agent_base(&self) -> Result<String, String> {
+        let agent = self.agent.as_deref().ok_or(CHANGED)?;
+        Ok(match &self.machine {
+            Some(machine) => format!("/api/studio/machines/{machine}/agents/{agent}"),
+            None => format!("/api/studio/agents/{agent}"),
+        })
+    }
+
     pub(super) fn still_permitted(&self, action: &str, old: &Self) -> bool {
         match action {
             "request" => self.ui["send"] == true,
@@ -452,7 +481,12 @@ impl Card {
                     && self.ui["restore"] == old.ui["restore"]
                     && self.ui["decline"] == old.ui["decline"]
             }
-            "ask" => self.agent.is_some() && self.agent == old.agent && self.ui["reply"] == true,
+            "ask" => {
+                self.same_item(old)
+                    && self.agent.is_some()
+                    && self.agent == old.agent
+                    && self.ui["reply"] == true
+            }
             "answer" => self.ui["answer"] == true && self.ui["free"] == old.ui["free"],
             "reply" => self.ui["reply"] == true && self.ui["resume"] == old.ui["resume"],
             _ => false,
@@ -536,10 +570,10 @@ impl Card {
             }
             "ask" if ui["ask"] == true => {
                 check(4000)?;
-                route = format!(
-                    "/api/studio/agents/{}/send",
-                    self.agent.as_deref().ok_or(CHANGED)?
-                );
+                if text == "/abort" || text.contains('\0') {
+                    return Err("Enter a message without seat commands.".into());
+                }
+                route = format!("{}/send", self.agent_base()?);
                 body = json!({"text":text,"binding":self.binding,
                     "about":{"item":self.id,"ref":string(&ui["ref"]).lines().next(),"title":string(&ui["title"]).lines().next()}});
             }

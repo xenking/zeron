@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parents[2]
 zgx = root / "apps/zgx"
 app = zgx / "astra"
 scripts = root / "scripts"
-pin = "6780266a4450b95a8d0620dd5127005662460425"
+pin = "d39f9b35abb5b10903096e9fa41469406d7d37d2"
 failures = []
 
 

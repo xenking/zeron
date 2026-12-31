@@ -341,7 +341,7 @@ impl Peer {
                 13 => json!({"ok":true,"seat":{"nodeId":"operator"},"to":"test","changed":true}),
                 10 => json!({"entry":{"outboxId":"message-1"},"effect":"Retired"}),
                 11 => json!({"unknown":true,"delivered":false}),
-                17 => json!({"delivered":true,"files":1}),
+                17..=22 => json!({"delivered":true,"files":1}),
                 12 => {
                     thread::sleep(Duration::from_millis(150));
                     self.closed.store(true, Ordering::SeqCst);
@@ -404,6 +404,21 @@ impl Peer {
                 "/api/jcode-conversations" => {
                     json!({"seats":[{"seat":"operator@kernel","state":"working","binding":"c".repeat(64),
                     "endpoint":if mode==7{Some("separate")}else{None}}]})
+                }
+                "/api/jcode-conversations/paired/nas/operator%40kernel" => {
+                    json!({"state":"working","messages":[],"binding":"c".repeat(64),
+                    "machine": if mode==20 { "other" } else { "nas" },
+                    "canSend":true,"canAttach":true,
+                    "endpoint": if mode==22 { "moved" } else { "separate" },
+                    "attachmentBinding": match mode {
+                        19 => None,
+                        21 => Some("e".repeat(64)),
+                        _ => Some("d".repeat(64)),
+                    }})
+                }
+                "/api/jcode-conversations/operator%40kernel" if mode == 18 => {
+                    json!({"state":"working","messages":[],"binding":"c".repeat(64),
+                        "endpoint":"separate","canAttach":true,"canSend":true})
                 }
                 "/api/jcode-conversations/operator%40kernel" => {
                     json!({"binding":"c".repeat(64),"state":if mode==6{"detached"}else{"working"},"model":"effective",
@@ -757,6 +772,44 @@ fn synthetic_core_checks_action_identity_refresh_failure_and_single_delivery() {
     assert!(rig.job.is_none() && rig.events.is_none());
     assert_eq!(before, state.gets.load(Ordering::SeqCst));
     check_managed_files(&fixture.base, state);
+    check_paired_files(&fixture.base, state);
+}
+
+fn check_paired_files(base: &str, state: &Peer) {
+    let get = |mode, machine| {
+        state.mode.store(mode, Ordering::SeqCst);
+        managed::conversation(base, machine, "operator@kernel")
+    };
+    let before = state.writes.lock().unwrap().len();
+    let selected = get(18, "nas").unwrap().1.unwrap();
+    assert!(selected.can_attach());
+    assert!(!get(19, "nas").unwrap().1.unwrap().can_attach());
+    assert!(get(20, "nas").is_err());
+    for changed in [21, 22] {
+        assert!(get(changed, "nas").unwrap().1.as_ref() != Some(&selected));
+    }
+    assert_eq!(state.writes.lock().unwrap().len(), before);
+    let files = vec![json!({"name":"notes.txt","mime":"text/plain","data":"YWJj"})];
+    for (machine, prefix) in [("nas", "paired/nas/"), ("local", "")] {
+        let recipient = get(18, machine).unwrap().1.unwrap();
+        recipient
+            .send_with_files("Check [#file 1]", files.clone())
+            .unwrap();
+        let writes = state.writes.lock().unwrap();
+        let (path, body) = writes.last().unwrap();
+        assert_eq!(
+            *path,
+            format!("/api/jcode-conversations/{prefix}operator%40kernel/with-files")
+        );
+        assert_eq!(body["endpoint"], "separate");
+        assert_eq!(body["files"], json!(files));
+        if machine == "local" {
+            assert!(body.get("attachmentBinding").is_none());
+        } else {
+            assert_eq!(body["attachmentBinding"], "d".repeat(64));
+        }
+    }
+    assert_eq!(state.writes.lock().unwrap().len(), before + 2);
 }
 
 fn check_managed_files(base: &str, state: &Peer) {

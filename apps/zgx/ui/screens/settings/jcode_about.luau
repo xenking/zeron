@@ -140,6 +140,11 @@ local function view()
 		ds.Settings.Section { title = "Release notes",
 			ds.Settings.Group {
 				ds.Settings.Row {
+					label = "0.8.2",
+					description = "Edit files and stage changes in each chat on a trusted Jcode host.\n"
+						.. "Send attachments to a paired OpenRig agent.",
+				},
+				ds.Settings.Row {
 					label = "0.8.1",
 					description = "Let an agent show menus and panels, then review any settings changes.\n"
 						.. "Try the Ristretto dark theme and new math fonts.\n"

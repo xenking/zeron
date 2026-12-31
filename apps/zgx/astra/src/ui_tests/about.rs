@@ -44,7 +44,7 @@ fn release_notes_stay_in_settings_and_preserve_the_draft() {
         open_about(&mut app);
         let page = app.texts().join("\n");
         assert_eq!(page.matches("Release notes").count(), 1, "{page}");
-        assert!(page.contains("0.8.1") && page.contains("0.8.0"));
+        assert!(page.contains("0.8.2") && page.contains("0.8.1") && page.contains("0.8.0"));
         assert!(page.contains(env!("CARGO_PKG_VERSION")));
         assert!(page.contains("Jcode API bridge 1.2.3"), "{page}");
         assert!(!page.contains("Jcode Server 1.2.3"));

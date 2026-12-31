@@ -16,6 +16,8 @@ pub struct Conversation {
     pub model: Option<String>,
     pub endpoint: Option<String>,
     pub messages: Vec<Message>,
+    machine: Option<String>,
+    attachment_binding: Option<String>,
     binding: String,
     can_send: bool,
     #[serde(default)]
@@ -28,7 +30,16 @@ pub struct Recipient {
     target: HostTarget,
     path: String,
     binding: String,
+    endpoint: Option<String>,
+    attachment_binding: Option<String>,
     can_attach: bool,
+}
+
+fn valid_binding(key: &str) -> bool {
+    key.len() == 64
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
 fn route(machine: &str, seat: &str) -> Result<String, String> {
@@ -63,6 +74,13 @@ pub fn conversation(
     let target = HostTarget::primary(base, "local");
     let path = route(machine, seat)?;
     let mut conversation: Conversation = section_get(&target, &path)?;
+    if conversation
+        .machine
+        .as_deref()
+        .is_some_and(|id| id != machine)
+    {
+        return Err("The selected machine changed. Reopen the conversation.".into());
+    }
     let visible = matches!(
         conversation.state.as_str(),
         "working" | "idle" | "needs_input" | "waiting" | "blocked"
@@ -72,16 +90,23 @@ pub fn conversation(
     }
     let recipient = (matches!(conversation.state.as_str(), "working" | "idle")
         && conversation.can_send
-        && conversation.binding.len() == 64
-        && conversation
-            .binding
-            .bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
+        && valid_binding(&conversation.binding))
     .then(|| Recipient {
         can_attach: conversation.can_attach
-            && conversation.endpoint.is_none()
-            && machine == "local"
-            && target.is_local_machine(),
+            && target.is_local_machine()
+            && conversation.endpoint.as_ref().is_none_or(|name| {
+                !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
+            })
+            && (machine == "local"
+                || (conversation.machine.as_deref() == Some(machine)
+                    && conversation
+                        .attachment_binding
+                        .as_deref()
+                        .is_some_and(valid_binding))),
+        endpoint: conversation.endpoint.clone(),
+        attachment_binding: (machine != "local")
+            .then(|| conversation.attachment_binding.clone())
+            .flatten(),
         target,
         path,
         binding: conversation.binding.clone(),
@@ -115,6 +140,12 @@ impl Recipient {
             }
             path.push_str("/with-files");
             body["files"] = Value::Array(files);
+            if let Some(endpoint) = self.endpoint {
+                body["endpoint"] = Value::String(endpoint);
+            }
+            if let Some(proof) = self.attachment_binding {
+                body["attachmentBinding"] = Value::String(proof);
+            }
         }
         let reply = request_typed(&self.target, &path, Some(body), false, 20).map_err(|e| {
             if e.status == Some(409) {

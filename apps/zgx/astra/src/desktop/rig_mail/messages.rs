@@ -5,6 +5,16 @@ fn line(author: &str, text: &str, at: &str) -> Value {
     json!({"author":clip(author,160),"text":clip(text,4000),"at":clip(at,48)})
 }
 
+fn binding(key: &Value) -> Option<String> {
+    key.as_str()
+        .filter(|v| {
+            v.len() == 64
+                && v.bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        })
+        .map(str::to_owned)
+}
+
 // Match Studio's threadOf. An uncorrelated answer belongs to this thread
 // only after a message about this card and until the next user message.
 fn discussion(messages: &[Value], item: &str, name: &str) -> Vec<Value> {
@@ -32,33 +42,70 @@ impl Card {
     pub(super) fn conversation(&mut self, host: &str) -> Result<String, String> {
         let name = string(&self.ui["author"]).to_owned();
         let mut notice = String::new();
-        let thread = if let Some(agent) = &self.agent {
-            let response = studio_json(
-                host,
-                &format!("/api/studio/agents/{agent}/conversation"),
-                None,
-            )?;
+        let thread = if self.agent.is_some() {
+            let paired = self.machine.is_some();
+            let read = if paired { "current" } else { "conversation" };
+            let response = studio_json(host, &format!("{}/{read}", self.agent_base()?), None)?;
             let messages = response["messages"].as_array().ok_or(BAD_DATA)?;
+            if response["machine"] != json!(self.machine)
+                || (!response["seat"].is_null()
+                    && agent_path(string(&response["seat"])) != self.agent)
+                || response["ok"] == false
+                || response["stale"] == true
+                || !response["readAt"].is_null()
+            {
+                return Err(CHANGED.into());
+            }
             // Studio pins a Jcode send to this exact snapshot. The token never
             // appears in a Lua table, a UI selector, a URL or an error.
-            self.binding = match response.get("binding") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(v))
-                    if v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            self.binding = binding(&response["binding"]);
+            if !response["binding"].is_null() && self.binding.is_none() {
+                return Err(BAD_DATA.into());
+            }
+            self.endpoint = match &response["endpoint"] {
+                Value::Null => None,
+                Value::String(v)
+                    if v.len() <= 64
+                        && v.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                        && v.bytes().all(|b| {
+                            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+                        }) =>
                 {
-                    Some(v.to_owned())
+                    Some(v.clone())
                 }
                 _ => return Err(BAD_DATA.into()),
             };
-            self.ui["ask"] = json!(self.ui["reply"] == true && response["canSend"] == true);
+            if self.endpoint.is_some() {
+                self.ui["links"] = Value::Null;
+            }
+            self.attachment_binding = binding(&response["attachmentBinding"]);
+            let remote = paired || self.endpoint.is_some();
+            self.ui["ask"] = json!(
+                self.ui["reply"] == true
+                    && response["canSend"] == true
+                    && (!remote || self.binding.is_some())
+                    && (response["state"].is_null()
+                        || matches!(string(&response["state"]), "working" | "idle"))
+            );
             self.ui["attach"] = Value::Null;
-            if self.local
+            if self.allow_files
                 && self.ui["ask"] == true
                 && response["canAttach"] == true
-                && response["endpoint"].is_null()
+                && (if paired {
+                    self.attachment_binding.is_some()
+                } else {
+                    response["attachmentBinding"].is_null()
+                })
                 && let Some(binding) = &self.binding
             {
-                let owner = json!([self.ui["draft"], binding]);
+                let owner = json!([
+                    self.ui["draft"],
+                    self.machine,
+                    self.agent,
+                    binding,
+                    self.endpoint,
+                    self.attachment_binding
+                ]);
                 self.ui["attach"] = json!(format!(
                     "{:x}",
                     Sha256::digest(owner.to_string().as_bytes())

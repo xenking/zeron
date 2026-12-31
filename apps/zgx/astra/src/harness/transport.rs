@@ -265,6 +265,7 @@ impl Profile {
                 // The SDK opens the remote Harness stdio bridge over system SSH.
                 // No local runtime, password prompts, installation or host-key enrollment.
                 sdk::SharedSshTransport::connect_primary(sdk::SshConnectOptions {
+                    owner_workspaces: true,
                     client_name: options.client_name,
                     supports_user_response: options.supports_user_response,
                     supports_inline_html: options.supports_inline_html,
@@ -412,7 +413,8 @@ fn can_discover(socket: &Path) -> bool {
     default_route(socket) && local_start::missing(socket)
 }
 
-pub(crate) const SDK_REVISION: &str = "6780266a4450b95a8d0620dd5127005662460425";
+pub(crate) const SDK_REVISION: &str = "d39f9b35abb5b10903096e9fa41469406d7d37d2";
+const BUNDLE_081: &str = "6780266a4450b95a8d0620dd5127005662460425";
 const BUNDLE_080: &str = "a5b18b39d09d0f78476257462837d23091e8395d";
 const BUNDLE_075: &str = "cd555c0c089eacd5fac80b7bc21821fe98412150";
 const BUNDLE_074: &str = "3227174fa150bbedc6533988b0b3926a3af5ccee";
@@ -427,6 +429,7 @@ fn bundle_revisions() -> impl Iterator<Item = &'static str> {
     // build's short ID as the repository grows (9 and 10 are both in use).
     [
         SDK_REVISION,
+        BUNDLE_081,
         BUNDLE_080,
         BUNDLE_075,
         BUNDLE_074,
@@ -815,6 +818,7 @@ else:
     with socket.socket(socket.AF_UNIX) as channel:
         channel.connect(control)
 assert '-F' not in sys.argv and sys.argv[-3] == '--'
+assert 'export JCODE_HARNESS_OWNER_STDIO=1;' in sys.argv[-1]
 assert sys.argv[-1].endswith(' --no-update api --stdio')
 assert sys.argv[-2] == 'user@build-dev'
 with open(os.path.join(os.environ['HOME'], 'channels'), 'a') as f:

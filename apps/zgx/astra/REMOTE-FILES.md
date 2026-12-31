@@ -7,16 +7,22 @@ The project menu shows the branch supplied by the attached host. For a detached 
 3. Use **Save** or ⌘S. A successful reply updates the saved version. Further edits to that file on this attachment need no further prompt. An agent opening a file or pointing to lines grants no edit permission.
 4. On an unconfirmed save the editor keeps your text. **Reopen** reads the host's current version. If it differs, choose **Keep Mine** to keep your buffer or **Reload** to use the host copy. If the bridge rejected the write, choose **Edit on host** again before **Save**. The app never retries automatically. A missing reply can mean a write succeeded.
 
-## Enable only the requested operations
+## Trusted devices
 
-No extra Zeron build flags are required. The Unix Jcode bridge must support Harness API 1.34 and have a private `JCODE_HOME`. Start a dedicated bridge with the approved session ID and its canonical absolute working directory in the corresponding environment variables. Each row is optional and disabled by default.
+On a compatible Unix host, Zeron uses the existing owner-device pairing over Iroh or an explicit owner request on the SSH stdio command. All of your eligible chats can use their own working folders. There is no per-chat setup. Opening a different tab does not transfer permission to save. Inspection-only connections stay read-only.
+
+Git and file operations rely on the server's stored chat identity and working folder. If the server is older, a capability is missing or a session is read-only, the corresponding controls can be unavailable.
+
+## Limit a bridge to a selected session
+
+No extra Zeron build flags are required. The Unix Jcode bridge must support Harness API 1.34 and have a private `JCODE_HOME`. Start a dedicated bridge with the approved session ID and its canonical absolute working directory in the corresponding environment variables. Setting any variable in these rows or the Git mode overrides automatic owner access for that bridge. Each unset row then stays disabled.
 
 | Operation | Capability | Session ID | Working directory |
 | --- | --- | --- | --- |
 | Read branch and HEAD | `session_git_head_v1` | `JCODE_HARNESS_GIT_SESSION` | `JCODE_HARNESS_GIT_ROOT` |
 | Replace existing text | `session_file_replace_v1` | `JCODE_HARNESS_EDIT_SESSION` | `JCODE_HARNESS_EDIT_ROOT` |
 
-These are bridge-wide grants for full-access clients attached to that session. The bridge does not distinguish devices. Use a trusted, dedicated connection. Keep the settings out of shared shell profiles and app bundles. To revoke access, stop that bridge and start a fresh one without the corresponding pair. Older or restricted servers retain their existing file preview behavior.
+These explicit grants apply to full-access clients attached to that session. Use a trusted, dedicated connection. Keep the settings out of shared shell profiles and app bundles. To revoke owner access, remove the owner pairing or revoke SSH access. To restrict a particular bridge, restart it with only the intended explicit grants. Older or restricted servers retain their existing file preview behavior.
 
 The bridge checks the session record, tool policy and pinned directory before writing. It compares the SHA-256 of the original UTF-8 bytes, then replaces an existing file by a same-directory rename. The directory must be separate from `JCODE_HOME`. Files must be owned, writable, single-link, regular files of at most 1 MiB. Hidden path components, symlinks, special mode bits, NULs and files with extended attributes on Linux or macOS are excluded. Locks are advisory. An uncooperative external writer can race the final check. Custom ACLs are not copied.
 
@@ -24,7 +30,7 @@ Branch lookup reads a regular `.git/HEAD` with either a detached ID or a loose l
 
 ## Review a change on the host
 
-For a trusted, single-owner checkout, the operator may set `JCODE_HARNESS_GIT_MODE` alongside the Git session and directory. Leave it unset for branch information only.
+On a bridge with explicit grants, the operator may set `JCODE_HARNESS_GIT_MODE` alongside the Git session and directory. Leave it unset for branch information only.
 
 | Value | Additional access |
 | --- | --- |

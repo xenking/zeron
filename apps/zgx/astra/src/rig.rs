@@ -245,8 +245,7 @@ impl Operation {
         };
         let id = next_id();
         Some(Prompt {
-            attach: matches!(self, Self::Message(seat, recipient)
-                if seat.endpoint.is_none() && seat.target.is_local_machine() && recipient.can_attach())
+            attach: matches!(self, Self::Message(_, recipient) if recipient.can_attach())
                 .then(|| format!("rig-seat-{id}")),
             id,
             inline: None,

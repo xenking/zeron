@@ -1,4 +1,4 @@
-# Zeron Jcode 0.8.1 for macOS
+# Zeron Jcode 0.8.2 for macOS
 
 This fork runs Zeron's desktop interface against Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -7,6 +7,12 @@ OpenRig Studio opens in the same tab strip. Jcode details, Git, project
 files and Core inspectors use the resizable work panel.
 Open a section from the menu or with ⌘K. Closing it returns to the previous workspace.
 The internal Rust workspace member and bridge key are called `astra`.
+
+## In 0.8.2
+
+* **Remote workspaces** — use Git and edit files in each chat on an owner-paired Iroh or SSH host. The host verifies the working directory, session policy and current version of the file. [Setup and limits](REMOTE-FILES.md).
+* **OpenRig** — send files to a selected local or authenticated paired Jcode agent. Both Core instances must support file relay. If the agent changes, reopen its conversation before sending.
+* **Recovery** — a completed tool turn retains its result across a disconnect during handoff.
 
 ## In 0.8.1
 
