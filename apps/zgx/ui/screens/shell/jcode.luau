@@ -410,7 +410,7 @@ local titles = { Hosts = "Connections", Topics = "Side questions", Decision = "R
     Mode = "Modes", Tools = "Tools and MCP", Results = "Turn results", Routing = "Accounts", Todos = "Tasks" }
 function M.inspector(width)
     local kit={state=state,j=j,cmd=cmd,fire=fire,show=show,button=button,panel=panel,
-        skill=chat.skill,pins=chat.pins,text=chat.text,cwd=chat.cwd,mode=chat.mode,open=open,
+        skill=chat.skill,pins=chat.pins,text=chat.text,cwd=chat.cwd,open=open,
         has=function(name)return table.find(j().capabilities or {},name)~=nil end}
     local function files()return workspace(state,fire,panel)end
     return ui.show(function()return view.inspecting() and route.current:get().name~="settings" end,function()

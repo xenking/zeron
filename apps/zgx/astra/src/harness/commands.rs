@@ -337,6 +337,7 @@ impl Worker {
             | Hold { .. }
             | Mode { .. }
             | Interrupt { .. }
+            | InterruptBatch { .. }
             | Reorder { .. }
             | RetryQueue { .. } => self.mutate_queue(command)?,
             RefreshAccountUsage => self.refresh_account_usage()?,

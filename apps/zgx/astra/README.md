@@ -285,6 +285,18 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
 
 ## Working in chat
 
+While a turn is running, use the delivery menu below the composer or
+**Settings → Composer → Send during a turn** to choose a default on this
+device. **Queue** waits until the agent finishes and sends messages in order.
+**Steer** provides input at the next step without cancelling the current work.
+**Interrupt** stops the turn and sends the new message. With no turn running,
+sending always starts a normal turn.
+
+Use the controls above the input to edit, remove or change the delivery
+of a pending message. Drag within a group to reorder. **Interrupt & send all**
+sends the available messages from both groups together in server order.
+Messages on hold stay in the queue.
+
 * Add a project from the sidebar to open a separate draft. The folder
   button in the chat header adds a context folder to the current local
   draft. It sends the path as context with the next message. Removing
@@ -571,7 +583,7 @@ ZGX_OFFSCREEN=1 ZGX_NO_ACTIVATE=1 ZGX_CLIPBOARD=memory justrust test --local="Na
 | `history-failover` | One expandable route change in Full. Both views keep the worker limit error and its diagnostic. |
 | `fleet-restored`, `fleet-live` | Confirm Press Editor, QA Verifier and Orchestrator have distinct glyphs and tints. Nested workers retain their tree and identity after reconnect. |
 | `03-split`, `04-background-ask` | Verify focus, reply order, queue, attachment, draft and scroll position through a two-project restart. |
-| `queue-steer` | Steer guides the current turn at the next tool boundary. Send now interrupts and starts the selected queued message. A late click after delivery must not stop the new answer or duplicate the prompt. Resume held messages before sending. |
+| `queue-steer` | Steer guides the next step without cancelling work. Interrupt stops the turn and sends the selected message. A late click after delivery must not stop the new answer or duplicate the prompt. Resume held messages before sending. |
 | `message-times`, `turn-time` | Clocks sit below prompts, replies and answered cards on the right. Full transcript always shows them. Clean chat reveals them on hover without moving the text. Selected text copies without metadata. Never fabricate missing historical times. |
 | `source-anthropic`, `source-openai` | Check account models through the parent provider and the specific account. An ambiguous ID must use an explicit route. |
 | `sidebar-managed-projects`, `sidebar-personal-projects` | Switch from a personal chat to a managed seat and back. Other projects remain available on the same verified host. Preserve the draft and exclude a foreign machine. |

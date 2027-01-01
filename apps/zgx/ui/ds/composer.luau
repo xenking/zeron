@@ -137,7 +137,9 @@ export type Props = {
 	can_steer: (boolean | () -> boolean)?,
 	turn_running: (() -> boolean)?,
 	on_queue_send: ((id: string) -> ())?,
-	on_queue_steer: ((id: string) -> ())?,
+	busy_label: (() -> string)?,
+	busy_icon: (() -> Icon.Name)?,
+	replacing_draft: (() -> boolean)?,
 	on_queue_edit: ((id: string) -> ())?,
 	on_queue_remove: ((id: string) -> ())?,
 	on_queue_reorder: ((from: number, to: number) -> ())?,
@@ -1427,6 +1429,7 @@ return ui.component(function(props: Props): Node
 			size = "sm",
 			icon = true,
 			label = function()
+				if running and running:get() and props.busy_label then return props.busy_label() .. " message" end
 				return locale.s(if running and running:get() then "ds.composer.queue_message" else "ds.composer.send_message")
 			end,
 			disabled = function()
@@ -1434,7 +1437,9 @@ return ui.component(function(props: Props): Node
 			end,
 			on_press = if spoken then spoken.on_send_press else nil,
 			on_click = send,
-			Icon { name = "arrow-up", size = 14 },
+			Icon { name = function(): Icon.Name
+				return if running and running:get() and props.busy_icon then props.busy_icon() else "arrow-up"
+			end, size = 14 },
 		}
 	end
 	local send_button = ui.show(
@@ -2402,7 +2407,6 @@ return ui.component(function(props: Props): Node
 			can_steer = props.can_steer,
 			turn_running = props.turn_running,
 			on_queue_send = props.on_queue_send,
-			on_queue_steer = props.on_queue_steer,
 			on_queue_edit = props.on_queue_edit,
 			on_queue_remove = props.on_queue_remove,
 			on_queue_reorder = props.on_queue_reorder,
@@ -2507,7 +2511,9 @@ return ui.component(function(props: Props): Node
 				end,
 			},
 			ui.column { ref = deck_size, w_full = true, shrink = 0, trays, props.draft_preview },
-			ui.popover(m.popover(surface)),
+			if props.replacing_draft then ui.column {
+				w_full = true, hidden = props.replacing_draft, ui.popover(m.popover(surface)),
+			} else ui.popover(m.popover(surface)),
 		},
 		ui.column { ref = footer_size, w_full = true, shrink = 0, footer },
 		if tray_pill

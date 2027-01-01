@@ -5,6 +5,12 @@ local host = require("@app/screens/settings/host")
 
 local M = {}
 
+M.delivery = ui.persist("jcode.delivery.during_turn", "queue")
+M.delivery_options = {
+	{ value = "steer", label = "Steer" },
+	{ value = "queue", label = "Queue" },
+	{ value = "interrupt", label = "Interrupt" },
+}
 M.send_with = ui.persist("settings_send_with", "enter")
 M.dictation = ui.persist("settings_dictation", false)
 M.jcode_live_voice = ui.persist("jcode_live_voice", true)

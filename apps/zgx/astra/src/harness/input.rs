@@ -50,6 +50,7 @@ pub(super) struct Sending {
     pub(super) images: Option<Box<history_images::Pending>>,
     files: history_files::Files,
     queued: Option<QueuedPrompt>,
+    interrupt: bool,
     context_folders: folders::Context,
     ack: Option<Receiver<sdk::Result<()>>>,
 }
@@ -349,16 +350,26 @@ impl Worker {
                     .collect(),
             })
             .collect();
-        if let Some(id) = self.view.unconfirmed_id.as_ref()
-            && prompts.iter().any(|p| p.client_id == *id)
+        self.session.prompts = prompts;
+        if let Some(id) = self.view.unconfirmed_id.clone()
+            && self.session.prompts.iter().any(|p| p.client_id == id)
         {
             self.view.delivery = "Queued".into();
             self.view.unconfirmed_id = None;
             self.view.retry_ready = false;
             self.view.error = None;
-            self.session.sending = None;
+            // Take the intent exactly once. A receipt that beat this snapshot
+            // retired the ID above. An unsuccessful interrupt must not restore
+            // an already accepted draft or try to submit a second prompt.
+            if self.session.sending.take().is_some_and(|s| s.interrupt)
+                && self.view.running
+                && let Err(error) = self.interrupt_batch(vec![id])
+            {
+                self.view.error = Some(format!(
+                    "Message accepted. Interrupt not confirmed. {error}"
+                ));
+            }
         }
-        self.session.prompts = prompts;
     }
 
     pub(super) fn queue_receipt(&mut self, row_id: &str) {
@@ -422,6 +433,7 @@ impl Worker {
         prompt: QueuedPrompt,
         context_folders: folders::Context,
         reminder: Option<String>,
+        interrupt: bool,
     ) -> Result {
         let id = self.id()?.to_owned();
         let client = self.client.clone();
@@ -452,6 +464,7 @@ impl Worker {
             images: None,
             files: Default::default(),
             queued: Some(prompt),
+            interrupt,
             context_folders,
             ack: Some(rx),
         });
@@ -484,6 +497,21 @@ impl Worker {
         if text.trim().is_empty() && files.is_empty() {
             return Err("Enter a message or choose an attachment".into());
         }
+        // Interrupt is an operation on an acknowledged prompt, not a fourth
+        // wire mode. Never cancel a running turn before its replacement exists.
+        let interrupt = mode == "interrupt" && self.view.running;
+        let mode = match mode {
+            "interrupt" if !interrupt => "send",
+            "interrupt" => {
+                self.supports("queued_prompt_batch_interrupt_v1")?;
+                if self.client.supports("queued_prompt_fifo_v1") {
+                    "queue"
+                } else {
+                    "after_yield"
+                }
+            }
+            _ => mode,
+        };
         let immediate = mode == "send";
         if self.view.route_blocked {
             return Err("Prompt held. Select a model again before sending.".into());
@@ -560,7 +588,7 @@ impl Worker {
             }
         }
         if !immediate {
-            return self.enqueue(prompt, context_folders, reminder);
+            return self.enqueue(prompt, context_folders, reminder, interrupt);
         }
         let session_id = self.id()?.to_owned();
         self.session.sending = Some(Sending {
@@ -569,6 +597,7 @@ impl Worker {
             images: history_images::Pending::new(&prompt),
             files: history_files::Files::pending(&prompt.attachments),
             queued: None,
+            interrupt: false,
             context_folders: Default::default(),
             ack: None,
         });
@@ -599,6 +628,29 @@ impl Worker {
             return Err(reason(error));
         }
         Ok(())
+    }
+
+    fn interrupt_batch(&self, ids: Vec<String>) -> Result {
+        self.active()?;
+        self.supports("queued_prompt_batch_interrupt_v1")?;
+        if self.view.rollout.is_some() {
+            return Err("A checkpoint is holding this session".into());
+        }
+        let selected: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        // Match the exact still-visible IDs in server order, never a moving
+        // range, and leave paused messages alone even across a stale click.
+        let ready = self
+            .session
+            .prompts
+            .iter()
+            .filter(|p| selected.contains(p.client_id.as_str()) && !p.editing)
+            .map(|p| &p.client_id);
+        if ids.is_empty() || !ready.eq(ids.iter()) {
+            return Err("Queue changed. Review the messages before interrupting.".into());
+        }
+        self.client
+            .interrupt_queued_prompts(self.id()?, ids)
+            .map_err(reason)
     }
 
     pub(super) fn mutate_queue(&mut self, command: Command) -> Result {
@@ -635,7 +687,7 @@ impl Worker {
                     self.view.working_dir.as_deref(),
                 )?;
                 self.active()?;
-                return self.enqueue(prompt, paths, reminder);
+                return self.enqueue(prompt, paths, reminder, pending.interrupt);
             }
             Remove { id } => {
                 self.supports("queued_prompt_mutations_v1")?;
@@ -716,8 +768,11 @@ impl Worker {
                     return Ok(());
                 }
                 let prompt = known(&id)?;
-                if mode == "steer" && prompt.editing {
-                    return Err("Resume the held prompt before steering".into());
+                if prompt.editing {
+                    return Err("Resume the held prompt before changing delivery".into());
+                }
+                if mode == "steer" && !self.view.running {
+                    return Err("The turn has already ended".into());
                 }
                 if mode == "queue" {
                     self.supports("queued_prompt_fifo_v1")?;
@@ -739,6 +794,7 @@ impl Worker {
                     .reorder_queued_prompts(&session, &key(), ids)
                     .map_err(reason)?;
             }
+            InterruptBatch { ids } => self.interrupt_batch(ids)?,
             Interrupt { id } => {
                 // The click may cross a Steer receipt or an in-flight claim.
                 // Never issue a separate Stop or re-enqueue the prompt.
@@ -749,12 +805,12 @@ impl Worker {
                     return Err("Resume the held prompt before sending".into());
                 }
                 if self.client.supports("queued_prompt_batch_interrupt_v1") {
-                    // Even for one ID this is the atomic, receipt-aware API.
-                    self.client.interrupt_queued_prompts(&session, vec![id])
+                    self.interrupt_batch(vec![id])?;
                 } else {
-                    self.client.interrupt_queued_prompt(&session, &id)
+                    self.client
+                        .interrupt_queued_prompt(&session, &id)
+                        .map_err(reason)?;
                 }
-                .map_err(reason)?;
             }
             _ => return Err("Not a queue operation".into()),
         }

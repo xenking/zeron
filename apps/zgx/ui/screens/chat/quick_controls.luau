@@ -178,6 +178,7 @@ return function(adapter, modes, allowed, show)
 				place = { side = side, align = "end", offset = 6 } }
 			return ui.row { id = "composer-controls", items = "center", justify = "end", gap = "$space.1",
 				w = function() return math.max(0, width() - 28) end,
+				require("@app/screens/chat/delivery").picker(c),
 				require("@app/screens/chat/quick_context")(c, chip),
 				modes.control(c),
 				routing(c, chip),

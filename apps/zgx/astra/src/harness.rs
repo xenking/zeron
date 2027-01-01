@@ -178,6 +178,9 @@ pub enum Command {
     Interrupt {
         id: String,
     },
+    InterruptBatch {
+        ids: Vec<String>,
+    },
     Models,
     RefreshAccountUsage,
     SetModel {

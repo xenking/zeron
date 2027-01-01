@@ -16,7 +16,7 @@ fn connected_window(root: &Path) -> Window {
         socket: root.join("api.sock"),
     };
     d.tabs[0].host = d.hosts[0].clone();
-    let mut ui = Window::new(d);
+    let mut ui = Window::stored(d, false, Some(root.join("ui-store")));
     ui.app.click("#connect");
     ui.settle(|d| !d.tab().harness.view.catalog.is_empty() && !d.rig.is_checking("queue-host"));
     ui.app.frames(24);
@@ -226,16 +226,12 @@ fn inspector(ui: &mut Window, label: &str) {
 }
 
 fn queue_editor(ui: &mut Window) {
-    let edit = r#"role:button "Edit""#;
-    ui.app.hover(edit);
-    ui.app.frames(14);
-    visible(ui, edit);
-    ui.app.click(edit);
+    assert!(ui.app.host.run_command("queue"));
     ui.app.frames(24);
 }
 
 #[test]
-fn rollout_holds_already_queued_send_now_until_explicit_release() {
+fn rollout_holds_already_queued_interrupt_until_explicit_release() {
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
     let (_peer, mut ui) = start(tmp.path(), "queued-hold");
     open(&mut ui, "B");
@@ -243,19 +239,17 @@ fn rollout_holds_already_queued_send_now_until_explicit_release() {
         d.tab().harness.view.cancellable_rollout.is_some() && !d.tab().harness.view.queue.is_empty()
     });
     ui.app.frames(24);
-    ui.app.click(r#"role:tab "Open Queued""#);
     ui.app.frames(24);
-    ui.app.click(r#"role:button "Send now""#);
+    ui.app.click(r#"role:button "Interrupt""#);
     ui.app.frames(24);
     visible(&mut ui, r#"role:button "Cancel wait""#);
-    ui.app.click(r#"role:tab "Open Queued""#);
     ui.app.frames(24);
     queue_editor(&mut ui);
     ui.capture("queue-blocked");
-    inspector(&mut ui, "Send now");
+    inspector(&mut ui, "Interrupt");
     inspector(&mut ui, "Cancel wait");
     ui.settle(|d| d.tab().harness.view.cancellable_rollout.is_none());
-    inspector(&mut ui, "Send now");
+    inspector(&mut ui, "Interrupt");
     assert!(ui.desk.borrow().tab().harness.view.rollout.is_some());
     assert_eq!(ui.desk.borrow().tab().harness.view.queue.len(), 1);
     fs::write(tmp.path().join("cancel_rollout"), []).unwrap();
@@ -267,7 +261,7 @@ fn rollout_holds_already_queued_send_now_until_explicit_release() {
             .iter()
             .all(|r| r["req"] != "interrupt_queued_prompt")
     );
-    inspector(&mut ui, "Send now");
+    inspector(&mut ui, "Interrupt");
     ui.settle(|d| d.tab().harness.view.queue.is_empty());
     let rows = trace(tmp.path(), "queued-hold");
     let ops: Vec<_> = rows.iter().filter(|r| r["ev"] == "received").collect();
@@ -287,7 +281,7 @@ fn rollout_holds_already_queued_send_now_until_explicit_release() {
 }
 
 #[test]
-fn steer_then_send_now_targets_the_visible_prompt_only() {
+fn steer_then_interrupt_targets_the_visible_prompt_only() {
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
     let (_peer, mut ui) = start(tmp.path(), "queue");
     let a = open(&mut ui, "A");
@@ -295,22 +289,21 @@ fn steer_then_send_now_targets_the_visible_prompt_only() {
     draft(&mut ui, "Still editing in A");
     let b = open(&mut ui, "B");
     ui.settle(|d| d.tab().harness.view.queue.len() == 1);
-    ui.app.click(r#"role:button "Open Queued""#);
     ui.app.frames(24);
-    let send_now = r#"role:button "Send now""#;
-    visible(&mut ui, send_now);
+    let interrupt = r#"role:button "Interrupt""#;
+    visible(&mut ui, interrupt);
     ui.capture("queue-ready");
     queue_editor(&mut ui);
     visible(&mut ui, r##"#jcode-inspector >> role:button "Steer""##);
     ui.capture("queue-actions");
     inspector(&mut ui, "Steer");
     ui.settle(|d| d.tab().harness.view.queue[0].mode == "steer");
-    assert!(ui.app.tree().contains("Steering…"));
+    assert!(ui.app.tree().contains("Steer"));
     ui.capture("queue-steer");
     inspector(&mut ui, "Close");
     ui.app.frames(22);
-    visible(&mut ui, send_now);
-    ui.app.click(send_now);
+    visible(&mut ui, interrupt);
+    ui.app.click(interrupt);
     ui.settle(|d| {
         let v = &d.tab().harness.view;
         v.queue.is_empty() && v.running && v.rows.iter().any(|r| r.text == "Follow up in B")
@@ -352,12 +345,9 @@ fn steer_then_send_now_targets_the_visible_prompt_only() {
     switch(&mut ui, b);
     let new_id = ui.desk.borrow().tab().harness.view.queue[0].id.clone();
     assert_ne!(new_id, "same");
-    if ui.app.find(r#"role:button "Open Queued""#).is_some() {
-        ui.app.click(r#"role:button "Open Queued""#);
-    }
     ui.app.frames(24);
     let remove = r#"role:button "Remove""#;
-    ui.app.hover(remove);
+    visible(&mut ui, remove);
     ui.app.frames(14);
     ui.capture("queue-enter");
     ui.app.click(remove);
@@ -461,14 +451,13 @@ fn ime_and_parked_text_stay_in_the_owning_composer() {
 }
 
 #[test]
-fn send_now_still_surfaces_real_turn_failures() {
+fn interrupt_still_surfaces_real_turn_failures() {
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
     let (_peer, mut ui) = start(tmp.path(), "queue-failure");
     open(&mut ui, "B");
     ui.settle(|d| d.tab().harness.view.queue.len() == 1);
-    ui.app.click(r#"role:button "Open Queued""#);
     ui.app.frames(24);
-    ui.app.click(r#"role:button "Send now""#);
+    ui.app.click(r#"role:button "Interrupt""#);
     ui.settle(|d| d.tab().harness.view.error.as_deref() == Some("Provider unavailable"));
     ui.app.frames(24);
     assert!(ui.app.tree().contains("Provider unavailable"));
@@ -480,7 +469,6 @@ fn inline_steer_consumes_the_receipt_without_stopping_or_resubmitting() {
     let (_peer, mut ui) = start(tmp.path(), "steer");
     open(&mut ui, "B");
     ui.settle(|d| d.tab().harness.view.queue.len() == 1);
-    ui.app.click(r#"role:button "Open Queued""#);
     ui.app.frames(24);
     ui.app.click(r#"role:button "Steer""#);
     ui.settle(|d| {
@@ -505,15 +493,14 @@ fn held_prompt_cannot_interrupt_even_via_shortcut() {
     let (_peer, mut ui) = start(tmp.path(), "editing");
     open(&mut ui, "B");
     ui.settle(|d| d.tab().harness.view.queue.len() == 1);
-    ui.app.click(r#"role:button "Open Queued""#);
     ui.app.frames(24);
-    assert!(ui.app.tree().contains("On hold"));
-    assert!(ui.app.find(r#"role:button "Send now""#).is_none());
+    visible(&mut ui, r#"role:button "Resume""#);
+    assert!(ui.app.find(r#"role:button "Interrupt""#).is_none());
     ui.app.click("#draft");
     ui.app.keys("cmd+enter");
     ui.app.frames(24);
     visible(&mut ui, r##"#jcode-inspector >> role:button "Resume""##);
-    inspector(&mut ui, "Send now");
+    inspector(&mut ui, "Interrupt");
     inspector(&mut ui, "Steer");
     ui.app.frames(24);
     assert!(ui.desk.borrow().tab().harness.view.running);
@@ -521,5 +508,136 @@ fn held_prompt_cannot_interrupt_even_via_shortcut() {
         trace(tmp.path(), "held")
             .iter()
             .all(|r| r["ev"] != "received")
+    );
+}
+
+#[test]
+fn running_default_steers_then_interrupts_only_the_new_message() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let (_peer, mut ui) = start(tmp.path(), "defaults");
+    open(&mut ui, "A");
+    ui.app.click("#composer-delivery");
+    ui.app.frames(26);
+    ui.capture("queue-defaults");
+    ui.app
+        .click(r#"role:option "Steer Guide the next step without stopping work in progress""#);
+    ui.app.frames(24);
+    draft(&mut ui, "Guide this turn");
+    ui.app.keys("Enter");
+    ui.settle(|d| {
+        let v = &d.tab().harness.view;
+        v.queue.len() == 1 && v.queue[0].mode == "steer" && d.tab().draft.text.is_empty()
+    });
+    ui.app.frames(25);
+    ui.capture("queue-guiding");
+    ui.app.click("#composer-delivery");
+    ui.app.frames(26);
+    ui.app
+        .click(r#"role:option "Interrupt Stop the current turn and send now""#);
+    ui.app.frames(24);
+    draft(&mut ui, "Replace work");
+    ui.app.frames(24);
+    ui.capture("queue-replace");
+    ui.app.keys("Enter");
+    ui.settle(|d| {
+        let v = &d.tab().harness.view;
+        v.queue.len() == 1
+            && v.running
+            && v.rows.iter().any(|r| r.text == "Replace work")
+            && d.tab().draft.text.is_empty()
+    });
+    ui.app.frames(24);
+    let desk = ui.desk.borrow();
+    let v = &desk.tab().harness.view;
+    assert_eq!(v.queue[0].text, "Guide this turn");
+    assert_eq!(v.queue[0].mode, "steer");
+    assert!(v.error.is_none(), "{:?}", v.error);
+    let rows = trace(tmp.path(), "queue-defaults");
+    let received: Vec<_> = rows.iter().filter(|r| r["ev"] == "received").collect();
+    assert_eq!(
+        rows.iter().filter(|r| r["req"] == "queue_prompt").count(),
+        2
+    );
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0]["action"], "interrupt_queued_prompts");
+    assert_eq!(received[0]["ids"].as_array().unwrap().len(), 1);
+    assert_ne!(received[0]["key"], v.queue[0].id);
+    drop(desk);
+    drop(ui);
+
+    // This preference is local and independent of the saved draft.
+    let mut reopened = connected_window(tmp.path());
+    open(&mut reopened, "B");
+    visible(
+        &mut reopened,
+        r#"role:button "Default during a turn · Interrupt""#,
+    );
+}
+
+#[test]
+fn mixed_queue_batch_skips_held_rows_and_uses_server_order() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let (_peer, mut ui) = start(tmp.path(), "mixed");
+    open(&mut ui, "A");
+    ui.settle(|d| d.tab().harness.view.queue.len() == 3);
+    ui.app.frames(25);
+    let batch = r#"role:button "Interrupt & send all""#;
+    visible(&mut ui, batch);
+    ui.capture("queue-mixed");
+    ui.app.ui.scene.borrow_mut().resize(720., 846.);
+    ui.app.frames(32);
+    visible(&mut ui, batch);
+    ui.capture("queue-narrow");
+    ui.app.click(batch);
+    ui.settle(|d| {
+        let v = &d.tab().harness.view;
+        v.running && v.queue.len() == 1 && v.queue[0].id == "paused"
+    });
+    ui.app.frames(24);
+    assert!(!ui.app.tree().contains("Turn force stopped by user"));
+    assert!(ui.app.find(batch).is_none());
+    let rows = trace(tmp.path(), "queue-mixed");
+    let received: Vec<_> = rows.iter().filter(|r| r["ev"] == "received").collect();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0]["action"], "interrupt_queued_prompts");
+    assert_eq!(received[0]["ids"], serde_json::json!(["later", "guide"]));
+}
+
+#[test]
+fn inline_edit_never_overwrites_the_composer_draft() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let (_peer, mut ui) = start(tmp.path(), "queue");
+    open(&mut ui, "A");
+    ui.settle(|d| d.tab().harness.view.queue.len() == 1);
+    draft(&mut ui, "Keep this draft");
+    ui.app.frames(24);
+    let edit = r##"#delivery-strip >> role:button "Edit""##;
+    visible(&mut ui, edit);
+    ui.app.click(edit);
+    ui.app.frames(24);
+    ui.settle(|d| d.tab().harness.view.queue[0].editing);
+    assert_eq!(ui.app.text("#delivery-edit"), "Follow up in A");
+    ui.app.fill("#delivery-edit", "Discard this change");
+    ui.app.click(r#"role:button "Cancel""#);
+    ui.settle(|d| !d.tab().harness.view.queue[0].editing);
+    ui.app.frames(24);
+    assert_eq!(ui.app.text("#draft"), "Keep this draft");
+    ui.app.click(edit);
+    ui.app.frames(24);
+    ui.app
+        .fill("#delivery-edit", "Check the layout on small screens");
+    ui.app.frames(24);
+    ui.capture("queue-inline-edit");
+    ui.app.click("#delivery-save");
+    ui.settle(|d| d.tab().harness.view.queue[0].text == "Check the layout on small screens");
+    ui.app.frames(24);
+    assert!(ui.app.find("#delivery-edit").is_none());
+    assert_eq!(ui.app.text("#draft"), "Keep this draft");
+    assert_eq!(
+        trace(tmp.path(), "queue-edit")
+            .iter()
+            .filter(|r| r["action"] == "edit_queued_prompt")
+            .count(),
+        1
     );
 }

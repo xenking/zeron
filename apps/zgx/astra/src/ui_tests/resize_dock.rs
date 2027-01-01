@@ -44,34 +44,33 @@ fn tray_resize_tracks_real_overflow_hover_and_scroll_position() {
     state["j"]["catalog"] = json!([{"id":"review","title":"Review","status":"Idle"}]);
     state["can_undo"] = json!(true);
     queue(&mut app, &mut state, 1);
-    app.click(r#"role:button "Open Queued""#);
-    app.frames(36);
-    let short = app.bounds("#dock-scroll");
+    assert!(app.find(r#"role:button "Open Queued""#).is_none());
+    let short = app.bounds("#delivery-scroll");
     assert!(short.height > 20. && short.height < 84., "{short:?}");
-    assert!(app.find("#dock-resize").is_none());
+    assert!(app.find("#delivery-resize").is_none());
 
     queue(&mut app, &mut state, 18);
-    let before = app.bounds("#dock-scroll");
-    let scroll = app.find("#dock-scroll").unwrap();
-    let edge = app.bounds("#dock-resize");
+    let before = app.bounds("#delivery-scroll");
+    let scroll = app.find("#delivery-scroll").unwrap();
+    let edge = app.bounds("#delivery-resize");
     assert!(edge.y + edge.height < before.y);
-    assert!(app.find("#dock-resize-grip").is_none());
-    app.scroll("#dock-scroll", 90.);
+    assert!(app.find("#delivery-resize-grip").is_none());
+    app.scroll("#delivery-scroll", 90.);
     app.frames(24);
     let (offset, range, _) = app.ui.scroll_report(scroll).unwrap();
     assert!(offset > 40. && range > 160., "{offset} / {range}");
-    app.hover("#dock-resize");
+    app.hover("#delivery-resize");
     app.frames(4);
     let (x, y) = middle(edge);
-    let grip = app.bounds("#dock-resize-grip");
+    let grip = app.bounds("#delivery-resize-grip");
     assert!((middle(grip).0 - middle(before).0).abs() <= 1.);
     let button = PointerButton::Primary;
     app.ui.dispatch(InputEvent::PointerDown { x, y, button });
     app.frames(2);
     app.ui.dispatch(InputEvent::PointerMove { x, y: y - 72. });
     app.frames(4);
-    assert!(app.find("#dock-resize-grip").is_some());
-    let during = app.bounds("#dock-scroll");
+    assert!(app.find("#delivery-resize-grip").is_some());
+    let during = app.bounds("#delivery-scroll");
     assert!(
         during.height > before.height + 60.,
         "{before:?} -> {during:?}"
@@ -82,23 +81,23 @@ fn tray_resize_tracks_real_overflow_hover_and_scroll_position() {
         button,
     });
     app.frames(30);
-    let after = app.bounds("#dock-scroll");
+    let after = app.bounds("#delivery-scroll");
     assert!((after.height - during.height).abs() <= 1.);
     assert!(after.y + after.height < app.bounds("#draft").y);
     assert!((app.ui.scroll_report(scroll).unwrap().0 - offset).abs() <= 1.);
-    app.hover("#dock-resize");
+    app.hover("#delivery-resize");
     app.frames(4);
     capture(&mut app, "queue-resize", 1024, 720);
     app.hover("#draft");
     app.frames(4);
-    assert!(app.find("#dock-resize-grip").is_none());
-    app.click(r#"role:tab "Open Alerts""#);
+    assert!(app.find("#delivery-resize-grip").is_none());
+    app.click(r#"role:button "Toggle queued messages""#);
     app.frames(36);
-    assert!(app.find("#dock-resize").is_none());
-    app.click(r#"role:tab "Open Queued""#);
+    assert!(app.find("#delivery-resize").is_none());
+    app.click(r#"role:button "Toggle queued messages""#);
     app.frames(36);
-    assert!((app.bounds("#dock-scroll").height - after.height).abs() <= 1.);
+    assert!((app.bounds("#delivery-scroll").height - after.height).abs() <= 1.);
     queue(&mut app, &mut state, 1);
-    assert!(app.find("#dock-resize").is_none());
-    assert!((app.bounds("#dock-scroll").height - short.height).abs() <= 1.);
+    assert!(app.find("#delivery-resize").is_none());
+    assert!((app.bounds("#delivery-scroll").height - short.height).abs() <= 1.);
 }

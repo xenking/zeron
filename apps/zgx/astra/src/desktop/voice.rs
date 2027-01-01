@@ -44,6 +44,11 @@ impl Field {
 
     pub(super) fn blocks_queue(&self, arg: &Value) -> bool {
         self.queue.as_ref().is_some_and(|id| {
+            if arg["kind"] == "interrupt_batch" {
+                return arg["ids"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|v| v == id));
+            }
             arg["id"] == *id
                 && matches!(
                     arg["kind"].as_str(),

@@ -1,6 +1,9 @@
 export type Name =
 	"plus"
 	| "arrow-right"
+	| "send-steer"
+	| "send-queue"
+	| "send-interrupt"
 	| "arrow-up-right"
 	| "check"
 	| "clipboard"

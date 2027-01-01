@@ -40,10 +40,10 @@ class Handler(server.Handler):
         op = packet['req']
         key = packet.get('prompt_id', packet.get('client_id'))
         if op == 'interrupt_queued_prompts':
-            key, = packet['ids']
+            key = packet['ids'][0]
         server.log(ev='received', action=op, attached=session.sid,
                    requested=packet.get('session_id'), key=key,
-                   mode=packet.get('mode'), rollout=packet.get('rollout_id'))
+                   mode=packet.get('mode'), ids=packet.get('ids'), rollout=packet.get('rollout_id'))
         if op in ('retry_egress', 'cancel_rollout'):
             self.send('ok', packet['id'])
             threading.Thread(target=self.release, args=(op, session.sid), daemon=True).start()
@@ -51,8 +51,20 @@ class Handler(server.Handler):
         item = next((p for p in session.queue if p['client_id'] == key), None)
         if item and op == 'set_queued_prompt_mode':
             item['mode'] = packet['mode']
+        elif item and op == 'set_queued_prompt_editing':
+            item['editing'] = packet['editing']
+        elif item and op == 'edit_queued_prompt':
+            item.update(content=packet['content'], editing=False)
+            return self.send('queued_prompt_edited', packet['id'], session_id=session.sid,
+                             prompt_id=key, outcome='edited')
         elif item and op in ('interrupt_queued_prompt', 'interrupt_queued_prompts'):
-            session.queue.remove(item)
+            before = session.queue[:]
+            keys = packet.get('ids', [key])
+            selected = [p for p in before if p['client_id'] in keys and not p.get('editing')]
+            if [p['client_id'] for p in selected] != keys:
+                return self.reject(packet, 'Queue changed')
+            content = '\n'.join(p['content'] for p in selected)
+            session.queue[:] = [p for p in before if p not in selected]
         elif item and op == 'remove_queued_prompt':
             session.queue.remove(item)
             return self.send('queued_prompt_removed', packet['id'], session_id=session.sid,
@@ -71,19 +83,20 @@ class Handler(server.Handler):
                       message='Turn force stopped by user' if reason == 'interrupted' else 'Provider unavailable')
             self.send('turn_done', session_id=session.sid, success=False, stop_reason=reason)
             if reason == 'interrupted':
-                session.history.append(dict(id='sent', role='user', content=item['content']))
+                session.history.append(dict(id='sent', role='user', content=content))
                 self.send('soft_interrupt_injected', session_id=session.sid, point='turn_start',
-                          client_ids=[key], content=item['content'])
+                          client_ids=keys, content=content)
                 self.send('session_status', session_id=session.sid, status='generating')
-                self.send('queued_prompts', session_id=session.sid, prompts=[item])
+                # Race a stale snapshot against the delivery receipt.
+                self.send('queued_prompts', session_id=session.sid, prompts=before)
 
 
 if __name__ == '__main__':
     root, scenario = Path(sys.argv[1]), sys.argv[2]
     server.options = SimpleNamespace(host='queue-host', no_delay=True, ack_delay=0)
-    server.CAPABILITIES.append('queued_prompt_mutations_v1')
+    server.CAPABILITIES.extend(['queued_prompt_mutations_v1', 'queued_prompt_editing'])
     server.trace_lock, server.sessions_lock = threading.Lock(), threading.Lock()
-    if scenario in ('queue', 'queue-failure'):
+    if scenario in ('queue', 'queue-failure', 'mixed', 'defaults'):
         server.CAPABILITIES.extend(['turn_stop_reasons', 'queued_prompt_batch_interrupt_v1'])
     server.queued = threading.Event()
     server.sessions, server.projects = {}, {}
@@ -96,6 +109,12 @@ if __name__ == '__main__':
         if scenario in ('queue', 'queued-hold', 'queue-failure', 'editing', 'steer'):
             # A row identifier is unique only within one session.
             session.queue.append(dict(client_id='same', mode='queue', editing=scenario == 'editing', content='Follow up in ' + project))
+        if scenario == 'mixed':
+            session.queue.extend([
+                dict(client_id='later', mode='queue', content='Run the full test suite when you finish'),
+                dict(client_id='guide', mode='steer', content='Keep the existing keyboard shortcuts'),
+                dict(client_id='paused', mode='queue', editing=True, content='Check the mobile layout'),
+            ])
         server.sessions[session.sid] = session
     with (root / 'trace.jsonl').open('x') as server.trace:
         with socketserver.ThreadingUnixStreamServer(str(root / 'api.sock'), Handler) as peer:

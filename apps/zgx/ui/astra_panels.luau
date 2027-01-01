@@ -198,6 +198,7 @@ end
 
 local Pastes=require("@app/screens/chat/pastes")
 local Results=require("@app/screens/chat/results")
+local Delivery=require("@app/screens/chat/delivery")
 local QueueItem=ui.component(function(p)
     local c,item=p.c,p.item
     local feedback=require("@app/screens/chat/feedback_voice")
@@ -223,20 +224,23 @@ local QueueItem=ui.component(function(p)
         local n=i+(if up then -1 else 1)
         if ids[n] then ids[i],ids[n]=ids[n],ids[i] c.cmd("reorder",{ids=ids}) end
     end
-    local label=if item.editing then "On hold" elseif item.mode=="steer" then "Steering…" elseif item.mode=="after_yield" then "After turn" else "Queued"
+    local label=if item.editing then "On hold" elseif item.mode=="steer" then "Steer" else "Queued"
     return card(title(label..(if item.attachments>0 then " · "..item.attachments.." attached" else "")),
         if item.skill then line(item.skill) else nil,
         if item.media then line(table.concat(item.media," · ")) else nil,
         feedback.field({value=body,reply={scope="queue",key=item.id,button="queue-attach-"..item.id},rows=2,max_rows=6,w_full=true},slot,true,nil,{queue=item.id}),
         Pastes.previews(c,body,function()return item.pastes end),
         ui.show(function()return body:get()~=item.text end,function()return line("Save changes before sending.")end),
-        row(ds.Button {"Steer",size="sm",tone="ghost",tooltip="Guide this turn after work already in progress",
-                disabled=function()return blocked() or not c.j().running or item.mode=="steer" end,
-                on_click=function()action("mode",{mode="steer"})end},
-            ds.Button {"Send now",size="sm",tone="secondary",tooltip="Stop this turn and start the selected message",
-                disabled=blocked,on_click=function()action("interrupt")end},
-            c.button("Delay",function()action("mode",{mode="after_yield"})end,nil,nil,
-                function()return blocked() or item.mode=="after_yield" end)),
+        row(if item.mode=="steer" then
+                Delivery.control("queue",function()
+                    action("mode",{mode=if c.has("queued_prompt_fifo_v1") then "queue" else "after_yield"})
+                end,blocked)
+            else
+                Delivery.control("steer",function()action("mode",{mode="steer"})end,
+                    function()return blocked() or not c.j().running end),
+            ui.show(function()return c.j().running end,function()
+                return Delivery.control("interrupt",function()action("interrupt")end,blocked)
+            end,function()return c.button("Send",function()action("interrupt")end,nil,nil,blocked)end)),
         row(c.button("Save",function()action("edit",{text=body:peek()})end,"secondary","queue-save-"..item.id,pending),
             c.button(if item.editing then "Resume" else "Hold",function()action("hold",{editing=not item.editing})end,nil,nil,
                 function()return pending() or body:get()~=item.text end),
@@ -398,9 +402,7 @@ local function scrolling(c)
                     end),
                     c.button(function()return if c.state:get().draft.parked~="" then "Swap parked text" else "Park draft text" end,
                         function()c.fire("park")end),
-                    c.button(function()return "Next message  ·  "..(({send="Send",queue="Queue",steer="Steer",after_yield="After turn"})[c.mode:get()] or "Send")end,function()
-                        c.mode:set(({send="queue",queue="steer",steer="after_yield",after_yield="send"})[c.mode:peek()] or "send")
-                    end,"secondary"),line(function()return if #c.j().queue==0 then "No queued messages" else "Server queue" end),
+                    line(function()return if #c.j().queue==0 then "No queued messages" else "Server queue" end),
                     ui.presence(function()return c.state:get().token end,function()
                         return each(function()return c.j().queue end,function(item)return QueueItem {c=c,item=item}end,
                             function(r)return r.id..r.mode..tostring(r.editing)..r.text..table.concat(r.media or {},",") end)

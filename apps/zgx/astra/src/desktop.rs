@@ -2060,10 +2060,16 @@ impl Desktop {
                     pastes: tab.draft.pastes.clone(),
                     skill: tab.draft.skill.clone(),
                     pins: tab.draft.pins.clone(),
-                    mode: if tab.draft.mode.is_empty() {
-                        "send".into()
-                    } else {
-                        tab.draft.mode.clone()
+                    // A busy-send preference belongs to this gesture only.
+                    // Never persist an interrupt in a saved or shared draft.
+                    mode: match text("delivery") {
+                        "queue" | "after_yield" | "steer" | "interrupt"
+                            if tab.harness.view.running =>
+                        {
+                            text("delivery").into()
+                        }
+                        "" if !tab.draft.mode.is_empty() => tab.draft.mode.clone(),
+                        _ => "send".into(),
                     },
                     context_folders: tab.draft.context_folders.clone(),
                     working_dir: Some(tab.draft.cwd.clone()),

@@ -266,7 +266,6 @@ fn video_and_image_keep_separate_numbers_and_original_bytes_after_reopen() {
         ["Video 1", "Image 1"]
     );
     ui.app.frames(24);
-    ui.app.click(r#"role:button "Open Queued""#);
     ui.app.frames(24);
     ui.app.click(r#"role:button "Edit""#);
     wait(&mut ui, "Video 1 · Image 1");

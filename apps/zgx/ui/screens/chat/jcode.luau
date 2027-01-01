@@ -10,6 +10,7 @@ local Routes = require("@app/screens/chat/routes")
 local Skills = require("@app/screens/chat/skills")
 local Quote = require("@ds/quote")
 local Button = require("@ds/button")
+local Delivery = require("@app/screens/chat/delivery")
 local M = {}
 local desktop = ui.shared("astra", {})
 local panel = ui.shared("astra.panel", "")
@@ -17,10 +18,9 @@ local Capture = require("@app/screens/chat/voice_capture")
 local voiceTargets = ui.shared("astra.voice.comments", {})
 local installed = false
 local shared, store, route
-local token, previous, submitting, auto_queue
+local token, previous, submitting
 M.text = ui.shared("chat.composer.text", "")
 M.cwd = ui.shared("astra.cwd", "")
-M.mode = ui.shared("astra.mode", "send")
 M.skill = ui.shared("astra.skill", "")
 M.pins = ui.shared("astra.pins", {})
 
@@ -61,7 +61,7 @@ local function draft(s)
 		Pastes.restore(d.pastes)
 	end
 	if changed then
-		previous, submitting, auto_queue = nil, nil, nil
+		previous, submitting = nil, nil
 		token = s.token
 		shared.atoms:set({})
 		shared.quotes:set({})
@@ -73,9 +73,6 @@ local function draft(s)
 	local refresh = submitting and not d.uncertain
 	if refresh then submitting = nil end
 	if not previous or previous.cwd ~= d.cwd then set(M.cwd, d.cwd or "") end
-	if not auto_queue and (not previous or previous.mode ~= d.mode) then
-		set(M.mode, if d.mode == "" then "send" else d.mode or "send")
-	end
 	if not previous or previous.skill ~= d.skill then set(M.skill, d.skill or "") end
 	if not previous or table.concat(previous.pins or {}, "\0") ~= table.concat(d.pins or {}, "\0") then
 		M.pins:set(d.pins or {})
@@ -130,12 +127,6 @@ local function draft(s)
 	end
 	if not same then shared.cargo:set(staged) end
 	previous = d
-	if auto_queue and not d.uncertain and not submitting then
-		-- A running turn queues a normal Enter. Do not change the user's
-		-- selected send mode for the next turn after this one was accepted.
-		auto_queue = nil
-		M.sync()
-	end
 end
 
 local function words()
@@ -145,9 +136,9 @@ local function words()
 	return text
 end
 
-function M.sync(mode)
+function M.sync()
 	if not previous or submitting or not editable(desktop:peek()) then return end
-	fire("draft", { inline = true, text = words(), caret = media.caret(), pastes = Pastes.selected(words()), cwd = M.cwd:peek(), mode = mode or M.mode:peek(),
+	fire("draft", { inline = true, text = words(), caret = media.caret(), pastes = Pastes.selected(words()), cwd = M.cwd:peek(), mode = "send",
 		skill = M.skill:peek(), pins = M.pins:peek() })
 end
 
@@ -209,14 +200,10 @@ function M.send()
 		M.show(target)
 		return false
 	end
-	local mode = M.mode:peek()
-	if s.j.running and mode == "send" and not string.match(text,"^%s*/btw%s") then
-		mode = if table.find(s.j.capabilities or {}, "queued_prompt_fifo_v1") then "queue" else "after_yield"
-		auto_queue = true
-	end
-	M.sync(mode)
+	local delivery = if string.match(text, "^%s*/btw%s") then "send" else Delivery.mode(s.j)
+	M.sync()
 	submitting = true
-	fire("send", { text = text })
+	fire("send", { text = text, delivery = delivery })
 	return true
 end
 
@@ -404,7 +391,6 @@ function M.install()
 	ui.effect(function()
 		content:get()
 		M.cwd:get()
-		M.mode:get()
 		M.skill:get()
 		M.pins:get()
 		M.sync()
@@ -590,18 +576,38 @@ function M.controls(session_id, model_open, slide)
 		return writable(s) and s.j.running == true
 	end
 	local tray = ui.use_state(nil)
-	local function deliver_queued(id, steer)
+	local edit = ui.use_state(nil)
+	local function currentEdit()
+		local ref = edit:get()
+		local s = desktop:get()
+		if ref and ref.token == s.token and writable(s) and panel:get() ~= "Queue" then
+			for _, item in ipairs(s.j.queue or {}) do
+				if item.id == ref.id and item.text == ref.text then return item end
+			end
+		end
+		return nil
+	end
+	ui.effect(function()
+		if edit:get() and not currentEdit() then edit:set(nil) end
+	end)
+	local function finish(cancelled)
+		local ref = edit:peek()
+		-- Replacing a message releases its hold on the server. On cancel
+		-- release only a hold requested here, never a pre-existing pause.
+		if cancelled and ref and ref.hold and currentEdit() and allowed() then
+			command("hold", {id = ref.id, editing = false})
+		end
+		edit:set(nil)
+		shared.focus:add(1)
+	end
+	local function interrupt(id)
 		if not allowed() then return end
 		local j = desktop:peek().j
 		if j.rollout then tray:set("alerts") return end
 		for _, item in ipairs(j.queue or {}) do
 			if item.id ~= id then continue end
 			if item.editing then M.show("Queue") return end
-			if steer then
-				if j.running and item.mode ~= "steer" then command("mode", { id = id, mode = "steer" }) end
-			else
-				command("interrupt", { id = id })
-			end
+			command("interrupt", { id = id })
 			return
 		end
 	end
@@ -681,6 +687,9 @@ function M.controls(session_id, model_open, slide)
 		end,
 		can_send = can_send,
 		running = ui.computed(turn_running),
+		busy_label = Delivery.label,
+		busy_icon = Delivery.icon,
+		replacing_draft = function() return currentEdit() ~= nil end,
 		turn_running = turn_running,
 		model = model, effort = effort,
 		on_model = function(id)
@@ -712,6 +721,13 @@ function M.controls(session_id, model_open, slide)
 			else Skills.select(skillAdapter, item.value, item.pin) end
 		end,
 		on_editor_key = function(e)
+			if e.cmd and e.key=="Enter" and not e.shift and M.text:peek()=="" and #shared.cargo:peek()==0 then
+				local list = desktop:peek().j.queue or {}
+				if #list>0 then
+					if can_send() then interrupt(list[#list].id) end
+					return true
+				end
+			end
 			if e.cmd and e.key == "/" and allowed() then
 				local j = desktop:peek().j
 				if j.session_id or table.find(j.capabilities or {}, "draft_model_catalog") then
@@ -738,6 +754,21 @@ function M.controls(session_id, model_open, slide)
 		on_paste_image = paste_image,
 		dictation = voice,
         draft_preview = ui.column {w_full=true,
+			Delivery.strip {
+				state = desktop, cmd = command, allowed = allowed, interrupt = interrupt,
+				visible = function()
+					local s = desktop:get()
+					return writable(s) and s.j.session_id == session_id:get() and panel:get() ~= "Queue" and not currentEdit()
+				end,
+				edit = function(item)
+					local s = desktop:peek()
+					if s.recording or s.j.transcribing or s.j.transcript then return end
+					local hold = not item.editing and table.find(s.j.capabilities or {}, "queued_prompt_editing") ~= nil
+					edit:set({token = s.token, id = item.id, text = item.text, hold = hold})
+					if hold then command("hold", {id = item.id, editing = true}) end
+				end,
+			},
+			Delivery.editor(desktop, currentEdit, command, finish, allowed),
             modes.picker,
             require("@app/screens/chat/skill_hint")(skillAdapter, function()
                 local s = desktop:get()
@@ -816,35 +847,6 @@ function M.controls(session_id, model_open, slide)
             end, dictate),
         },
 		on_dictate = dictate,
-		queue = ui.computed(function()
-			local s = desktop:get()
-			local queue = {}
-			if writable(s) then
-				for _, item in ipairs(s.j.queue or {}) do
-					-- A server hold is not an inline edit. Save and cancel live
-					-- in the queue editor, not in the composer dock.
-					local steering = item.mode == "steer" and s.j.running
-					table.insert(queue, {
-						id = item.id, text = item.text, held = item.editing, steering = steering,
-						age = if item.editing then "On hold" elseif steering then "Steering…" elseif item.mode == "after_yield" then "After turn" else nil,
-					})
-				end
-			end
-			return queue
-		end),
-		on_queue_edit = function() M.show("Queue") end,
-		on_queue_steer = function(id) deliver_queued(id, true) end,
-		on_queue_send = function(id) deliver_queued(id, false) end,
-		on_queue_remove = function(id) if allowed() then command("remove", { id = id }) end end,
-		on_queue_reorder = function(from, to)
-			if not allowed() then return end
-			local ids = {}
-			for _, item in ipairs(desktop:peek().j.queue) do table.insert(ids, item.id) end
-			if ids[from] and ids[to] then
-				table.insert(ids, to, table.remove(ids, from))
-				command("reorder", { ids = ids })
-			end
-		end,
 		alerts = ui.computed(function()
 			local s = desktop:get()
 			if not s.can_undo or not editable(s) then return {} end

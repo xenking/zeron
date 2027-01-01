@@ -157,6 +157,16 @@ function M.workspace()
 					end,
 					control = ds.Select { value = prefs.send_with, name = "Send message with", w = 148, options = prefs.SEND_WITH },
 				},
+				ds.Settings.Row {
+					label = "Send during a turn",
+					description = function()
+						local mode = prefs.delivery:get()
+						if mode == "steer" then return "Guide the next step without stopping work in progress." end
+						if mode == "interrupt" then return "Stop the current turn and send the new message immediately." end
+						return "Wait for the agent to finish, then send each message in order."
+					end,
+					control = ds.Select { value = prefs.delivery, name = "Send during a turn", w = 148, options = prefs.delivery_options },
+				},
 				toggle("Escape stops the current response", prefs.escape_stops),
 			},
 		},
