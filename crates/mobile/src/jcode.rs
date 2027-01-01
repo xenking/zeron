@@ -1,0 +1,998 @@
+//! Blocking Jcode Harness adapter for Android. Calls run on Dispatchers.IO.
+//! A host owns an authenticated transport. Each chat attaches a new
+//! Harness stream so that events and request IDs cannot leak across chats.
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Display,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use iroh::{Endpoint, EndpointAddr, EndpointId, endpoint::presets};
+use iroh_tickets::endpoint::EndpointTicket;
+use jcode_sdk::{
+    AskAnswer, AskResponse, ConnectOptions, EventStream, IrohConnection, IrohIdentity,
+    IrohTransport, JcodeClient, NativeSshKey, NativeSshOptions, NativeSshTransport, Transport,
+    api::{self, ApiEvent},
+};
+use zeron_doc::{
+    MessagePart, MessageRole, MessageStatus, SessionMessageEntry, parts::fold_event_into_parts,
+};
+use zeron_proto::{AgentEvent, ToolCall};
+
+use crate::{
+    client_ffi::CoreError,
+    layout::{TranscriptInput, TranscriptView},
+};
+
+type Result<T> = std::result::Result<T, CoreError>;
+fn err(e: impl Display) -> CoreError {
+    CoreError::HostError {
+        message: e.to_string(),
+    }
+}
+
+fn identity(directory: &str) -> Result<IrohIdentity> {
+    IrohIdentity::load_or_create(Path::new(directory)).map_err(err)
+}
+
+#[uniffi::export]
+pub fn jcode_device_id(directory: String) -> Result<String> {
+    Ok(identity(&directory)?.endpoint_id().to_string())
+}
+
+enum Connection {
+    Iroh(IrohConnection),
+    Ssh(Box<NativeSshOptions>),
+}
+
+fn client(conn: &Connection) -> Result<JcodeClient> {
+    let transport: Box<dyn Transport> = match conn {
+        Connection::Iroh(c) => Box::new(IrohTransport::open(c.clone()).map_err(err)?),
+        Connection::Ssh(opts) => Box::new(NativeSshTransport::connect(opts).map_err(err)?),
+    };
+    JcodeClient::connect_with(
+        transport,
+        ConnectOptions {
+            ensure_runtime: false,
+            client_name: "zeron-android".into(),
+            request_timeout: Some(Duration::from_secs(20)),
+            supports_user_response: true,
+            supports_applets: false,
+            supports_inline_html: false,
+            ..Default::default()
+        },
+    )
+    .map_err(err)
+}
+
+#[derive(uniffi::Record)]
+pub struct JcodeSession {
+    id: String,
+    title: String,
+    directory: String,
+    status: String,
+    archived: bool,
+}
+impl From<api::SessionInfo> for JcodeSession {
+    fn from(s: api::SessionInfo) -> Self {
+        Self {
+            id: s.session_id,
+            title: s
+                .title
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| "New chat".into()),
+            directory: s.working_dir.unwrap_or_default(),
+            status: s.status,
+            archived: s.archived,
+        }
+    }
+}
+
+// SSH and Iroh have independent device identities. Only the public lines
+// cross the FFI. The private file is mode 0600 inside noBackupFilesDir.
+fn ssh_key(directory: &str) -> Result<NativeSshKey> {
+    use russh::keys::{Algorithm, PrivateKey, ssh_key::LineEnding};
+    use std::{fs, io::ErrorKind, io::Write};
+    let path = Path::new(directory).join("jcode_ssh");
+    if !path.try_exists().map_err(err)? {
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).map_err(err)?;
+        let encoded = key.to_openssh(LineEnding::LF).map_err(err)?;
+        let mut file = tempfile::NamedTempFile::new_in(directory).map_err(err)?;
+        file.write_all(encoded.as_bytes()).map_err(err)?;
+        file.as_file().sync_all().map_err(err)?;
+        if let Err(e) = file.persist_noclobber(&path) {
+            if e.error.kind() != ErrorKind::AlreadyExists {
+                return Err(err(e.error));
+            }
+        }
+    }
+    let key = zeroize::Zeroizing::new(fs::read_to_string(path).map_err(err)?);
+    NativeSshKey::from_openssh(&key).map_err(err)
+}
+#[uniffi::export]
+pub fn jcode_ssh_public_key(directory: String) -> Result<String> {
+    Ok(ssh_key(&directory)?.public_openssh().to_owned())
+}
+
+#[derive(uniffi::Object)]
+pub struct JcodeHost {
+    conn: Connection,
+    catalog: JcodeClient,
+}
+
+#[uniffi::export]
+impl JcodeHost {
+    #[uniffi::constructor]
+    pub fn new(directory: String, target: String) -> Result<Arc<Self>> {
+        let target = target.trim();
+        let address = match target.parse::<EndpointId>() {
+            Ok(id) => EndpointAddr::new(id),
+            Err(_) => EndpointAddr::from(
+                target
+                    .parse::<EndpointTicket>()
+                    .map_err(|_| err("Enter a Jcode endpoint ID or Iroh ticket"))?,
+            ),
+        };
+        let builder =
+            Endpoint::builder(presets::N0).secret_key(identity(&directory)?.into_secret_key());
+        let conn = Connection::Iroh(IrohConnection::dial(builder, address).map_err(err)?);
+        let catalog = client(&conn)?;
+        Ok(Arc::new(Self { conn, catalog }))
+    }
+
+    #[uniffi::constructor]
+    pub fn ssh(
+        directory: String,
+        ip: String,
+        port: u16,
+        user: String,
+        host_key: String,
+    ) -> Result<Arc<Self>> {
+        let options = NativeSshOptions {
+            address: ip
+                .trim()
+                .parse()
+                .map_err(|_| err("Enter an IPv4 or IPv6 address"))?,
+            port,
+            user: user.trim().into(),
+            host_keys: vec![host_key.trim().into()],
+            key: ssh_key(&directory)?,
+            remote_binary: "jcode".into(),
+            connect_timeout: Duration::from_secs(20),
+            request_timeout: Some(Duration::from_secs(20)),
+            client_name: "zeron-android".into(),
+            keepalive_interval: Some(Duration::from_secs(30)),
+        };
+        let conn = Connection::Ssh(Box::new(options));
+        let catalog = client(&conn)?;
+        Ok(Arc::new(Self { conn, catalog }))
+    }
+    pub fn fork(&self, id: String) -> Result<JcodeSession> {
+        self.catalog.fork_session(&id).map(Into::into).map_err(err)
+    }
+    pub fn restore(&self, id: String) -> Result<()> {
+        self.catalog.restore_session(&id).map_err(err)
+    }
+    pub fn sessions(&self) -> Result<Vec<JcodeSession>> {
+        let mut sessions = self.catalog.list_sessions().map_err(err)?;
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.last_active_at_ms.or(s.updated_at_ms)));
+        Ok(sessions.into_iter().map(Into::into).collect())
+    }
+    pub fn create(&self, directory: Option<String>) -> Result<JcodeSession> {
+        self.catalog
+            .create_session(directory)
+            .map(Into::into)
+            .map_err(err)
+    }
+    pub fn rename(&self, id: String, title: String) -> Result<()> {
+        self.catalog.rename_session(&id, Some(title)).map_err(err)
+    }
+    pub fn archive(&self, id: String) -> Result<()> {
+        self.catalog.archive_session(&id).map_err(err)
+    }
+    pub fn open(&self, id: String) -> Result<Arc<JcodeChat>> {
+        let client = client(&self.conn)?;
+        let stream = client.events(Some(&id));
+        let info = client.attach_session(&id).map_err(err)?;
+        let mut feed = Feed::default();
+        feed.status(&info.status);
+        feed.refresh(&client, &stream, &id)?;
+        Ok(Arc::new(JcodeChat {
+            client,
+            id,
+            directory: info.working_dir,
+            reader: Mutex::new((stream, feed)),
+        }))
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct JcodeOption {
+    label: String,
+    description: String,
+}
+#[derive(Clone, uniffi::Record)]
+pub struct JcodeQuestion {
+    text: String,
+    choices: Vec<JcodeOption>,
+    multiple: bool,
+    other: bool,
+}
+#[derive(Clone, uniffi::Record)]
+pub struct JcodePrompt {
+    id: String,
+    revision: Option<u64>,
+    permission: Option<String>,
+    questions: Vec<JcodeQuestion>,
+    unsupported: bool,
+}
+#[derive(uniffi::Record)]
+pub struct JcodeReply {
+    selected: Vec<String>,
+    other: Option<String>,
+}
+#[derive(Clone, uniffi::Record)]
+pub struct JcodeQueued {
+    id: String,
+    text: String,
+}
+#[derive(Clone, Default, uniffi::Record)]
+pub struct JcodeState {
+    working: bool,
+    prompt: Option<JcodePrompt>,
+    queued: Vec<JcodeQueued>,
+    error: Option<String>,
+    empty: bool,
+}
+#[derive(uniffi::Record)]
+pub struct JcodeModels {
+    names: Vec<String>,
+    current: Option<String>,
+    effort: Option<String>,
+    efforts: Vec<String>,
+    speed: String,
+    speeds: Vec<String>,
+    account: Option<String>,
+}
+
+#[derive(uniffi::Object)]
+pub struct JcodeChat {
+    client: JcodeClient,
+    id: String,
+    directory: Option<String>,
+    reader: Mutex<(EventStream, Feed)>,
+}
+
+#[uniffi::export]
+impl JcodeChat {
+    /// A single reader performs bounded drains and submits immutable entries to
+    /// Zeron's existing text/layout worker. Idle polls do not trigger layout.
+    pub fn poll(&self, view: Arc<TranscriptView>) -> Result<JcodeState> {
+        let mut guard = self.reader.lock().map_err(err)?;
+        let (stream, feed) = &mut *guard;
+        if self.client.is_closed() {
+            return Err(err("Disconnected from Jcode. Reconnect to resume."));
+        }
+        let mut refresh = false;
+        for i in 0..128 {
+            let timeout = if i == 0 && !feed.dirty {
+                Duration::from_millis(180)
+            } else {
+                Duration::ZERO
+            };
+            let Some(event) = stream.next_timeout(timeout) else {
+                break;
+            };
+            refresh |= matches!(event, ApiEvent::TurnDone { .. });
+            feed.event(event, false);
+            if refresh {
+                break;
+            }
+        }
+        if refresh {
+            feed.refresh(&self.client, stream, &self.id)?;
+        }
+        if feed.dirty {
+            view.set_input(TranscriptInput {
+                entries: feed.rows.clone(),
+                working: feed.state.working,
+                streaming: feed.state.working,
+                ..Default::default()
+            });
+            feed.dirty = false;
+        }
+        feed.state.empty = feed.rows.is_empty();
+        feed.state.prompt = feed.prompts.first().cloned();
+        let state = feed.state.clone();
+        feed.state.error = None;
+        Ok(state)
+    }
+    pub fn image(&self, reference: String) -> Result<Option<String>> {
+        let data = self
+            .reader
+            .lock()
+            .map_err(err)?
+            .1
+            .images
+            .get(&reference)
+            .cloned();
+        // Only fetch handles supplied by the server in the image collection.
+        // No transcript text can initiate a request.
+        match data.as_deref().and_then(|s| s.strip_prefix("jcode-lazy:")) {
+            Some(key) => self
+                .client
+                .get_history_image(&self.id, key)
+                .map(Some)
+                .map_err(err),
+            None => Ok(data),
+        }
+    }
+    pub fn send(
+        &self,
+        text: String,
+        image: Vec<String>,
+        skill: Option<String>,
+        mode: String,
+        request: String,
+    ) -> Result<()> {
+        let for_display = if mode == "send" {
+            image.clone()
+        } else {
+            vec![]
+        };
+        let images: Vec<_> = image
+            .into_iter()
+            .map(|data| ("image/jpeg".to_owned(), data))
+            .collect();
+        match mode.as_str() {
+            "steer" | "queue" => {
+                let mode = if mode == "steer" {
+                    api::QueuedPromptMode::Steer
+                } else {
+                    api::QueuedPromptMode::Queue
+                };
+                self.client
+                    .queue_prompt(
+                        &self.id,
+                        api::QueuedPrompt {
+                            client_id: request,
+                            content: text,
+                            images,
+                            attachments: vec![],
+                            mode,
+                            active_skill: skill,
+                            editing: false,
+                        },
+                    )
+                    .map_err(err)
+            }
+            "send" => {
+                // Keep the accepted prompt before the first delta, even on fast local models.
+                let mut guard = self.reader.lock().map_err(err)?;
+                if let Some(name) = skill {
+                    self.client
+                        .send_skill_message(&self.id, &text, &name, images, None)
+                        .map_err(err)?;
+                } else {
+                    self.client
+                        .send_message(&self.id, &text, images, Some(Duration::from_secs(15)))
+                        .map_err(err)?;
+                }
+                let feed = &mut guard.1;
+                let refs: Vec<_> = for_display
+                    .into_iter()
+                    .map(|data| feed.store_image(data))
+                    .collect();
+                feed.text(
+                    true,
+                    zeron_client::attachments::with_attachments(&text, &refs),
+                    None,
+                    false,
+                );
+                feed.state.working = true;
+                Ok(())
+            }
+            _ => Err(err("Unknown send mode")),
+        }
+    }
+    pub fn remove_queued(&self, id: String, request: String) -> Result<()> {
+        match self
+            .client
+            .remove_queued_prompt(&self.id, &request, &id)
+            .map_err(err)?
+        {
+            api::QueuedPromptRemovalOutcome::InFlight => {
+                Err(err("This message is being delivered"))
+            }
+            api::QueuedPromptRemovalOutcome::Removed
+            | api::QueuedPromptRemovalOutcome::AlreadyDelivered
+            | api::QueuedPromptRemovalOutcome::NotFound => {
+                self.reader.lock().map_err(err)?.1.retire([id]);
+                Ok(())
+            }
+        }
+    }
+    pub fn stop(&self) -> Result<()> {
+        self.client.cancel(&self.id).map_err(err)
+    }
+    pub fn models(&self) -> Result<JcodeModels> {
+        let (names, current) = self.client.list_models(&self.id).map_err(err)?;
+        let info = self.client.get_runtime_info(&self.id).ok();
+        let current = info.as_ref().and_then(|r| r.model.clone()).or(current);
+        let route = info.as_ref().and_then(|r| {
+            r.routes.iter().find(|route| {
+                route.available
+                    && Some(&route.model) == current.as_ref()
+                    && r.provider.as_ref().is_none_or(|p| p == &route.provider)
+            })
+        });
+        let efforts = route
+            .and_then(|r| r.reasoning_efforts.clone())
+            .unwrap_or_default();
+        let effort = info.as_ref().and_then(|r| r.reasoning_effort.clone());
+        let account = info.as_ref().and_then(|r| r.account_label.clone());
+        let speed = info
+            .as_ref()
+            .map(|r| format!("{:?}", r.speed_mode))
+            .unwrap_or_default();
+        let speeds = info
+            .iter()
+            .flat_map(|r| r.speed_options.iter())
+            .filter(|s| s.availability == api::SpeedAvailability::Available)
+            .map(|s| format!("{:?}", s.mode))
+            .collect();
+        Ok(JcodeModels {
+            names,
+            current,
+            efforts,
+            effort,
+            speed,
+            speeds,
+            account,
+        })
+    }
+    pub fn speed(&self, mode: String) -> Result<()> {
+        let mode = match mode.as_str() {
+            "Fast" => api::SpeedMode::Fast,
+            "Ultrafast" => api::SpeedMode::Ultrafast,
+            "Standard" => api::SpeedMode::Standard,
+            _ => return Err(err("Invalid speed")),
+        };
+        self.client.set_speed_mode(mode).map(drop).map_err(err)
+    }
+    pub fn details(&self, section: String) -> Result<String> {
+        let command = match section.as_str() {
+            "Usage" => api::RuntimeCommand::Usage,
+            "Context" => api::RuntimeCommand::Context,
+            "Agents" => api::RuntimeCommand::Swarm,
+            "Tasks" => {
+                let tasks = self.client.todo_state(&self.id).map_err(err)?;
+                let mut rows: Vec<_> = tasks
+                    .todos
+                    .into_iter()
+                    .map(|t| format!("{} · {}", t.status, t.content))
+                    .collect();
+                rows.extend(
+                    tasks
+                        .running_background_tasks
+                        .into_iter()
+                        .map(|id| format!("Running · {id}")),
+                );
+                return Ok(if rows.is_empty() {
+                    "No active tasks".into()
+                } else {
+                    rows.join("\n\n")
+                });
+            }
+            _ => return Err(err("Unknown section")),
+        };
+        self.client
+            .runtime_command(&self.id, command, vec![])
+            .map(|r| r.message)
+            .map_err(err)
+    }
+    pub fn model(&self, name: String) -> Result<()> {
+        self.client.set_model(&self.id, &name).map_err(err)
+    }
+    pub fn effort(&self, level: String) -> Result<()> {
+        self.client
+            .set_reasoning_effort(&self.id, &level)
+            .map_err(err)
+    }
+    pub fn skills(&self) -> Result<Vec<String>> {
+        Ok(self
+            .client
+            .list_draft_skills(self.directory.as_deref())
+            .map_err(err)?
+            .into_iter()
+            .filter_map(|s| s.get("name").and_then(|n| n.as_str()).map(str::to_owned))
+            .collect())
+    }
+    pub fn files(&self, query: String) -> Result<Vec<String>> {
+        self.client
+            .find_files(&self.id, &query, Some(100))
+            .map_err(err)
+    }
+    pub fn read(&self, path: String) -> Result<String> {
+        let f = self
+            .client
+            .read_file(&self.id, &path, Some(128 * 1024))
+            .map_err(err)?;
+        Ok(if f.truncated {
+            format!("{}\n… (preview truncated)", f.content)
+        } else {
+            f.content
+        })
+    }
+    pub fn answer(
+        &self,
+        id: String,
+        revision: Option<u64>,
+        allow: Option<bool>,
+        replies: Vec<JcodeReply>,
+    ) -> Result<()> {
+        let prompt = self
+            .reader
+            .lock()
+            .map_err(err)?
+            .1
+            .prompts
+            .iter()
+            .find(|p| p.id == id && p.revision == revision)
+            .cloned()
+            .ok_or_else(|| err("This question has changed"))?;
+        if prompt.unsupported {
+            return Err(err("Answer this form on Desktop"));
+        }
+        if prompt.permission.is_some() {
+            let decision = match allow {
+                Some(true) => api::PermissionDecision::Allow,
+                Some(false) => api::PermissionDecision::Deny,
+                None => return Err(err("Choose Allow or Deny")),
+            };
+            self.client
+                .respond_to_permission(&self.id, &id, decision)
+                .map_err(err)?;
+        } else {
+            if replies.len() != prompt.questions.len() {
+                return Err(err("Answer every question"));
+            }
+            let answers = replies
+                .into_iter()
+                .map(|r| AskAnswer {
+                    selected: r.selected,
+                    other: r.other,
+                    ..Default::default()
+                })
+                .collect();
+            self.client
+                .respond_to_ask(
+                    &self.id,
+                    &id,
+                    AskResponse {
+                        answers: Some(answers),
+                        revision,
+                        ..Default::default()
+                    },
+                )
+                .map_err(err)?;
+        }
+        self.reader
+            .lock()
+            .map_err(err)?
+            .1
+            .prompts
+            .retain(|p| p.id != id || p.revision != revision);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Feed {
+    retired: HashSet<String>,
+    images: HashMap<String, String>,
+    inputs: HashMap<String, String>,
+    rows: Vec<Arc<SessionMessageEntry>>,
+    state: JcodeState,
+    prompts: Vec<JcodePrompt>,
+    serial: u64,
+    active: Option<String>,
+    dirty: bool,
+}
+// The Harness can concatenate its separate image annotation directly onto
+// the last text block. Preserve prose and unrecognised markers verbatim.
+fn prompt_with_images(text: &str, refs: &[String]) -> String {
+    let body = text
+        .trim_end()
+        .rsplit_once("Attached session images: ")
+        .filter(|(_, ids)| {
+            let mut markers = ids.split(", ");
+            markers.clone().count() <= refs.len()
+                && markers.all(|m| {
+                    m.strip_prefix("[#img_")
+                        .and_then(|v| v.strip_suffix(']'))
+                        .is_some_and(|v| v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+                })
+        })
+        .map_or(text, |(body, _)| body.trim_end());
+    zeron_client::attachments::with_attachments(body, refs)
+}
+impl Feed {
+    // Receipts can arrive before the corresponding queue snapshot. Keep
+    // retired client IDs scoped to this chat so stale snapshots cannot
+    // resurrect a delivered prompt or remove another with the same text.
+    fn retire(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.retired.extend(ids);
+        self.state.queued.retain(|q| !self.retired.contains(&q.id));
+    }
+    fn queue(&mut self, prompts: Vec<api::QueuedPrompt>) {
+        self.state.queued = prompts
+            .into_iter()
+            .filter(|p| !self.retired.contains(&p.client_id))
+            .map(|p| JcodeQueued {
+                id: p.client_id,
+                text: p.content,
+            })
+            .collect();
+    }
+    fn status(&mut self, status: &str) {
+        self.state.working = matches!(
+            status,
+            "running"
+                | "working"
+                | "busy"
+                | "processing"
+                | "thinking"
+                | "streaming"
+                | "waiting"
+                | "tool"
+                | "executing"
+        );
+        self.dirty = true;
+    }
+    fn store_image(&mut self, data: String) -> String {
+        // Transcript widgets share a process-wide cache. Never key by a path,
+        // ordinal or session name that can recur on a different machine.
+        let reference = format!("jcode-{:032x}.jpg", rand::random::<u128>());
+        self.images.insert(reference.clone(), data);
+        reference
+    }
+    fn picture(&mut self, reference: String) {
+        let mut row = entry(reference.clone(), false);
+        row.parts.push(MessagePart::Image {
+            id: "preview".into(),
+            path: reference,
+            name: "Image".into(),
+            mime_type: "image/jpeg".into(),
+        });
+        self.rows.push(Arc::new(row));
+        self.dirty = true;
+    }
+    fn refresh(&mut self, client: &JcodeClient, stream: &EventStream, id: &str) -> Result<()> {
+        let snapshot = stream.history_snapshot(client, id).map_err(err)?;
+        self.rows.clear();
+        self.images.clear();
+        self.inputs.clear();
+        let mut user_images: HashMap<usize, Vec<String>> = HashMap::new();
+        let mut at: HashMap<usize, Vec<String>> = HashMap::new();
+        let count = snapshot.messages.len();
+        for image in snapshot.images {
+            if image.data.is_empty() {
+                continue;
+            }
+            let reference = self.store_image(image.data);
+            match image.anchor {
+                Some(api::RenderedImageAnchor::UserPrompt { ordinal }) => {
+                    user_images.entry(ordinal).or_default().push(reference)
+                }
+                _ => at
+                    .entry(image.history_message_index.unwrap_or(count).min(count))
+                    .or_default()
+                    .push(reference),
+            }
+        }
+        let mut ordinal = 0;
+        self.active = None;
+        for (index, mut m) in snapshot.messages.into_iter().enumerate() {
+            for reference in at.remove(&index).unwrap_or_default() {
+                self.picture(reference)
+            }
+            if m.role == "user" {
+                // Session-scoped persisted queue receipts carry a JSON array
+                // followed by timing and row fields.
+                if let Some(receipt) =
+                    m.id.as_deref()
+                        .and_then(|row| row.strip_prefix(id))
+                        .and_then(|row| row.strip_prefix(":queued:"))
+                    && let Some(Ok(ids)) = serde_json::Deserializer::from_str(receipt)
+                        .into_iter::<Vec<String>>()
+                        .next()
+                {
+                    self.retire(ids);
+                }
+                if let Some(refs) = user_images.remove(&ordinal) {
+                    m.content = prompt_with_images(&m.content, &refs);
+                }
+                ordinal += 1;
+            }
+            let key = format!("history-{index}-{}", m.id.unwrap_or_default());
+            let mut row = entry(key, m.role == "user");
+            row.created_at = m.timestamp_ms.unwrap_or_default() as _;
+            if let Some(t) = m.tool {
+                tool(
+                    &mut row,
+                    t.id,
+                    t.name,
+                    Some(t.input),
+                    Some((m.content, t.is_error)),
+                );
+            } else if !m.content.is_empty() {
+                row.parts.push(MessagePart::Text {
+                    id: "t0".into(),
+                    text: m.content,
+                });
+            } else {
+                continue;
+            }
+            self.rows.push(Arc::new(row));
+        }
+        for reference in at.remove(&count).unwrap_or_default() {
+            self.picture(reference)
+        }
+        for e in snapshot.preceding {
+            self.event(e, true);
+        }
+        if client.supports("queued_prompts")
+            && let Ok(prompts) = client.get_queued_prompts(id)
+        {
+            self.queue(prompts);
+        }
+        self.dirty = true;
+        Ok(())
+    }
+    fn text(&mut self, user: bool, text: String, message: Option<String>, replace: bool) {
+        self.dirty = true;
+        let key = message
+            .map(|id| format!("stream-{id}"))
+            .or_else(|| if user { None } else { self.active.clone() })
+            .unwrap_or_else(|| {
+                self.serial += 1;
+                format!("local-{}", self.serial)
+            });
+        self.active = (!user).then(|| key.clone());
+        if replace && text.is_empty() {
+            self.rows.retain(|r| r.id != key);
+            return;
+        }
+        let row = if let Some(i) = self.rows.iter().rposition(|r| r.id == key) {
+            Arc::make_mut(&mut self.rows[i])
+        } else {
+            self.rows.push(Arc::new(entry(key, user)));
+            Arc::make_mut(self.rows.last_mut().unwrap())
+        };
+        if replace {
+            row.parts.clear()
+        }
+        if !user {
+            row.status = Some(MessageStatus::Streaming);
+        }
+        fold_event_into_parts(&mut row.parts, &AgentEvent::TextDelta { text });
+    }
+    fn event(&mut self, event: ApiEvent, snapshot: bool) {
+        match event {
+            ApiEvent::SessionStatus { status, .. } => self.status(&status),
+            ApiEvent::TurnDone { .. } => {
+                self.status("idle");
+                self.active = None;
+            }
+            ApiEvent::Error { message, .. } => self.state.error = Some(message),
+            ApiEvent::QueuedPrompts { prompts, .. } => self.queue(prompts),
+            ApiEvent::SoftInterruptInjected {
+                client_ids,
+                content,
+                point,
+                display_role,
+                author,
+                ..
+            } => {
+                let role = author.and_then(|a| a.label()).or(display_role);
+                let user = jcode_sdk::transcript::confirms_input(role.as_deref());
+                if user {
+                    self.retire(client_ids);
+                }
+                if !snapshot
+                    && point != "already_delivered"
+                    && let Some(content) = content
+                {
+                    self.text(user, content, None, false);
+                }
+            }
+            ApiEvent::TurnStopped {
+                reason, message, ..
+            } => {
+                self.status("idle");
+                self.active = None;
+                if !matches!(reason, jcode_sdk::TurnStopReason::Interrupted) {
+                    self.state.error = Some(message);
+                }
+            }
+            ApiEvent::PermissionRequest {
+                request_id,
+                tool_name,
+                description,
+                ..
+            } => {
+                self.prompts.retain(|p| p.id != request_id);
+                self.prompts.push(JcodePrompt {
+                    id: request_id,
+                    permission: Some(format!("{tool_name}\n{description}")),
+                    revision: None,
+                    questions: vec![],
+                    unsupported: false,
+                });
+            }
+            ApiEvent::AskRequest {
+                request_id,
+                questions,
+                revision,
+                body,
+                ..
+            } => {
+                self.prompts.retain(|p| p.id != request_id);
+                let unsupported = body.is_some()
+                    || questions.is_empty()
+                    || questions.iter().any(|q| q.approval.is_some());
+                let questions = questions
+                    .into_iter()
+                    .map(|q| JcodeQuestion {
+                        text: q.question,
+                        choices: q
+                            .options
+                            .into_iter()
+                            .map(|o| JcodeOption {
+                                label: o.label,
+                                description: o.description.unwrap_or_default(),
+                            })
+                            .collect(),
+                        multiple: q.multi_select,
+                        other: q.allow_other,
+                    })
+                    .collect();
+                self.prompts.push(JcodePrompt {
+                    id: request_id,
+                    permission: None,
+                    questions,
+                    revision,
+                    unsupported,
+                });
+            }
+            ApiEvent::AskClosed { request_id, .. } => self.prompts.retain(|p| p.id != request_id),
+            _ if snapshot => (),
+            ApiEvent::PeerUserMessage { content, .. } => self.text(true, content, None, false),
+            ApiEvent::TextDelta {
+                text, message_id, ..
+            } => self.text(false, text, message_id, false),
+            ApiEvent::TextReplace {
+                text, message_id, ..
+            } => self.text(false, text, message_id, true),
+            ApiEvent::TextDone { message_id, .. } => {
+                let key = message_id
+                    .map(|id| format!("stream-{id}"))
+                    .or_else(|| self.active.clone());
+                if let Some(row) = self
+                    .rows
+                    .iter_mut()
+                    .rev()
+                    .find(|r| Some(&r.id) == key.as_ref())
+                {
+                    Arc::make_mut(row).status = Some(MessageStatus::Complete);
+                    self.dirty = true;
+                }
+                if key == self.active {
+                    self.active = None
+                }
+            }
+            ApiEvent::SidePaneImages { images, .. } => {
+                for image in images {
+                    if !image.data.is_empty() {
+                        let reference = self.store_image(image.data);
+                        self.picture(reference)
+                    }
+                }
+            }
+            ApiEvent::ToolInputDelta { call_id, delta, .. } => {
+                let input = self.inputs.entry(call_id).or_default();
+                if input.len() + delta.len() <= 512 * 1024 {
+                    input.push_str(&delta)
+                }
+            }
+            ApiEvent::ToolStart { call_id, name, .. } => self.call(call_id, name, None),
+            ApiEvent::ToolDone {
+                call_id,
+                name,
+                output,
+                error,
+                ..
+            } => {
+                let failed = error.is_some();
+                self.call(call_id, name, Some((error.unwrap_or(output), failed)));
+            }
+            _ => (),
+        }
+    }
+    fn call(&mut self, id: String, name: String, result: Option<(String, bool)>) {
+        let key = format!("call-{id}");
+        let mut row = entry(key.clone(), false);
+        let input = if result.is_some() {
+            self.inputs
+                .remove(&id)
+                .and_then(|data| serde_json::from_str(&data).ok())
+        } else {
+            None
+        };
+        tool(&mut row, id, name, input, result);
+        if let Some(old) = self.rows.iter_mut().rev().find(|r| r.id == key) {
+            *old = Arc::new(row);
+        } else {
+            self.rows.push(Arc::new(row));
+        }
+        self.dirty = true;
+    }
+}
+fn entry(id: String, user: bool) -> SessionMessageEntry {
+    SessionMessageEntry {
+        id,
+        role: if user {
+            MessageRole::User
+        } else {
+            MessageRole::Assistant
+        },
+        created_at: 0,
+        device_id: String::new(),
+        status: Some(MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+        parts: vec![],
+    }
+}
+fn tool(
+    row: &mut SessionMessageEntry,
+    id: String,
+    name: String,
+    input: Option<serde_json::Value>,
+    result: Option<(String, bool)>,
+) {
+    let field = |key: &str| input.as_ref()?.get(key)?.as_str().map(str::to_owned);
+    let call = match (
+        name.as_str(),
+        field("command"),
+        field("path").or_else(|| field("file_path")),
+    ) {
+        ("bash" | "exec", Some(command), _) => ToolCall::Exec { command },
+        ("read", _, Some(path)) => ToolCall::ReadFile { path },
+        _ => ToolCall::Unknown { name, input },
+    };
+    fold_event_into_parts(
+        &mut row.parts,
+        &AgentEvent::ToolCall {
+            id: id.clone(),
+            call,
+        },
+    );
+    if let Some((output, is_error)) = result {
+        fold_event_into_parts(
+            &mut row.parts,
+            &AgentEvent::ToolResult {
+                id,
+                is_error,
+                output: Some(output),
+                diff: None,
+                preview_paths: vec![],
+                image_payloads: vec![],
+                exit_code: None,
+            },
+        );
+    }
+}

@@ -1,12 +1,23 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
 }
 
-val NDK_VERSION = "29.0.14206865"
+val ndkOverride = providers.environmentVariable("ANDROID_NDK_HOME").orNull
+val ndkRevision = ndkOverride?.let { root ->
+    val metadata = file(root).resolve("source.properties")
+    require(metadata.isFile) { "ANDROID_NDK_HOME does not point to an installed NDK" }
+    metadata.reader().use { reader ->
+        Properties().apply { load(reader) }.getProperty("Pkg.Revision").trim()
+    }
+} ?: "29.0.14206865"
 val repoRoot = rootProject.projectDir.resolve("../..").canonicalFile
 val coreOut = repoRoot.resolve("target/android-core")
 val iconsOut = layout.buildDirectory.dir("generated/zeron-icons")
+val requestedAbis = (System.getenv("ZERON_ANDROID_ABIS") ?: "arm64-v8a x86_64").split(" ").filter { it.isNotBlank() }
+require(requestedAbis.isNotEmpty() && requestedAbis.all { it in setOf("arm64-v8a", "x86_64") })
 val skipCore = providers.gradleProperty("zeronSkipCore").isPresent
 
 val workspaceVersion = Regex("(?m)^version = \"([^\"]+)\"")
@@ -18,13 +29,18 @@ val releaseKeystore = System.getenv("ZERON_ANDROID_KEYSTORE")?.takeIf { file(it)
 val buildCore by tasks.registering(Exec::class) {
     description = "Builds crates/mobile for Android and generates Kotlin bindings."
     val ndk = System.getenv("ANDROID_NDK_HOME")
-        ?: androidComponents.sdkComponents.sdkDirectory.get().dir("ndk/$NDK_VERSION").asFile.path
+        ?: androidComponents.sdkComponents.sdkDirectory.get().dir("ndk/$ndkRevision").asFile.path
     val libs = coreOut.resolve("jniLibs")
     val skip = skipCore
+    val abis = requestedAbis
+    val bindings = coreOut.resolve("kotlin/uniffi/zeron_core/zeron_core.kt")
     workingDir = repoRoot
     commandLine("bash", "scripts/android/build-core.sh", coreOut.path)
     environment("ANDROID_NDK_HOME", ndk)
-    onlyIf { !skip || libs.walkTopDown().none { it.name == "libzeron_mobile.so" } }
+    onlyIf {
+        !skip || !bindings.isFile || !bindings.readText().contains("class JcodeHost:") ||
+            abis.any { !libs.resolve("$it/libzeron_mobile.so").isFile || !libs.resolve("$it/libc++_shared.so").isFile }
+    }
 }
 
 val genIcons by tasks.registering(Exec::class) {
@@ -41,15 +57,16 @@ val genIcons by tasks.registering(Exec::class) {
 android {
     namespace = "sh.zeron.android"
     compileSdk = 37
-    ndkVersion = NDK_VERSION
+    ndkVersion = ndkRevision
+    if (ndkOverride != null) ndkPath = ndkOverride
 
     defaultConfig {
-        applicationId = "sh.zeron.android"
+        applicationId = "sh.zeron.android.jcode"
         minSdk = 29
         targetSdk = 37
         versionCode = buildNumber
         versionName = workspaceVersion
-        ndk { abiFilters += (System.getenv("ZERON_ANDROID_ABIS") ?: "arm64-v8a x86_64").split(" ").filter { it.isNotBlank() } }
+        ndk { abiFilters += requestedAbis }
     }
 
     signingConfigs {
@@ -86,7 +103,12 @@ android {
     }
 
     packaging {
-        jniLibs { useLegacyPackaging = true }
+        jniLibs {
+            useLegacyPackaging = true
+            // cargo-ndk also stages these standalone cdylibs. The mobile core
+            // links their Rust libraries statically.
+            excludes += setOf("**/libiroh.so", "**/libiroh_relay.so")
+        }
         dex { useLegacyPackaging = true }
     }
 }

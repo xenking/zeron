@@ -10,15 +10,57 @@ The UI is Material 3 Expressive (`MaterialExpressiveTheme`, expressive motion,
 flexible app bars, shape-morphing loading indicators, connected button groups,
 segmented lists) themed with Zeron's own palette and Geist type.
 
+## Direct Jcode sessions
+
+The fork installs as `sh.zeron.android.jcode` alongside the stock app.
+**Connect to Jcode** on the sign-in screen or in Settings opens a native client.
+The project, model providers and tool execution stay on your Jcode host.
+Mesh sign-in and demo mode remain separate.
+
+### Iroh
+
+1. Open **Connect to Jcode → Iroh** and copy the phone's public endpoint ID.
+2. On the intended host, use the same Jcode home as the server. Authorize
+   only your own trusted device with `jcode iroh allow PHONE_ENDPOINT_ID android --role owner-device`.
+   This grants owner access. Revoke it with `jcode iroh revoke PHONE_ENDPOINT_ID`.
+3. If needed, enable `[iroh]` with `enabled = true` in the host's Jcode
+   config.toml and restart the daemon when no turns are running.
+4. Paste the host ID from `jcode iroh identity` or the daemon's Iroh ticket
+   into the Android client and connect. The startup ticket includes addresses
+   and is useful when ID lookup is unavailable. Keep the ticket private.
+
+### SSH
+
+Choose **SSH**, register the phone's public key for the intended SSH account,
+and supply the server IP, port, login and the full OpenSSH public host key
+from a trusted source. The client requires a matching host key. The remote
+account needs `jcode` on its non-interactive PATH for `jcode api --stdio`.
+Remove the corresponding public key from authorized_keys to revoke access.
+Each transport has a separate device key in the app's no-backup directory.
+Uninstalling the app or clearing its data requires pairing again.
+
+### Acceptance checks
+
+Use a disposable host with two chats. Confirm an unapproved Iroh identity
+and a wrong SSH host key are rejected. Create a chat in a project, send text
+and a picture, open the image, then disconnect. Reopen the same chat through
+the other transport and compare the history. Switch between the two chats
+and verify that drafts and messages remain separate. Open a file from the
+project. Exercise the queue and decisions against a host that supports them.
+The direct client does not run a daemon on the phone. Full terminal, Git,
+OpenRig and applet interfaces still require Desktop.
+
 ## Build & run
 
 Requires JDK 21, the Android SDK (platform 37, NDK 29.0.14206865), and Rust
-with `cargo install cargo-ndk` and
+with `justrust`, `cargo-ndk`, `rsvg-convert` and
 `rustup target add aarch64-linux-android x86_64-linux-android`.
 
 ```sh
 cd apps/android
-./gradlew :app:installDebug
+ZERON_ANDROID_ABIS=arm64-v8a ./gradlew :app:assembleRelease :app:testDebugUnitTest
+# Optional install on a connected test device
+adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
 The `buildCore` task runs `scripts/android/build-core.sh`, which builds
@@ -29,7 +71,22 @@ iterating on Kotlin; `ZERON_ANDROID_ABIS=arm64-v8a` builds one ABI.
 (needs `rsvg-convert`). The Geist fonts are read straight from the iOS app's
 `Fonts/` folder, so both platforms measure and draw the same bytes.
 
-## Releases
+Set `ANDROID_NDK_HOME` to use an installed NDK instead of the default.
+The arm64 build was also tested with JDK 17 and NDK 27.2.12479018.
+The native build uses the pinned Jcode SDK and UniFFI generator. An existing
+matching workspace generator may be supplied via `ZERON_BINDGEN`.
+
+## Local signing
+
+Without a release keystore, Gradle signs the local APK with the debug key.
+For distribution configure `ZERON_ANDROID_KEYSTORE`, `ZERON_ANDROID_KEYSTORE_PASSWORD`,
+`ZERON_ANDROID_KEY_ALIAS` and `ZERON_ANDROID_KEY_PASSWORD`. Set a higher
+`-PzeronVersionCode` for updates and retain the same signing identity.
+
+## Upstream release reference
+
+The following workflow describes the upstream Android application. It is
+not configured in this fork. Local builds are not published.
 
 `.github/workflows/android.yml` (run by `ci.yml`) builds a release APK and
 Google Play App Bundle (`.aab`, arm64, the core at the `mobile-dist` profile)
