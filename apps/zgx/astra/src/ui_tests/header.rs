@@ -297,3 +297,17 @@ fn title_menu_shares_real_session_actions_and_dismisses_on_focus_change() {
     );
     assert_eq!(app.error(), None);
 }
+
+#[test]
+fn sidebar_project_button_creates_a_draft_without_hover() {
+    let (Shell { mut app, actions }, _) = populated(1440.);
+    capture(&mut app, "project-buttons", 1440, HEIGHT as u32);
+    app.click(r#"role:button "New chat in jcode-desktop""#);
+    app.frames(20);
+    assert!(
+        actions
+            .borrow()
+            .iter()
+            .any(|a| a["op"] == "new" && a["arg"]["project"] == "/fixture/jcode-desktop")
+    );
+}

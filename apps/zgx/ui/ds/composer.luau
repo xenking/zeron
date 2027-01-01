@@ -866,10 +866,9 @@ return ui.component(function(props: Props): Node
 	end
 	local pill_w = kept("pill_w", 0)
 	local trailing_seen = kept("trailing_w", 0)
-	local tall = ui.use_state(false)
 	local function inline_controls(width: number): Layout.Inline?
 		if not inline_wave then return nil end
-		return Layout.inline(width, trailing_seen:get(), read(props.expanded) == true or tall:get())
+		return Layout.inline(width, trailing_seen:get())
 	end
 	local function control_corner(): number
 		return control.nest("$zeron.composer.radius", Layout.BORDER)
@@ -880,7 +879,7 @@ return ui.component(function(props: Props): Node
 		editor = field,
 		width = function(peek: boolean?): number
 			local width = if peek then pill_w:peek() else pill_w:get()
-			return (inline_controls(width) or Layout.measurement(width)).width
+			return Layout.measurement(width).width
 		end,
 		estimate = function(line_height: number): Layout.Sample?
 			local line = ui.theme.get("zeron.composer.line")
@@ -891,16 +890,6 @@ return ui.component(function(props: Props): Node
 			return Layout.estimate_lines(1 + #value:find("\n", { limit = capped - 1 }), line_height)
 		end,
 	}
-	if inline_wave then
-		ui.effect(function()
-			local widest = Layout.inline(pill_w:get(), 0, true)
-			local sample = metrics.sample:get()
-			-- Only lift the button when the editor will still have at least
-			-- three lines after reclaiming the button's horizontal space.
-			tall:set(widest.narrow and sample ~= nil and sample.wrapped_height >= 3 * sample.line_height
-				and (sample.unwrapped_width > widest.width * 2 or #value:find("\n", { limit = 2 }) == 2))
-		end)
-	end
 	local head_h_seen = kept("head_h", 0)
 	local footer_w = kept("footer_w", 0)
 	local right_w = kept("right_w", 0)
@@ -1090,7 +1079,7 @@ return ui.component(function(props: Props): Node
 			control_corner = control_corner(),
 			header_height = head_h_seen:get(),
 			header_gap = head_gap(),
-			expanded = (with_chip and not inline_wave) or read(props.expanded) == true,
+			expanded = with_chip or read(props.expanded) == true,
 			cargo = has_cargo(),
 			asking = asking(),
 			-- Only the full-width recording track needs an extra row.

@@ -4,8 +4,18 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+pub(super) type Choices = std::collections::BTreeMap<String, Choice>;
+
+#[derive(Default, Clone, Serialize, Deserialize, PartialEq)]
+pub(super) struct Choice {
+    pub route: Option<crate::harness::DraftRoute>,
+    pub pins: Option<Vec<String>>,
+}
+
 #[derive(Serialize, Deserialize, Default, PartialEq)]
 pub(super) struct Layout {
+    #[serde(default, skip_serializing_if = "Choices::is_empty")]
+    choices: Choices,
     tabs: Vec<Slot>,
     focus: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -128,6 +138,7 @@ impl Desktop {
             .store
             .read_layout()
             .map_err(|_| "Cannot read private window layout")?;
+        self.choices.clone_from(&prior.choices);
         let mut seen = HashSet::new();
         for slot in &prior.tabs {
             if uuid::Uuid::parse_str(&slot.pane).is_err() || !seen.insert(&slot.pane) {
@@ -210,6 +221,7 @@ impl Desktop {
             return Ok(());
         }
         let next = Layout {
+            choices: self.choices.clone(),
             tabs: self
                 .tabs
                 .iter()

@@ -175,7 +175,7 @@ fn native_slash_enter_selects_a_next_prompt_skill_without_sending_or_losing_pins
     assert!(
         actions.iter().any(|e| e["op"] == "draft"
             && e["arg"]["skill"] == "inspect"
-            && e["arg"]["pinned"] == false),
+            && e["arg"]["pins"].as_array().is_none_or(Vec::is_empty)),
         "{actions:?}"
     );
     assert!(
@@ -391,7 +391,7 @@ fn native_skills_search_and_details_stay_compact_and_keep_the_draft() {
     app.frames(12);
     assert!(events.borrow().iter().any(|e| e["op"] == "draft"
         && e["arg"]["skill"] == "project-49"
-        && e["arg"]["pinned"] == false));
+        && e["arg"]["pins"].as_array().is_none_or(Vec::is_empty)));
     assert_eq!(app.text("#draft"), "Check these changes");
     assert!(!events.borrow().iter().any(|e| e["op"] == "send"));
     assert_eq!(app.error(), None);
@@ -435,13 +435,15 @@ fn native_skills_draft_pins_are_removable_without_session_commands() {
     app.click("#skill-pin-inspect");
     app.frames(18);
     assert!(app.tree().contains("Pinned to draft"));
-    assert!(events.borrow().iter().any(|e| e["op"] == "draft"
-        && e["arg"]["skill"] == "inspect"
-        && e["arg"]["pinned"] == true));
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|e| e["op"] == "draft" && e["arg"]["pins"] == json!(["inspect"]))
+    );
     capture(&mut app, "skills-draft", 860, 840);
     // The project can lose a skill after it was staged on an unsent draft.
-    state["draft"]["skill"] = json!("inspect");
-    state["draft"]["pinned"] = json!(true);
+    state["draft"]["pins"] = json!(["inspect"]);
     state["j"]["skills"] = json!([]);
     apply(&mut app, &state);
     assert!(app.find("#skill-pin-inspect").is_none());
@@ -934,7 +936,7 @@ fn dictation_is_inline_and_never_opens_or_shrinks_the_chat() {
 }
 
 #[test]
-fn jcode_composer_keeps_attach_on_the_left_and_grows_by_the_text_height() {
+fn jcode_composer_reclaims_the_button_gutters_for_multiline_text() {
     for width in [832, 1320] {
         let (mut app, mut state, events) = fixture(width as f32);
         prepare_text(&mut app, width, 840);
@@ -943,15 +945,19 @@ fn jcode_composer_keeps_attach_on_the_left_and_grows_by_the_text_height() {
         app.fill("#draft", "Review the draft");
         app.frames(40);
         let editor = app.ui.focused_editor().unwrap();
-        let check = |app: &mut TestApp| {
+        let check = |app: &mut TestApp, multiline: bool| {
             let attach = app.bounds("#composer-attach");
             let mic = app.bounds("#voice-start");
             let send = app.bounds("#send");
             let draft = app.bounds("#draft");
             assert!(
-                attach.x + attach.width < draft.x
-                    && draft.x + draft.width < mic.x
-                    && mic.x + mic.width < send.x
+                (if multiline {
+                    draft.x < attach.x + attach.width
+                        && draft.x + draft.width > mic.x
+                        && draft.y + draft.height <= attach.y
+                } else {
+                    attach.x + attach.width < draft.x && draft.x + draft.width < mic.x
+                }) && mic.x + mic.width < send.x
                     && (attach.y - mic.y).abs() <= 1.
                     && (mic.y - send.y).abs() <= 1.,
                 "{width}: {draft:?}, {attach:?}, {mic:?}, {send:?}"
@@ -959,22 +965,22 @@ fn jcode_composer_keeps_attach_on_the_left_and_grows_by_the_text_height() {
             assert_eq!(app.ui.focused_editor().unwrap().node, editor.node);
         };
         capture(&mut app, &format!("composer-compact-{width}"), width, 840);
-        check(&mut app);
+        check(&mut app, false);
         let compact = app.bounds("#draft");
         let initial = app.bounds("#chat-composer");
         editor.set_selection(6, 6);
         app.keys("shift+Enter");
         app.frames(40);
-        check(&mut app);
+        check(&mut app, true);
         let grown = app.bounds("#chat-composer").height - initial.height;
         assert!(
-            grown > 0. && grown <= compact.height + 1.,
+            grown > compact.height && grown <= compact.height + 48.,
             "{width}: {grown} vs {compact:?}"
         );
         assert_eq!(editor.value().get(), "Review\n the draft");
         app.keys("cmd+z");
         app.frames(40);
-        check(&mut app);
+        check(&mut app, false);
         assert_eq!(editor.value().get(), "Review the draft");
         assert_eq!(editor.selection(), (6, 6));
         assert_eq!(app.bounds("#chat-composer").height, initial.height);
@@ -982,11 +988,11 @@ fn jcode_composer_keeps_attach_on_the_left_and_grows_by_the_text_height() {
         app.fill("#draft", &long);
         app.frames(40);
         capture(&mut app, &format!("composer-wrapped-{width}"), width, 840);
-        check(&mut app);
+        check(&mut app, true);
         assert_eq!(editor.value().get(), long);
         app.fill("#draft", "Review");
         app.frames(40);
-        check(&mut app);
+        check(&mut app, false);
         editor.set_selection(3, 3);
         app.click("#composer-attach");
         app.frames(18);
@@ -1006,12 +1012,12 @@ fn jcode_composer_keeps_attach_on_the_left_and_grows_by_the_text_height() {
 }
 
 #[test]
-fn jcode_composer_only_stacks_attachment_in_tall_narrow_fields() {
+fn jcode_composer_places_controls_below_multiline_text_in_narrow_fields() {
     let (mut app, mut state, events) = fixture(664.);
     prepare_text(&mut app, 664, 840);
     state["j"]["skill_context"]["pinned"] = json!([]);
     apply(&mut app, &state);
-    for (lines, stacked) in [(1, false), (2, false), (3, true), (1, false)] {
+    for (lines, stacked) in [(1, false), (2, true), (3, true), (1, false)] {
         app.fill("#draft", &vec!["Draft"; lines].join("\n"));
         app.frames(45);
         capture(&mut app, &format!("compact-field-{lines}"), 664, 840);
@@ -1020,11 +1026,12 @@ fn jcode_composer_only_stacks_attachment_in_tall_narrow_fields() {
         let mic = app.bounds("#voice-start");
         let send = app.bounds("#send");
         assert!(app.bounds("#chat-composer").width < 400.);
-        assert!(draft.x + draft.width <= plus.x && mic.x + mic.width < send.x);
+        assert!(mic.x + mic.width < send.x && plus.x + plus.width < mic.x);
+        assert!((plus.y - mic.y).abs() <= 1.);
         if stacked {
-            assert!(plus.y + plus.height < mic.y && (plus.x - mic.x).abs() <= 1.);
+            assert!(draft.y + draft.height <= plus.y && draft.x + draft.width > mic.x);
         } else {
-            assert!(plus.x + plus.width < mic.x && (plus.y - mic.y).abs() <= 1.);
+            assert!(draft.x + draft.width <= plus.x);
         }
         app.frames(40);
         assert_eq!(app.bounds("#composer-attach").x, plus.x);
@@ -1049,8 +1056,12 @@ fn jcode_composer_recording_reuses_the_attachment_slot_without_losing_selection(
     apply(&mut app, &state);
     assert!(app.find("#composer-attach").is_none());
     let wave = app.bounds("#voice-wave");
-    assert!(wave.x + wave.width < app.bounds("#voice-cancel").x);
     capture(&mut app, "composer-recording-832", 832, 840);
+    let cancel = app.bounds("#voice-cancel");
+    assert!(
+        wave.x + wave.width < cancel.x || wave.y + wave.height <= cancel.y,
+        "{wave:?} -> {cancel:?}"
+    );
     app.click("#voice-finish");
     state["recording"] = json!(false);
     state["j"]["transcribing"] = json!(true);

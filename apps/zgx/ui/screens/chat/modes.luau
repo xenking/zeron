@@ -14,7 +14,7 @@ end
 local function pins(c)
     local j = c.state:get().j
     if not j or not j.online or j.read_only then return {} end
-    if not j.session_id and c.pinned:get() and c.skill:get() ~= "" then return {c.skill:get()} end
+    if not j.session_id then return c.pins:get() end
     return Skills.context(j).pinned or {}
 end
 
@@ -79,9 +79,6 @@ return function(c,allowed,actions)
         changed=true
         if row.group == "Pending" then
             c.cmd("cancel_pin", {name=row.name})
-        elseif not s.j.session_id and c.pinned:peek() and c.skill:peek()==row.name then
-            c.skill:set("")
-            c.pinned:set(false)
         elseif not s.j.session_id or Skills.session(s.j) then
             Skills.select(c,row.name,true)
         end
@@ -136,7 +133,7 @@ return function(c,allowed,actions)
             edge.handle}
     end)
     local function has_skill()
-        return c.skill:get() ~= "" and not c.pinned:get()
+        return c.skill:get() ~= ""
     end
     local skill = ui.show(has_skill, function()
         return ds.Button {id="next-skill",size="xs",tone="secondary",shape="pill",

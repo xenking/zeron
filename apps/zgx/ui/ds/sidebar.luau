@@ -100,6 +100,7 @@ export type Props = {
 	user: Live<User>?,
 	top: (number | () -> number)?,
 	on_new: ((project: string?, device: string?) -> ())?,
+	show_project_new: boolean?,
 	on_search: (() -> ())?,
 	place_open: (() -> boolean)?,
 	leave_place: (() -> ())?,
@@ -1940,11 +1941,11 @@ return ui.component(function(props: Props): Node
 					shrink = 0,
 					items = "center",
 					ui.show(function(): boolean
-						return not open:get() and (not hovered:get() or not g.new_in)
+						return not open:get() and (props.show_project_new == true or not hovered:get() or not g.new_in)
 					end, hint(n)),
 					if g.new_in
 						then ui.show(
-							hovered,
+							function(): boolean return props.show_project_new == true or hovered:get() end,
 							new_corner(g, function(): Group
 								return g
 							end)
@@ -3213,7 +3214,7 @@ return ui.component(function(props: Props): Node
 				end,
 				hidden,
 				if g.new_in then new_corner(g, now) else nil,
-				if g.new_in
+				if g.new_in and not props.show_project_new
 					then function(): boolean
 						return hovered:get()
 					end

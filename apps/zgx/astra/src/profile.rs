@@ -79,7 +79,10 @@ pub struct Draft {
     #[serde(skip_serializing_if = "crate::harness::folders::Context::is_empty")]
     pub context_folders: crate::harness::folders::Context,
     pub skill: Option<String>,
-    pub pinned: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<String>,
+    #[serde(rename = "pinned", skip_serializing)]
+    pub old_pin: bool,
     pub mode: String,
     pub parked: String,
     pub uncertain: bool,
@@ -202,6 +205,12 @@ impl Store {
         let mut bytes = Vec::new();
         open_private(&path)?.read_to_end(&mut bytes)?;
         let mut draft: Draft = serde_json::from_slice(&bytes)?;
+        // Older snapshots used the next-message field for a single pin.
+        if std::mem::take(&mut draft.old_pin)
+            && let Some(pin) = draft.skill.take()
+        {
+            draft.pins.push(pin);
+        }
         draft.base = Some(Sha256::digest(&bytes).into());
         Ok(draft)
     }

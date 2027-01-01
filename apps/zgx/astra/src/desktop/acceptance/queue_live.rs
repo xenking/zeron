@@ -47,7 +47,7 @@ fn isolated_queue_survives_detach_and_file_deletion() {
         text: text.to_owned(),
         mode: "after_yield".into(),
         skill: None,
-        pinned: false,
+        pins: vec![],
         files,
         pastes,
         context_folders: Default::default(),

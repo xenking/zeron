@@ -108,8 +108,12 @@ local function Composer(): Node
 		return session_id:get() == nil
 	end
 	local slide_to: string? = nil
-	local form_new = ui.state("chat_composer_form_new", session_id:peek() == nil)
-	form_new:set(session_id:peek() == nil)
+	-- Jcode drafts share the bottom dock and upward menus with live chats.
+	local function floating(): boolean
+		return not jcode and new_chat()
+	end
+	local form_new = ui.state("chat_composer_form_new", not jcode and session_id:peek() == nil)
+	form_new:set(not jcode and session_id:peek() == nil)
 	local snap = ui.state("chat_composer_snap", 0)
 	local place_snap = ui.state("chat_composer_place_snap", true)
 	local model_open = ui.state("chat_model_open", false)
@@ -1411,7 +1415,7 @@ local function Composer(): Node
 		return if sizes then sizes.presented else shared.dock_h:get()
 	end
 	local function target_y(): number
-		if not new_chat() then
+		if not floating() then
 			return 0
 		end
 		local h = page.height or 0
@@ -1456,7 +1460,7 @@ local function Composer(): Node
 	end)
 	ui.effect(function()
 		local y = target_y()
-		local nc = new_chat()
+		local nc = floating()
 		local switched = was_new ~= nil and nc ~= was_new
 		was_new = nc
 		local sent = switched and not nc and slide_to ~= nil
@@ -1536,16 +1540,16 @@ local function Composer(): Node
 			left = 0,
 			right = 0,
 			top = function(): any
-				return if new_chat() then "50%" else nil
+				return if floating() then "50%" else nil
 			end,
 			bottom = function(): any
-				return if new_chat() then nil else FOOT
+				return if floating() then nil else FOOT
 			end,
 			px = require("@app/screens/chat/dock").SIDES,
 			justify = "center",
 			id = "chat-composer-dock",
 			y = function(): number
-				if not new_chat() then
+				if not floating() then
 					return place:get()
 				end
 				local tall = presented_height()

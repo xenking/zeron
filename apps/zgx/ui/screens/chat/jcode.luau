@@ -22,7 +22,7 @@ M.text = ui.shared("chat.composer.text", "")
 M.cwd = ui.shared("astra.cwd", "")
 M.mode = ui.shared("astra.mode", "send")
 M.skill = ui.shared("astra.skill", "")
-M.pinned = ui.shared("astra.pinned", false)
+M.pins = ui.shared("astra.pins", {})
 
 local function fire(op, arg)
 	local s = desktop:peek()
@@ -77,7 +77,9 @@ local function draft(s)
 		set(M.mode, if d.mode == "" then "send" else d.mode or "send")
 	end
 	if not previous or previous.skill ~= d.skill then set(M.skill, d.skill or "") end
-	if not previous or previous.pinned ~= d.pinned then set(M.pinned, d.pinned == true) end
+	if not previous or table.concat(previous.pins or {}, "\0") ~= table.concat(d.pins or {}, "\0") then
+		M.pins:set(d.pins or {})
+	end
 	local staged, images, videos = {}, 0, 0
 	for n, path in ipairs(d.files or {}) do
 		local name = string.match(path, "[^/]+$") or path
@@ -146,7 +148,7 @@ end
 function M.sync(mode)
 	if not previous or submitting or not editable(desktop:peek()) then return end
 	fire("draft", { inline = true, text = words(), caret = media.caret(), pastes = Pastes.selected(words()), cwd = M.cwd:peek(), mode = mode or M.mode:peek(),
-		skill = M.skill:peek(), pinned = M.pinned:peek() })
+		skill = M.skill:peek(), pins = M.pins:peek() })
 end
 
 -- A file comment is a draft edit. Keep the ordinary composer responsible
@@ -175,7 +177,7 @@ local function clear_command(text)
 end
 
 local skillAdapter = { state = desktop, cmd = command, cwd = M.cwd, text = M.text, skill = M.skill,
-	pinned = M.pinned, local_command = clear_command }
+	pins = M.pins, local_command = clear_command }
 local slash = {
     ["/voice"] = "Voice",
 	["/models"] = "Models", ["/context"] = "Context", ["/skills"] = "Skills",
@@ -404,7 +406,7 @@ function M.install()
 		M.cwd:get()
 		M.mode:get()
 		M.skill:get()
-		M.pinned:get()
+		M.pins:get()
 		M.sync()
 	end)
 end
@@ -506,6 +508,19 @@ function M.controls(session_id, model_open, slide)
 				and panel:peek() == "" and route.current:peek().name == "home"
 				and Routes.blocked(now.j) then shared.open_model_picker() end
 		end)
+	end)
+	-- A blank draft has no model snapshot yet. Ask once per attachment,
+	-- without creating a session or pinning the current server default.
+	local catalogFor
+	ui.effect(function()
+		local s = desktop:get()
+		local j = s.j
+		if s.new_draft and j and j.online and not j.session_id and not j.pending_model
+			and not j.model and not j.route_blocked and not j.read_only and not s.managed
+			and table.find(j.capabilities or {}, "draft_model_catalog") and catalogFor ~= s.token then
+			catalogFor = s.token
+			command("models")
+		end
 	end)
 	ui.effect(function()
 		if model_open:get() and allowed() then
@@ -679,7 +694,7 @@ function M.controls(session_id, model_open, slide)
 		end,
 		model_label = function()
 			local j = desktop:get().j
-			return j and (j.pending_model or j.model) or "Jcode"
+			return j and (j.pending_model or j.model) or "Choose model"
 		end,
 		harnesses = function() return store.catalog:get().harnesses end,
 		models = function() return store.catalog:get().models end,

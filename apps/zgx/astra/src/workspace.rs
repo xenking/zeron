@@ -50,6 +50,7 @@ pub struct WorkspaceView {
     pub host: String,
     pub session: String,
     pub cwd: String,
+    pub draft: bool,
     pub local_owner: bool,
     pub context_only: bool,
     pub can_browse: bool,
@@ -76,6 +77,8 @@ pub struct WorkspaceView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) highlight: Option<Highlight>,
 
+    pub branches: Vec<String>,
+    pub switching: bool,
     pub branch: String,
     pub head: String,
     pub changes: Vec<Change>,
@@ -87,6 +90,7 @@ pub struct WorkspaceView {
 
 impl WorkspaceView {
     fn clear_git_snapshot(&mut self) {
+        self.branches.clear();
         self.head.clear();
         self.changes.clear();
         self.branch.clear();
@@ -214,6 +218,7 @@ enum Update {
     RemoteRefused,
     Revealed,
     Git(Status),
+    Branches(Status, Vec<String>),
     Comparison(Comparison),
     Terminal(zgx::terminal::TerminalOptions),
 }
@@ -265,7 +270,15 @@ impl Workspace {
         client: Option<JcodeClient>,
         capabilities: &[String],
     ) {
-        self.bind_root(host, session, cwd, local_owner, false, client, capabilities);
+        self.bind_root(
+            host,
+            Some(session),
+            cwd,
+            local_owner,
+            false,
+            client,
+            capabilities,
+        );
     }
 
     pub(crate) fn bind_context(
@@ -275,13 +288,18 @@ impl Workspace {
         cwd: &str,
         client: Option<JcodeClient>,
     ) {
-        self.bind_root(host, session, cwd, false, true, client, &[]);
+        self.bind_root(host, Some(session), cwd, false, true, client, &[]);
+    }
+
+    /// A local draft has no worker, terminal, editor grant or index access.
+    pub(crate) fn bind_draft(&mut self, host: &str, cwd: &str, context: bool) {
+        self.bind_root(host, None, cwd, false, context, None, &[]);
     }
 
     fn bind_root(
         &mut self,
         host: &str,
-        session: &str,
+        session: Option<&str>,
         cwd: &str,
         local_owner: bool,
         context_only: bool,
@@ -289,7 +307,12 @@ impl Workspace {
         capabilities: &[String],
     ) {
         self.clear();
-        if host.is_empty() || session.is_empty() {
+        let draft = session.is_none();
+        let session = session.unwrap_or_default();
+        if host.is_empty()
+            || (!draft && session.is_empty())
+            || (draft && !Path::new(cwd).is_absolute())
+        {
             self.view.error = "Select an attached session".into();
             return;
         }
@@ -299,7 +322,7 @@ impl Workspace {
         };
         let remote_files = supports("session_files");
         let remote_refs = supports("file_references");
-        let remote = !local_owner && !context_only && Path::new(cwd).is_absolute();
+        let remote = !draft && !local_owner && !context_only && Path::new(cwd).is_absolute();
         let remote_git = if !remote || !supports(jcode_sdk::api::SESSION_GIT_HEAD) {
             None
         } else if !supports(jcode_sdk::api::SESSION_GIT_VIEW) {
@@ -314,9 +337,10 @@ impl Workspace {
             host: host.into(),
             session: session.into(),
             cwd: cwd.into(),
+            draft,
             local_owner,
             context_only,
-            can_browse: local_owner || context_only || remote_files,
+            can_browse: draft || local_owner || context_only || remote_files,
             remote_edit,
             remote_git,
             ..Default::default()
@@ -325,7 +349,7 @@ impl Workspace {
             session: session.into(),
             cwd: PathBuf::from(cwd),
             checkout: OnceLock::new(),
-            local_owner: local_owner || context_only,
+            local_owner: draft || local_owner || context_only,
             context_only,
             client,
             remote_files,
@@ -464,6 +488,22 @@ impl Workspace {
     fn start(&mut self, action: &str, value: &str, highlight: Option<Highlight>) -> Result<()> {
         let binding = Arc::clone(self.binding.as_ref().context("Workspace disconnected")?);
         binding.current()?;
+        if self.view.draft {
+            ensure!(
+                matches!(
+                    action,
+                    "files"
+                        | "toggle"
+                        | "open"
+                        | "git"
+                        | "diff"
+                        | "staged"
+                        | "branches"
+                        | "switch_branch"
+                ),
+                "Connect a session to edit files, change the index or open a terminal."
+            );
+        }
         if binding.context_only {
             ensure!(
                 matches!(
@@ -624,6 +664,30 @@ impl Workspace {
                         .map(Update::Git)
                 })
             }
+            "branches" | "switch_branch" => {
+                ensure!(
+                    binding.local_owner && !binding.context_only,
+                    "Choose a local working folder."
+                );
+                let switch = if action == "switch_branch" {
+                    ensure!(
+                        self.view.branches.iter().any(|b| b == value),
+                        "Refresh the branch list."
+                    );
+                    Some((
+                        value.to_owned(),
+                        self.view.branch.clone(),
+                        self.view.head.clone(),
+                    ))
+                } else {
+                    None
+                };
+                self.view.historical = false;
+                Box::new(move || {
+                    let (status, names) = binding.branches(switch)?;
+                    Ok(Update::Branches(status, names))
+                })
+            }
             "diff" | "staged" | "turn_diff" => {
                 self.view.diff.clear();
                 self.view.basis.clear();
@@ -657,6 +721,7 @@ impl Workspace {
                                 | Update::Expanded { .. }
                                 | Update::Document(_, Some(_))
                                 | Update::Git(_)
+                                | Update::Branches(_, _)
                                 | Update::Comparison(_)
                         )
                     {
@@ -666,6 +731,7 @@ impl Workspace {
                 });
                 let _ = tx.send(result);
             })?;
+        self.view.switching = action == "switch_branch";
         self.pending = Some(rx);
         self.view.busy = true;
         Ok(())
@@ -690,6 +756,7 @@ impl Workspace {
                 Ok(Err(error)) => self.view.error = format!("{error:#}"),
                 Err(_) => self.view.error = "Workspace operation interrupted".into(),
             }
+            self.view.switching = false;
             if let Some(query) = self.search.take() {
                 self.dispatch("files", &query);
             }
@@ -757,7 +824,7 @@ impl Workspace {
                 view.path = doc.path;
                 view.text = doc.text;
                 view.image = doc.image;
-                view.editable = doc.editable && !view.context_only;
+                view.editable = doc.editable && !view.context_only && !view.draft;
                 let previous = view.edit_offer.take().filter(|_| same_preview);
                 if view.remote_edit {
                     if !view.editable {
@@ -783,7 +850,23 @@ impl Workspace {
                 view.error = "Save not confirmed. Your edits are still here.".into();
             }
             Update::Revealed => view.notice = "Revealed in Finder".into(),
+            Update::Branches(status, names) => {
+                if view.switching {
+                    view.notice = format!("Switched to {}", status.branch);
+                    view.files.clear();
+                    view.tree_revision = 0;
+                    view.path.clear();
+                    view.image.clear();
+                    view.text.clear();
+                    view.editable = false;
+                    view.highlight = None;
+                    view.document_revision += 1;
+                }
+                self.apply(Update::Git(status));
+                self.view.branches = names;
+            }
             Update::Git(status) => {
+                view.branches.clear();
                 view.git_revision += 1;
                 view.branch = status.branch;
                 view.head = status.head;

@@ -98,7 +98,8 @@ local function model(c, picker)
 	local function caption(compact)
 		local j = c.j()
 		local function name(id)
-			return if compact then Routes.model_label(id) else id or "Jcode"
+			if not id or id == "" then return "Choose model" end
+			return if compact then Routes.model_label(id) else id
 		end
 		if j.session_id and j.pending_model then return name(j.model) .. " → " .. name(j.pending_model) end
 		return name(j.pending_model or j.model)

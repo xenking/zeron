@@ -281,7 +281,7 @@ fn folder_overview_is_cached_until_a_real_refresh() {
     wait(&mut d, |t| t.folder_view()["busy"] == false);
     let first = d.tab().folder_view();
     assert_eq!(first["roots"][0]["branch"], "fixture");
-    assert_eq!(first["roots"][0]["can_browse"], false);
+    assert_eq!(first["roots"][0]["can_browse"], true);
     assert_eq!(first["untracked"], 1);
     fs::write(b.join("additional.txt"), "line one\nline two\n").unwrap();
     for _ in 0..10 {
@@ -294,4 +294,118 @@ fn folder_overview_is_cached_until_a_real_refresh() {
     assert_eq!(next["untracked"], 2);
     assert_eq!(next["added"], 3);
     assert!(trace(&root, "Office").is_empty());
+}
+
+#[test]
+fn project_draft_reviews_diff_and_switches_before_connecting() {
+    let dir = tempfile::tempdir_in("/private/tmp").unwrap();
+    let root = dir.path();
+    let _servers = prepare(root, &["Office"]);
+    let b = root.join("B");
+    let run = |args: &[&str]| crate::workspace::tests::git(&b, args);
+    run(&["init", "-b", "main"]);
+    fs::write(b.join("review.txt"), "base\n").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-m", "Initial project"]);
+    run(&["branch", "feature/reader"]);
+    fs::write(b.join("review.txt"), "draft change\n").unwrap();
+    let mut ui = launch(root);
+    action(&mut ui.desk.borrow_mut(), "switch", b.to_str().unwrap()).unwrap();
+    ui.settle(|d| d.tab().folder_view()["roots"][0]["branch"] == "main");
+    ui.app.frames(24);
+    ui.app.click("#jcode-changes");
+    ui.settle(|d| !d.tab().workspace.view.changes.is_empty());
+    ui.app.frames(30);
+    ui.app.click(r#"role:button "Compare review.txt""#);
+    ui.settle(|d| d.tab().workspace.view.diff.contains("+draft change"));
+    ui.app.frames(24);
+    ui.capture("draft-git");
+    ui.app.click("#jcode-project");
+    ui.app.frames(20);
+    ui.capture("draft-menu");
+    assert!(ui.app.tree().contains("Switch branch"));
+    ui.app.click(r#""Switch branch…""#);
+    ui.settle(|d| !d.tab().workspace.view.branches.is_empty());
+    ui.app.frames(24);
+    ui.capture("draft-branches");
+    ui.app.click("#branch-switch-1");
+    ui.settle(|d| d.tab().folder_view()["roots"][0]["branch"] == "feature/reader");
+    assert_eq!(run(&["branch", "--show-current"]), "feature/reader");
+    assert_eq!(run(&["diff", "--name-only"]), "review.txt");
+    assert!(trace(root, "Office").is_empty());
+    assert!(ui.desk.borrow().tab().target.is_none());
+    ui.app.click("#jcode-project");
+    ui.app.frames(20);
+    ui.app.click(r#""New chat in this project""#);
+    ui.settle(|d| {
+        d.tabs.len() == 2
+            && d.tab().draft.cwd == b.to_str().unwrap()
+            && d.tab().folder_view()["roots"][0]["branch"] == "feature/reader"
+    });
+    ui.app.frames(24);
+    ui.capture("same-project-draft");
+    ui.app.click("#jcode-project");
+    ui.app.frames(20);
+    ui.app.click(r#""Switch branch…""#);
+    ui.settle(|d| !d.tab().workspace.view.branches.is_empty());
+    ui.app.frames(24);
+    ui.capture("same-project-branches");
+    ui.desk.borrow_mut().tabs[0].harness.view.running = true;
+    ui.app.click("#branch-switch-1");
+    ui.settle(|d| d.notice.contains("active work"));
+    assert_eq!(run(&["branch", "--show-current"]), "feature/reader");
+    ui.desk.borrow_mut().tabs[0].harness.view.running = false;
+    ui.app.click("#branch-switch-1");
+    ui.settle(|d| d.tabs.iter().all(|t| t.workspace.view.branch == "main"));
+    assert_eq!(run(&["branch", "--show-current"]), "main");
+}
+
+#[test]
+fn new_chat_uses_the_last_selected_route_before_the_first_message() {
+    let dir = tempfile::tempdir_in("/private/tmp").unwrap();
+    let root = dir.path();
+    let _servers = prepare(root, &["Office"]);
+    let mut ui = launch(root);
+    connect(&mut ui);
+    ui.settle(|d| d.tab().harness.view.model.as_deref() == Some("gpt-5.4"));
+    project(&mut ui, root, "A");
+    route(&mut ui, "gpt-5.3-codex", "high", "fast");
+    ui.app
+        .click(r##"#shell-sidebar >> role:button "New chat""##);
+    ui.settle(|d| d.tabs.len() == 2 && d.tab().harness.view.online);
+    {
+        let d = ui.desk.borrow();
+        let choice = &d.tab().draft.route;
+        assert_eq!(choice.model.as_deref(), Some("gpt-5.3-codex"));
+        assert_eq!(choice.effort.as_deref(), Some("high"));
+        assert_eq!(json!(choice.speed), "fast");
+        assert!(d.tab().draft.text.is_empty() && d.tab().draft.files.is_empty());
+        assert!(d.tab().draft.cwd.is_empty());
+    }
+    ui.settle(|d| !d.tab().harness.view.draft_efforts.is_empty());
+    ui.app.fill(
+        "#draft",
+        "Summarize the changes in this project.\nInclude the test results.",
+    );
+    ui.app.frames(48);
+    ui.capture("new-chat-options");
+    let draft = ui.app.bounds("#draft");
+    let attach = ui.app.bounds("#composer-attach");
+    assert!(
+        draft.y > 550. && draft.y + draft.height <= attach.y,
+        "{draft:?} {attach:?}"
+    );
+    assert!(ui.app.tree().contains("GPT-5.3 Codex"));
+    assert!(
+        !trace(root, "Office")
+            .iter()
+            .any(|e| e["req"] == "create_session")
+    );
+    drop(ui);
+    let mut d = desktop(root);
+    let host = d.default_host().unwrap();
+    d.select(host, None, false, false).unwrap();
+    assert_eq!(d.tab().draft.route.model.as_deref(), Some("gpt-5.3-codex"));
+    assert_eq!(d.tab().draft.route.effort.as_deref(), Some("high"));
+    assert_eq!(json!(d.tab().draft.route.speed), "fast");
 }

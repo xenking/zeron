@@ -477,7 +477,7 @@ fn submit_pending(w: &mut Worker) -> String {
         text: "message".into(),
         mode: "after_yield".into(),
         skill: None,
-        pinned: false,
+        pins: vec![],
         files: vec![],
         pastes: vec![],
         context_folders: Default::default(),

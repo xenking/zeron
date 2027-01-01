@@ -27,6 +27,8 @@ pub(super) struct Pending {
 
 #[derive(Clone, Serialize)]
 struct Change {
+    #[serde(skip)]
+    remember: bool,
     name: String,
     enabled: bool,
 }
@@ -266,6 +268,15 @@ impl Worker {
     }
 
     pub(super) fn pin_skill(&mut self, name: String, enabled: bool) -> Result {
+        self.request_pin(name, enabled, true)
+    }
+
+    // Sending a draft created earlier should not reset the defaults picked since.
+    pub(super) fn apply_draft_pin(&mut self, name: String) -> Result {
+        self.request_pin(name, true, false)
+    }
+
+    fn request_pin(&mut self, name: String, enabled: bool, remember: bool) -> Result {
         self.id()?;
         self.supports("runtime_commands")?;
         if !valid_name(&name) || self.private || self.view.read_only {
@@ -274,11 +285,16 @@ impl Worker {
         let pending = &mut self.view.skill_context.pending;
         if let Some(item) = pending.iter_mut().find(|it| it.name == name) {
             item.enabled = enabled;
+            item.remember = remember;
         } else {
             if pending.len() >= 32 {
                 return Err("Wait for Jcode to finish applying modes".into());
             }
-            pending.push(Change { name, enabled });
+            pending.push(Change {
+                name,
+                enabled,
+                remember,
+            });
         }
         self.view.skill_context.notice = None;
         self.flush_pins().map(|_| ())
@@ -342,6 +358,10 @@ impl Worker {
                     break;
                 }
                 Ok(true) => {
+                    if change.remember {
+                        self.view.chosen_pins =
+                            Some((Instant::now(), self.view.skill_context.pinned.clone()));
+                    }
                     self.view.skill_context.pending.remove(0);
                 }
                 Err(error) => {
@@ -1022,13 +1042,43 @@ mod tests {
     }
 
     #[test]
+    fn first_message_confirms_each_draft_pin_once_before_a_one_shot_skill() {
+        let (mut w, peer) = worker(true);
+        let compose = || Command::Compose {
+            text: "review".into(),
+            mode: "send".into(),
+            skill: Some("inspect".into()),
+            pins: vec!["plan".into(), "debug".into()],
+            files: vec![],
+            pastes: vec![],
+            context_folders: Default::default(),
+            working_dir: None,
+        };
+        assert!(w.command(compose()).unwrap_err().contains("pending"));
+        w.session.skills.retry = Some(Instant::now());
+        assert!(w.poll_skills());
+        w.command(compose()).unwrap();
+        assert_eq!(w.view.skill_context.pinned, ["quiet", "plan", "debug"]);
+        assert!(w.view.chosen_pins.is_none());
+        w.client.ping().unwrap();
+        drop(w);
+        let events = peer.join().unwrap();
+        let sent = events
+            .iter()
+            .filter(|e| e["req"] == "send_skill_message")
+            .count();
+        assert_eq!(sent, 1);
+        assert!(!events.iter().any(|e| e["req"] == "send_message"));
+    }
+
+    #[test]
     fn selected_skill_binds_to_only_one_message_and_to_the_queued_entry() {
         let (mut w, peer) = worker(true);
         let compose = |mode: &str, skill: Option<&str>| Command::Compose {
             text: "review".into(),
             mode: mode.into(),
             skill: skill.map(str::to_owned),
-            pinned: false,
+            pins: vec![],
             files: vec![],
             pastes: vec![],
             context_folders: Default::default(),
@@ -1080,7 +1130,7 @@ mod tests {
             text: "check".into(),
             mode: mode.into(),
             skill: Some("inspect".into()),
-            pinned: false,
+            pins: vec![],
             files: vec![],
             pastes: vec![],
             context_folders: context.clone(),

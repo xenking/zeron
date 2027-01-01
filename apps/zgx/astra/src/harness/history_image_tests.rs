@@ -127,7 +127,7 @@ fn history_image_receipt_is_scoped_to_accepted_submission_in_either_order() {
                 None,
                 vec![file],
                 None,
-                false,
+                vec![],
                 vec![],
                 Default::default(),
             )

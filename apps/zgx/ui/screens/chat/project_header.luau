@@ -68,7 +68,8 @@ local function header(peer, active)
 	local remoteToken
 	local function matches(s, path)
 		local w = s.workspace
-		return w and w.can_browse and w.cwd == path and w.session == s.j.session_id and s.j.online and not s.managed
+		return w and w.can_browse and w.cwd == path and not s.managed
+			and ((w.draft and s.new_draft) or (not w.draft and w.session == s.j.session_id and s.j.online))
 	end
 	ui.effect(function()
 		local s = desktop:get()
@@ -220,6 +221,17 @@ local function header(peer, active)
 				return r and r.git and r.can_browse and (not r.head_only or access == "view" or access == "index")
 			end,
 				on_click = function() open(current(), "Git", token) end },
+			{ icon = "git-branch", label = "Switch branch…", shown = function()
+				local r = entry()
+				return index == 1 and folders().local_checkout == true and r and r.git and r.can_browse
+			end, on_click = function() open(current(), "Branches", token) end },
+			{ icon = "plus", label = "New chat in this project", shown = function()
+				local r = entry()
+				return r and r.available and not peer and not bound().managed
+			end, on_click = function()
+				local r = current()
+				if r and r.available then require("@app/screens/shell/route").new_chat(r.path) end
+			end },
 			{ icon = "copy", label = "Copy project path", shown = show("path"),
 				on_click = function() local r = current() if r and r.path then ui.clipboard.write(r.path) end end },
 			{ icon = "copy", label = "Copy branch", shown = show("branch"),
@@ -304,7 +316,7 @@ local function header(peer, active)
 					if root.git then
 						table.insert(items, {
 							value = root.path, label = root.name, icon = "folder", tag = totals(root),
-							description = if root.can_browse then git_label(root) else "Connect a session to review files",
+							description = if root.can_browse then git_label(root) else "File review unavailable",
 							disabled = not root.can_browse,
 						})
 					end
@@ -351,7 +363,7 @@ local function header(peer, active)
 			ui.show(function()
 				local s = desktop:get()
 				local r = roots()[1]
-				return not peer and r and r.can_browse and (s.workspace.local_owner or s.workspace.context_only) and width() >= 490
+				return not peer and r and r.can_browse and not s.workspace.draft and (s.workspace.local_owner or s.workspace.context_only) and width() >= 490
 			end, function()
 				return ds.IconButton { id = "header-terminal", icon = "terminal", label = "Terminal", tooltip = "Terminal",
 					tone = "bar", w = 26, h = 26, on_click = function() open(roots()[1], "Terminal") end }

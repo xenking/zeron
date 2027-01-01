@@ -465,18 +465,16 @@ impl Worker {
         skill: Option<String>,
         files: Vec<PathBuf>,
         cwd: Option<String>,
-        pinned: bool,
+        pins: Vec<String>,
         pastes: Vec<pastes::Paste>,
         context_folders: folders::Context,
     ) -> Result {
         if self.view.skill_context.has_pending() {
             return Err("Wait for Jcode to confirm the mode change before sending.".into());
         }
-        let (skill, pin) = if pinned && self.client.supports("runtime_commands") {
-            (None, skill)
-        } else {
-            (skill, None)
-        };
+        if !pins.is_empty() {
+            self.supports("runtime_commands")?;
+        }
         if self.view.rollout.is_some() {
             return Err("A checkpoint is holding this session".into());
         }
@@ -555,8 +553,8 @@ impl Worker {
         }
         self.check_session_pin()?;
         self.active()?;
-        if let Some(name) = pin {
-            self.pin_skill(name, true)?;
+        for name in pins {
+            self.apply_draft_pin(name)?;
             if self.view.skill_context.has_pending() {
                 return Err("Mode pending. Send again after Jcode confirms the change.".into());
             }

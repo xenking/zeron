@@ -88,6 +88,16 @@ struct Tab {
     id: u64,
 }
 impl Tab {
+    fn personal_scope(&self) -> Option<String> {
+        let v = &self.harness.view;
+        (!self.managed
+            && !v.read_only
+            && v.online
+            && v.host_id.is_some()
+            && self.host.self_host_id == v.host_id
+            && !matches!(self.host.profile, Profile::Private { .. }))
+        .then(|| self.host.session_scope())
+    }
     fn key(&self) -> String {
         match &self.target {
             Some(id) => format!("{}:{id}", self.host.session_scope()),
@@ -327,16 +337,8 @@ impl Tab {
                 self.draft.caret = None;
                 self.draft.pastes.clear();
                 let finished = std::mem::take(&mut self.draft.files);
-                if !self.draft.pinned
-                    || self
-                        .draft
-                        .skill
-                        .as_ref()
-                        .is_some_and(|name| view.skill_context.pinned.contains(name))
-                {
-                    self.draft.skill = None;
-                    self.draft.pinned = false;
-                }
+                self.draft.skill = None;
+                self.draft.pins.clear();
                 self.draft.uncertain = false;
                 self.edited = Some(Instant::now());
                 self.save(store)?;
@@ -360,6 +362,7 @@ pub(crate) struct Desktop {
     store: Store,
     control: ade::Control,
     layout: layout::Layout,
+    choices: layout::Choices,
     host_focus: std::collections::HashMap<String, String>,
     visible: Vec<String>,
     image_host: Option<ScriptHost>,
@@ -405,6 +408,7 @@ impl Desktop {
             store,
             control: Default::default(),
             layout: Default::default(),
+            choices: Default::default(),
             host_focus: Default::default(),
             visible: vec![],
             image_host: None,
@@ -559,13 +563,50 @@ impl Desktop {
             }
             return Ok(());
         }
+        // Seed only newly created personal drafts, never a restored pane,
+        // shared draft or an existing session. Bind before starting its worker.
+        let choice =
+            if target.is_none() && !managed && !matches!(host.profile, Profile::Private { .. }) {
+                let scope = host.session_scope();
+                let mut choice = self.choices.get(&scope).cloned().unwrap_or_default();
+                if let Some(source) = self
+                    .tabs
+                    .get(self.active)
+                    .filter(|t| t.personal_scope().as_ref() == Some(&scope))
+                {
+                    choice
+                        .route
+                        .get_or_insert_with(|| source.harness.view.new_chat_route());
+                    choice.pins.get_or_insert_with(|| {
+                        if source.target.is_none() {
+                            source.draft.pins.clone()
+                        } else {
+                            source.harness.view.skill_context.pinned.clone()
+                        }
+                    });
+                }
+                Some(choice)
+            } else {
+                None
+            };
         self.insert(
             host,
             target,
             managed,
-            connect,
+            false,
             uuid::Uuid::new_v4().to_string(),
         )?;
+        if let Some(choice) = choice {
+            let tab = &mut self.tabs[self.active];
+            tab.draft.route = choice.route.unwrap_or_default();
+            tab.draft.pins = choice.pins.unwrap_or_default();
+            if !tab.draft.pins.is_empty() || tab.draft.route != Default::default() {
+                tab.edited = Some(Instant::now());
+            }
+        }
+        if connect {
+            self.connect_session(self.active);
+        }
         self.tabs[self.active].return_to = from;
         Ok(())
     }
@@ -701,8 +742,11 @@ impl Desktop {
             }
             dirty = true;
         }
+        let mut switched = Vec::new();
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             let was_online = tab.harness.view.online;
+            let route_at = tab.harness.view.chosen_route.as_ref().map(|r| r.0);
+            let pin_at = tab.harness.view.chosen_pins.as_ref().map(|p| p.0);
             let changed = tab.poll_connection();
             if (changed || rig_changed)
                 && let Some(id) = &tab.harness.view.host_id
@@ -719,6 +763,19 @@ impl Desktop {
                 if let Err(error) = tab.sync(&self.store, &self.rig) {
                     self.notice = error;
                 }
+                let view = &tab.harness.view;
+                if let Some((stamp, choice)) = &view.chosen_route
+                    && Some(*stamp) != route_at
+                    && let Some(scope) = tab.personal_scope()
+                {
+                    self.choices.entry(scope).or_default().route = Some(choice.clone());
+                }
+                if let Some((stamp, pins)) = &view.chosen_pins
+                    && Some(*stamp) != pin_at
+                    && let Some(scope) = tab.personal_scope()
+                {
+                    self.choices.entry(scope).or_default().pins = Some(pins.clone());
+                }
                 if i == self.active
                     && self.role_voice.is_none()
                     && (!tab.harness.view.online || tab.managed || tab.harness.view.read_only)
@@ -727,7 +784,11 @@ impl Desktop {
                 }
                 dirty = true;
             }
+            let switching = tab.workspace.view.switching;
             let workspace_changed = tab.workspace.poll();
+            if switching && !tab.workspace.view.switching {
+                switched.push((tab.id, tab.workspace.view.cwd.clone()));
+            }
             dirty |= workspace_changed;
             if changed || rig_changed || workspace_changed {
                 tab.prune_replies();
@@ -748,6 +809,11 @@ impl Desktop {
                     // or full disk. A new keystroke resets the normal debounce.
                     tab.edited = Some(Instant::now() + Duration::from_secs(5));
                 }
+            }
+        }
+        for (source, path) in switched {
+            for tab in self.tabs.iter_mut().filter(|t| t.using_checkout(&path)) {
+                tab.refresh_checkout(source);
             }
         }
         let tab = &self.tabs[self.active];
@@ -1115,7 +1181,11 @@ impl Desktop {
         let workspace_tokens = self
             .tabs
             .iter()
-            .filter(|t| t.harness.view.online && !t.managed && t.workspace.view.can_browse)
+            .filter(|t| {
+                (t.harness.view.online || t.current_draft_workspace())
+                    && !t.managed
+                    && t.workspace.view.can_browse
+            })
             .map(Tab::token)
             .collect::<Vec<_>>();
         let root = self
@@ -1158,6 +1228,7 @@ impl Desktop {
         if !harness["online"].as_bool().unwrap_or(false) && tab.target.is_none() {
             harness["pending_model"] = json!(tab.draft.route.model);
             harness["effort"] = json!(tab.draft.route.effort);
+            harness["speed"] = json!(tab.draft.route.speed);
         }
         harness["local_voice_settings"] = json!(
             matches!(tab.host.profile, Profile::ThisMac { .. })
@@ -1370,6 +1441,30 @@ impl Desktop {
             self.dirty = true;
             self.notice.clear();
             return self.select(host, Some(id.to_owned()), managed, true);
+        }
+        // A checkout is shared by every local tab using this working folder.
+        let switching = op == "workspace" && text("action") == "switch_branch";
+        if (switching || op == "send")
+            && let Some(cwd) = self.tab().local_checkout()
+        {
+            for other in &self.tabs {
+                if other.workspace.view.switching
+                    && self.tab().using_checkout(&other.workspace.view.cwd)
+                {
+                    return Err("Wait for the branch switch to finish.".into());
+                }
+                if switching
+                    && other.using_checkout(cwd)
+                    && (other.harness.view.running
+                        || other.sending.is_some()
+                        || other.draft.uncertain
+                        || other.workspace.view.busy)
+                {
+                    return Err(
+                        "Wait for the active work in this folder before switching branches.".into(),
+                    );
+                }
+            }
         }
         let tab = &mut self.tabs[self.active];
         if op != "draft" && op != "panes" {
@@ -1781,7 +1876,23 @@ impl Desktop {
                     .as_str()
                     .filter(|v| !v.is_empty())
                     .map(str::to_owned);
-                tab.draft.pinned = arg["pinned"].as_bool().unwrap_or(false);
+                if let Some(pins) = arg.get("pins") {
+                    let pins: Vec<String> = if pins.as_object().is_some_and(|v| v.is_empty()) {
+                        vec![]
+                    } else {
+                        serde_json::from_value(pins.clone()).map_err(|_| "Check pinned skills")?
+                    };
+                    if tab.draft.pins != pins {
+                        tab.draft.pins = pins;
+                        self.dirty = true;
+                        if tab.target.is_none()
+                            && let Some(scope) = tab.personal_scope()
+                        {
+                            self.choices.entry(scope).or_default().pins =
+                                Some(tab.draft.pins.clone());
+                        }
+                    }
+                }
                 tab.edited = Some(Instant::now());
             }
             "folder" => {
@@ -1948,7 +2059,7 @@ impl Desktop {
                     files,
                     pastes: tab.draft.pastes.clone(),
                     skill: tab.draft.skill.clone(),
-                    pinned: tab.draft.pinned,
+                    pins: tab.draft.pins.clone(),
                     mode: if tab.draft.mode.is_empty() {
                         "send".into()
                     } else {
@@ -2113,8 +2224,19 @@ impl Desktop {
                 _ => return Err("Unknown Core action".into()),
             },
             "workspace" => {
-                if !tab.harness.view.online {
+                if tab.workspace.view.draft {
+                    if !tab.current_draft_workspace() || text("root") != tab.workspace.view.cwd {
+                        return Err("The working folder changed. Reopen the project.".into());
+                    }
+                } else if !tab.harness.view.online {
                     return Err("Workspace unavailable".into());
+                }
+                if switching
+                    && (tab.local_checkout() != Some(text("root"))
+                        || text("branch") != tab.workspace.view.branch
+                        || text("head") != tab.workspace.view.head)
+                {
+                    return Err("The checkout changed. Refresh the branch list.".into());
                 }
                 if arg.get("root").is_some() && text("root") != tab.workspace.view.cwd {
                     return Err("The workspace folder changed. Choose the file again.".into());

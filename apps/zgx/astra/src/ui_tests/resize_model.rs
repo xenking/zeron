@@ -148,18 +148,18 @@ fn model_resize_stays_in_a_short_window() {
 }
 
 #[test]
-fn new_chat_resize_tracks_the_real_popup_side() {
-    for (height, below) in [(720, false), (1160, true)] {
+fn new_chat_resize_stays_above_the_bottom_dock() {
+    for height in [720, 1160] {
         let mut app = picker(22, 1, height, true);
         let button = app.bounds("#composer-model");
         let edge = app.bounds("#model-resize");
         let search = app.bounds("#model-sources");
         let footer = app.bounds("#model-picker-account");
-        assert_eq!(search.y > button.y, below, "{button:?} -> {search:?}");
-        if below {
-            assert!(edge.y > footer.y, "{footer:?} -> {edge:?}");
-        } else {
-            assert!(edge.y < search.y, "{search:?} -> {edge:?}");
-        }
+        assert!(button.y > height as f32 - 64.);
+        assert!(edge.y >= 0. && edge.y < search.y, "{search:?} -> {edge:?}");
+        assert!(
+            footer.y + footer.height <= button.y,
+            "{footer:?} -> {button:?}"
+        );
     }
 }

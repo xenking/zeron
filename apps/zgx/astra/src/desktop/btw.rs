@@ -25,7 +25,7 @@ impl Tab {
                 "Use History to browse saved questions, or type a question after /btw.".into(),
             );
         }
-        if self.draft.skill.is_some() {
+        if self.draft.skill.is_some() || !self.draft.pins.is_empty() {
             return Err("Remove the selected skill before asking a side question.".into());
         }
         Ok(Some(Command::Side(Action::Start {

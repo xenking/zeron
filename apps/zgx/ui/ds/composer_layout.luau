@@ -12,7 +12,7 @@ M.TEXT_MIN_VIEWPORT = TEXT_MIN - TEXT_TOP - TEXT_BOTTOM
 M.TEXT_MAX_VIEWPORT = TEXT_MAX - TEXT_TOP - TEXT_BOTTOM
 
 export type Sample = { unwrapped_width: number, wrapped_height: number, line_height: number }
-export type Inline = { left: number, right: number, width: number, narrow: boolean, stack: boolean }
+export type Inline = { left: number, right: number, width: number, narrow: boolean }
 export type Input = {
 	width: number,
 	sample: Sample?,
@@ -53,21 +53,19 @@ function M.measurement(width: number)
 	return { left = TEXT_OPEN_SIDE, width = math.max(0, width - M.BORDER * 2 - TEXT_OPEN_SIDE * 2) }
 end
 
-function M.inline(width: number, tail: number, tall: boolean): Inline
+function M.inline(width: number, tail: number): Inline
 	local narrow = width > 0 and width < INLINE_NARROW
-	local stack = narrow and tall
 	local left = if narrow then TEXT_OPEN_SIDE else INSET_LINE + STEP
-	local minimum = CONTROL + STEP + (if narrow and not stack then STEP else 0)
+	local minimum = CONTROL + STEP + (if narrow then STEP else 0)
 	local right = INSET_LINE + TEXT_SIDE + math.max(tail, minimum)
 	return { left = left, right = right, width = math.max(0, width - M.BORDER * 2 - left - right),
-		narrow = narrow, stack = stack }
+		narrow = narrow }
 end
 
 function M.attach_left(width: number, controls: Controls): number
-	if width <= 0 or width >= INLINE_NARROW then return controls.leading.left end
+	if controls.leading.height > 0 or width <= 0 or width >= INLINE_NARROW then return controls.leading.left end
 	local inset = controls.trailing.right
-	local lift = controls.leading.bottom - inset
-	return width - 2 * M.BORDER - inset - CONTROL - 2 * STEP + lift
+	return width - 2 * M.BORDER - inset - CONTROL - 2 * STEP
 end
 
 function M.estimate(text: string, line_height: number): Sample?
@@ -153,33 +151,18 @@ function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 	local compact_line = math.clamp(math.max(LINE, line_height), LINE, ONE_LINE)
 	local natural_text = if p.sample then math.max(p.sample.wrapped_height, p.sample.line_height) else LINE
 	local natural_box = natural_text + TEXT_TOP + TEXT_BOTTOM
-	local box = math.clamp(natural_box, TEXT_MIN, TEXT_MAX)
+	-- Expanded Jcode input uses a separate control row. Size the text area
+	-- to the actual lines, including the narrowest split.
+	local minimum = if inline and not p.image then LINE + TEXT_TOP + TEXT_BOTTOM else TEXT_MIN
+	local box = math.clamp(natural_box, minimum, TEXT_MAX)
 	local head_adjustment = if head > 0 then head + p.header_gap - TEXT_TOP else 0
 	local height = if expanded then box + head_adjustment + chrome.actions_height + M.BORDER * 2 else ONE_LINE + M.BORDER * 2
 	local natural_height = if expanded then natural_box + head_adjustment + chrome.actions_height + M.BORDER * 2 else height
-	local left = if expanded and not inline then TEXT_OPEN_SIDE else line_left
-	local right = if expanded and not inline then TEXT_OPEN_SIDE else line_right
-	local inset = if expanded and not inline then chrome.inset else INSET_LINE
+	local left = if expanded then TEXT_OPEN_SIDE else line_left
+	local right = if expanded then TEXT_OPEN_SIDE else line_right
+	local inset = if expanded then chrome.inset else INSET_LINE
 	local top = if expanded then (if head > 0 then head + p.header_gap else TEXT_TOP) else (ONE_LINE - compact_line) / 2
 	local viewport = if expanded then box - TEXT_TOP - TEXT_BOTTOM else compact_line
-	local lift = 0
-	if inline then
-		local pad = (ONE_LINE - compact_line) / 2
-		top = if head > 0 then head + p.header_gap else pad
-		local min_text = if p.expanded then TEXT_MIN + chrome.actions_height - pad * 2
-			elseif p.image then M.TEXT_MIN_VIEWPORT else compact_line
-		local needed = math.max(natural_text, min_text)
-		viewport = math.min(needed, M.TEXT_MAX_VIEWPORT)
-		height = top + viewport + pad + M.BORDER * 2
-		natural_height = top + needed + pad + M.BORDER * 2
-		if inline.stack then
-			if viewport >= compact_line + STEP then
-				lift = STEP
-			else
-				right = math.max(right, inset + 3 * STEP)
-			end
-		end
-	end
 	return {
 		width = math.max(0, p.width),
 		mode = if expanded then "expanded" else "compact",
@@ -200,8 +183,8 @@ function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 			height = viewport,
 		},
 		controls = {
-			leading = if inline and inline.narrow
-				then { left = 0, bottom = inset + lift, height = 0 }
+			leading = if inline and inline.narrow and not expanded
+				then { left = 0, bottom = inset, height = 0 }
 				else { left = inset, bottom = inset, height = CONTROL },
 			trailing = { right = inset, bottom = inset - 2, height = 32 },
 			voice = {

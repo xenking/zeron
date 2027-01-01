@@ -21,7 +21,7 @@ fn an_explicit_destination_change_keeps_text_but_never_copies_modes_or_creates_a
     let source = &mut d.tabs[0].draft;
     source.text = "Review [#paste 1]".into();
     source.skill = Some("source-mode".into());
-    source.pinned = true;
+    source.pins.push("another-mode".into());
     source.mode = "steer".into();
     source.cwd = "/source".into();
     source.pastes = vec![crate::harness::pastes::Paste {
@@ -34,7 +34,7 @@ fn an_explicit_destination_change_keeps_text_but_never_copies_modes_or_creates_a
     let tab = d.tab();
     assert_eq!(tab.draft.text, "Review [#paste 1]");
     assert_eq!(tab.draft.pastes[0].text, "original");
-    assert!(tab.draft.skill.is_none() && !tab.draft.pinned && tab.draft.cwd.is_empty());
+    assert!(tab.draft.skill.is_none() && tab.draft.pins.is_empty() && tab.draft.cwd.is_empty());
     assert_eq!(tab.draft.mode, "send");
     assert_eq!(d.tabs[0].draft.skill.as_deref(), Some("source-mode"));
     assert!(

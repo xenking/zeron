@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{Binding, relative};
+mod branches;
 pub(crate) mod overview;
 mod remote;
 

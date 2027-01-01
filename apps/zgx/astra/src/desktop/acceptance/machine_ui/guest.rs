@@ -235,7 +235,7 @@ fn held_queue(ui: &mut Window, root: &Path, mode: &str, work: &str) {
                 text: TEXT.into(),
                 mode: "after_yield".into(),
                 skill: None,
-                pinned: false,
+                pins: vec![],
                 files: files.to_vec(),
                 pastes: vec![],
                 context_folders: Default::default(),

@@ -74,6 +74,36 @@ impl View {
         }
     }
 
+    /// Account pins belong to one conversation. A new chat revalidates
+    /// the requested model and options against its own host catalog.
+    pub(crate) fn new_chat_route(&self) -> DraftRoute {
+        let attached = self.session_id.is_some();
+        let model = self
+            .pending_model
+            .clone()
+            .or_else(|| attached.then(|| self.model.clone()).flatten());
+        if self.route_blocked || model.as_ref().is_none_or(|m| m.contains('@')) {
+            return DraftRoute::default();
+        }
+        if attached && self.pending_model.is_some() {
+            return DraftRoute {
+                model,
+                ..Default::default()
+            };
+        }
+        DraftRoute {
+            model,
+            effort: self.effort.clone(),
+            speed: self.speed,
+            persistent_minutes: if attached && self.effort.as_deref() == Some("persistent") {
+                self.persistent_budget.as_ref().map(|budget| budget.minutes)
+            } else {
+                self.pending_minutes
+            },
+            ..Default::default()
+        }
+    }
+
     pub(super) fn resolve_saved_choice(&mut self) {
         if self.pending_account.is_some() {
             return;

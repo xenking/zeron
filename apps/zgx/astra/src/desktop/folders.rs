@@ -52,6 +52,62 @@ impl Tab {
         !self.restricted() && self.host.profile.is_local()
     }
 
+    fn local_draft(&self) -> bool {
+        self.target.is_none()
+            && self.harness.view.session_id.is_none()
+            && self.local_folders()
+            && Path::new(&self.draft.cwd).is_absolute()
+    }
+
+    pub(super) fn current_draft_workspace(&self) -> bool {
+        let w = &self.workspace.view;
+        self.local_draft()
+            && w.draft
+            && w.host == self.host.name
+            && if w.context_only {
+                self.draft.context_folders.paths.contains(&w.cwd)
+                    && self
+                        .folders
+                        .working
+                        .as_ref()
+                        .is_some_and(|primary| primary.view.cwd == self.draft.cwd)
+            } else {
+                w.cwd == self.draft.cwd
+            }
+    }
+
+    pub(super) fn local_checkout(&self) -> Option<&str> {
+        (self.local_folders() && !self.folder_path().is_empty()).then(|| self.folder_path())
+    }
+
+    pub(super) fn using_checkout(&self, root: &str) -> bool {
+        self.host.profile.is_local()
+            && !root.is_empty()
+            && Path::new(self.folder_path()).starts_with(root)
+    }
+
+    pub(super) fn refresh_checkout(&mut self, source: u64) {
+        self.folders.refresh = Some(Instant::now());
+        // Background tabs can retain a diff even when their panel is closed.
+        let work = self.folders.working.as_mut().unwrap_or(&mut self.workspace);
+        let view = &work.view;
+        if self.id != source
+            && (view.draft || view.local_owner)
+            && !view.busy
+            && !view.historical
+            && view.git_revision != 0
+        {
+            work.dispatch(
+                if view.branches.is_empty() {
+                    "git"
+                } else {
+                    "branches"
+                },
+                "",
+            );
+        }
+    }
+
     fn remote_folders(&self) -> Option<impl FnOnce() -> Overview + Send + use<>> {
         let view = &self.workspace.view;
         if self.host.profile.is_local()
@@ -73,15 +129,25 @@ impl Tab {
     // Only changes of folder, completed turns, successful edits, Git actions
     // and explicit refreshes start work. No filesystem access in state().
     pub(super) fn poll_folders(&mut self, visible: bool) -> bool {
+        let mut changed = false;
+        if !self.current_draft_workspace() && (self.workspace.view.draft || self.local_draft()) {
+            self.folders.working = None;
+            if self.local_draft() {
+                self.workspace
+                    .bind_draft(&self.host.name, &self.draft.cwd, false);
+            } else {
+                self.workspace.clear();
+            }
+            changed = true;
+        }
         let remote = self.remote_folders();
         if (!self.local_folders() && remote.is_none()) || self.folder_path().is_empty() {
             if !self.folders.cwd.is_empty() {
                 self.folders = Folders::default();
                 return true;
             }
-            return false;
+            return changed;
         }
-        let mut changed = false;
         if !self.same_folders() {
             self.folders.cwd = self.folder_path().to_owned();
             self.folders
@@ -109,9 +175,7 @@ impl Tab {
                 Err(TryRecvError::Empty) => return changed,
                 Ok(mut overview) if folders.refresh.is_none() => {
                     for root in &mut overview.roots {
-                        root.can_browse = root.available
-                            && self.target.is_some()
-                            && (remote.is_none() || self.workspace.view.can_browse);
+                        root.can_browse = root.available && self.workspace.view.can_browse;
                     }
                     folders.overview = Some(overview);
                 }
@@ -169,7 +233,8 @@ impl Tab {
                     primary.path.clear();
                 } else {
                     primary.available = !local && self.harness.view.online;
-                    primary.can_browse = self.target.is_some() && self.workspace.view.can_browse;
+                    primary.can_browse = self.workspace.view.can_browse
+                        && (self.target.is_some() || self.current_draft_workspace());
                 }
                 preview.roots.push(primary);
                 if local {
@@ -182,6 +247,7 @@ impl Tab {
         };
         view["selected"] = json!(active);
         let editable = !blocked && !self.draft.uncertain && self.sending.is_none();
+        view["local_checkout"] = json!(local);
         view["can_switch"] = json!(local && editable);
         view["can_remove"] = json!(local && editable);
         view["remote_switch"] = json!(!local && editable);
@@ -197,7 +263,10 @@ impl Tab {
     }
 
     fn select_folder(&mut self, path: &str) -> Result<(), String> {
-        if self.restricted() || self.target.is_none() || !self.workspace.view.can_browse {
+        if self.restricted()
+            || (self.target.is_none() && !self.current_draft_workspace())
+            || !self.workspace.view.can_browse
+        {
             return Err("Attach this chat to view its files.".into());
         }
         if self.workspace.view.cwd == path {
@@ -218,16 +287,17 @@ impl Tab {
         {
             return Err("Choose a context folder in this chat.".into());
         }
-        let client = self.harness.client().ok_or("Workspace disconnected.")?;
+        let mut next = Workspace::default();
+        if let Some(session) = &self.target {
+            let client = self.harness.client().ok_or("Workspace disconnected.")?;
+            next.bind_context(&self.host.name, session, path, Some(client));
+        } else {
+            next.bind_draft(&self.host.name, path, true);
+        }
         if self.folders.working.is_none() {
             self.folders.working = Some(std::mem::take(&mut self.workspace));
         }
-        self.workspace.bind_context(
-            &self.host.name,
-            self.target.as_deref().unwrap(),
-            path,
-            Some(client),
-        );
+        self.workspace = next;
         Ok(())
     }
 }
@@ -246,6 +316,9 @@ impl Desktop {
                 tab.folders.refresh = Some(Instant::now());
             }
             return Ok(());
+        }
+        if tab.workspace.view.switching {
+            return Err("Wait for the branch switch to finish.".into());
         }
         if tab.draft.uncertain || tab.sending.is_some() {
             return Err("Confirm delivery before changing folders.".into());

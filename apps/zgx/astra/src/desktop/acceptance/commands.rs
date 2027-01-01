@@ -76,7 +76,7 @@ fn select_a_mode_or_next_skill_before_creation() {
     ui.app.fill(r#"role:textbox "Find a mode""#, "quiet");
     ui.app.frames(8);
     ui.app.keys("Enter");
-    ui.settle(|d| d.tab().draft.skill.as_deref() == Some("quiet") && d.tab().draft.pinned);
+    ui.settle(|d| d.tab().draft.pins == ["quiet"]);
     ui.app.frames(12);
     assert!(
         ui.app.tree().contains("quiet · Pinned"),
@@ -84,10 +84,10 @@ fn select_a_mode_or_next_skill_before_creation() {
         ui.app.tree()
     );
     ui.app.click(r#"role:option "quiet""#);
-    ui.settle(|d| d.tab().draft.skill.is_none());
+    ui.settle(|d| d.tab().draft.pins.is_empty());
     ui.app.frames(14);
     ui.app.keys("alt+Enter");
-    ui.settle(|d| d.tab().draft.skill.as_deref() == Some("quiet") && !d.tab().draft.pinned);
+    ui.settle(|d| d.tab().draft.skill.as_deref() == Some("quiet") && d.tab().draft.pins.is_empty());
     ui.app.frames(24);
     ui.capture("mode-once");
     ui.app.click("#next-skill");
@@ -100,7 +100,7 @@ fn select_a_mode_or_next_skill_before_creation() {
     ui.app.fill(r#"role:textbox "Find a skill""#, "verify");
     ui.app.frames(10);
     ui.app.keys("alt+Enter");
-    ui.settle(|d| d.tab().draft.skill.as_deref() == Some("verify-jcode") && d.tab().draft.pinned);
+    ui.settle(|d| d.tab().draft.pins == ["verify-jcode"]);
     ui.app.keys("Escape");
     ui.app.frames(26);
     assert!(ui.app.find("#jcode-inspector").is_none());
@@ -110,6 +110,37 @@ fn select_a_mode_or_next_skill_before_creation() {
         log.contains("list_draft_skills") && !log.contains("toggle"),
         "{log}"
     );
+    ui.app.fill("#draft", "/mode quiet");
+    ui.app.frames(12);
+    ui.app.keys("Enter");
+    ui.settle(|d| d.tab().draft.pins == ["verify-jcode", "quiet"]);
+    ui.app.fill("#draft", "/write-gu");
+    ui.app.frames(12);
+    ui.app.keys("Enter");
+    ui.settle(|d| d.tab().draft.skill.as_deref() == Some("write-guide"));
+    ui.app
+        .fill("#draft", "Keep this text and one-shot skill here");
+    ui.app.frames(12);
+    ui.app
+        .click(r##"#shell-sidebar >> role:button "New chat""##);
+    ui.settle(|d| d.tabs.len() == 2 && d.tab().harness.view.online);
+    ui.app.frames(24);
+    let d = ui.desk.borrow();
+    assert!(d.tab().draft.text.is_empty());
+    assert_eq!(d.tab().draft.pins, ["verify-jcode", "quiet"]);
+    assert!(d.tab().draft.skill.is_none());
+    assert!(ui.app.tree().contains("verify-jcode, quiet · Pinned"));
+    drop(d);
+    ui.capture("draft-pins");
+    ui.app.fill("#draft", "/mode quiet");
+    ui.app.frames(18);
+    ui.app.keys("Enter");
+    ui.settle(|d| d.tab().draft.pins == ["verify-jcode"]);
+    ui.app
+        .click(r##"#shell-sidebar >> role:button "New chat""##);
+    ui.settle(|d| d.tabs.len() == 3 && d.tab().harness.view.online);
+    assert_eq!(ui.desk.borrow().tab().draft.pins, ["verify-jcode"]);
+    assert!(!trace(tmp.path(), "next-pins").contains("toggle"));
 }
 
 #[test]

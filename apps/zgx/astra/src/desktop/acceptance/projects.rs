@@ -813,6 +813,7 @@ fn machine_switch_returns_to_focused_draft_with_its_unsent_options() {
     project(&mut ui, root, "B");
     tab(&mut ui, a);
     host(&mut ui, "Home");
+    assert!(ui.desk.borrow().tab().draft.route.model.is_none());
     assert!(ui.desk.borrow().tab().draft.text.is_empty());
     ui.app.fill("#draft", "Only at Home");
     ui.settle(|d| d.tab().draft.text == "Only at Home");
@@ -836,7 +837,8 @@ fn machine_switch_returns_to_focused_draft_with_its_unsent_options() {
     assert_eq!(d.tab().harness.view.effort.as_deref(), Some("high"));
     assert_eq!(json!(d.tab().harness.view.speed), "fast");
     assert!(d.tabs.iter().all(|t| t.target.is_none()));
-    assert!(d.tabs[1].draft.route.model.is_none());
+    assert_eq!(d.tabs[1].draft.route.model.as_deref(), Some("gpt-5.4"));
+    assert_eq!(d.tabs[1].draft.route.effort.as_deref(), Some("high"));
     for host in ["Office", "Home"] {
         assert!(
             !trace(root, host)

@@ -32,7 +32,8 @@ impl super::Workspace {
     fn chat_binding(&self, path: &str) -> Option<std::sync::Arc<Binding>> {
         let binding = self.binding.as_ref()?.clone();
         let file = Path::new(path);
-        if binding.context_only
+        if self.view.draft
+            || binding.context_only
             || binding.current().is_err()
             || !file.is_absolute()
             || path.len() > 4096
@@ -58,7 +59,11 @@ impl super::Workspace {
         reveal: bool,
     ) -> Option<impl FnOnce() -> Result<(), &'static str> + Send + use<>> {
         let binding = self.binding.as_ref()?.clone();
-        if !binding.local_owner || binding.context_only || binding.current().is_err() {
+        if self.view.draft
+            || !binding.local_owner
+            || binding.context_only
+            || binding.current().is_err()
+        {
             return None;
         }
         let path = path.to_owned();
@@ -455,6 +460,7 @@ impl Binding {
                 );
                 doc.text = String::from_utf8(bytes).context("Expected UTF-8 text")?;
                 doc.editable = !self.context_only
+                    && !self.session.is_empty()
                     && meta.nlink() == 1
                     && !meta.permissions().readonly()
                     && open_file(&parent, leaf, true).is_ok();

@@ -410,7 +410,7 @@ local titles = { Hosts = "Connections", Topics = "Side questions", Decision = "R
     Mode = "Modes", Tools = "Tools and MCP", Results = "Turn results", Routing = "Accounts", Todos = "Tasks" }
 function M.inspector(width)
     local kit={state=state,j=j,cmd=cmd,fire=fire,show=show,button=button,panel=panel,
-        skill=chat.skill,pinned=chat.pinned,text=chat.text,cwd=chat.cwd,mode=chat.mode,open=open,
+        skill=chat.skill,pins=chat.pins,text=chat.text,cwd=chat.cwd,mode=chat.mode,open=open,
         has=function(name)return table.find(j().capabilities or {},name)~=nil end}
     local function files()return workspace(state,fire,panel)end
     return ui.show(function()return view.inspecting() and route.current:get().name~="settings" end,function()
@@ -430,7 +430,7 @@ function M.inspector(width)
             ui.switch(panel,{
                 Decision=function()return panels.decisions(kit)end,
                 Report=function()return require("@app/screens/chat/surfaces").inspector()end,
-                Git=files, Files=files, Terminal=files,
+                Git=files, Branches=files, Files=files, Terminal=files,
                 OpenRig=function()return require("@app/astra_rig")(state,fire,panel)end,
             },function()return panels.view(kit)end)}
     end)

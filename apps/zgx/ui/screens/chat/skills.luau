@@ -67,20 +67,27 @@ function M.refresh(c)
 	end
 end
 
+local function toggleDraftPin(c, name)
+	local list = table.clone(c.pins:peek())
+	local at = table.find(list, name)
+	if at then table.remove(list, at) else table.insert(list, name) end
+	c.pins:set(list)
+end
+
 function M.select(c, name, pin)
 	local s = c.state:peek()
 	if not s.j or not s.j.online or s.managed or s.j.read_only or not s.draft or s.draft.uncertain then return end
 	if pin and not table.find(s.j.capabilities or {}, "runtime_commands") or not pin and not M.can_once(s.j) then return end
-	if pin and M.session(s.j) then
-		c.cmd("pin_skill", { name = name, enabled = not M.pinned(s.j, name) })
-		if c.skill:peek() == name then
-			c.skill:set("")
-			c.pinned:set(false)
-		end
-	else
+	if not pin then
 		c.skill:set(name)
-		c.pinned:set(pin)
+		return
 	end
+	if M.session(s.j) then
+		c.cmd("pin_skill", { name = name, enabled = not M.pinned(s.j, name) })
+	else
+		toggleDraftPin(c, name)
+	end
+	if c.skill:peek() == name then c.skill:set("") end
 end
 
 function M.mentions(c, slash)
@@ -106,7 +113,7 @@ function M.mentions(c, slash)
 		for _, row in ipairs(j.skills or {}) do
 			local name, glyph, mode = M.info(row)
 			if name and name ~= "" then
-				local pinned = M.pinned(j, name)
+				local pinned = M.pinned(j, name) or table.find(c.pins:get(), name) ~= nil
 				local detail = if pinned then "Pinned · Unpin" elseif mode then "Pin mode" else "Next prompt only"
 				local pin = mode or pinned
 				if (pin and table.find(j.capabilities or {}, "runtime_commands")) or (not pin and M.can_once(j)) then
@@ -185,10 +192,10 @@ local function catalog(c, query)
 	-- Merge active state before the catalog. A missing (e.g. project-local)
 	-- entry still needs to be removable, without offering to add it again.
 	if selected == "" and pick and pick.id and pick.skill and pick.skill ~= "" then add(pick.skill).suggestion = pick end
-	if selected ~= "" then
-		local item = add(selected)
-		item.selected = true
-		item.draftPin = c.pinned:get()
+	if selected ~= "" then add(selected).selected = true end
+	for _, name in ipairs(c.pins:get()) do
+		local item = add(name)
+		item.selected, item.draftPin = true, true
 	end
 	for _, change in ipairs(context.pending or {}) do add(change.name).change = change end
 	for _, name in ipairs(context.pinned or {}) do add(name).pinned = true end
@@ -252,9 +259,11 @@ local function catalogPanel(c, token)
 		local name = first.name
 		local function item() return state:get() end
 		local function clear()
-			if not blocked(c.state:peek()) and c.skill:peek() == name then
+			if blocked(c.state:peek()) then return end
+			if state:peek().draftPin then
+				toggleDraftPin(c, name)
+			elseif c.skill:peek() == name then
 				c.skill:set("")
-				c.pinned:set(false)
 			end
 		end
 		local function choose(pin)

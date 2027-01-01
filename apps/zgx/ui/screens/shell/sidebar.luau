@@ -1629,7 +1629,12 @@ M.Sidebar = ui.component(function(props: Props): Node
 		user_control = if jcode and not props.island then require("@app/screens/shell/jcode").connection() else nil,
 		top = props.top,
 		card = card,
+		show_project_new = jcode,
 		on_new = function(project: string?, device: string?)
+			if jcode then
+				route.new_chat(project)
+				return
+			end
 			route.new_chat(if device then project else checkout_here(project), if device then device_named(device, project) else nil)
 		end,
 		waiting_first = jcode,

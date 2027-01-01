@@ -146,7 +146,7 @@ mod tests {
                     None,
                     vec![path],
                     None,
-                    false,
+                    vec![],
                     vec![],
                     Default::default(),
                 )

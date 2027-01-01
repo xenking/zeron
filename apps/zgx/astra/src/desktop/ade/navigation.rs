@@ -342,6 +342,7 @@ impl Tab {
             && self.draft.files.is_empty()
             && self.draft.pastes.is_empty()
             && self.draft.skill.is_none()
+            && self.draft.pins.is_empty()
             && !self.draft.uncertain
             && self.harness.view.decisions.is_empty()
             && !self.harness.view.transcribing

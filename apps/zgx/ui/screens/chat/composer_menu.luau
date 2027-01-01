@@ -49,12 +49,7 @@ return function(c, allowed, pins, catalog, actions)
 				if row.group == "Pending" then c.cmd("cancel_pin", {name = name}) return end
 				local pin = mode ~= alt
 				if pin and not has("runtime_commands") or not pin and not Skills.can_once(j()) then return end
-				if pin and not j().session_id and c.pinned:peek() and c.skill:peek() == name then
-					c.skill:set("")
-					c.pinned:set(false)
-				else
-					Skills.select(c, name, pin)
-				end
+				Skills.select(c, name, pin)
 				if not pin then close() end
 				return
 			end
@@ -70,7 +65,7 @@ return function(c, allowed, pins, catalog, actions)
 				for _, row in ipairs(catalog(c, "")) do
 					if (row.group ~= "Skills") ~= mode then continue end
 					local pending, pinned = row.group == "Pending", row.group == "Active"
-					local replace = not j().session_id and c.skill:get() ~= "" and c.skill:get() ~= row.name
+					local replace = not mode and c.skill:get() ~= "" and c.skill:get() ~= row.name
 					table.insert(list, {value = row.name, label = row.name, icon = row.icon, keywords = row.keywords,
 						badge = row.origin, badge_tip = row.tip,
 						icon_color = if pinned then "$accent" else nil,
@@ -83,7 +78,7 @@ return function(c, allowed, pins, catalog, actions)
 				return ui.row { items = "center", gap = "$space.1", shrink = 0,
 					if item.badge then ds.Badge { item.badge, max_w = 84, tooltip = item.badge_tip } else nil,
 					Menu.check(function()
-						return if mode then table.find(pins(c), item.value) ~= nil else c.skill:get() == item.value and not c.pinned:get()
+						return if mode then table.find(pins(c), item.value) ~= nil else c.skill:get() == item.value
 					end),
 				}
 			end,

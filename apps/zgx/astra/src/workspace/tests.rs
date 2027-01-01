@@ -282,7 +282,7 @@ fn image_preview_is_bound_to_session_and_never_editable() {
     assert!(panel.view.image.is_empty());
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let result = Command::new("/usr/bin/git")
         .current_dir(dir)
         .env_clear()
@@ -1362,4 +1362,70 @@ fn folder_context_retains_read_access_only_and_drops_replaced_links() {
         assert!(!panel.view.error.is_empty());
         assert!(!panel.view.text.contains("other"));
     }
+}
+
+#[test]
+fn draft_branch_switch_preserves_edits_and_rejects_conflicts_and_stale_choices() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.to_str().unwrap();
+    let run = |args: &[&str]| git(&root, args);
+    run(&["init", "-b", "main"]);
+    fs::write(root.join("file.txt"), "base\n").unwrap();
+    fs::write(root.join("keep.txt"), "original\n").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-m", "base"]);
+    run(&["switch", "-c", "topic/test"]);
+    fs::write(root.join("file.txt"), "different\n").unwrap();
+    run(&["commit", "-am", "other"]);
+    run(&["switch", "main"]);
+    run(&["branch", "same"]);
+    fs::write(root.join("keep.txt"), "mine\n").unwrap();
+    run(&["add", "keep.txt"]);
+    fs::write(root.join("file.txt"), "unsaved\n").unwrap();
+
+    let mut w = Workspace::default();
+    w.bind_draft("mac", path, false);
+    ok(&mut w, "open", "file.txt");
+    assert!(!w.view.editable);
+    ok(&mut w, "git", "");
+    ok(&mut w, "staged", "keep.txt");
+    assert!(w.view.diff.contains("+mine"));
+    ok(&mut w, "diff", "file.txt");
+    assert!(w.view.diff.contains("+unsaved"));
+    for op in ["stage", "unstage", "save", "terminal"] {
+        act(&mut w, op, "file.txt");
+        assert!(!w.view.error.is_empty());
+    }
+    ok(&mut w, "branches", "");
+    assert!(w.view.branches.iter().any(|b| b == "topic/test"));
+    act(&mut w, "switch_branch", "topic/test");
+    assert!(w.view.error.contains("overwritten"), "{}", w.view.error);
+    assert_eq!(run(&["branch", "--show-current"]), "main");
+    assert_eq!(
+        fs::read_to_string(root.join("file.txt")).unwrap(),
+        "unsaved\n"
+    );
+    run(&["switch", "same"]);
+    act(&mut w, "switch_branch", "main");
+    assert!(w.view.error.contains("changed"), "{}", w.view.error);
+    assert_eq!(run(&["branch", "--show-current"]), "same");
+    fs::write(root.join("file.txt"), "base\n").unwrap();
+    ok(&mut w, "branches", "");
+    act(&mut w, "switch_branch", "--discard-changes");
+    assert!(!w.view.error.is_empty());
+    ok(&mut w, "switch_branch", "topic/test");
+    assert_eq!(run(&["branch", "--show-current"]), "topic/test");
+    assert_eq!(w.view.branch, "topic/test");
+    assert_eq!(w.view.changes.len(), 1);
+    assert!(w.view.changes[0].staged);
+    assert_eq!(fs::read_to_string(root.join("keep.txt")).unwrap(), "mine\n");
+    assert!(w.view.path.is_empty() && w.view.diff.is_empty());
+    w.bind_draft("mac", path, true);
+    act(&mut w, "branches", "");
+    assert!(w.view.error.contains("read-only"));
+    let mut attached = owner(&root);
+    ok(&mut attached, "branches", "");
+    ok(&mut attached, "switch_branch", "main");
+    assert_eq!(run(&["branch", "--show-current"]), "main");
 }

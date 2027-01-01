@@ -97,7 +97,7 @@ pub enum Command {
         mode: String,
         skill: Option<String>,
         #[serde(default)]
-        pinned: bool,
+        pins: Vec<String>,
         #[serde(default)]
         files: Vec<PathBuf>,
         #[serde(default)]
@@ -466,6 +466,12 @@ impl<T: Serialize> Serialize for SnapshotList<T> {
 
 #[derive(Clone, Default, Serialize)]
 pub struct View {
+    // Only deliberate choices may become defaults for a future personal chat.
+    // A catalog refresh or attaching an old session isn't a selection.
+    #[serde(skip)]
+    pub(crate) chosen_route: Option<(Instant, DraftRoute)>,
+    #[serde(skip)]
+    pub(crate) chosen_pins: Option<(Instant, Vec<String>)>,
     pub online: bool,
     pub unsupported_protocol: bool,
     pub can_start_jcode: bool,
@@ -1365,7 +1371,19 @@ impl Worker {
                         self.view.submission = number;
                         self.view.delivery = "Rejected".into();
                     }
+                    let choosing = matches!(
+                        &command,
+                        Command::SetModel { .. }
+                            | Command::Route { .. }
+                            | Command::CancelModel
+                            | Command::Effort { .. }
+                            | Command::PersistentBudget { .. }
+                            | Command::Speed { .. }
+                    );
                     let result = self.command(command);
+                    if choosing && result.is_ok() && !self.view.route_blocked {
+                        self.view.chosen_route = Some((Instant::now(), self.view.new_chat_route()));
+                    }
                     self.view.applied_commands += 1;
                     result
                 }
