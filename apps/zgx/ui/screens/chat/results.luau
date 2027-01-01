@@ -1,6 +1,7 @@
 -- Tool text is data. Resolve only an existing task or result in the current session.
 local ds = require("@ds")
 local Report = require("@app/screens/chat/tool_report")
+local Code = require("@app/screens/chat/tool_code")
 local desktop = ui.shared("astra", {})
 local M = {}
 
@@ -318,11 +319,6 @@ function M.header(id, item, toggle, open, extra, hasDetail)
     }
 end
 
-local function mono(value, id)
-    return ui.text {value, id=id, shrink=0, literal=true, font="$font.mono", text_size="$font.size.sm",
-        line_height="$font.line.md", color="$text.primary", w_full=true, min_w=0, wrap=true, selectable=true}
-end
-
 local function mediaRow(image, pictures, media, header)
     return ui.show(function() return image() ~= nil end, function()
         return ui.row {w_full=true, min_w=0, items="center", gap="$space.2",
@@ -342,13 +338,6 @@ local function mediaRow(image, pictures, media, header)
     end)
 end
 
-local function resultText(value, id)
-    return ui.show(function() return value() ~= "" end, function()
-        return ui.column {w_full=true, shrink=0, bg="$zeron.secondary.bg", rounded="$radius.md", p="$space.2",
-            mono(value, "tool-text-" .. id)}
-    end)
-end
-
 local function receipts(now, report, pictures, media)
     local id = now:peek().id
     local rows = ui.each(ui.computed(function()
@@ -364,7 +353,7 @@ local function receipts(now, report, pictures, media)
             if field.key and field.value then
                 return Report.arguments(x.tool, {[field.key]=field.value}, true)
             end
-            return x.preview or ""
+            return {text=x.preview or ""}
         end)
         local function output() return item:get().output or "" end
         local function diagnostic()
@@ -373,17 +362,17 @@ local function receipts(now, report, pictures, media)
             return if msg and not string.find(output(), msg, 1, true)
                 and not string.find(report:get().text, msg, 1, true) then msg else ""
         end
-        local function hasDetail() return detail:get() ~= "" or output() ~= "" end
+        local function hasDetail() return detail:get().text ~= "" or output() ~= "" end
         return ui.column {w_full=true, shrink=0,
             M.header(key, info, function() open:toggle() end, function() return open:get() end, nil, hasDetail),
             ui.show(function() return diagnostic() ~= "" end, function() return text(diagnostic, "danger") end),
             ui.show(function() return item:get().image ~= nil or (open:get() and hasDetail()) end, function()
                 return ui.column {w_full=true, min_w=0, shrink=0, pl="$space.5", gap="$space.1",
                     mediaRow(function() return item:get().image end, pictures, media, function() return info:get().title end),
-                    ui.show(function() return open:get() and detail:get() ~= "" end, function()
-                        return mono(function() return detail:get() end, "tool-input-" .. key)
+                    ui.show(function() return open:get() and detail:get().text ~= "" end, function()
+                        return Code.input(detail, key)
                     end),
-                    ui.show(open, function() return resultText(output, key) end),
+                    ui.show(open, function() return Code.output(output, key, function() return item:get().tool end) end),
                 }
             end),
         }
@@ -459,16 +448,17 @@ function M.detail(c, now, turn, inline, pictures, media)
     local arguments = ui.use_state(false)
     local offset = ui.use_state(0)
     local args = ui.computed(function() return input(now:get()) end)
-    local function source()
-        local value = args:get()
-        if type(value) ~= "table" then return "" end
-        local src = value.code or value.script or value.source or value.js or value.command or value.cmd
-        return if type(src) == "string" then src else ""
-    end
+    local report = ui.computed(function()
+        local row = now:get()
+        local d = row.detail or {}
+        local name = nameOf(d.name or (d.tool or {}).name)
+        return Report.display(row, name, (expanded() or {}).text, args:get(), if media then media() else nil)
+    end)
     local fields = ui.computed(function()
         local d = now:get().detail or {}
-        return Report.arguments(nameOf(d.name or (d.tool or {}).name), args:get(), inline)
+        return Report.arguments(nameOf(d.name or (d.tool or {}).name), args:get(), inline, report:get().nestedInputs)
     end)
+    local function source() return fields:get().source or "" end
     local function link()
         return if allowed() then now:get().result_ref else nil
     end
@@ -476,12 +466,6 @@ function M.detail(c, now, turn, inline, pictures, media)
     local function copyOriginal()
         ui.clipboard.write((expanded() or {}).text or now:peek().text or "")
     end
-    local report = ui.computed(function()
-        local row = now:get()
-        local d = row.detail or {}
-        local name = nameOf(d.name or (d.tool or {}).name)
-        return Report.display(row, name, (expanded() or {}).text, args:get(), if media then media() else nil)
-    end)
     -- Keep the transcript free of copy controls. The contextual command is
     -- attached to the actual output, including when only a preview is loaded.
     local function outputMenu()
@@ -502,7 +486,7 @@ function M.detail(c, now, turn, inline, pictures, media)
     end
     local function disclosure()
         return ui.show(function()
-            return fields:get() ~= ""
+            return fields:get().text ~= ""
         end, function()
             local function label() return if source() ~= "" then "Source" else "Arguments" end
             return ui.button {id="tool-arguments-" .. id, label=label, expanded=arguments,
@@ -536,7 +520,7 @@ function M.detail(c, now, turn, inline, pictures, media)
             return if message and not string.find(row.text or "", message, 1, true) then message else ""
         end
         local body = ui.column {w_full=true, min_w=0, shrink=0, gap="$space.1",
-            ui.show(arguments, function() return mono(function() return fields:get() end, "tool-input-" .. id) end),
+            ui.show(arguments, function() return Code.input(fields, id) end),
             mediaRow(function() return report:get().image end, pictures, media),
             ui.show(function() return (calls(now:get()).codemode_calls_omitted or 0) > 0 end,function()
                 return text(function() return "Call details omitted by Jcode · " .. (calls(now:get()).codemode_calls_omitted or 0) end)
@@ -544,7 +528,7 @@ function M.detail(c, now, turn, inline, pictures, media)
             ui.show(function() return err() ~= "" end,function() return text(err,"danger") end),
             ui.show(function()
                 local ref, page = now:get().result_ref, expanded()
-                return ref ~= nil and (not allowed() or ref.bytes > 1048576
+                return ref ~= nil and (not allowed() or (ref.bytes or 0) > 1048576
                     or (page ~= nil and not page.text and not page.loading))
             end, function()
                 return text(function()
@@ -553,7 +537,10 @@ function M.detail(c, now, turn, inline, pictures, media)
                     return "Full output unavailable for this session."
                 end)
             end),
-            resultText(displayed, id),
+            ui.show(function()
+                return report:get().name == "batch" and string.match(displayed(), "^%-%-%- %[%d+%] ") ~= nil
+            end, function() return text("Combined result · Could not match every step") end),
+            Code.output(displayed, id, function() return report:get().name end),
             ui.show(function() return metadata() ~= "" end,function() return text(metadata, "tertiary") end),
         }
         if not inline then return ui.column {w_full=true, receipts(now, report), body} end
@@ -617,7 +604,7 @@ function M.detail(c, now, turn, inline, pictures, media)
             if not tool() then return text(function() return output(now:get()) end, "primary") end
             return ui.column {w_full=true, min_w=0, shrink=0, gap="$space.1",
                 content(),
-                ui.show(function() return fields:get() ~= "" end, function()
+                ui.show(function() return fields:get().text ~= "" end, function()
                     return ui.row {w_full=true, gap="$space.1", flex_wrap=true,
                         ui.show(function()return source() ~= "" end,function()
                             return c.button("Copy source",function() ui.clipboard.write(source()) end)

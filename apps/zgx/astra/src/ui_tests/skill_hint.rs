@@ -12,22 +12,37 @@ fn suggestion() -> serde_json::Value {
 
 #[test]
 fn skill_hint_offers_one_click_actions_without_an_alert_or_draft_edit() {
-    for (width, button, action) in [(1320, "queue", "accept"), (664, "dismiss", "dismiss")] {
+    for (width, button, action) in [
+        (1320, "queue", "accept"),
+        (664, "dismiss", "dismiss"),
+        (760, "mute", "mute"),
+    ] {
         let (mut app, mut state, events) = fixture(width as f32);
         prepare_text(&mut app, width, 840);
         state["draft"]["text"] = json!("Keep this draft");
+        state["j"]["skills"] = json!([{"name":"principle-prove-it-works","source":"user","package":"Poteto","description":"Verify that the exported file matches the original."}]);
         state["j"]["skill_context"]["advice"]["suggestion"] = suggestion();
         apply(&mut app, &state);
         app.frames(30);
         let tree = app.tree();
         assert!(!tree.contains("Alerts") && !tree.contains("Jcode recommends"));
+        assert!(
+            tree.contains("Poteto") && !tree.contains("Queue once"),
+            "{tree}"
+        );
         let hint = app.bounds("#skill-hint");
+        let mute = app.bounds("#skill-hint-mute");
+        if width == 1320 {
+            assert!(app.bounds("#skill-hint-reason").width > 100.);
+        }
         let details = app.bounds("#skill-hint-details");
         let queue = app.bounds("#skill-hint-queue");
         let dismiss = app.bounds("#skill-hint-dismiss");
         assert!(hint.height <= 36. && hint.height > 0.);
         assert!(details.x + details.width <= queue.x && queue.x + queue.width <= dismiss.x);
-        assert!(dismiss.x + dismiss.width <= hint.x + hint.width);
+        assert!(dismiss.x + dismiss.width <= mute.x && mute.x + mute.width <= hint.x + hint.width);
+        assert!(hint.width >= 0.9 * app.bounds("#draft").width);
+        assert!(queue.width >= 20. && mute.width >= 20.);
         capture(&mut app, &format!("skill-hint-{width}"), width, 840);
         app.click(&format!("#skill-hint-{button}"));
         app.frames(5);
@@ -120,7 +135,7 @@ fn skill_hint_does_not_move_an_accept_click_to_a_new_tab() {
     let row = app.bounds("#skill-hint");
     capture(&mut app, "skill-hint-overflow", 664, 840);
     assert!(app.bounds("#skill-hint-details").width > 90.);
-    assert!(queue.width >= 64. && queue.x + queue.width <= close.x);
+    assert!(queue.width >= 20. && queue.x + queue.width <= close.x);
     assert!(
         close.x + close.width <= row.x + row.width,
         "{row:?} / {close:?}"

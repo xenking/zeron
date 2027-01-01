@@ -20,6 +20,9 @@ pub struct Context {
 pub(super) struct Pending {
     retry: Option<Instant>,
     job: Option<Receiver<Result<McpReply>>>,
+    metadata: Option<Receiver<Vec<Value>>>,
+    listed: bool,
+    looked_up: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -40,16 +43,37 @@ fn pins(data: &Value) -> Result<Vec<String>> {
         .map_err(|_| "Jcode did not confirm the session modes. Refresh Skills.".to_owned())
 }
 
+fn skill_name(row: &Value) -> Option<&str> {
+    row.as_str()
+        .or_else(|| row["name"].as_str())
+        .or_else(|| row["id"].as_str())
+}
+
 fn catalog(rows: Vec<Value>) -> Vec<Value> {
     let mut seen = HashSet::new();
     rows.into_iter()
         .filter(|row| {
-            row.as_str()
-                .or_else(|| row["name"].as_str())
-                .or_else(|| row["id"].as_str())
-                .is_some_and(|name| valid_name(name) && seen.insert(name.to_owned()))
+            skill_name(row).is_some_and(|name| valid_name(name) && seen.insert(name.to_owned()))
         })
         .collect()
+}
+
+fn listing(data: &Value) -> Result<Vec<Value>> {
+    data["skills"]
+        .as_array()
+        .or_else(|| data.as_array())
+        .map(|rows| catalog(rows.clone()))
+        .ok_or_else(|| "Invalid skills list".into())
+}
+
+fn session_listing(client: &JcodeClient, id: &str) -> Result<Option<Value>> {
+    let command = RuntimeCommand::Skills;
+    match client.runtime_command(id, command, vec![]) {
+        Ok(reply) if reply.command == command && reply.session_id == id => Ok(Some(reply.data)),
+        Ok(_) => Err("Wrong session for skill catalog".into()),
+        Err(e) if busy(&e) => Ok(None),
+        Err(e) => Err(reason(e)),
+    }
 }
 
 fn valid_name(name: &str) -> bool {
@@ -92,30 +116,22 @@ impl Worker {
 
     pub(super) fn skill_catalog(&mut self, draft_dir: Option<&str>) -> Result {
         let attached = self.view.session_id.is_some();
-        if attached && self.client.supports("runtime_commands") && !self.view.running {
-            let command = RuntimeCommand::Skills;
-            match self.client.runtime_command(self.id()?, command, vec![]) {
-                Ok(reply) if reply.command == command && reply.session_id == self.id()? => {
-                    let data = reply.data;
-                    let rows = data["skills"]
-                        .as_array()
-                        .or_else(|| data.as_array())
-                        .ok_or("Invalid skills list")?;
-                    self.view.skills = catalog(rows.clone());
-                    if data.get("pinned_skills").is_some() {
-                        self.view.skill_context.pinned = pins(&data)?;
-                    }
-                    if let Some(advice) = data.get("skill_advice") {
-                        self.view.skill_context.advice = serde_json::from_value(advice.clone())
-                            .map_err(|_| "Invalid skill advice")?;
-                    }
-                    self.view.skill_context.notice = None;
-                    return Ok(());
-                }
-                Ok(_) => return Err("Wrong session for skill catalog".into()),
-                Err(e) if busy(&e) => {}
-                Err(e) => return Err(reason(e)),
+        if attached
+            && self.client.supports("runtime_commands")
+            && !self.view.running
+            && let Some(data) = session_listing(&self.client, self.id()?)?
+        {
+            let rows = listing(&data)?;
+            if data.get("pinned_skills").is_some() {
+                self.view.skill_context.pinned = pins(&data)?;
             }
+            if let Some(advice) = data.get("skill_advice") {
+                self.view.skill_context.advice =
+                    serde_json::from_value(advice.clone()).map_err(|_| "Invalid skill advice")?;
+            }
+            self.view.skill_context.notice = None;
+            self.set_catalog(rows);
+            return Ok(());
         }
         if !self.client.supports(api::DRAFT_SKILLS_CAPABILITY)
             && attached
@@ -134,8 +150,119 @@ impl Worker {
         if cwd.is_some_and(|s| s.contains('\0') || !Path::new(s).is_absolute()) {
             return Err("Choose an absolute project directory".into());
         }
-        self.view.skills = catalog(self.client.list_draft_skills(cwd).map_err(reason)?);
+        self.set_catalog(catalog(self.client.list_draft_skills(cwd).map_err(reason)?));
         Ok(())
+    }
+
+    fn set_catalog(&mut self, rows: Vec<Value>) {
+        // A manual refresh supersedes any metadata read already in flight.
+        let pending = &mut self.session.skills;
+        pending.metadata = None;
+        pending.listed = true;
+        pending.looked_up = self
+            .view
+            .skill_context
+            .advice
+            .suggestion
+            .as_ref()
+            .map(|s| s.id.clone());
+        self.view.skills = rows;
+    }
+
+    // Restored pins and live advice only carry skill names. Ask this tab's
+    // own server on demand, without delaying messages or replaying a possibly
+    // older pin/advice snapshot over a live event. Detach drops the receiver.
+    fn poll_skill_metadata(&mut self) -> bool {
+        let Some(id) = self.view.session_id.as_ref() else {
+            return false;
+        };
+        if self.private || self.view.read_only {
+            return false;
+        }
+        let pending = &mut self.session.skills;
+        if let Some(rx) = &pending.metadata {
+            let result = rx.try_recv();
+            if matches!(result, Err(mpsc::TryRecvError::Empty)) {
+                return false;
+            }
+            pending.metadata = None;
+            if let Ok(rows) = result
+                && !rows.is_empty()
+                && rows != self.view.skills
+            {
+                self.set_catalog(rows);
+                return true;
+            }
+            return false;
+        }
+        let context = &self.view.skill_context;
+        let suggestion = context
+            .advice
+            .suggestion
+            .as_ref()
+            .filter(|_| !context.advice.muted);
+        if let Some(item) = suggestion {
+            if pending.looked_up.as_ref() == Some(&item.id) || !valid_name(&item.skill) {
+                return false;
+            }
+            if self
+                .view
+                .skills
+                .iter()
+                .any(|row| skill_name(row) == Some(item.skill.as_str()))
+            {
+                pending.looked_up = Some(item.id.clone());
+                return false;
+            }
+        } else if pending.listed || context.pinned.is_empty() {
+            return false;
+        }
+        if !self.client.supports("runtime_commands") || self.session.sending.is_some() {
+            return false;
+        }
+        let running = self.view.running;
+        let draft = self.view.working_dir.as_deref().filter(|dir| {
+            self.client.supports(api::DRAFT_SKILLS_CAPABILITY)
+                && Path::new(dir).is_absolute()
+                && !dir.contains('\0')
+        });
+        if running && draft.is_none() {
+            return false;
+        }
+        pending.listed = true;
+        pending.looked_up = suggestion.map(|s| s.id.clone());
+        let id = id.clone();
+        let cwd = draft.map(str::to_owned);
+        let client = self.client.clone();
+        let current = self.current.clone();
+        let generation = self.view.generation;
+        let (tx, rx) = mpsc::channel();
+        pending.metadata = Some(rx);
+        let _ = thread::Builder::new()
+            .name("astra-skill-metadata".into())
+            .spawn(move || {
+                if current.load(Ordering::Acquire) != generation || client.is_closed() {
+                    return;
+                }
+                if !running {
+                    match session_listing(&client, &id) {
+                        Ok(Some(data)) => {
+                            if let Ok(rows) = listing(&data) {
+                                let _ = tx.send(rows);
+                            }
+                            return;
+                        }
+                        Ok(None) => {} // Became busy after the last status event.
+                        Err(_) => return,
+                    }
+                }
+                if let Some(dir) = cwd
+                    && let Ok(rows) = client.list_draft_skills(Some(&dir))
+                {
+                    let _ = tx.send(catalog(rows));
+                }
+            });
+        false
     }
 
     pub(super) fn pin_skill(&mut self, name: String, enabled: bool) -> Result {
@@ -265,6 +392,7 @@ impl Worker {
                 true
             }
         };
+        changed |= self.poll_skill_metadata();
         if let Some(job) = self.session.skills.job.as_ref() {
             let response = match job.try_recv() {
                 Ok(value) => value,
@@ -711,6 +839,9 @@ impl Worker {
 mod session_tool_tests;
 
 #[cfg(test)]
+mod metadata_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
@@ -742,12 +873,15 @@ mod tests {
                 let args = &req["args"];
                 let mut reply = match req["req"].as_str().unwrap() {
                     "hello" => json!({"ev":"hello_ok","version":1,"server":"test","capabilities":[
-                        "sessions","streaming","runtime_commands","skill_message_v1","queued_prompts",
+                        "sessions","streaming","runtime_commands","draft_skills","skill_message_v1","queued_prompts",
                         "queued_prompt_fifo_v1","queued_prompt_active_skill","transcribe_v1","session_tools"]}),
                     "list_tools" => json!({"ev":"tools","session_id":"same","tools":[
                         {"name":"mcp__docs__lookup","description":"Find a page","parameters":{"private":"schema"}},
                         {"name":"read","description":"Read files","parameters":{}}]}),
                     "ping" => json!({"ev":"pong"}),
+                    "list_draft_skills" => json!({"ev":"draft_skills","skills":[
+                        {"name":"inspect","source":"project","package":"pstack","path":"/remote/project/.jcode/skills/inspect/SKILL.md"}
+                    ]}),
                     "runtime_command" if command == "mode" && args[0] == "toggle" && busy => {
                         busy = false;
                         json!({"ev":"error","code":"internal","message":"Session is busy. Retry this runtime command after the current turn."})
@@ -756,7 +890,9 @@ mod tests {
                         assert_eq!(req["session_id"], "same");
                         let data = match command.as_str().unwrap() {
                             "skills" => {
-                                json!({"skills":[{"name":"plan","mode":true,"source":"project"},{"name":"inspect"}],
+                                json!({"skills":[{"name":"plan","mode":true,"source":"project"},
+                                {"name":"quiet","mode":true,"package":"EGM","source":"user","path":"/host/skills/quiet/SKILL.md"},
+                                {"name":"inspect","package":"Poteto","source":"user","path":"/host/skills/inspect/SKILL.md","description":"Review changes"}],
                                 "pinned_skills":pinned,"skill_advice":{"suggestion":{"id":"s","skill":"inspect","is_mode":false,
                                 "reason":"Phase two needs a review."},"mode_states":[{"mode":"quiet","state":"draft","label":"Draft","source":"todo"}]}})
                             }

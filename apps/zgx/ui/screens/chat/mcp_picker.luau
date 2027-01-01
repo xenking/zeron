@@ -74,8 +74,7 @@ local function inventory(snapshot, cached, filter, expanded)
 	return { rows = rows, named = named, size = math.max(size, #groups) }
 end
 
-function M.body(c, limit, body)
-	local filter = ui.use_state("")
+function M.body(c, limit, body, filter)
 	local expanded = ui.use_state({})
 	local function snapshot() return c.j().session_tools or {} end
 	local function context() return c.j().skill_context or {} end
@@ -127,10 +126,6 @@ function M.body(c, limit, body)
 	end
 	return ui.scroll { id = "mcp-scroll", w_full = true, max_h = limit,
 		ui.column { ref = body, w_full = true, shrink = 0, gap = "$zeron.list.gap",
-			ui.show(function() return model:get().size > 7 or query() ~= "" end, function()
-				return ds.TextField { input_id = "mcp-filter", value = filter, icon = "search",
-					placeholder = "Find a server or tool", size = "sm", w_full = true }
-			end),
 			ui.show(function() return status() ~= "" end,
 				ds.Text { status, style = "caption", tone = "secondary", px = "$space.2", py = "$space.1",
 					w_full = true, wrap = true }),

@@ -1,5 +1,7 @@
 -- Jcode context for Zeron's native composer, completion list and inspector.
 local ds = require("@ds")
+local Origin = require("@app/screens/chat/skills_origin")
+local SkillActions = require("@app/screens/chat/skill_actions")
 local M = {}
 
 local glyphs = {
@@ -139,16 +141,20 @@ local function each(get, build, key)
 end
 local function ctx(c) return M.context(c.j()) end
 local function advice(c) return ctx(c).advice or {} end
+function M.owner(s)
+	return s.token and s.token .. "\0" .. (s.j and s.j.session_id or "")
+end
+
 local function attached(s, token)
-	return s.token == token and not s.managed and s.j ~= nil and s.j.online and not s.j.read_only and s.draft ~= nil
+	return token ~= nil and M.owner(s) == token and not s.managed and s.j ~= nil and s.j.online and not s.j.read_only and s.draft ~= nil
 end
 local function current(c, owner) return attached(c.state:peek(), owner) end
-local function owner(c) return c.state:get().token end
+local function owner(c) return M.owner(c.state:get()) end
 
 -- A recommendation belongs to its session, even when another tab suggests
 -- a skill under the same name. The composer and inspector use this gate.
 function M.respond(c, token, id, action)
-	if not current(c, token) then return end
+	if not current(c, token) or c.state:peek().draft.uncertain then return end
 	local j = c.state:peek().j
 	local a = M.context(j).advice or {}
 	if not M.session(j) then return end
@@ -178,7 +184,7 @@ local function catalog(c, query)
 	end
 	-- Merge active state before the catalog. A missing (e.g. project-local)
 	-- entry still needs to be removable, without offering to add it again.
-	if pick then add(pick.skill).suggestion = pick end
+	if selected == "" and pick and pick.id and pick.skill and pick.skill ~= "" then add(pick.skill).suggestion = pick end
 	if selected ~= "" then
 		local item = add(selected)
 		item.selected = true
@@ -199,14 +205,17 @@ local function catalog(c, query)
 		item.available = true
 		item.icon = item.icon or icon or (if mode then "pin" else nil)
 		if type(entry) == "table" then
-			if item.description == "" then item.description = entry.description or "" end
-			if item.source == "" then item.source = entry.source or "" end
+			local info = Origin.info(entry)
+			if item.description == "" then item.description = info.description or "" end
+			if not item.origin then
+				item.origin, item.source, item.path = info.origin, info.label or info.source or "", info.location
+			end
 		end
 	end
 	local filtered = {}
 	for _, item in ipairs(rows) do
 		local reason = if item.suggestion then item.suggestion.reason or "" else ""
-		if query ~= "" and not string.find(string.lower(item.name .. " " .. item.description .. " " .. item.source .. " " .. reason), query, 1, true) then
+		if query ~= "" and not string.find(string.lower(item.name .. " " .. item.description .. " " .. item.source .. " " .. (item.path or "") .. " " .. reason), query, 1, true) then
 			continue
 		end
 		local status = item.status
@@ -257,7 +266,7 @@ local function catalogPanel(c, token)
 		end
 		local function open() return expanded:get() == name end
 		local function hasDetails()
-			return item().description ~= "" or item().source ~= "" or item().phase ~= nil
+			return item().description ~= "" or item().source ~= "" or item().path ~= nil or item().phase ~= nil
 		end
 		local function pinned() return item().pinned or item().draftPin or false end
 		local function headline(button)
@@ -268,6 +277,10 @@ local function catalogPanel(c, token)
 				ui.column { grow = 1, basis = 0, min_w = 0,
 					ui.row { w_full = true, min_w = 0, items = "center", gap = "$space.1",
 						ds.Text { name, weight = "$font.weight.medium", min_w = 0, truncate = true },
+						ui.show(function() return item().origin ~= nil end, function()
+							return ds.Badge { function() return item().origin or "" end, max_w = 98,
+								tooltip = function() return item().source .. (if item().path then "\n" .. item().path else "") end }
+						end),
 						if button then ds.Icon { name = function() return if open() then "alt-arrow-down" else "alt-arrow-right" end,
 							size = 11, color = "$text.tertiary" } else nil,
 					},
@@ -295,17 +308,18 @@ local function catalogPanel(c, token)
 					-- Clearing a draft selection never requires the skill to remain in the catalog.
 					local function label() return if item().draftPin then "Unpin from draft" else "Clear skill" end
 					return ds.IconButton { id = "skill-clear-" .. name, icon = "close", label = label, tooltip = label,
-						size = "sm", disabled = locked, on_click = clear }
+						size = "md", disabled = locked, on_click = clear }
 				end, function()
 					return ui.show(function()
 						return item().available and M.can_once(c.j()) and not item().suggestion
 					end, function()
-						return ds.Button { "Use once", id = "skill-use-" .. name, size = "xs", tone = "ghost",
-							disabled = locked, on_click = function() choose(false) end }
+						return ds.IconButton { id = "skill-use-" .. name, size = "md", icon = "plus",
+							label = "Add /" .. name .. " to next prompt", disabled = locked,
+							on_click = function() choose(false) end }
 					end)
 				end),
 				ui.show(function() return item().change ~= nil end, function()
-					return ds.IconButton { id = "skill-cancel-" .. name, icon = "close", label = "Cancel change", size = "sm",
+					return ds.IconButton { id = "skill-cancel-" .. name, icon = "close", label = "Cancel change", size = "md",
 						disabled = locked, on_click = function()
 							if not blocked(c.state:peek()) and state:peek().change then c.cmd("cancel_pin", { name = name }) end
 						end }
@@ -315,7 +329,7 @@ local function catalogPanel(c, token)
 					end, function()
 						local function label() return (if pinned() then "Unpin " else "Pin ") .. name end
 						return ds.IconButton { id = "skill-pin-" .. name, icon = "pin", label = label, tooltip = label,
-							size = "sm", lit = pinned, disabled = locked, on_click = function() choose(true) end }
+							size = "md", lit = pinned, disabled = locked, on_click = function() choose(true) end }
 					end)
 				end),
 			},
@@ -327,22 +341,21 @@ local function catalogPanel(c, token)
 					ui.show(function() return item().phase ~= nil end, function()
 						return line(function() return item().phase or "" end)
 					end),
-					ui.show(function() return item().source ~= "" end, function()
-						return ds.Text { function() return "Source · " .. item().source end, style = "caption", tone = "tertiary",
-							w_full = true, wrap = true, selectable = true }
+					ui.show(function() return item().source ~= "" or item().path ~= nil end, function()
+						return ds.Text { id = "skill-location-" .. name, function()
+							local v = item()
+							return (if v.source ~= "" then v.source .. (if v.path then " · " else "") else "") .. (v.path or "")
+						end, style = "caption", tone = "tertiary", w_full = true, wrap = true, selectable = true }
 					end),
 				}
 			end),
 			ui.presence(function() return (item().suggestion or {}).id end, function(id)
-				local function answer(action) return function() M.respond(c, token, id, action) end end
-				return ui.column { w_full = true, min_w = 0, px = "$space.2", pb = "$space.1", gap = "$space.1",
-					ds.Text { function() return "Suggested" .. (if item().source ~= "" and not open() then " · " .. item().source else "") end,
-						style = "label", tone = "accent", w_full = true, truncate = true },
+				local function answer(action) M.respond(c, token, id, action) end
+				return ui.column { w_full = true, min_w = 0, pl = 28, pr = "$space.2", pb = "$space.1", gap = "$space.1",
 					line(function() return item().reason end),
-					ui.row { w_full = true, items = "center", justify = "end", gap = "$space.1", flex_wrap = true,
-						ds.Button { "Mute", size = "xs", tone = "ghost", on_click = answer("mute") },
-						ds.Button { "Dismiss", size = "xs", tone = "ghost", on_click = answer("dismiss") },
-						ds.Button { "Queue once", id = "skill-accept", size = "xs", tone = "primary", on_click = answer("accept") },
+					ui.row { w_full = true, items = "center", justify = "between",
+						ds.Text { "Suggested", style = "label", tone = "accent" },
+						SkillActions("skill", name, answer, locked),
 					},
 				}
 			end, { w_full = true }),

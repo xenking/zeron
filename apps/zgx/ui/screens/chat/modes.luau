@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local Menu = require("@ds/menu")
 local Resize = require("@ds/resize_edge")
+local Origin = require("@app/screens/chat/skills_origin")
 local Skills = require("@app/screens/chat/skills")
 
 local function query(text)
@@ -20,13 +21,20 @@ end
 local function items(c,filter)
     local j = c.state:get().j
     local by, rows, seen = {}, {}, {}
-    for _, skill in ipairs(j.skills or {}) do by[Skills.info(skill)] = skill end
+    for _, skill in ipairs(j.skills or {}) do
+        local name = Skills.info(skill)
+        if name then by[name] = skill end
+    end
     local function add(name, group)
-        if seen[name] or name == "off" or not string.find(string.lower(name), filter, 1, true) then return end
+        if not name or seen[name] or name == "off" then return end
+        local info = Origin.info(by[name])
+        local tip = (info.label or "") .. (if info.location then "\n" .. info.location else "")
+        local keywords = tip .. " " .. (info.description or "")
+        if not string.find(string.lower(name .. " " .. keywords), filter, 1, true) then return end
         seen[name] = true
         local _, glyph = Skills.info(by[name] or name)
         table.insert(rows,{name=name, icon=glyph or (if group=="Skills" then "magic-stick" else "pin"),
-            group=group,owner=c.state:get().token,index=#rows+1})
+            origin=info.origin,tip=tip,keywords=keywords,group=group,owner=Skills.owner(c.state:get()),index=#rows+1})
     end
     for _, change in ipairs(Skills.context(j).pending or {}) do add(change.name,"Pending") end
     for _, name in ipairs(pins(c)) do add(name,"Active") end
@@ -66,7 +74,7 @@ return function(c,allowed,actions)
     end)
     local function toggle(row)
         local s = c.state:peek()
-        if not row or s.token~=row.owner or not allowed() or not visible() then return end
+        if not row or Skills.owner(s)~=row.owner or not allowed() or not visible() then return end
         choice:set(row.name)
         changed=true
         if row.group == "Pending" then
@@ -118,8 +126,9 @@ return function(c,allowed,actions)
                         if not last or last.group~=row.group then Menu.Heading {row.group,first=i==1} else nil,
                         Menu.Row {id="mode-"..row.name,icon=row.icon,label=row.name,lit=active,
                             checked=function()return table.find(pins(c),row.name)~=nil end,
+                            trail=if row.origin then {ds.Badge {row.origin,max_w=92,tooltip=row.tip}} else nil,
                             focus_on_press=false,on_click=function()toggle(row)end}}
-                end,{w_full=true,gap="$zeron.list.gap",key=function(r)return r.owner.."/"..r.group.."/"..r.name.."/"..r.index end}),
+                end,{w_full=true,gap="$zeron.list.gap",key=function(r)return r.owner.."/"..r.group.."/"..r.name.."/"..r.tip.."/"..r.index end}),
                 ui.show(function()return #rows:get()==0 end,function()
                     return ds.Text {"No matching modes",style="caption",tone="secondary"}
                 end)}},

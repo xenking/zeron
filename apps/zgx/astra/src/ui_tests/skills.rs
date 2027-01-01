@@ -200,7 +200,8 @@ fn native_skills_show_pending_changes_phase_source_and_complete_advice() {
     for label in [
         "Pin after this turn",
         "Pinned · Testing",
-        "Suggested · project",
+        "Suggested",
+        "Project",
         "The second change has no regression coverage.",
     ] {
         assert!(tree.contains(label), "{label}: {tree}");
@@ -220,7 +221,7 @@ fn native_skills_show_pending_changes_phase_source_and_complete_advice() {
     assert!(app.find("#skill-details-inspect").is_some());
     assert!(app.find("#skill-use-inspect").is_none());
     assert!(app.find("#skill-accept").is_some());
-    assert!(app.tree().contains("Source · project"));
+    assert!(app.tree().contains("Check output"));
     capture(&mut app, "skills-advice-expanded", 1320, 840);
     app.click("#skill-cancel-review");
     app.frames(5);
@@ -270,7 +271,7 @@ fn native_skills_follow_current_advice_and_confirmed_pins() {
     );
     state["j"]["skill_context"]["advice"]["suggestion"] = recommendation("current");
     apply(&mut app, &state);
-    app.click(r#"role:button "Mute""#);
+    app.click(r#"role:button "Mute suggestions""#);
     app.frames(10);
     assert!(
         events
@@ -310,9 +311,9 @@ fn native_skills_search_and_details_stay_compact_and_keep_the_draft() {
     let mut rows = vec![
         json!({"name":"inspect","source":"project","description":"Review changes for regressions."}),
         json!({"name":"plan","mode":true,"description":"Create a plan before changing files."}),
-        json!({"name":"release-notes","source":"workspace","description":format!("Summarize the changes since the last release.\n{}End of instructions.", "Compare commits against the previous tag. ".repeat(12))}),
+        json!({"name":"release-notes","source":"user","package":"pstack","path":"/demo/extensions/pstack/release-notes/SKILL.md","description":format!("Summarize the changes since the last release.\n{}End of instructions.", "Compare commits against the previous tag. ".repeat(12))}),
         json!({"name":"release-notes","source":"duplicate"}),
-        json!({"name":"code-review","description":"Review changed files and identify missing tests."}),
+        json!({"name":"code-review","source":"project","package":"EGM","description":"Review changed files and identify missing tests."}),
         json!({"name":"write-docs","description":"Update public guides and examples."}),
         json!({"name":"debug","description":"Trace an error to its source."}),
     ];
@@ -333,6 +334,8 @@ fn native_skills_search_and_details_stay_compact_and_keep_the_draft() {
         "{tree}"
     );
     for noise in [
+        "Use once",
+        "Queue once",
         "No confirmed session modes",
         "Available skills",
         "duplicate",
@@ -353,8 +356,11 @@ fn native_skills_search_and_details_stay_compact_and_keep_the_draft() {
     app.click("#skill-title-release-notes");
     app.frames(18);
     assert!(app.bounds("#skill-details-release-notes").height > 70.);
-    assert!(app.tree().contains("Source · workspace"));
     capture(&mut app, "skills-details", 1320, 840);
+    assert_eq!(
+        app.text("#skill-location-release-notes"),
+        "pstack · User · /demo/extensions/pstack/release-notes/SKILL.md"
+    );
     app.click("#skill-title-release-notes");
     app.frames(10);
     assert!(app.find("#skill-details-release-notes").is_none());
@@ -370,6 +376,12 @@ fn native_skills_search_and_details_stay_compact_and_keep_the_draft() {
     assert!(app.find("#skill-row-code-review").is_some());
     assert_eq!(top, app.bounds("#skills-search").y);
     capture(&mut app, "skills-filtered", 1320, 840);
+    for filter in ["PSTACK", "extensions/pstack"] {
+        app.fill("#skills-search", filter);
+        app.frames(12);
+        assert!(app.find("#skill-row-release-notes").is_some());
+        assert!(app.find("#skill-row-code-review").is_none());
+    }
     app.fill("#skills-search", "unknown-skill");
     app.frames(12);
     assert!(app.tree().contains("No matching skills"));

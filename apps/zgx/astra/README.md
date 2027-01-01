@@ -256,15 +256,16 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   a folder only updates future messages. Click a branch or the change
   count to choose a repository. The main working folder stays unchanged.
 * Click the model below the composer. The selected row shows the effort
-  levels and speeds supported by that route. Choose **1×** for standard
-  speed, one bolt for Fast or two for Super Fast. In the toolbar, the
+  levels and speeds supported by that route. One bolt selects Fast, two
+  select Super Fast. Click the active bolt again for standard speed. In the toolbar, the
   effort icon and active bolts open separate menus. Standard hides the bolts.
   If the provider reports a different speed for the last reply, hover
   over the bolt to see it. An unverified tier may cost extra. Availability
   depends on the selected model and credential. The paired Jcode server
   restores the speed from this chat when you reconnect. Older servers
   may show Standard after a restart even when acceleration is still active.
-  Select **Routing & limits** to inspect the active route and limit windows.
+  Select **Routing & limits** to inspect account quotas in the same menu.
+  **In use** marks the serving account. **Pinned** indicates a manual choice.
   Search by account or provider. Quota cards include accounts that cannot
   serve the selected model. Only compatible routes can be selected.
   **Auto account** releases a pinned account for this chat. Use **Refresh
@@ -378,12 +379,19 @@ justrust test --local="Native macOS windows" --locked --rerun --bin astra -- stu
   to inspect local MCP configuration and cached schema data. Explicit refresh
   and resource requests may start the configured server. Review its
   command and the resource before enabling it or attaching bytes.
-* **Skills** keeps the search field above a scrolling catalog. Select a name
-  to expand its description and source. The pin applies to the session.
-  **Use once** applies to the next message. A suggested skill appears in a
-  single line by the editor. Click its name for the reason and mute option,
-  choose **Queue once** to run it, or dismiss it with ×. In Skills, choose
-  **Resume skill suggestions** to undo mute for this session.
+* In Skills, Modes and MCP, the arrow beside search takes you back to
+  **Add**. Skills show the package or source reported by this session's
+  host. Search by name, package, path or description. Expand a name in
+  **Skills** for its description and location. The plus applies it to the
+  next prompt. The pin applies to the session.
+* Hover over a skill suggestion above the draft to read the reason.
+  The play button applies it to the next message. Dismiss it with × or
+  mute suggestions for this session. **Resume skill suggestions** in
+  **Skills** turns them back on.
+* Expand a tool to see its input and output. Batch results appear with
+  the corresponding calls when the boundaries are unambiguous. Otherwise
+  the combined result stays available. Select **JSON** on a task list for
+  the complete report. Right-click an output for the original text.
 * In the model picker, the highlighted row includes the available reasoning
   levels, speeds and favorite star. Hover a symbol for its name. Persistent
   reasoning has a separate duration editor when the server offers one.
@@ -511,9 +519,12 @@ ZGX_OFFSCREEN=1 ZGX_NO_ACTIVATE=1 ZGX_CLIPBOARD=memory justrust test --local="Na
 
 | Fixture | Check before shipping |
 | --- | --- |
-| `skill-hint-1320`, `skill-hint-664`, `skill-hint-overflow` | Queue once, dismiss, and open the reason next to the draft. A suggestion or pending pin never counts as an alert. A real error takes priority. Change tabs between pointer down and up without accepting either suggestion. |
+| `skill-hint-1320`, `skill-hint-664`, `skill-hint-overflow` | Apply, dismiss or mute a suggestion and inspect the reason above the draft. A suggestion or pending pin never counts as an alert. A real error takes priority. Change tabs between pointer down and up without accepting either suggestion. |
 | `skills-advice`, `skills-advice-expanded`, `skills-catalog`, `skills-filtered`, `skills-search-narrow`, `skills-details`, `skills-draft` | Keep search fixed, filter by description, and expand a row for its complete text. Each skill and its primary action appear once. Check pin, cancel, mute and resume. Retain typed drafts and distinguish a single use from a confirmed pin. |
 | `picker-inline`, `picker-inline-narrow`, `picker-inline-compact`, `picker-inline-switched`, `model-astra` | At 1320, 760 and 664 px the highlighted model has one centered row and no checkmark. Keep icons, speed and star independently clickable. With the filter active, an external selection moves the controls to the new row. Collapse the effort label as space runs out. Check the duration field only for Persistent. |
+| `composer-skills`, `composer-modes`, `composer-mcp` | Check Back next to search, package badges, keyboard return and preservation of the draft. |
+| `picker-fast-only`, `picker-fast-on`, `picker-ultrafast-on`, `picker-limits`, `picker-routing-pinned` | Toggle each supported speed off. Verify account status and limits, refresh without moving the menu and return to the filtered model list. |
+| `tool-source-shell-js`, `tool-batch-json`, `tool-todo-list`, `tool-todo-json` | Check highlighted code and JSON, original clipboard text, nested results, long numbers, task status and extra sections. |
 | `tabs-compact-hover`, `tabs-status-hover` | Keep the leading icon visible. Close appears on the right on hover, after any status. Compare neighbor positions and spacing with idle tabs. Only a clipped title fades at its right edge and the final letters become visible when scrolling ends. |
 | `history-folded`, `history-unfolded` | Reopen existing history in both modes. Full lists work in order. Clean offers one disclosure. The final answer appears once. Switching modes preserves the draft and reading position. |
 | `deliverable-full`, `deliverable-clean` | Switch Full → Clean → Full → Clean with an Ask, tools on both sides, a file link, later checks and a second answer. Repeat with a home-relative path in inline code. The decision, file, follow-up and draft survive every switch. Reopening work restores calls in their original positions. |

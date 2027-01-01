@@ -42,7 +42,7 @@ local function legacy(raw)
 end
 
 local function preview(raw, ref)
-    if not ref then return raw end
+    if not ref or not ref.bytes or not ref.handle then return raw end
     local first, rest = string.match(raw, "^([^\n]+)\n?(.*)$")
     local prefix = "Result stored (" .. ref.bytes .. " bytes)"
     if first == prefix .. ". Use read_result." then
@@ -66,56 +66,30 @@ local function clean(text)
     return string.sub(text, 1, last)
 end
 
--- Keep strings (especially commands and scripts) literal. An object or a
--- selected JSON record is a list of fields, not a second encoded JSON string.
-local function describe(value, depth)
-    if type(value) ~= "table" then return tostring(value) end
-    if depth >= 8 then return "…" end
-    local keys, parts = {}, {}
-    for k in pairs(value) do table.insert(keys, k) end
-    if #keys == 0 then return "Empty" end
-    table.sort(keys, function(a, b)
-        if type(a) == "number" and type(b) == "number" then return a < b end
-        return tostring(a) < tostring(b)
-    end)
-    for _, k in ipairs(keys) do
-        local v = describe(value[k], depth + 1)
-        local label = if type(k) == "number" then k .. "." else tostring(k)
-        if type(value[k]) == "table" or string.find(v, "\n", 1, true) then
-            table.insert(parts, label .. "\n  " .. string.gsub(v, "\n", "\n  "))
-        else
-            table.insert(parts, label .. "  " .. v)
-        end
-    end
-    return table.concat(parts, "\n")
+-- Only unwrap the server's stored-result transport. Leave ordinary JSON
+-- intact for the viewer, including key order and numbers wider than a double.
+local function encode(value)
+    local ok, text = pcall(ui.json.encode, value)
+    return if ok then text else nil
 end
 
 local function page(text, name, input)
-    if name == "read" or not string.match(text, "^%s*[{%[]") then return text end
-    local envelope = name == "read_result" or name == "batch" or string.match(text, '^%s*{%s*"items"%s*:')
-    if #text > 65536 then
-        return if envelope then "Result too large for preview" else text
-    end
+    if name ~= "read_result" or not string.match(text, "^%s*{") or #text > 65536 then return text end
     local data = decode(text)
-    if not data then
-        return if envelope and string.match(text, '^%s*{%s*"') then "Partial result" else text
+    if not data then return text end
+    if data.encoding == "base64" and type(data.bytes) == "number" and type(data.offset) == "number" then
+        return data.bytes .. " bytes at offset " .. data.offset .. " · Binary data available in the original"
     end
-    if name == "read_result" then
-        if data.encoding == "base64" and type(data.bytes) == "number" and type(data.offset) == "number" then
-            return data.bytes .. " bytes at offset " .. data.offset .. " · Binary data available in the original"
-        end
-        if type(data.hint) == "string" then return data.hint end
-        if data.value ~= nil then return describe(data.value, 0) end
-    end
-    if type(data.items) == "table" and (name == "read_result" or name == "exec" or name == "codemode") then
-        -- An arbitrary script can also return a field called "items". Only
-        -- unwrap the page shape without discarding any other script output.
+    if type(data.value) == "string" and not data.items then return data.value end
+    if data.value ~= nil then return text end
+    if type(data.hint) == "string" and not data.items then return data.hint end
+    if type(data.items) == "table" then
         for key in pairs(data) do
-            if key ~= "items" and key ~= "next_offset" then return describe(data, 0) end
+            if key ~= "items" and key ~= "next_offset" then return text end
         end
         local kind = if type(input) == "table" and type(input.select) == "table" then input.select.kind else nil
         if #data.items == 0 and name == "read_result" then return "No matching items" end
-        if kind == "json" then return describe(data.items, 0) end
+        if kind == "json" then return text end
         local lines = {}
         for i, part in ipairs(data.items) do
             if type(part) == "string" then
@@ -124,34 +98,42 @@ local function page(text, name, input)
             elseif type(part) == "table" and type(part.line) == "number" and type(part.preview) == "string" then
                 table.insert(lines, (part.line + 1) .. "  " .. part.preview .. "\n")
             else
-                return describe(data.items, 0)
+                return text
             end
         end
         if #lines > 0 then return table.concat(lines) end
     end
-    return describe(data, 0)
+    return text
 end
 
-function M.arguments(name, args, inline)
+local function language(name, field)
+    if field == "command" or field == "cmd" or name == "bash" or name == "shell" then return "shell" end
+    if name == "codemode" or name == "exec" or name == "desktop" or field == "js"
+        or name == "node_repl" or string.match(name or "", "^node_repl%.") then return "javascript" end
+    return nil
+end
+
+function M.arguments(name, args, inline, nestedInputs)
     if type(args) ~= "table" then
-        if type(args) ~= "string" or string.match(args, "^%s*[{%[]") then return "" end
-        return args
+        local raw = if type(args) == "string" then args else ""
+        return {text=raw, language=language(name)}
     end
-    local fields, code = {}, nil
-    for k, v in pairs(args) do
-        if name == "batch" and k == "tool_calls" then continue end
-        if name == "read_result" and k == "handle" then continue end
-        if inline and k == "intent" then continue end
-        if type(v) == "string" and (k == "code" or k == "script" or k == "source"
-            or k == "js" or k == "command" or k == "cmd") and not code then
-            code = v
-        else
-            fields[k] = v
+    local fields, code, lang = {}, nil, nil
+    for _, key in ipairs({"code", "script", "source", "js", "command", "cmd"}) do
+        if type(args[key]) == "string" and args[key] ~= "" then
+            code, lang = key, language(name, key)
+            break
         end
     end
-    local rest = if next(fields) then describe(fields, 0) else ""
-    if not code or code == "" then return rest end
-    return if rest == "" then code else code .. "\n\n" .. rest
+    for k, v in pairs(args) do
+        if nestedInputs and k == "tool_calls" then continue end
+        if name == "read_result" and k == "handle" then continue end
+        if inline and k == "intent" then continue end
+        if k ~= code then fields[k] = v end
+    end
+    local rest = if next(fields) then encode(fields) or "" else ""
+    if not code then return {text=rest} end
+    return {text=args[code], language=lang, options=rest, source=args[code]}
 end
 
 -- The Jcode batch renderer emits the original dispatch order followed by
@@ -177,7 +159,7 @@ local function batchSections(raw, steps)
 end
 
 local function batchInput(args)
-    if type(args) ~= "table" or type(args.tool_calls) ~= "table" or #args.tool_calls > 10 then return {} end
+    if type(args) ~= "table" or type(args.tool_calls) ~= "table" or #args.tool_calls > 128 then return {} end
     local list = {}
     for i, req in ipairs(args.tool_calls) do
         if type(req) ~= "table" or type(req.tool or req.name) ~= "string" then return {} end
@@ -202,9 +184,6 @@ local function batch(info, args, body)
     local steps = if #recorded > 0 then recorded else requested
     local sections = if complete then batchSections(body, steps) else nil
     local result = {}
-    if not sections and string.match(body, "^%-%-%- %[%d+%] ") then
-        body = "Combined result · Individual outputs could not be matched."
-    end
     for i, step in ipairs(steps) do
         local x = table.clone(step)
         if matched then
@@ -215,7 +194,7 @@ local function batch(info, args, body)
         x.requested = not sections and #recorded == 0
         result[i] = x
     end
-    return result, if sections then "" else body
+    return result, (if sections then "" else body), #requested > 0 and (#recorded == 0 or matched)
 end
 
 -- read.rs labels successful vision results with the original path. The
@@ -240,10 +219,11 @@ local function wrapperBody(body, info, stored, nested)
     if string.match(body, "^console:\n") then
         body = string.sub(body, 10)
         body = string.gsub(body, "\n\n?result: undefined\n?$", "")
-        body = string.gsub(body, "\n\nresult:\n", "\n\n", 1)
+        body = string.gsub(body, "^(.*)\n\nresult:\n", "%1\n\n", 1)
     elseif string.match(body, "^result:\n") then
         body = string.sub(body, 9)
-    elseif string.match(body, "^result: undefined\n?$") then body = "" end
+    elseif string.match(body, "^result: undefined\n?$") then body = ""
+    elseif string.match(body, "^result: +[{%[]") then body = string.gsub(body, "^result: +", "") end
     return body, nested
 end
 
@@ -251,21 +231,27 @@ function M.display(row, name, stored, args, media)
     local detail = row.detail or {}
     local info = detail.receipts or detail.tool or {}
     local body, nested = stored or M.body(row), info.codemode_calls or {}
+    local nestedInputs = false
+    if not stored then body = preview(body, row.result_ref) end
     if name == "batch" then
-        nested, body = batch(info, args, body)
+        nested, body, nestedInputs = batch(info, args, body)
     elseif name == "codemode" or name == "exec" or name == "desktop" then
         body, nested = wrapperBody(body, info, stored, nested)
+        -- The descriptor can also appear inside console output.
         if not stored then body = preview(body, row.result_ref) end
     end
     local images, steps = {}, {}
     for i, original in ipairs(nested) do
         local step = table.clone(original)
         local text = step.output or ""
+        if step.tool == "codemode" or step.tool == "exec" or step.tool == "desktop" then
+            text = wrapperBody(text, step, false, {})
+        end
         if step.tool == "read" then step.image = imageInfo(text) end
         if step.image then
             table.insert(images, step.image)
             step.output = nil
-        elseif text ~= "" then
+        elseif step.output then
             step.output = clean(page(text, step.tool, step.input))
         end
         steps[i] = step
@@ -291,7 +277,7 @@ function M.display(row, name, stored, args, media)
     if bound then
         for i, entry in ipairs(images) do entry.index = i end
     end
-    return {text=clean(page(body, name, args)), calls=steps, image=image, bound=bound}
+    return {text=clean(page(body, name, args)), name=name, calls=steps, nestedInputs=nestedInputs, image=image, bound=bound}
 end
 
 return M

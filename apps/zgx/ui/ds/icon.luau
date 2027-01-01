@@ -76,6 +76,7 @@ export type Name =
 	| "palette-search"
 	| "split-columns"
 	| "volume-loud"
+	| "volume-mute"
 	| "moon"
 	| "sun"
 	| "terminal"

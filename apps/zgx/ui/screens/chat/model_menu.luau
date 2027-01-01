@@ -46,12 +46,13 @@ end
 -- Each list is the server's offer for the selected route. A model switch
 -- can revoke an item between pointer down and pointer up.
 function M.choose(c, kind, value)
+	if not c.active() then return end
 	local j = c.j()
 	if Routes.blocked(j) then return end
 	if kind == "effort" and value ~= j.effort and table.find(Routes.efforts(j), value) then
 		c.cmd("effort", { effort = value })
-	elseif kind == "speed" and value ~= j.speed and table.find(Routes.speeds(j), value) then
-		c.cmd("speed", { mode = value })
+	elseif kind == "speed" then
+		Routes.choose_speed(c, value)
 	end
 end
 
@@ -94,7 +95,7 @@ function M.duration(c, prefix)
 			return live and minutes and minutes >= live.min_minutes and minutes <= live.max_minutes
 		end
 		local function choose(minutes)
-			if valid(minutes) and minutes ~= budget().minutes then
+			if c.active() and valid(minutes) and minutes ~= budget().minutes then
 				c.cmd("persistent_budget", { minutes = minutes })
 			end
 		end
@@ -151,17 +152,17 @@ end
 
 local function levels(c)
 	local function efforts() return Routes.efforts(c.j()) end
-	local function speeds() return Routes.speeds(c.j()) end
+	local function speeds() return Routes.speed_toggles(c.j()) end
 	local function bg(selected)
 		return function() return if selected() then "$zeron.menu.selected" else "#00000000" end
 	end
 	local function label_fits()
-		local count = #efforts() + (if Routes.show_speed(c.j()) then #speeds() else 0)
+		local count = #efforts() + #speeds()
 		-- Leave room for the model name, its logo, the star and the label
 		-- before spending 24px plus a 2px gap per offered setting.
-		return picker_width() - source_width() - count * 26 >= 288
+		return picker_width() - source_width() - count * 26 >= 298
 	end
-	return ui.show(function() return not Routes.blocked(c.j()) and (#efforts() > 0 or Routes.show_speed(c.j())) end, function()
+	return ui.show(function() return not Routes.blocked(c.j()) and (#efforts() > 0 or #speeds() > 0) end, function()
 		return ui.row { id = "model-picker-controls", h = 24, shrink = 0, items = "center", gap = "$space.2",
 			ui.each(ui.computed(efforts), function(value)
 				local function selected() return (c.j().effort or "default") == value end
@@ -176,21 +177,22 @@ local function levels(c)
 						ui.text { name, color = "$text.primary" }),
 				}
 			end, { key = function(v) return v end, direction = "row", items = "center", gap = 2 }),
-			ui.show(function() return #efforts() > 0 and Routes.show_speed(c.j()) end,
+			ui.show(function() return #efforts() > 0 and #speeds() > 0 end,
 				ui.div { w = 1, h = 14, bg = "$border" }),
-			ui.show(function() return Routes.show_speed(c.j()) end, function()
+			ui.show(function() return #speeds() > 0 end, function()
 				return ui.each(ui.computed(speeds), function(mode)
 					local function selected() return (c.j().speed or "standard") == mode end
 					local name = M.speedName(mode)
 					return ds.Button {
 						id = "model-picker-" .. mode, label = "Speed · " .. name,
-						tooltip = function() return if Routes.unverified(c.j(), mode)
-							then name .. " · Paid, eligibility unverified" else "Speed · " .. name end,
-						size = "xs", icon = true, shrink = 0, tone = "ghost", role = "radio", checked = selected, bg = bg(selected),
+						tooltip = function()
+							if selected() then return "Turn off " .. name end
+							return if Routes.unverified(c.j(), mode)
+								then name .. " · Paid, eligibility unverified" else "Turn on " .. name
+						end,
+						size = "xs", icon = true, shrink = 0, tone = "ghost", role = "checkbox", checked = selected, bg = bg(selected),
 						on_click = function() M.choose(c, "speed", mode) end,
-						if mode == "standard" then ui.text { "1×", color = function()
-							return if selected() then "$text.primary" else "$text.secondary" end }
-						else ds.Icon { name = M.bolt(mode), size = 16,
+						ds.Icon { name = M.bolt(mode), size = 16,
 							color = function() return if selected() then "$warning" else "$text.secondary" end },
 					}
 				end, { key = function(v) return v end, direction = "row", gap = 2, items = "center" })
@@ -199,7 +201,7 @@ local function levels(c)
 	end)
 end
 
-local function sources(current, starred, models, input, limit, height)
+local function sources(current, starred, models, input, limit, height, open_routes)
 	local search, focused, cursor = ui.use_state(""), ui.use_state(false), ui.use_state(nil)
 	local refs = {}
 	local catalog = require("@app/screens/chat/store").catalog
@@ -242,7 +244,11 @@ local function sources(current, starred, models, input, limit, height)
 		if models:peek() then models:peek():focus() end
 	end
 	local function keys(e)
-		if e.key == "Tab" then choose(nil) return true end
+		if e.key == "Tab" then
+			if e.shift and open_routes() then return true end
+			choose(nil)
+			return true
+		end
 		local items = matching:peek()
 		local i = position(items, cursor:peek())
 		if e.key == "Enter" then
@@ -330,6 +336,7 @@ end
 
 function M.browser(c)
 	local source_height = ui.use_state(0)
+	local routing = ui.use_state(false)
 	local preferences = ui.computed(function() return Routes.preferences(c.state:get()) end)
 	local function preference(id, source)
 		local group = preferences:get()[id]
@@ -365,6 +372,7 @@ function M.browser(c)
 		controls = function() return levels(c) end,
 		details = function() return M.duration(c, "model") end,
 		resize = { id = "model-resize", label = "Resize model list", chrome = 100,
+			enabled = function() return not routing:get() end,
 			side_height = function() return source_height:get() end },
 		width = picker_width,
 		enabled = enabled,
@@ -380,7 +388,7 @@ function M.browser(c)
 			if c.active() then Routes.toggle_star(preference(id, source)) end
 		end,
 		pick = function(id, source)
-			if not enabled(id, source) then return true end
+			if not c.active() or not enabled(id, source) then return true end
 			if string.sub(source, 1, 8) ~= "account/" then return false end
 			local j = c.j()
 			local r = account_route(j, id, source)
@@ -388,9 +396,27 @@ function M.browser(c)
 			return true
 		end,
 		frame = function(list, source, starred, close, models, input, limit)
-			return ui.column { w_full = true,
+			local panel = ui.ref()
+			local height
+			ui.on_cleanup(function() routing:set(false) end)
+			local function open_routes()
+				if not c.can_route() or not c.active() then return false end
+				height = panel.height or 294
+				routing:set(true)
+				c.cmd("models")
+				return true
+			end
+			local function back()
+				routing:set(false)
+				ui.after(0, function() if c.active() and models:peek() then models:peek():focus() end end)
+				return true
+			end
+			ui.effect(function()
+				if routing:get() and not c.can_route() then back() end
+			end)
+			local contents = ui.column { id = "model-picker-page", ref = panel, w_full = true,
 				ui.row { w_full = true, items = "stretch",
-					sources(source, starred, models, input, limit, source_height),
+					sources(source, starred, models, input, limit, source_height, open_routes),
 					ui.div { w = 1, bg = "$border.subtle", shrink = 0 },
 					ui.column { grow = 1, min_w = 0, basis = 0, list },
 				},
@@ -399,10 +425,7 @@ function M.browser(c)
 						ui.div { w_full = true, p = "$space.1",
 							ds.Button { id = "model-picker-account", label = "Routing & limits", tone = "ghost",
 								w_full = true, justify = "start", gap = "$space.2", size = "sm",
-								on_click = function()
-									close()
-									c.open_routes:add(1)
-								end,
+								on_click = open_routes,
 								ds.Icon { name = "routing", size = 15 },
 								ui.text { "Routing & limits", color = "$text.primary" },
 								ui.div { grow = 1 },
@@ -411,6 +434,12 @@ function M.browser(c)
 							},
 						},
 					}
+				end),
+			}
+			return ui.column { w_full = true,
+				ui.show(function() return not routing:get() end, contents),
+				ui.show(function() return routing:get() end, function()
+					return c.route_page(back, close, height)
 				end),
 			}
 		end,

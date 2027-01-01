@@ -38,7 +38,7 @@ return function(c, allowed, pins, catalog, actions)
 		return rows
 	end
 
-	local function skills(page, active, close, place)
+	local function skills(page, active, close, place, navigation)
 		local mode = page == "Modes"
 		local value = ui.use_state(nil)
 		local function choose(name, alt)
@@ -61,7 +61,9 @@ return function(c, allowed, pins, catalog, actions)
 		end
 		return Dropdown {
 			embedded = true, keep_open = true, placement = place,
-			resize = {id = "skills-resize", label = "Resize " .. page, chrome = 98},
+			resize = {id = "skills-resize", label = "Resize " .. page},
+			search_leading = navigation.back, on_escape = navigation.escape,
+			tab_target = navigation.previous, search_ref = navigation.search,
 			label = page, search = if mode then "Find a mode" else "Find a skill", value = value,
 			items = function()
 				local list = {}
@@ -69,7 +71,8 @@ return function(c, allowed, pins, catalog, actions)
 					if (row.group ~= "Skills") ~= mode then continue end
 					local pending, pinned = row.group == "Pending", row.group == "Active"
 					local replace = not j().session_id and c.skill:get() ~= "" and c.skill:get() ~= row.name
-					table.insert(list, {value = row.name, label = row.name, icon = row.icon,
+					table.insert(list, {value = row.name, label = row.name, icon = row.icon, keywords = row.keywords,
+						badge = row.origin, badge_tip = row.tip,
 						icon_color = if pinned then "$accent" else nil,
 						tag = if pending then "Cancel pending" elseif replace then "Replace" else nil,
 						disabled = not pending and (if mode then not has("runtime_commands") else not Skills.can_once(j()))})
@@ -77,9 +80,12 @@ return function(c, allowed, pins, catalog, actions)
 				return list
 			end,
 			trailing_item = function(item)
-				return Menu.check(function()
-					return if mode then table.find(pins(c), item.value) ~= nil else c.skill:get() == item.value and not c.pinned:get()
-				end)
+				return ui.row { items = "center", gap = "$space.1", shrink = 0,
+					if item.badge then ds.Badge { item.badge, max_w = 84, tooltip = item.badge_tip } else nil,
+					Menu.check(function()
+						return if mode then table.find(pins(c), item.value) ~= nil else c.skill:get() == item.value and not c.pinned:get()
+					end),
+				}
 			end,
 			on_choose = function(name) choose(name, false) end,
 			on_alt_choose = function(name) choose(name, true) end,
@@ -93,7 +99,7 @@ return function(c, allowed, pins, catalog, actions)
 		local view = { j = j, active = active, cmd = c.cmd, has = has }
 		local page = ui.use_state("Add")
 		local function choose(value)
-			if owner ~= scope() then return end
+			if not owner or owner ~= scope() then return end
 			if value == "attach" then close() actions.attach() return end
 			if not active() then return end
 			if value == "Modes" or value == "Skills" then
@@ -135,21 +141,43 @@ return function(c, allowed, pins, catalog, actions)
 						on_choose = choose,
 					}
 				end
-				local function mcp()
-					local body = ui.ref()
+				local previous, search = ui.ref(), ui.ref()
+				local function goBack()
+					page:set("Add")
+					return true
+				end
+				local function escape()
+					-- Modes opened directly from the pinned icons has no parent on the stack.
+					if not primary and name == "Modes" then close() return true end
+					return goBack()
+				end
+				local function navigate(e, target)
+					if e.key == "Escape" then return escape() end
+					if e.key == "Tab" and target:peek() then target:peek():focus() return true end
+					return false
+				end
+				local back = ds.IconButton {
+					id = "composer-menu-back", icon = "arrow-left", label = "Back to Add", ref = previous,
+					size = "sm", tone = "bar", on_click = goBack,
+					on_key = function(e) return navigate(e, search) end,
+				}
+				if name == "MCP" then
+					local body, filter = ui.ref(), ui.use_state("")
 					local edge = Resize.new {
 						id = "mcp-resize", label = "Resize MCP", min = 100, initial = function() return 266 end,
 						max = function() return Resize.maxHeight(54) end,
 						content = function() return body.height or 0 end, lower = function() return place.side == "bottom" end,
 					}
-					return ui.div { relative = true, p = "$space.1", w_full = true, MCP.body(view, edge.limit, body), edge.handle }
+					return ui.column { relative = true, w_full = true,
+						require("@ds/menu_search")(back, { id = "mcp-filter", ref = search, value = filter,
+							on_key = function(e) return navigate(e, previous) end,
+							label = "Find a server or tool", placeholder = "Find a server or tool" }),
+						Menu.Rule {},
+						ui.column { p = "$space.1", w_full = true, MCP.body(view, edge.limit, body, filter) },
+						edge.handle,
+					}
 				end
-				return ui.column { w_full = true,
-					ui.row { w_full = true, items = "center", pl = "$space.3", pr = "$space.1", h = 32,
-						ds.Text { name, weight = "$font.weight.semibold", grow = 1 },
-						ds.IconButton { icon = "close", label = "Close", size = "sm", tone = "bar", on_click = close } },
-					if name == "MCP" then mcp() else skills(name, active, close, place),
-				}
+				return skills(name, active, close, place, { back = back, previous = previous, search = search, escape = escape })
 			end)
 		end
 		return ui.popover(Menu.panel {
@@ -210,10 +238,13 @@ return function(c, allowed, pins, catalog, actions)
 			if #out == 0 then push("plus") end
 			return out
 		end
-		return ui.show(function()
-			return #pins(c) > 0 or pending() ~= nil or (Skills.available(j()) and view.width() >= 400)
-		end, function()
-			return popup(scope(), view.place, function(toggle, open)
+		return ui.presence(function()
+			if #pins(c) > 0 or pending() ~= nil or (Skills.available(j()) and view.width() >= 400) then
+				return scope()
+			end
+			return nil
+		end, function(owner)
+			return popup(owner, view.place, function(toggle, open)
 				local function name() return pins(c)[1] or "" end
 				local function show_name()
 					if #pins(c) ~= 1 or pending() then return false end

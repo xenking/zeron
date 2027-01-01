@@ -90,6 +90,23 @@ function M.show_speed(j)
     return #choices > 1 or (#choices == 1 and choices[1] ~= (j.speed or "standard"))
 end
 
+-- Standard is the off state of either paid tier. Use the runtime offer
+-- for this model and account, never the union of all catalog routes.
+function M.speed_toggles(j)
+    local modes = {}
+    for _, mode in ipairs(M.speeds(j)) do
+        if mode == "fast" or mode == "ultrafast" then table.insert(modes, mode) end
+    end
+    return modes
+end
+
+function M.choose_speed(c, value)
+    local j = c.j()
+    if M.blocked(j) or not table.find(M.speeds(j), value) then return end
+    local mode = if value == j.speed then "standard" else value
+    if mode ~= (j.speed or "standard") then c.cmd("speed", { mode = mode }) end
+end
+
 function M.can_switch(j)
     return not j.running or not j.session_id or table.find(j.capabilities or {}, "queued_model_switch_v1") ~= nil
 end
@@ -338,10 +355,10 @@ function M.picker(j,model)
         if row.ambiguous and row.route then row.name ..= " · "..Accounts.method(row.route.api_method) end
         row.key=if row.route then Accounts.source(j,row.route).."/"..row.id else "unavailable/"..row.id
         local pin=j.route_pin
-        row.pinned=if pin then pin.account==row.id and row.route and pin.api_method==row.route.api_method
-                    and pin.provider==row.route.provider
-            else j.pending_account==row.id and row.route and j.pending_provider==row.route.provider
-                    and j.pending_api_method==row.route.api_method
+        row.pinned=if pin then pin.account==row.id and (not row.route or (pin.api_method==row.route.api_method
+                    and pin.provider==row.route.provider))
+            else j.pending_account==row.id and (not row.route or (j.pending_provider==row.route.provider
+                    and j.pending_api_method==row.route.api_method))
         row.active=serving(j,row.id)
         row.plan=if row.id==choice.pending then "Pending"
             elseif row.pinned and pin and pin.scope=="server" then "Server"
@@ -590,14 +607,15 @@ function M.models(c)
                             return title(function()return "Effort · "..(c.j().effort or "Default")end)
                         end),each(efforts,function(e)
                             return c.button(e,function()c.cmd("effort",{effort=e})end,"secondary")
-                        end),ui.show(function()return #c.j().speed_options>0 end,function()
-                            return title(function()return "Speed · "..(c.j().speed or "Default")end)
-                        end),each(function()return c.j().speed_options end,function(v)
-                            return column(ds.Button {v.mode,label=v.mode,size="sm",tone="secondary",
-                                disabled=function()return not table.find(M.speeds(c.j()), v.mode) end,
-                                on_click=function()if table.find(M.speeds(c.j()), v.mode) then c.cmd("speed",{mode=v.mode})end end},
-                                if v.reason then text(v.reason) else nil)
-                        end,function(v)return v.mode.."/"..v.availability end))
+                        end),each(function()return M.speed_toggles(c.j()) end,function(mode)
+                            local name = if mode=="fast" then "Fast" else "Super Fast"
+                            return ds.Button {label=mode,size="sm",tone="secondary",
+                                on_click=function()M.choose_speed(c, mode)end,
+                                ui.text {function()
+                                    if c.j().speed == mode then return "Turn off "..name end
+                                    return if M.unverified(c.j(), mode) then name.." · Paid, eligibility unverified" else name
+                                end}}
+                        end,function(mode)return mode end))
                     end))
             end,function(r)return pref(r).key.."/"..(r.account or "").."/"..tostring(r.available)end)},
         })

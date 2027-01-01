@@ -25,7 +25,8 @@ fn composer_plus_keeps_all_actions_and_never_nests_another_mcp_picker() {
         {"name":"Review","mode":true, "icon":"eye"},
         {"name":"Debug","mode":true, "icon":"bug"},
         {"name":"Concise","mode":true},
-        {"name":"Inspect","mode":false}
+        {"name":"Inspect","mode":false, "package":"EGM", "source":"user"},
+        {"name":"review-artifacts","mode":false, "package":"pstack", "source":"project", "path":"/demo/skills/reviewer/SKILL.md", "description":"Check deliverables"}
     ]);
     state["j"]["skill_context"]["pinned"] = json!(["Plan", "Review", "Debug"]);
     state["j"]["session_tools"] = json!({"count":3, "failed":["Mail"],"tools":[
@@ -53,7 +54,7 @@ fn composer_plus_keeps_all_actions_and_never_nests_another_mcp_picker() {
         assert_eq!(app.error(), None);
         assert!(!app.shown(FILE) && !app.shown(MCP));
         assert_eq!(app.shown(r#"role:option "Plan""#), action == MODES);
-        assert_eq!(app.shown(r#"role:option "Inspect""#), action == SKILLS);
+        assert_eq!(app.shown(r#"role:option "Inspect EGM""#), action == SKILLS);
         if action == MCP {
             app.click("#mcp-server-1");
             app.frames(20);
@@ -68,7 +69,34 @@ fn composer_plus_keeps_all_actions_and_never_nests_another_mcp_picker() {
                     .any(|l| l.contains("Tools & MCP") && !l.contains("hidden"))
             );
         }
+        let back = app.bounds("#composer-menu-back");
+        let field = app.bounds(match action {
+            MODES => r#"role:textbox "Find a mode""#,
+            SKILLS => r#"role:textbox "Find a skill""#,
+            _ => "#mcp-filter",
+        });
+        assert!(back.x + back.width < field.x && (back.y - field.y).abs() <= 5.);
         capture(&mut app, frame, 1320, 840);
+        if action == SKILLS {
+            for query in ["pstack", "skills/reviewer", "deliverables"] {
+                app.fill(r#"role:textbox "Find a skill""#, query);
+                app.frames(10);
+                assert!(app.tree().contains("pstack"));
+                assert!(!app.shown(r#"role:option "Inspect EGM""#));
+                assert!(app.shown(r#"role:option "review-artifacts pstack""#));
+            }
+        }
+        if action == MODES {
+            app.keys("Tab");
+            app.frames(6);
+            app.keys("Enter");
+        } else if action == SKILLS {
+            app.keys("Escape");
+        } else {
+            app.click("#composer-menu-back");
+        }
+        app.frames(20);
+        assert!(app.shown(FILE) && app.shown(SKILLS) && !app.shown("#composer-menu-back"));
         app.keys("Escape");
         app.frames(24);
         assert!(!app.shown("#mcp-scroll"));
@@ -148,5 +176,8 @@ fn composer_root_only_labels_one_fitting_mode_and_drops_the_old_tab_menu() {
         state["token"] = json!("skill-b");
         apply(&mut app, &state);
         assert!(!app.shown(r#"role:textbox "Find a mode""#));
+        app.click("#jcode-composer-menu");
+        app.frames(18);
+        assert!(app.shown(r#"role:textbox "Find a mode""#));
     }
 }

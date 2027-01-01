@@ -160,8 +160,8 @@ function M.state(j)
 	local pin = j.route_pin
 	local requested = if pin then pin.account else j.pending_account
 	local name = M.short(requested or j.serving_account or j.account)
-	if pin and pin.scope == "server" then return "Server · " .. name end
-	if requested then return name end
+	if pin and pin.scope == "server" then return "Server pin · " .. name end
+	if requested then return "Pinned · " .. name end
 	local decision = j.route_decision or {}
 	if decision.pending then return "Next · " .. M.short(decision.pending) end
 	return if name == "" then "Auto" else "Auto · " .. name
@@ -247,7 +247,10 @@ function M.card(row, heading)
 		local a = row()
 		return if a then M.note(a) else ""
 	end
-	return ui.column { w_full = true, rounded = "$radius.md", bg = "$zeron.secondary.bg",
+	return ui.column { w_full = true, rounded = "$radius.md", bg = function()
+			local a = row() or {}
+			return if a.active then "$zeron.tone.success.wash" elseif a.pinned then "$zeron.tone.accent.wash" else "$zeron.secondary.bg"
+		end,
 		heading,
 		ui.column { w_full = true, px = "$space.3", pb = "$space.2", gap = "$space.1",
 			M.meters(row),

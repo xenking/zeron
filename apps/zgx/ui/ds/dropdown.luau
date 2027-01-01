@@ -13,7 +13,7 @@ local Menu = require("@self/menu")
 local Skeleton = require("@self/skeleton")
 local control = require("@self/control")
 local locale = require("@self/locale")
-local EditorMenu = require("@self/editor_menu")
+local MenuSearch = require("@self/menu_search")
 local Resize = require("@self/resize_edge")
 
 export type Item = {
@@ -34,6 +34,9 @@ export type Item = {
 	details: boolean?,
 	hint: string?,
 	hint_when_found: boolean?,
+	keywords: string?,
+	badge: string?,
+	badge_tip: string?,
 	private: boolean?,
 	tag: string?,
 	warn: boolean?,
@@ -50,7 +53,8 @@ export type Menu = {
 export type Action = { label: string | Message | () -> string, icon: Icon.Name, on_click: (() -> ())?, shown: (() -> boolean)? }
 export type Empty = { title: string | Message, hint: (string | Message)? }
 export type Tone = "filled" | "ghost" | "chip"
-export type ResizeSpec = { id: string, label: string, chrome: number?, initial: number?, side_height: (() -> number)? }
+export type ResizeSpec = { id: string, label: string, chrome: number?, initial: number?, side_height: (() -> number)?,
+	enabled: (() -> boolean)?, fill: boolean?, footer_height: (() -> number)? }
 export type Props = {
 	value: State<string?>,
 	items: { Item } | State<{ Item }> | () -> { Item },
@@ -64,6 +68,7 @@ export type Props = {
 	roll_in_panel: boolean?,
 	search: (string | Message | boolean | () -> string)?,
 	search_ref: Ref?,
+	search_leading: Node?,
 	tab_target: Ref?,
 	filter: ((item: Item) -> boolean)?,
 	on_open: (() -> ())?,
@@ -325,7 +330,7 @@ return ui.component(function(props: Props): Node
 		return q == "" or string.find(string.lower(item.label or ""), q, 1, true) ~= nil
 	end
 	local function found(item: Item, q: string): boolean
-		if by_name(item, q) then
+		if by_name(item, q) or (item.keywords and string.find(string.lower(item.keywords), q, 1, true)) then
 			return true
 		end
 		local hint = item.hint
@@ -431,6 +436,7 @@ return ui.component(function(props: Props): Node
 			return ""
 		end
 		local v = if item.value ~= nil then tostring(item.value) else ""
+		if item.badge then v ..= "\0" .. item.badge .. "\0" .. (item.badge_tip or "") end
 		if item.details then v ..= "\0details" end
 		return if item.hint
 			then `{v}\0{item.hint}\0{if item.hint_when_found then "found" else "always"}`
@@ -512,23 +518,32 @@ return ui.component(function(props: Props): Node
 	local function lower(): boolean
 		return if below then below:get() else props.embedded == true and not up
 	end
+	-- Account refresh controls can appear after the popup opens. Resize
+	-- the list within the current panel rather than moving the panel.
+	local function footer_height(): number
+		return if resize and resize.footer_height then resize.footer_height() else 0
+	end
 	local edge = if resize then Resize.new {
 		id = resize.id, label = resize.label, min = 94,
 		initial = function() return resize.initial or (if props.search == false then 260 else VIEW) end,
 		max = function() return Resize.maxHeight(resize.chrome or (if props.search == false then 24 else 60)) end,
 		content = function()
-			return math.max(whole:get(), if resize.side_height then resize.side_height() else 0)
+			return math.max(whole:get(), if resize.side_height then resize.side_height() else 0) + footer_height()
 		end,
 		enabled = function()
-			return open:get() and (not props.expanded or props.expanded()) and (not props.list_when or props.list_when())
+			return open:get() and (not resize.enabled or resize.enabled())
+				and (not props.expanded or props.expanded()) and (not props.list_when or props.list_when())
 		end,
 		lower = lower,
 	} else nil
-	local viewport = if edge then ui.computed(edge.limit) else nil
+	local viewport = if edge then ui.computed(function()
+		return math.max(94, edge.limit() - footer_height())
+	end) else nil
 	local function limit(): number
 		return if viewport then viewport:get() else VIEW
 	end
 	local function list_height(): number
+		if resize and resize.fill then return limit() end
 		if edge and props.expanded and props.expanded() then
 			-- Keep the search field in place while filtering an expanded model list.
 			return math.min(limit(), math.max(EMPTY_H, list_h(#items()), whole:get()))
@@ -582,7 +597,8 @@ return ui.component(function(props: Props): Node
 		local i = (at + by - 1) % #list + 1
 		hi:set(list[i])
 		local n = #shown:peek()
-		reveal(math.min(i, math.max(n, 1)))
+		-- Disabled accounts still occupy space between keyboard stops.
+		reveal(index_of(list[i]) or math.min(i, math.max(n, 1)))
 	end
 	local function run(n: number)
 		open:set(false)
@@ -1112,34 +1128,11 @@ return ui.component(function(props: Props): Node
 					local search = if named or type(given) == "function"
 						then given
 						else locale.t("ds.dropdown.search_placeholder")
-					local field = ui.row {
-						h = 36,
-						px = "$space.3",
-						gap = "$space.2",
-						items = "center",
-						color = "$text.tertiary",
-						Icon { name = "search", size = 14 },
-						ui.input(EditorMenu.on({
-							ref = props.search_ref,
-							value = query,
-							label = if named or type(given) ~= "function" then search else locale.t("common.search"),
-							placeholder = search,
-							grow = 1,
-							h = 24,
-							px = 0,
-							border = 0,
-							bg = "#00000000",
-							focus = { border = 0, outline = 0 },
-							text_size = "$font.size.md",
-							on_key = keys,
-							on_mount = function(el)
-								search_el = el
-								ui.after(0, function()
-									el:focus()
-								end)
-							end,
-						})),
-					}
+					local field = MenuSearch(props.search_leading, {
+						ref = props.search_ref, value = query, placeholder = search,
+						label = if named or type(given) ~= "function" then search else locale.t("common.search"),
+						on_key = keys, on_mount = function(el) search_el = el end,
+					})
 					section(field)
 				end
 				if head and bottom_up then

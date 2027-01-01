@@ -127,7 +127,16 @@ fn route(ui: &mut Window, model: &str, effort: &str, speed: &str) {
     ui.app.click(&format!(r#"role:radio "Effort · {label}""#));
     ui.settle(|d| d.tab().draft.route.effort.as_deref() == Some(effort));
     ui.app.frames(25);
-    ui.app.click(&format!("#model-picker-{speed}"));
+    assert!(!ui.app.shown("#model-picker-standard"));
+    if speed == "standard" {
+        // The second click must send an explicit standard tier and survive a restart.
+        ui.app.click("#model-picker-fast");
+        ui.settle(|d| json!(d.tab().draft.route.speed) == "fast");
+        ui.app.frames(16);
+        ui.app.click("#model-picker-fast");
+    } else {
+        ui.app.click(&format!("#model-picker-{speed}"));
+    }
     ui.settle(|d| json!(d.tab().draft.route.speed) == speed);
     ui.app.frames(16);
     let name = ui.desk.borrow().tab().host.name.clone();

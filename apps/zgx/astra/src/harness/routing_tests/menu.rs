@@ -480,6 +480,8 @@ fn picker_inline_controls_are_centered_and_click_independently() {
             );
             assert!(next.y - row.y <= row.height + 3., "{row:?} / {next:?}");
             let star = r#"role:option "GPT-6.3 Astra" >> role:button "Star""#;
+            assert!(!app.shown("#model-picker-standard"));
+            assert!(!app.texts().iter().any(|s| s == "1×"));
             let mut end = row.x + 130.;
             for target in [
                 r#"role:radio "Effort · Low""#,
@@ -488,7 +490,6 @@ fn picker_inline_controls_are_centered_and_click_independently() {
                 r#"role:radio "Effort · Extra high""#,
                 r#"role:radio "Effort · Max""#,
                 r#"role:radio "Effort · Persistent""#,
-                "#model-picker-standard",
                 "#model-picker-fast",
                 "#model-picker-ultrafast",
                 star,
@@ -560,7 +561,7 @@ fn picker_inline_controls_follow_external_selection_with_the_filter_open() {
                 );
                 for control in [
                     r#"role:radio "Effort · High""#,
-                    r#"role:radio "Speed · Fast""#,
+                    r#"role:checkbox "Speed · Fast""#,
                 ] {
                     let target = format!("{row} >> {control}");
                     assert_eq!(app.shown(&target), selected, "{target}");
@@ -653,7 +654,7 @@ fn model_toolbar_does_not_downgrade_ultrafast_or_mix_speed_with_effort() {
         app.frames(26);
         assert!(app.find("#model-picker-ultrafast").is_none());
         assert_eq!(writes().len(), 2);
-        app.click("#model-picker-standard");
+        app.click("#model-picker-fast");
         app.frames(12);
         assert_eq!(writes()[2]["mode"], "standard");
         state["j"]["speed"] = json!("standard");
@@ -915,6 +916,203 @@ fn persistent_time_is_edited_inline_without_picking_a_model_or_sending() {
 }
 
 #[test]
+fn picker_repeated_speed_clicks_turn_off_only_the_current_offer() {
+    window(|app, state, trace| {
+        astra(state);
+        state["j"]["effort"] = json!("medium");
+        state["j"]["speed"] = json!("standard");
+        publish(app, state);
+        app.click("#composer-model");
+        app.frames(26);
+        for mode in ["fast", "ultrafast"] {
+            let action = format!("#model-picker-{mode}");
+            app.click(&action);
+            app.frames(8);
+            state["j"]["speed"] = json!(mode);
+            publish(app, state);
+            let node = app.find(&action).unwrap();
+            assert_eq!(
+                app.ui.semantics.borrow().get(node).unwrap().checked,
+                Some(true)
+            );
+            capture(app, &format!("picker-{mode}-on"), 1320, 846);
+            app.click(&action);
+            app.frames(8);
+            state["j"]["speed"] = json!("standard");
+            publish(app, state);
+        }
+        state["j"]["provider"] = json!("Anthropic");
+        state["j"]["serving_account"] = json!("claude:Studio");
+        state["j"]["model"] = json!("claude-opus-5-6");
+        state["j"]["session_efforts"] = json!(["low", "medium", "high"]);
+        state["j"]["speed_options"] = json!([{"mode":"fast","availability":"available"}]);
+        publish(app, state);
+        assert!(app.shown("#model-picker-fast"));
+        assert!(!app.shown("#model-picker-ultrafast"));
+        capture(app, "picker-fast-only", 1320, 846);
+        state["j"]["speed_options"] = json!([{"mode":"standard","availability":"available"}]);
+        publish(app, state);
+        assert!(!app.shown("#model-picker-fast"));
+        assert!(!app.shown("#model-picker-ultrafast"));
+        assert!(!app.shown("#model-picker-standard"));
+        let events = trace.borrow();
+        let speed: Vec<_> = events
+            .iter()
+            .filter(|e| e["arg"]["kind"] == "speed")
+            .map(|e| e["arg"]["mode"].as_str().unwrap())
+            .collect();
+        assert_eq!(speed, ["fast", "standard", "ultrafast", "standard"]);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e["arg"]["kind"].as_str(), Some("route" | "set_model")))
+        );
+    });
+}
+
+#[test]
+fn picker_routing_keeps_bounds_filter_and_distinguishes_serving_from_pinned() {
+    window(|app, state, trace| {
+        sample(state);
+        state["j"]["account_usage_available"] = json!(true);
+        state["j"]["route_pin"] = json!({"model":"gpt-5.4","provider":"OpenAI",
+            "api_method":"native","account":"openai:Team","scope":"session"});
+        publish(app, state);
+        app.click("#composer-model");
+        app.frames(26);
+        let models = r#"role:textbox "Search""#;
+        app.fill(models, "GPT-5");
+        app.frames(12);
+        let before = app.bounds("#model-picker-page");
+        app.click("#model-picker-account");
+        app.frames(26);
+        capture(app, "picker-routing-pinned", 1320, 846);
+        let during = app.bounds("#routing-page");
+        assert!(
+            (before.x - during.x).abs() <= 1.
+                && (before.y - during.y).abs() <= 1.
+                && (before.width - during.width).abs() <= 1.
+                && (before.height - during.height).abs() <= 1.,
+            "{before:?} -> {during:?}"
+        );
+        let text = app.texts().join(" ");
+        assert!(
+            text.contains("In use") && text.contains("Pinned") && text.contains("Switch to auto"),
+            "{text}"
+        );
+        app.click("#routing-back");
+        app.frames(16);
+        assert_eq!(app.text(models), "GPT-5");
+        assert!(!app.shown("#routing-back"));
+        let after = app.bounds("#model-picker-page");
+        assert!((after.x - before.x).abs() <= 1. && (after.y - before.y).abs() <= 1.);
+        app.keys("Tab");
+        app.frames(6);
+        app.keys("shift+Tab");
+        app.frames(18);
+        assert!(app.shown("#routing-back"), "{}", app.tree());
+        let search = r#"role:textbox "Search accounts or providers""#;
+        app.fill(search, "Team");
+        app.frames(8);
+        assert!(app.texts().iter().any(|v| v == "Pinned"));
+        assert!(!app.texts().iter().any(|v| v == "In use"));
+        // Already pinned. An accidental Enter must not send the same request again.
+        app.keys("Enter");
+        app.frames(8);
+        assert!(app.shown("#routing-page"));
+        app.keys("Escape");
+        app.frames(18);
+        assert_eq!(app.text(models), "GPT-5");
+        assert!(!trace.borrow().iter().any(|e| matches!(
+            e["arg"]["kind"].as_str(),
+            Some("route" | "set_model" | "refresh_account_usage")
+        )));
+    });
+}
+
+#[test]
+fn picker_routing_updates_policy_and_footer_without_moving_or_losing_search() {
+    window(|app, state, trace| {
+        sample(state);
+        publish(app, state);
+        app.click("#composer-model");
+        app.frames(26);
+        app.click("#model-picker-account");
+        app.frames(14);
+        let before = app.bounds("#routing-page");
+        let automatic = r#"role:option "Auto account""#;
+        let status = app.find(automatic).unwrap();
+        assert!(app.ui.semantics.borrow().get(status).unwrap().disabled);
+        app.click(automatic);
+        app.frames(8);
+        assert!(app.shown("#routing-page"));
+        assert!(app.texts().iter().any(|v| v == "Enabled"));
+        state["j"]["route_pin"] = json!({"model":"gpt-5.4","provider":"OpenAI",
+            "api_method":"native","account":"openai:Personal","scope":"server"});
+        publish(app, state);
+        assert!(app.texts().iter().any(|v| v == "Server pin"));
+        assert!(!app.texts().iter().any(|v| v == "Switch to auto"));
+        app.click(automatic);
+        let search = r#"role:textbox "Search accounts or providers""#;
+        app.fill(search, "Team");
+        for enabled in [true, false] {
+            state["j"]["account_usage_available"] = json!(enabled);
+            publish(app, state);
+            app.frames(12);
+            assert_eq!(app.shown("#route-refresh-usage"), enabled);
+            assert_eq!(app.text(search), "Team");
+            let after = app.bounds("#routing-page");
+            assert!(
+                (before.y - after.y).abs() <= 1. && (before.height - after.height).abs() <= 1.,
+                "{before:?} -> {after:?}"
+            );
+        }
+        state["j"]["route_pin"] = Value::Null;
+        state["j"]["routes"] = json!([]);
+        state["j"]["routing"] = Value::Null;
+        publish(app, state);
+        app.frames(14);
+        assert!(!app.shown("#routing-page"));
+        assert!(!app.shown("#model-picker-account"));
+        assert!(app.shown("#model-picker-page"));
+        assert!(!trace.borrow().iter().any(|e| e["arg"]["kind"] == "route"));
+    });
+}
+
+#[test]
+fn model_settings_never_follow_a_pointer_press_to_another_session() {
+    use zgx::input::{InputEvent, PointerButton};
+    for target in [
+        "#model-picker-fast",
+        "#model-time-60",
+        r#"role:option "GPT-5.3 Codex""#,
+    ] {
+        window(|app, state, trace| {
+            astra(state);
+            publish(app, state);
+            app.click("#composer-model");
+            app.frames(26);
+            let (x, y) = zgx_script::driver::middle(app.bounds(target));
+            let button = PointerButton::Primary;
+            app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+            app.frames(2);
+            state["j"]["session_id"] = json!("another-session");
+            publish(app, state);
+            app.ui.dispatch(InputEvent::PointerUp { x, y, button });
+            app.frames(16);
+            assert!(!app.shown("#model-picker-page"));
+            assert!(
+                !trace.borrow().iter().any(|e| matches!(
+                    e["arg"]["kind"].as_str(),
+                    Some("set_model" | "effort" | "persistent_budget" | "speed" | "route")
+                )),
+                "{target}"
+            );
+        });
+    }
+}
+
+#[test]
 fn route_popup_reads_every_window_and_only_offers_current_settings() {
     window(|app, state, trace| {
         sample(state);
@@ -962,6 +1160,9 @@ fn route_popup_reads_every_window_and_only_offers_current_settings() {
         );
         app.keys("Escape");
         app.frames(32);
+        assert!(app.shown("#model-picker-page"));
+        app.keys("Escape");
+        app.frames(24);
         state["j"]["route_pin"] = json!({"model":"gpt-5.4","provider":"OpenAI",
             "api_method":"native","account":"openai:Personal","scope":"server"});
         publish(app, state);

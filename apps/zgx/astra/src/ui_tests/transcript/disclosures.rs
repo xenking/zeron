@@ -214,10 +214,16 @@ fn tool_receipts_and_source_are_separate_from_the_readable_stored_preview() {
     capture(&mut app, "tool-receipts", 1320, HEIGHT as u32);
     app.click("#tool-result-build-call-2");
     app.frames(12);
-    assert!(app.tree().contains("justrust check --workspace"));
+    assert_eq!(
+        highlighted(&mut app, "#tool-input-build-call-2"),
+        "justrust check --workspace"
+    );
     app.click("#tool-arguments-build");
     app.frames(12);
-    assert!(app.tree().contains("await prepareProject()"));
+    assert_eq!(
+        highlighted(&mut app, "#tool-input-build"),
+        "await prepareProject()"
+    );
     assert_eq!(app.error(), None);
     app.click("#tool-chevron-build");
     app.frames(12);
@@ -377,7 +383,7 @@ fn tool_batch_replay_pairs_input_and_output_by_dispatch_order() {
     app.click("#tool-result-build-call-2");
     app.frames(20);
     assert_eq!(
-        app.text("#tool-input-build-call-2"),
+        highlighted(&mut app, "#tool-input-build-call-2"),
         "justrust check --workspace"
     );
     assert_eq!(app.text("#tool-text-build-call-2"), "All checks passed.");
@@ -388,7 +394,7 @@ fn tool_batch_replay_pairs_input_and_output_by_dispatch_order() {
     app.click("#tool-result-build-call-1");
     app.frames(20);
     assert_eq!(
-        app.text("#tool-input-build-call-1"),
+        highlighted(&mut app, "#tool-input-build-call-1"),
         "git branch --show-current"
     );
     assert_eq!(app.text("#tool-text-build-call-1"), "main");
@@ -410,7 +416,8 @@ fn tool_batch_replay_pairs_input_and_output_by_dispatch_order() {
     publish(&mut app, &state);
     assert!(app.find("#tool-text-build-call-1").is_none());
     assert!(app.find("#tool-text-build-call-2").is_none());
-    assert!(app.text("#tool-text-build").contains("Combined result"));
+    assert!(app.tree().contains("Combined result"));
+    assert!(app.text("#tool-text-build").contains("Unbound"));
     assert!(app.find("#tool-actions-build").is_none());
     let at = zgx_script::driver::middle(app.bounds("#tool-output-build"));
     zgx_script::driver::right_click_at(&mut app.ui, at);
@@ -424,7 +431,10 @@ fn tool_batch_replay_pairs_input_and_output_by_dispatch_order() {
             .clipboard()
             .contains("Unbound")
     );
-    assert!(!app.text("#tool-text-build").contains("Unbound"));
+    assert_eq!(
+        app.text("#tool-text-build"),
+        state["j"]["rows"][1]["text"].as_str().unwrap()
+    );
     assert_eq!(app.error(), None);
 }
 
@@ -504,8 +514,8 @@ fn tool_batch_images_use_only_the_bound_gallery_once() {
     app.click("#tool-result-compare-call-2");
     app.frames(16);
     assert_eq!(
-        app.text("#tool-input-compare-call-2"),
-        "file_path  /fixture/hidden/During.png"
+        highlighted(&mut app, "#tool-input-compare-call-2"),
+        "{\n  \"file_path\": \"/fixture/hidden/During.png\"\n}"
     );
     assert!(app.find("#tool-input-compare-call-1").is_none());
     assert!(app.find("#tool-input-compare-call-3").is_none());
@@ -559,12 +569,244 @@ fn tool_single_and_stored_search_show_literal_content_without_json_envelopes() {
         app.click(selector);
         app.frames(16);
     }
-    assert_eq!(app.text("#tool-input-run"), "git describe --tags");
+    assert_eq!(
+        highlighted(&mut app, "#tool-input-run"),
+        "git describe --tags"
+    );
     assert_eq!(app.text("#tool-text-run"), "Release ready");
     assert_eq!(app.text("#tool-text-search"), "4  version = 17");
-    assert_eq!(app.text("#tool-input-js"), "return report()");
-    assert!(app.text("#tool-text-js").contains("passed  12"));
+    assert_eq!(highlighted(&mut app, "#tool-input-js"), "return report()");
+    assert!(highlighted(&mut app, "#tool-text-js").contains("\n    \"passed\": 12"));
     assert!(!app.tree().contains("next_offset") && !app.tree().contains("result:private"));
     assert_eq!(app.error(), None);
     capture(&mut app, "tool-standalone", 1320, HEIGHT as u32);
+}
+
+// The driver text() helper only looks at plain Text nodes. Inspect the native
+// paragraph to prove the syntax tokens actually reached the rendered scene.
+fn highlighted(app: &mut TestApp, selector: &str) -> String {
+    let id = app
+        .find(selector)
+        .unwrap_or_else(|| panic!("Missing {selector}"));
+    let scene = app.ui.scene.borrow();
+    let mut pending = vec![id];
+    while let Some(node) = pending.pop() {
+        if let zgx::scene::NodeKind::RichText { text, .. } = scene.kind(node) {
+            let runs = text.runs();
+            assert!(
+                runs.iter().any(|r| r.color != runs[0].color),
+                "Single colour on {selector}"
+            );
+            return text.text().to_owned();
+        }
+        pending.extend(scene.children(node).iter().copied());
+    }
+    panic!(
+        "Expected syntax highlighting on {selector}: {:?}",
+        scene.kind(id)
+    )
+}
+
+#[test]
+fn tool_todo_switches_between_a_single_checklist_and_formatted_sections() {
+    let Shell { mut app, .. } = shell(1320.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    let output = concat!(
+        "[\n",
+        "{\"content\":\"Check the native build\",\"status\":\"completed\",\"priority\":\"high\",\"confidence_history\":[\"validated\"],\"stage\":1},\n",
+        "{\"content\":\"Inspect the transcript\",\"status\":\"in_progress\",\"assigned_to\":\"@self\",\"stage\":2},\n",
+        "{\"content\":\"Update the release notes\",\"status\":\"pending\",\"stage\":3}\n",
+        "]\n\nPlan:\n{\"ready\":false,\"notes\":null}\n\nGoals:\n[{\"name\":\"Desktop\"}]",
+        "\n\n(Descriptions and history omitted; call todo with no changes to read them.)"
+    );
+    let row = crate::harness::Row::replay_for_test(json!({
+        "id":"tasks","role":"tool","content":output,"tool":{
+            "name":"todo","id":"t1","duration_ms":56,
+            "input":{"intent":"Update the release checklist","update":[
+                {"name":"Inspect the transcript","status":"in_progress"}
+            ]}
+        }
+    }));
+    state["j"]["rows"] =
+        json!([{"id":"request","role":"user","text":"Which tasks are left?"}, row]);
+    publish(&mut app, &state);
+    app.click("#tool-result-tasks");
+    app.frames(20);
+    let texts = app.texts().join("\n");
+    assert!(texts.contains("1 of 3 completed") && texts.contains("in progress"));
+    assert_eq!(texts.matches("Check the native build").count(), 1);
+    assert!(!texts.contains("confidence_history"));
+    assert!(app.find("#tool-text-tasks").is_none());
+    capture(&mut app, "tool-todo-list", 1320, HEIGHT as u32);
+    app.click("#tool-notes-tasks");
+    app.frames(12);
+    assert!(highlighted(&mut app, "#tool-extra-tasks").contains("Plan:\n{\n  \"ready\": false"));
+    app.click("#tool-notes-tasks");
+    app.frames(12);
+    app.click("#tool-json-tasks");
+    app.frames(16);
+    let text = highlighted(&mut app, "#tool-text-tasks");
+    assert!(
+        text.starts_with("[\n  {\n    \"content\": \"Check the native build\","),
+        "{text}"
+    );
+    assert!(text.contains("\n    \"confidence_history\": [\n      \"validated\"\n    ]"));
+    assert!(text.contains("Plan:\n{\n  \"ready\": false,\n  \"notes\": null\n}"));
+    assert!(text.contains("Goals:\n[\n  {\n    \"name\": \"Desktop\"\n  }\n]"));
+    assert!(text.ends_with("read them.)"));
+    assert_eq!(
+        app.texts()
+            .join("\n")
+            .matches("Check the native build")
+            .count(),
+        1
+    );
+    assert!(app.bounds("#tool-output-tasks").height <= 281.);
+    capture(&mut app, "tool-todo-json", 1320, HEIGHT as u32);
+    let at = zgx_script::driver::middle(app.bounds("#tool-output-tasks"));
+    zgx_script::driver::right_click_at(&mut app.ui, at);
+    app.frames(16);
+    app.click(r#"role:menuitem "Copy tool output""#);
+    app.frames(16);
+    assert_eq!(app.desktop.as_ref().unwrap().clipboard(), output);
+    app.click("#tool-json-tasks");
+    app.frames(16);
+    app.click("#tool-arguments-tasks");
+    app.frames(16);
+    assert!(highlighted(&mut app, "#tool-input-tasks").contains("\n  \"update\": [\n    {"));
+    assert!(app.find("#tool-text-tasks").is_none());
+    assert_eq!(app.error(), None);
+    capture(&mut app, "tool-todo-arguments", 1320, HEIGHT as u32);
+}
+
+#[test]
+fn tool_sources_use_native_shell_and_javascript_runs_without_changing_the_clipboard() {
+    let Shell { mut app, .. } = shell(1320.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    let bash = r#"cd ~/Projects/demo && echo "branch: $(git branch --show-current); tree: $(git status --short)"; printf '%s\n' "A && B"; git log -3 --oneline"#;
+    let js = r#"const branch = await tools.bash({ command: "git branch --show-current" }); const result = { branch, ready: true }; return result;"#;
+    state["j"]["rows"] = json!([
+        {"id":"u","role":"user","text":"Compare the current checkout and release branch."},
+        {"id":"sh","role":"tool","text":"branch: main; tree: clean","detail":{"name":"bash","complete":true,
+            "input":{"command":bash,"timeout":90000,"intent":"Inspect the checkout"}}},
+        {"id":"js","role":"tool","text":"result:\n{\"branch\":\"main\",\"ready\":true}\n","detail":{
+            "name":"codemode","complete":true,"input":{"code":js,"intent":"Prepare a release report"}}}
+    ]);
+    publish(&mut app, &state);
+    for selector in [
+        "#tool-result-sh",
+        "#tool-arguments-sh",
+        "#tool-result-js",
+        "#tool-arguments-js",
+    ] {
+        app.click(selector);
+        app.frames(16);
+    }
+    let command = highlighted(&mut app, "#tool-input-sh");
+    assert!(
+        command.contains("&&\necho ") && command.contains(";\nprintf "),
+        "{command}"
+    );
+    assert!(command.contains("A && B") && command.contains("); tree: $("));
+    assert_eq!(
+        highlighted(&mut app, "#tool-options-sh"),
+        "{\n  \"timeout\": 90000\n}"
+    );
+    let source = highlighted(&mut app, "#tool-input-js");
+    assert!(
+        source.contains(";\nconst result") && source.contains(";\nreturn result;"),
+        "{source}"
+    );
+    assert!(highlighted(&mut app, "#tool-text-js").contains("\n  \"ready\": true"));
+    assert_eq!(app.error(), None);
+    capture(&mut app, "tool-source-shell-js", 1320, HEIGHT as u32);
+    for (selector, raw) in [("#tool-output-sh", bash), ("#tool-output-js", js)] {
+        let at = zgx_script::driver::middle(app.bounds(selector));
+        zgx_script::driver::right_click_at(&mut app.ui, at);
+        app.frames(16);
+        app.click(r#"role:menuitem "Copy source""#);
+        app.frames(16);
+        assert_eq!(app.desktop.as_ref().unwrap().clipboard(), raw);
+    }
+}
+
+#[test]
+fn tool_batch_formats_only_its_own_json_and_falls_back_for_invalid_or_large_data() {
+    let Shell { mut app, .. } = shell(1320.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    let record = r#"{"id":9007199254740993,"label":"space, ] \" { : ","empty":[{},[]],"active":false,"v":-1.25e-6}"#;
+    let partial = r#"[{"status":"pending","content":"not finished"#;
+    let batch = |text: &str| {
+        format!(
+            "--- [1] bash ---\n{text}\n\n--- [2] read ---\nOther output\n\nCompleted: 2 succeeded, 0 failed"
+        )
+    };
+    state["j"]["rows"] = json!([
+        {"id":"u","role":"user","text":"Check the export."},
+        {"id":"export","role":"tool","text":batch(record),"detail":{"name":"batch","complete":true,
+            "input":{"intent":"Inspect the exported record","tool_calls":[
+                {"tool":"bash","parameters":{"command":"cat exported.json"}},
+                {"tool":"read","parameters":{"file_path":"notes.txt"}}
+            ]}}}
+    ]);
+    publish(&mut app, &state);
+    app.click("#tool-result-export");
+    app.frames(16);
+    app.click("#tool-result-export-call-1");
+    app.frames(16);
+    let id = "#tool-text-export-call-1";
+    let text = highlighted(&mut app, id);
+    assert!(text.contains("\n  \"id\": 9007199254740993,"), "{text}");
+    assert!(text.contains("\n  \"v\": -1.25e-6"));
+    assert_eq!(
+        serde_json::from_str::<Json>(&text).unwrap(),
+        serde_json::from_str::<Json>(record).unwrap()
+    );
+    assert!(!app.texts().join("\n").contains("Other output"));
+    assert!(app.find("#tool-text-export").is_none());
+    capture(&mut app, "tool-batch-json", 1320, HEIGHT as u32);
+    let large = json!({"body":"a".repeat(65536)}).to_string();
+    for raw in [partial, large.as_str()] {
+        state["j"]["rows"][1]["text"] = json!(batch(raw));
+        publish(&mut app, &state);
+        assert_eq!(app.text(id), raw);
+        assert!(app.bounds("#tool-output-export").height <= 281.);
+    }
+    state["j"]["rows"][1]["text"] = json!(batch(record));
+    publish(&mut app, &state);
+    assert_eq!(highlighted(&mut app, id), text);
+}
+
+#[test]
+fn tool_script_json_is_not_a_stored_page_and_heredoc_boundaries_survive() {
+    let Shell { mut app, .. } = shell(1320.);
+    let mut state: Json =
+        serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
+    let raw = r#"{"items":[{"line":2,"preview":"note","id":9007199254740993}],"next_offset":7}"#;
+    let script = format!("cat <<END && echo {}\nbody\nEND", "example".repeat(16));
+    state["j"]["rows"] = json!([
+        {"id":"u","role":"user","text":"Check the export."},
+        {"id":"script","role":"tool","text":format!("result: {raw}"),"detail":{
+            "name":"exec","complete":true,"input":{"code":"return report()"}}},
+        {"id":"here","role":"tool","text":"body","detail":{
+            "name":"bash","complete":true,"input":{"command":script}}}
+    ]);
+    publish(&mut app, &state);
+    for selector in [
+        "#tool-result-script",
+        "#tool-result-here",
+        "#tool-arguments-here",
+    ] {
+        app.click(selector);
+        app.frames(14);
+    }
+    let display = highlighted(&mut app, "#tool-text-script");
+    assert_eq!(
+        serde_json::from_str::<Json>(&display).unwrap(),
+        serde_json::from_str::<Json>(raw).unwrap()
+    );
+    assert_eq!(highlighted(&mut app, "#tool-input-here"), script);
 }

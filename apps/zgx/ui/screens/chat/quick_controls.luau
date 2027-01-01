@@ -34,9 +34,13 @@ local function quick(c, kind)
 	end
 	local function choices()
 		local rows = {}
-		for _, v in ipairs(available()) do
+		local choices = available()
+		-- Keep an explicit reset only for a withdrawn paid tier.
+		if speed and table.find(choices, current()) then choices = Routes.speed_toggles(c.j()) end
+		for _, v in ipairs(choices) do
 			table.insert(rows, { value = v, label = title(v),
-				tag = if speed and Routes.unverified(c.j(), v) then "Paid · Unverified" else nil,
+				hint = if speed then title(v) else nil, hint_when_found = true,
+				tag = if speed and current() == v then "Turn off" elseif speed and Routes.unverified(c.j(), v) then "Paid · Unverified" else nil,
 				icon = if speed and v == "standard" then "action-play" else icon(v), icon_color = ink(v) })
 		end
 		return rows
