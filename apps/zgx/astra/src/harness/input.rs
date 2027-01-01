@@ -714,7 +714,13 @@ impl Worker {
                 self.view.status = format!("Edit: {outcome:?}");
             }
             Mode { id, mode } => {
-                known(&id)?;
+                if self.session.retired_prompts.contains(&id) {
+                    return Ok(());
+                }
+                let prompt = known(&id)?;
+                if mode == "steer" && prompt.editing {
+                    return Err("Resume the held prompt before steering".into());
+                }
                 if mode == "queue" {
                     self.supports("queued_prompt_fifo_v1")?;
                 }
@@ -736,10 +742,21 @@ impl Worker {
                     .map_err(reason)?;
             }
             Interrupt { id } => {
-                known(&id)?;
-                self.client
-                    .interrupt_queued_prompt(&session, &id)
-                    .map_err(reason)?;
+                // The click may cross a Steer receipt or an in-flight claim.
+                // Never issue a separate Stop or re-enqueue the prompt.
+                if self.session.retired_prompts.contains(&id) {
+                    return Ok(());
+                }
+                if known(&id)?.editing {
+                    return Err("Resume the held prompt before sending".into());
+                }
+                if self.client.supports("queued_prompt_batch_interrupt_v1") {
+                    // Even for one ID this is the atomic, receipt-aware API.
+                    self.client.interrupt_queued_prompts(&session, vec![id])
+                } else {
+                    self.client.interrupt_queued_prompt(&session, &id)
+                }
+                .map_err(reason)?;
             }
             _ => return Err("Not a queue operation".into()),
         }

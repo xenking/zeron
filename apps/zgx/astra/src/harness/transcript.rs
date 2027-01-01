@@ -801,12 +801,17 @@ impl Worker {
             }
             TurnStopped {
                 session_id,
+                reason,
                 message,
                 ..
             } if session_id == id => {
                 self.session.observed_turn = None;
                 self.set_status("Stopped".into());
-                self.view.error = Some(message);
+                // Stop and Send now both end a turn deliberately. The trace
+                // retains the interruption. Preserve any unrelated error.
+                if !matches!(reason, sdk::TurnStopReason::Interrupted) {
+                    self.view.error = Some(message);
+                }
             }
             TurnDone {
                 session_id,

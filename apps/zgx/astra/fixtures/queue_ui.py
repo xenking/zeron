@@ -39,6 +39,8 @@ class Handler(server.Handler):
     def action(self, session, packet):
         op = packet['req']
         key = packet.get('prompt_id', packet.get('client_id'))
+        if op == 'interrupt_queued_prompts':
+            key, = packet['ids']
         server.log(ev='received', action=op, attached=session.sid,
                    requested=packet.get('session_id'), key=key,
                    mode=packet.get('mode'), rollout=packet.get('rollout_id'))
@@ -49,7 +51,7 @@ class Handler(server.Handler):
         item = next((p for p in session.queue if p['client_id'] == key), None)
         if item and op == 'set_queued_prompt_mode':
             item['mode'] = packet['mode']
-        elif item and op == 'interrupt_queued_prompt':
+        elif item and op in ('interrupt_queued_prompt', 'interrupt_queued_prompts'):
             session.queue.remove(item)
         elif item and op == 'remove_queued_prompt':
             session.queue.remove(item)
@@ -58,6 +60,22 @@ class Handler(server.Handler):
         else:
             return self.reject(packet, 'Unexpected operation')
         self.send('ok', packet['id'])
+        if op == 'set_queued_prompt_mode' and scenario == 'steer':
+            session.queue.remove(item)
+            self.send('soft_interrupt_injected', session_id=session.sid, point='C',
+                      client_ids=[key], content=item['content'], tools_skipped=2)
+            self.send('queued_prompts', session_id=session.sid, prompts=[item])
+        if op == 'interrupt_queued_prompts':
+            reason = 'failure' if scenario == 'queue-failure' else 'interrupted'
+            self.send('turn_stopped', session_id=session.sid, reason=reason,
+                      message='Turn force stopped by user' if reason == 'interrupted' else 'Provider unavailable')
+            self.send('turn_done', session_id=session.sid, success=False, stop_reason=reason)
+            if reason == 'interrupted':
+                session.history.append(dict(id='sent', role='user', content=item['content']))
+                self.send('soft_interrupt_injected', session_id=session.sid, point='turn_start',
+                          client_ids=[key], content=item['content'])
+                self.send('session_status', session_id=session.sid, status='generating')
+                self.send('queued_prompts', session_id=session.sid, prompts=[item])
 
 
 if __name__ == '__main__':
@@ -65,6 +83,8 @@ if __name__ == '__main__':
     server.options = SimpleNamespace(host='queue-host', no_delay=True, ack_delay=0)
     server.CAPABILITIES.append('queued_prompt_mutations_v1')
     server.trace_lock, server.sessions_lock = threading.Lock(), threading.Lock()
+    if scenario in ('queue', 'queue-failure'):
+        server.CAPABILITIES.extend(['turn_stop_reasons', 'queued_prompt_batch_interrupt_v1'])
     server.queued = threading.Event()
     server.sessions, server.projects = {}, {}
     for project in ('A', 'B'):
@@ -73,9 +93,9 @@ if __name__ == '__main__':
         session = server.Session(project, str(folder))
         session.history.append(dict(id='first', role='user', content='Keep running in ' + project))
         session.status = 'running'
-        if scenario in ('queue', 'queued-hold'):
+        if scenario in ('queue', 'queued-hold', 'queue-failure', 'editing', 'steer'):
             # A row identifier is unique only within one session.
-            session.queue.append(dict(client_id='same', mode='queue', content='Follow up in ' + project))
+            session.queue.append(dict(client_id='same', mode='queue', editing=scenario == 'editing', content='Follow up in ' + project))
         server.sessions[session.sid] = session
     with (root / 'trace.jsonl').open('x') as server.trace:
         with socketserver.ThreadingUnixStreamServer(str(root / 'api.sock'), Handler) as peer:

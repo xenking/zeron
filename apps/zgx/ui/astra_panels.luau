@@ -207,6 +207,9 @@ local QueueItem=ui.component(function(p)
         return owner~=c.state:get().token or feedback.pending(slot)
     end
     local body=ui.use_state(item.text)
+    local function blocked()
+        return pending() or item.editing or body:get()~=item.text or c.j().rollout~=nil
+    end
     local function action(kind,args)
         if pending() then return end
         local a=args or {}
@@ -220,18 +223,24 @@ local QueueItem=ui.component(function(p)
         local n=i+(if up then -1 else 1)
         if ids[n] then ids[i],ids[n]=ids[n],ids[i] c.cmd("reorder",{ids=ids}) end
     end
-    local label=({after_yield="After turn",steer="Steer",queue="Queued",send="Send"})[item.mode] or item.mode
+    local label=if item.editing then "On hold" elseif item.mode=="steer" then "Steering…" elseif item.mode=="after_yield" then "After turn" else "Queued"
     return card(title(label..(if item.attachments>0 then " · "..item.attachments.." attached" else "")),
         if item.skill then line(item.skill) else nil,
         if item.media then line(table.concat(item.media," · ")) else nil,
         feedback.field({value=body,reply={scope="queue",key=item.id,button="queue-attach-"..item.id},rows=2,max_rows=6,w_full=true},slot,true,nil,{queue=item.id}),
         Pastes.previews(c,body,function()return item.pastes end),
+        ui.show(function()return body:get()~=item.text end,function()return line("Save changes before sending.")end),
+        row(ds.Button {"Steer",size="sm",tone="ghost",tooltip="Guide this turn after work already in progress",
+                disabled=function()return blocked() or not c.j().running or item.mode=="steer" end,
+                on_click=function()action("mode",{mode="steer"})end},
+            ds.Button {"Send now",size="sm",tone="secondary",tooltip="Stop this turn and start the selected message",
+                disabled=blocked,on_click=function()action("interrupt")end},
+            c.button("Delay",function()action("mode",{mode="after_yield"})end,nil,nil,
+                function()return blocked() or item.mode=="after_yield" end)),
         row(c.button("Save",function()action("edit",{text=body:peek()})end,"secondary","queue-save-"..item.id,pending),
-            c.button(if item.editing then "Resume" else "Hold",function()action("hold",{editing=not item.editing})end,nil,nil,pending),
-            ds.Button {"Send now",size="sm",tone="ghost",disabled=function()return pending() or c.j().rollout~=nil end,
-                on_click=function()action("interrupt")end},
-            c.button("↑",function()move(true)end),c.button("↓",function()move(false)end)),
-        row(c.button("Steer",function()action("mode",{mode="steer"})end,nil,nil,pending),c.button("Delay",function()action("mode",{mode="after_yield"})end,nil,nil,pending),
+            c.button(if item.editing then "Resume" else "Hold",function()action("hold",{editing=not item.editing})end,nil,nil,
+                function()return pending() or body:get()~=item.text end),
+            c.button("↑",function()move(true)end),c.button("↓",function()move(false)end),
             c.button("Remove",function()action("remove")end,"danger",nil,pending)))
 end)
 

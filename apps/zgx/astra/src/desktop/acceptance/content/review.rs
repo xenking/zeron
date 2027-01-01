@@ -12,7 +12,7 @@ fn publish(ui: &mut Window, state: &Value) {
 }
 
 #[test]
-fn message_times_share_a_compact_right_column_for_prompt_and_reply() {
+fn message_times_below_prompt_and_reply_follow_display_mode_without_reflow() {
     let mut ui = content("Check the package.", "user", Value::Null);
     let mut state = ui.desk.borrow().state();
     state["j"]["rows"] = json!([
@@ -38,11 +38,13 @@ fn message_times_share_a_compact_right_column_for_prompt_and_reply() {
             (15.0..=44.0).contains(&time.width) && (8.0..=20.0).contains(&time.height),
             "{time:?}"
         );
-        let gap = time.x - (message.x + message.width);
-        assert!((-1.0..=30.0).contains(&gap), "{message:?} {time:?}");
         assert!(
-            time.y >= message.y - 1.
-                && time.y + time.height / 2. <= message.y + message.height + 1.,
+            (time.x + time.width - message.x - message.width).abs() <= 1.,
+            "{message:?} {time:?}"
+        );
+        let bottom = message.y + message.height;
+        assert!(
+            time.y > message.y + 14. && (-0.5..=7.).contains(&(bottom - time.y - time.height)),
             "{message:?} {time:?}"
         );
         right_edges.push(time.x + time.width);
@@ -56,6 +58,31 @@ fn message_times_share_a_compact_right_column_for_prompt_and_reply() {
     // Don't assume the machine's time zone.
     assert_eq!((times[1] + 1440 - times[0]) % 1440, 7);
     assert!((right_edges[0] - right_edges[1]).abs() <= 1.);
+    ui.app.click("#transcript-clean");
+    ui.app.frames(32);
+    for (id, class) in [("sent", "user"), ("received", "assistant")] {
+        let body = format!("#transcript >> .message-{class}");
+        let clock = format!("#message-time-{id}");
+        let before = ui.app.bounds(&body);
+        assert!(ui.app.find(&clock).is_none());
+        ui.app.hover(&body);
+        ui.app.frames(24);
+        assert!(ui.app.shown(&clock));
+        assert_eq!(ui.app.bounds(&body), before);
+        let other = if id == "sent" { "received" } else { "sent" };
+        assert!(ui.app.find(&format!("#message-time-{other}")).is_none());
+        ui.app.hover(&clock);
+        ui.app.frames(16);
+        assert!(ui.app.shown(&clock));
+        ui.app.hover("#draft");
+        ui.app.frames(16);
+        assert!(ui.app.find(&clock).is_none());
+        assert_eq!(ui.app.bounds(&body), before);
+    }
+    ui.app.click("#transcript-full");
+    ui.app.frames(32);
+    assert!(ui.app.shown("#message-time-sent"));
+    assert!(ui.app.shown("#message-time-received"));
     state["j"]["rows"][0]["timestamp_ms"] = Value::Null;
     state["j"]["rows"][1]["timestamp_ms"] = json!(0);
     publish(&mut ui, &state);

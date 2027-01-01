@@ -22,6 +22,8 @@ export type Queued = {
 	text: string,
 	cargo: { cargo.Item }?,
 	editing: boolean?,
+	held: boolean?,
+	steering: boolean?,
 	locked: string?,
 	waiting: string?,
 	age: string?,
@@ -71,6 +73,7 @@ export type Props = {
 	can_steer: (boolean | () -> boolean)?,
 	turn_running: (() -> boolean)?,
 	on_queue_send: ((id: string) -> ())?,
+	on_queue_steer: ((id: string) -> ())?,
 	on_queue_edit: ((id: string) -> ())?,
 	on_queue_remove: ((id: string) -> ())?,
 	on_queue_reorder: ((from: number, to: number) -> ())?,
@@ -874,7 +877,23 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 					end,
 				}),
 			},
-			primary,
+			if props.on_queue_steer then ui.show(function(): boolean
+				return not now().held and not now().steering and props.turn_running ~= nil and props.turn_running()
+			end, function(): Node
+				local function steer_queued()
+					if props.on_queue_steer then props.on_queue_steer(q.id) end
+				end
+				local tip = "Guide the current turn after work already in progress"
+				return ui.show(narrow, IconButton {
+					icon = "arrow-right", size = "sm", label = locale.t("ds.composer_dock.steer"),
+					tooltip = tip, on_click = steer_queued,
+				}, Button {
+					size = "sm", tone = "ghost", h = 24, label = locale.t("ds.composer_dock.steer"),
+					tooltip = tip, on_click = steer_queued,
+					ui.text {locale.t("ds.composer_dock.steer"), text_size = "$font.size.xs"},
+				})
+			end) else nil,
+			ui.show(function(): boolean return now().held ~= true end, primary),
 		}
 	end
 	return ui.row {

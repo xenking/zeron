@@ -314,9 +314,11 @@ function M.messages(j, owner, scope, passive)
 				end
 			end
 		end
+		local timed = mine or role == "assistant" or (row.event and row.event.decision)
 		messages[i] = { id = row.id, role = if mine then "user" else "assistant", text = body, tight = true, work = if not passive then row.work else nil,
 			decision = row.event and row.event.decision,
-			at = if mine or role == "assistant" or (row.event and row.event.decision) then clock(row.timestamp_ms) else nil,
+			clock_mode = if timed then (if clean then "hover" else "always") else nil,
+			at = if timed then clock(row.timestamp_ms) else nil,
 			full_only = not clean and not display.visible(row),
 			trace = if not passive and not detail.hidden then row.trace else nil, trace_owner = if not passive then owner else nil,
 			turn_label = if role == "assistant" and not row.trace and not row.skip_duration then Results.turn(detail) else nil,
@@ -572,8 +574,23 @@ function M.controls(session_id, model_open, slide)
 		local s = desktop:get()
 		return writable(s) and s.j.running == true
 	end
-	local alerts = ui.computed(notice)
 	local tray = ui.use_state(nil)
+	local function deliver_queued(id, steer)
+		if not allowed() then return end
+		local j = desktop:peek().j
+		if j.rollout then tray:set("alerts") return end
+		for _, item in ipairs(j.queue or {}) do
+			if item.id ~= id then continue end
+			if item.editing then M.show("Queue") return end
+			if steer then
+				if j.running and item.mode ~= "steer" then command("mode", { id = id, mode = "steer" }) end
+			else
+				command("interrupt", { id = id })
+			end
+			return
+		end
+	end
+	local alerts = ui.computed(notice)
 	local last_wait
 	ui.effect(function()
 		-- Expose a blocked turn once per chat and reason. A manual fold must
@@ -786,14 +803,23 @@ function M.controls(session_id, model_open, slide)
 		on_dictate = dictate,
 		queue = ui.computed(function()
 			local s = desktop:get()
-			return if writable(s) then s.j.queue or {} else {}
+			local queue = {}
+			if writable(s) then
+				for _, item in ipairs(s.j.queue or {}) do
+					-- A server hold is not an inline edit. Save and cancel live
+					-- in the queue editor, not in the composer dock.
+					local steering = item.mode == "steer" and s.j.running
+					table.insert(queue, {
+						id = item.id, text = item.text, held = item.editing, steering = steering,
+						age = if item.editing then "On hold" elseif steering then "Steering…" elseif item.mode == "after_yield" then "After turn" else nil,
+					})
+				end
+			end
+			return queue
 		end),
 		on_queue_edit = function() M.show("Queue") end,
-		on_queue_send = function(id)
-			local j = desktop:peek().j
-			if j and j.rollout then tray:set("alerts")
-			elseif can_send() then command("interrupt", { id = id }) end
-		end,
+		on_queue_steer = function(id) deliver_queued(id, true) end,
+		on_queue_send = function(id) deliver_queued(id, false) end,
 		on_queue_remove = function(id) if allowed() then command("remove", { id = id }) end end,
 		on_queue_reorder = function(from, to)
 			if not allowed() then return end

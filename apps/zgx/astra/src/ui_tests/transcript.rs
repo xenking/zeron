@@ -405,7 +405,21 @@ fn decisions_in_clean_chat_are_readable_records_without_tool_controls() {
         ] {
             assert!(app.texts().iter().any(|t| t == label), "{label}");
         }
-        assert!(app.find("#message-time-ask").is_some());
+        let card = app.bounds("#decision-history-ask");
+        assert!(app.find("#message-time-ask").is_none());
+        app.hover("#decision-history-ask");
+        app.frames(24);
+        let clock = app.bounds("#message-time-ask");
+        assert!(clock.y >= card.y + card.height - 1., "{clock:?} {card:?}");
+        assert!(
+            (clock.x + clock.width - card.x - card.width).abs() <= 1.,
+            "{clock:?} {card:?}"
+        );
+        assert_eq!(card, app.bounds("#decision-history-ask"));
+        app.hover("#draft");
+        app.frames(24);
+        assert!(app.find("#message-time-ask").is_none());
+        assert_eq!(card, app.bounds("#decision-history-ask"));
         assert!(app.find("#decision-history-receipt").is_none());
         assert!(!app.tree().contains("Do not render this raw result"));
         assert!(!app.tree().contains("Duplicate wait receipt"));

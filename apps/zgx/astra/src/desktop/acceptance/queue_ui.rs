@@ -305,12 +305,29 @@ fn steer_then_send_now_targets_the_visible_prompt_only() {
     ui.capture("queue-actions");
     inspector(&mut ui, "Steer");
     ui.settle(|d| d.tab().harness.view.queue[0].mode == "steer");
+    assert!(ui.app.tree().contains("Steering…"));
     ui.capture("queue-steer");
     inspector(&mut ui, "Close");
     ui.app.frames(22);
     visible(&mut ui, send_now);
     ui.app.click(send_now);
-    ui.settle(|d| d.tab().harness.view.queue.is_empty());
+    ui.settle(|d| {
+        let v = &d.tab().harness.view;
+        v.queue.is_empty() && v.running && v.rows.iter().any(|r| r.text == "Follow up in B")
+    });
+    ui.app.frames(30);
+    {
+        let d = ui.desk.borrow();
+        let v = &d.tab().harness.view;
+        assert!(v.error.is_none(), "{:?}", v.error);
+        assert!(v.queue.is_empty());
+        assert_eq!(
+            v.rows.iter().filter(|r| r.text == "Follow up in B").count(),
+            1
+        );
+    }
+    assert!(!ui.app.tree().contains("Turn force stopped by user"));
+    ui.capture("queue-delivered");
     draft(&mut ui, "New line in B");
     ui.app.keys("Enter");
     ui.settle(|d| {
@@ -353,7 +370,7 @@ fn steer_then_send_now_targets_the_visible_prompt_only() {
     assert_eq!(ops.len(), 3);
     assert_eq!(ops[0]["action"], "set_queued_prompt_mode");
     assert_eq!(ops[0]["mode"], "steer");
-    assert_eq!(ops[1]["action"], "interrupt_queued_prompt");
+    assert_eq!(ops[1]["action"], "interrupt_queued_prompts");
     assert_eq!(ops[2]["action"], "remove_queued_prompt");
     assert_eq!(ops[0]["key"], "same");
     assert_eq!(ops[1]["key"], "same");
@@ -440,5 +457,69 @@ fn ime_and_parked_text_stay_in_the_owning_composer() {
         trace(tmp.path(), "composer")
             .iter()
             .all(|r| r["req"] != "queue_prompt")
+    );
+}
+
+#[test]
+fn send_now_still_surfaces_real_turn_failures() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let (_peer, mut ui) = start(tmp.path(), "queue-failure");
+    open(&mut ui, "B");
+    ui.settle(|d| d.tab().harness.view.queue.len() == 1);
+    ui.app.click(r#"role:button "Open Queued""#);
+    ui.app.frames(24);
+    ui.app.click(r#"role:button "Send now""#);
+    ui.settle(|d| d.tab().harness.view.error.as_deref() == Some("Provider unavailable"));
+    ui.app.frames(24);
+    assert!(ui.app.tree().contains("Provider unavailable"));
+}
+
+#[test]
+fn inline_steer_consumes_the_receipt_without_stopping_or_resubmitting() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let (_peer, mut ui) = start(tmp.path(), "steer");
+    open(&mut ui, "B");
+    ui.settle(|d| d.tab().harness.view.queue.len() == 1);
+    ui.app.click(r#"role:button "Open Queued""#);
+    ui.app.frames(24);
+    ui.app.click(r#"role:button "Steer""#);
+    ui.settle(|d| {
+        let v = &d.tab().harness.view;
+        v.queue.is_empty() && v.rows.iter().any(|r| r.text == "Follow up in B")
+    });
+    ui.app.frames(30);
+    let desk = ui.desk.borrow();
+    let v = &desk.tab().harness.view;
+    assert!(v.running && v.error.is_none() && v.queue.is_empty());
+    let rows = trace(tmp.path(), "inline-steer");
+    let ops: Vec<_> = rows.iter().filter(|r| r["ev"] == "received").collect();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0]["action"], "set_queued_prompt_mode");
+    assert_eq!(ops[0]["mode"], "steer");
+    assert_eq!(ops[0]["key"], "same");
+}
+
+#[test]
+fn held_prompt_cannot_interrupt_even_via_shortcut() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let (_peer, mut ui) = start(tmp.path(), "editing");
+    open(&mut ui, "B");
+    ui.settle(|d| d.tab().harness.view.queue.len() == 1);
+    ui.app.click(r#"role:button "Open Queued""#);
+    ui.app.frames(24);
+    assert!(ui.app.tree().contains("On hold"));
+    assert!(ui.app.find(r#"role:button "Send now""#).is_none());
+    ui.app.click("#draft");
+    ui.app.keys("cmd+enter");
+    ui.app.frames(24);
+    visible(&mut ui, r##"#jcode-inspector >> role:button "Resume""##);
+    inspector(&mut ui, "Send now");
+    inspector(&mut ui, "Steer");
+    ui.app.frames(24);
+    assert!(ui.desk.borrow().tab().harness.view.running);
+    assert!(
+        trace(tmp.path(), "held")
+            .iter()
+            .all(|r| r["ev"] != "received")
     );
 }

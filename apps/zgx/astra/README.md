@@ -536,7 +536,8 @@ ZGX_OFFSCREEN=1 ZGX_NO_ACTIVATE=1 ZGX_CLIPBOARD=memory justrust test --local="Na
 | `history-failover` | One expandable route change in Full. Both views keep the worker limit error and its diagnostic. |
 | `fleet-restored`, `fleet-live` | Confirm Press Editor, QA Verifier and Orchestrator have distinct glyphs and tints. Nested workers retain their tree and identity after reconnect. |
 | `03-split`, `04-background-ask` | Verify focus, reply order, queue, attachment, draft and scroll position through a two-project restart. |
-| `message-times`, `turn-time` | Prompt and reply clocks share the right edge. Hover shows no extra toolbar or gap. Selected text copies without metadata. Never fabricate missing historical times. |
+| `queue-steer` | Steer guides the current turn at the next tool boundary. Send now interrupts and starts the selected queued message. A late click after delivery must not stop the new answer or duplicate the prompt. Resume held messages before sending. |
+| `message-times`, `turn-time` | Clocks sit below prompts, replies and answered cards on the right. Full transcript always shows them. Clean chat reveals them on hover without moving the text. Selected text copies without metadata. Never fabricate missing historical times. |
 | `source-anthropic`, `source-openai` | Check account models through the parent provider and the specific account. An ambiguous ID must use an explicit route. |
 | `sidebar-managed-projects`, `sidebar-personal-projects` | Switch from a personal chat to a managed seat and back. Other projects remain available on the same verified host. Preserve the draft and exclude a foreign machine. |
 | `tabs-hover`, `header-hover` | Check role and model identity, horizontal reveal of long titles and wrapped tooltips. For paged history, use a matching first owner prompt preview only. Preserve custom names. Never use a draft or a later page as the original prompt. |

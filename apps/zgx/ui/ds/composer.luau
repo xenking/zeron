@@ -137,6 +137,7 @@ export type Props = {
 	can_steer: (boolean | () -> boolean)?,
 	turn_running: (() -> boolean)?,
 	on_queue_send: ((id: string) -> ())?,
+	on_queue_steer: ((id: string) -> ())?,
 	on_queue_edit: ((id: string) -> ())?,
 	on_queue_remove: ((id: string) -> ())?,
 	on_queue_reorder: ((from: number, to: number) -> ())?,
@@ -2044,6 +2045,7 @@ return ui.component(function(props: Props): Node
 							local list = props.queue:peek()
 							local newest = list[#list]
 							if newest then
+								if props.can_send and not props.can_send() then return true end
 								props.on_queue_send(newest.id)
 								return true
 							end
@@ -2411,6 +2413,7 @@ return ui.component(function(props: Props): Node
 			can_steer = props.can_steer,
 			turn_running = props.turn_running,
 			on_queue_send = props.on_queue_send,
+			on_queue_steer = props.on_queue_steer,
 			on_queue_edit = props.on_queue_edit,
 			on_queue_remove = props.on_queue_remove,
 			on_queue_reorder = props.on_queue_reorder,

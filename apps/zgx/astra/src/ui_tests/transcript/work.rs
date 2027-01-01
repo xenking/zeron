@@ -257,8 +257,8 @@ fn exported_file_and_follow_up_survive_switching_modes_in_one_session() {
             app.click(mode);
             app.frames(32);
             assert!(app.shown("#decision-history-ask"));
-            assert!(app.shown("#message-time-done"));
-            assert!(app.shown("#message-time-qa"));
+            assert_eq!(app.find("#message-time-done").is_some(), full);
+            assert_eq!(app.find("#message-time-qa").is_some(), full);
             assert!(app.texts().join(" ").contains("341 MB"));
             assert!(app.tree().contains("All thirteen scenes"));
             for id in ["read", "render", "check"] {
