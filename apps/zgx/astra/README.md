@@ -11,6 +11,7 @@ The internal Rust workspace member and bridge key are called `astra`.
 ## In 0.8.3
 
 * **Desktop updates** — check for signed GitHub releases from the application menu or **Settings → About**. Daily checks are on by default while the app is running. Turn them off with **Check automatically**. You decide when to install and restart.
+* **Timelines** — the chat name and host share the expanded timeline header. The action column grows with the window.
 
 ## In 0.8.2
 

@@ -68,6 +68,22 @@ fn click(w: &mut Window, target: &str) -> Value {
     w.app.click(target);
     frame(w)
 }
+fn assert_chat_heading(w: &mut Window, mode: &str) {
+    let title = w.app.bounds("#trace-title");
+    let context = w.app.bounds("#trace-context");
+    let close = w.app.bounds("#trace-close");
+    assert!(w.app.text("#trace-title").contains(mode));
+    assert!(
+        w.app
+            .text("#trace-context")
+            .contains("Session  ·  This Mac")
+    );
+    assert!(context.x >= title.x + title.width && context.width > 60.);
+    assert!(context.x + context.width <= close.x + 1.);
+    assert!((context.y - title.y).abs() < 4., "{context:?} / {title:?}");
+    assert!(w.app.bounds("#trace-page-scroll").y >= context.y + context.height);
+}
+
 #[test]
 fn t1_turn_action_to_retry_and_replay() {
     let tmp = tempfile::tempdir().unwrap();
@@ -87,6 +103,7 @@ fn t1_turn_action_to_retry_and_replay() {
         "{:?}",
         w.app.bounds("#trace-expand")
     );
+    assert_chat_heading(&mut w, "Turn timeline");
     w.capture("trace-turn");
     assert_eq!(expanded["data"]["totals"]["cost_kind"], "estimate");
     let totals = expanded["data"]["totals"].clone();
@@ -127,6 +144,7 @@ fn s1_session_expands_the_exact_turn_then_restores_from_a_fresh_journal() {
         let mut w = fixture_window(tmp.path(), false);
         let p = click(&mut w, "#trace-open");
         assert_eq!(p["data"]["totals"]["turns"], 3);
+        assert_chat_heading(&mut w, "Session timeline");
         w.capture("trace-session");
         click(&mut w, "#trace-tree-t1");
         let p = click(&mut w, "#trace-row-read");
@@ -199,6 +217,7 @@ fn trace_search_narrow_layout_and_model_scope() {
     let summary = w.app.bounds("#trace-cost");
     let scores = w.app.bounds("#trace-errors");
     assert!(scores.y > summary.y, "compact metrics should wrap");
+    assert_chat_heading(&mut w, "Turn timeline");
     let details = w.app.bounds("#trace-detail");
     crate::ui_tests::capture(&mut w.app, "trace-narrow", 760, 846);
     let report = w.app.bounds("#trace-row-report");
@@ -331,7 +350,14 @@ fn timeline_scroll_keeps_pixel_position_across_delayed_window_updates() {
 fn timeline_transport_keeps_playhead_centered_and_details_can_close() {
     let tmp = tempfile::tempdir().unwrap();
     let mut w = long_timeline(tmp.path());
-    let top = w.app.bounds("#trace-row-op-0").y;
+    let actions = w.app.bounds("#trace-row-op-0");
+    let plot = w.app.bounds("#trace-bar-op-0");
+    assert!(
+        actions.width > 250. && plot.width > actions.width,
+        "{actions:?} / {plot:?}"
+    );
+    assert!(actions.x + actions.width <= plot.x);
+    let top = actions.y;
     let header = w.app.bounds("#trace-transport").y;
     w.app.scroll("#trace-row-op-2", 9.);
     w.app.frames(12);

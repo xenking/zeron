@@ -1,7 +1,7 @@
 -- The same legends, labels and clock format apply to all three projections.
 local ds = require("@ds")
 local Tip = require("@ds/tooltip")
-local S = {}
+local S = { rowHeight = 31, axisHeight = 27, pagerHeight = 24, inspectorWidth = 642 }
 local colors = {
 	model = "$zeron.visual.series.violet", agent = "$zeron.tone.success.ink",
 	tool = "$zeron.visual.series.sky", step = "$zeron.visual.series.teal",

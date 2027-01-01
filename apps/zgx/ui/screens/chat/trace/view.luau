@@ -1,6 +1,7 @@
 -- Mount only on the focused leaf of the stock split tree. Replay has a
 -- separate signal so the chat store and composer are never its clock.
 local ds = require("@ds")
+local Tip = require("@ds/tooltip")
 local route = require("@app/screens/shell/route")
 local S = require("@app/screens/chat/trace/style")
 local controls = require("@app/screens/chat/trace/controls")
@@ -62,24 +63,50 @@ local function frameKey()
 	if not p.open then return nil end
 	return p.token .. "/" .. (p.scope or (p.data or {}).turn or p.mode or "") .. "/" .. (p.status or "ready")
 end
-local function info(c)
+local function coverage(p)
+	local m = p.data or {}
+	local marks = {}
+	if p.earlier or m.earlier then table.insert(marks, "Loaded range") end
+	if m.coverage == "live_only" then table.insert(marks, "Live events only")
+	elseif (p.mode ~= "workflow" and m.coverage == "partial") or (p.workflow or {}).partial then
+		table.insert(marks, "Partial history")
+	end
+	return table.concat(marks, "  ·  ")
+end
+
+local function heading()
+	local function context()
+		local p = current()
+		if p.mode == "workflow" then return "" end
+		local parts = { p.name or "Session" }
+		if p.host and p.host ~= "" then table.insert(parts, p.host) end
+		local range = coverage(p)
+		if range ~= "" then table.insert(parts, range) end
+		return table.concat(parts, "  ·  ")
+	end
+	return ui.row { grow = 1, basis = 0, min_w = 0, items = "center", gap = "$space.3",
+		ui.text { id = "trace-title", function()
+			local mode = current().mode
+			return if mode == "workflow" then "Work  /  Workflow timeline"
+				elseif mode == "session" then "Chat  /  Session timeline" else "Chat  /  Turn timeline"
+		end, literal = true, shrink = 0, color = "$text.primary", text_size = "$font.size.sm", weight = "$font.weight.medium" },
+		ui.text { id = "trace-context", context, literal = true, min_w = 0, truncate = true,
+			tooltip = Tip.of(context), color = "$text.secondary", text_size = "$font.size.xs" },
+	}
+end
+
+local function workflowInfo(c, summary)
 	local function source()
-		local p, m = c.page(), c.data()
+		local p = c.page()
 		local w = p.workflow or {}
 		local marks = {}
 		local function add(v) if v ~= nil and v ~= "" then table.insert(marks, tostring(v)) end end
-		if p.mode == "workflow" then
-			add(w.rig)
-			if w.host ~= w.rig then add(w.host) end
-			if w.version then add("Version " .. w.version) end
-			add(w.status)
-			if w.creator then add("Started by " .. w.creator) end
-		else
-			add(p.host)
-		end
-		if p.earlier or m.earlier then add("Loaded range") end
-		if m.coverage == "live_only" then add("Live events only")
-		elseif (p.mode ~= "workflow" and m.coverage == "partial") or w.partial then add("Partial history") end
+		add(w.rig)
+		if w.host ~= w.rig then add(w.host) end
+		if w.version then add("Version " .. w.version) end
+		add(w.status)
+		if w.creator then add("Started by " .. w.creator) end
+		add(coverage(p))
 		return table.concat(marks, "  ·  ")
 	end
 	-- Show each packet once. Keep blockers at the front even on a narrow pane.
@@ -122,15 +149,11 @@ local function info(c)
 			end),
 		}
 	end
-	return ui.column { w_full = true, min_w = 0, gap = "$space.1", pb = "$space.2",
+	return ui.column { ref = summary, w_full = true, min_w = 0, gap = "$space.1", pb = "$space.2",
 		ui.text { function()
-			local p = c.page()
-			if p.workflow then
-				local w = p.workflow
-				if w.name == w.instance then return w.name or "Workflow" end
-				return (w.name or "Workflow") .. "  /  " .. (w.instance or "")
-			end
-			return p.name or "Session"
+			local w = c.page().workflow or {}
+			if not w.instance or w.name == w.instance then return w.name or "Workflow" end
+			return (w.name or "Workflow") .. "  /  " .. w.instance
 		end, literal = true, w_full = true, truncate = true, color = "$text.primary", text_size = "$font.size.lg", weight = "$font.weight.semibold" },
 		S.text(source, "$text.secondary"),
 		ui.show(function() return #branches:get() > 0 end, links),
@@ -139,7 +162,7 @@ local function info(c)
 end
 
 local function content(inline, viewport)
-	local ref = ui.ref()
+	local ref, toolbar, summary, footer = ui.ref(), ui.ref(), ui.ref(), ui.ref()
 	local p = current()
 	local expected = frameKey()
 	local function bound() return if frameKey() == expected then current() else {} end
@@ -162,8 +185,19 @@ local function content(inline, viewport)
 		if not page.open or not m or not m.limit or (page.inline == true) ~= inline or width <= 0 then return end
 		local h = if viewport then viewport.height or 0 else 0
 		if not inline and h <= 0 then return end
-		local reserved = if width < 642 then 560 else 420
-		local limit = if inline then 10 else math.clamp(math.floor((h - reserved) / 31), 4, 40)
+		local limit = 10
+		if not inline then
+			-- The scroll viewport already excludes the title. Measure controls
+			-- separately so wrapping, filters and usage can change their height
+			-- without feeding back changes to the event list itself.
+			local controlsHeight = toolbar.height or 0
+			if controlsHeight <= 0 then return end
+			-- 16px vertical padding, two panel borders and the footer gap.
+			local room = h - controlsHeight - (footer.height or 0) - 26 - S.axisHeight - S.pagerHeight
+			if page.mode == "workflow" then room -= (summary.height or 0) + 8 end
+			if width < S.inspectorWidth and m.detail then room -= 200 end
+			limit = math.clamp(math.floor(room / S.rowHeight), 4, 40)
+		end
 		if m.limit == limit then
 			requested = nil
 		elseif requested ~= limit then
@@ -185,13 +219,14 @@ local function content(inline, viewport)
 	local function note() return bound().notice or "" end
 	local top, transport = controls(c)
 	return ui.column { ref = ref, w_full = true, min_w = 0, gap = "$space.2",
-		if not inline then info(c) else nil,
+		if not inline and p.mode == "workflow" then workflowInfo(c, summary) else nil,
 		ui.show(function() return note() ~= "" end, function()
 			return S.text(note,"$text.secondary")
 		end),
 		ui.show(function() return bound().status == nil end, function()
 			return ui.column { w_full = true, min_w = 0, rounded = "$radius.lg", overflow = "hidden",
-				border = 1, border_color = "$border", top, S.rule(), transport, S.rule(),
+				border = 1, border_color = "$border",
+				ui.column { ref = toolbar, w_full = true, min_w = 0, shrink = 0, top, S.rule(), transport, S.rule() },
 				ui.show(function() return (data().total or 0)>0 or (data().replay or {}).active end, function() return chart(c) end),
 			}
 		end),
@@ -205,7 +240,7 @@ local function content(inline, viewport)
 				end),
 			}
 		end),
-		ui.row { w_full = true, gap = "$space.1", items = "center", flex_wrap = true,
+		ui.row { ref = footer, w_full = true, gap = "$space.1", items = "center", flex_wrap = true,
 			ui.show(function() return bound().earlier == true end, function()
 				return S.chip("load", "Load earlier messages", function()
 					if frameKey() == expected then ui.invoke("astra", {token=p.token, op="command", arg={kind="earlier"}}) end
@@ -230,18 +265,14 @@ function M.overlay()
 	end
 	return ui.overlay { absolute = true, left = 0, right = 0, bottom = 0, top = 0, pointer_events = "none",
 	ui.show(function() return visible() ~= nil end, function()
-		local ref = ui.ref()
+		local ref, viewport = ui.ref(), ui.ref()
 		return ui.column {
 			id = "trace-page", absolute = true, left = 0, right = 0, bottom = 0, top = 0,
 			pointer_events = "auto", focusable = true, bg = "$zeron.inset.bg", ref = ref,
 			on_mount = function(el) el:focus() end,
 			ui.row { w_full = true, items = "center", gap = "$space.2", px = "$space.3", h = 42, shrink = 0,
 				S.action("back", "arrow-left", "Back  Esc", back),
-				S.caption(function()
-					local p = current()
-					return if p.mode == "workflow" then "Work  /  Workflow timeline"
-						elseif p.mode == "session" then "Chat  /  Session timeline" else "Chat  /  Turn timeline"
-				end, nil, true),
+				heading(),
 				ui.show(function() return current().mode=="workflow" end, function()
 					return S.action("refresh","refresh","Refresh workflow",function()send("refresh")end)
 				end),
@@ -252,9 +283,9 @@ function M.overlay()
 					on_click = function() send("close") end, ds.Icon { name = "close", size = 14 }, "Close" },
 			},
 			S.rule(),
-			ui.scroll { id = "trace-page-scroll", w_full = true, grow = 1, basis = 0, min_h = 0,
-				ui.column { w_full = true, min_w = 0, px = "$space.4", py = "$space.4",
-					ui.presence(visible, function() return content(false, ref) end, { w_full = true }),
+			ui.scroll { id = "trace-page-scroll", ref = viewport, w_full = true, grow = 1, basis = 0, min_h = 0,
+				ui.column { w_full = true, min_w = 0, px = "$space.3", py = "$space.2",
+					ui.presence(visible, function() return content(false, viewport) end, { w_full = true }),
 				},
 			},
 		}
@@ -298,7 +329,7 @@ function M.row(state)
 	local function open()
 		if not active() or not t().turn then return end
 		if inline() then send("close") return end
-		fire(state:peek().trace_owner, "open_turn", t().turn, ((ref:peek() or {}).width or 0) >= 642)
+		fire(state:peek().trace_owner, "open_turn", t().turn, ((ref:peek() or {}).width or 0) >= S.inspectorWidth)
 	end
 	return ui.show(active, function()
 		local work = state:peek().work

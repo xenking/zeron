@@ -17,7 +17,7 @@ local function header(c, nameWidth, count, cursor)
 			return if (a.total_ms or 0) > 0 then S.time(first + ((a.end_ms or first) - first) * i / count()) else ""
 		end, "$text.tertiary")
 	end
-	return ui.row { w_full = true, items = "center", h = 27, shrink = 0,
+	return ui.row { w_full = true, items = "center", h = S.axisHeight, shrink = 0,
 		ui.row { w = nameWidth, pl = "$space.3", items = "center",
 			S.caption(function()
 				if cursor:get() then
@@ -60,7 +60,9 @@ local function lanes(c)
 	end
 	local function width() return box.width or 0 end
 	local function names()
-		return math.clamp(math.floor(width() * 0.34), 113, 238)
+		-- Leave enough room for the axis when the inspector opens.
+		local available = width() - 58
+		return math.clamp(math.min(math.floor(available * 0.4), available - 184), 113, 480)
 	end
 	local function ticks() return if width() < 450 then 2 elseif width() < 670 then 3 else 4 end
 	local function select(id) c.send("select", id) end
@@ -98,7 +100,7 @@ local function lanes(c)
 		local function toggle()
 			if (r().children or 0) > 0 then c.send("toggle", id) else select(id) end
 		end
-		return ui.row { w_full = true, items = "center", h = 31, shrink = 0, bg = picked, hover = { bg = "$hover" },
+		return ui.row { w_full = true, items = "center", h = S.rowHeight, shrink = 0, bg = picked, hover = { bg = "$hover" },
 			ui.row { w = names, min_w = 0, pr = "$space.2", items = "center", gap = "$space.1",
 				pl = function() return ui.raw(indent(), "Matches depth in the computed title width") end,
 				ui.button {
@@ -123,7 +125,7 @@ local function lanes(c)
 				},
 			},
 			ui.button {
-				id = "trace-bar-" .. id, ref = bar, label = tooltip, h = 31, w = function() return math.max(0,width()-names()-58) end, min_w = 0,
+				id = "trace-bar-" .. id, ref = bar, label = tooltip, h = S.rowHeight, w = function() return math.max(0,width()-names()-58) end, min_w = 0,
 				relative = true, px = 0, py = 0, bg = clear, cursor = "pointer",
 				on_click = function() select(id) end, on_key = c.key,
 				on_pointer_move = function(e)
@@ -167,7 +169,7 @@ local function lanes(c)
 	-- Keep a single native scroll node and its pixel offset for the entire
 	-- gesture. Only ask Rust for a different slice when a row crosses the top.
 	-- A small margin covers fractional rows and motion between publications.
-	local height = 31
+	local height = S.rowHeight
 	local function start()
 		local m = c.data()
 		return (m.offset or 0) - #(m.before or {})
@@ -204,7 +206,7 @@ local function lanes(c)
 				return math.clamp(((pointer:get() or {}).x or 0) + 10, 4, math.max(4,width()-size()-4))
 			end,
 			top = function()
-				local y = ((pointer:get() or {}).y or 0) + 27
+				local y = ((pointer:get() or {}).y or 0) + S.axisHeight
 				return math.max(0, if y + 82 < (box.height or 0) then y + 16 else y - 76)
 			end,
 			ui.text { id = "trace-hover-name", function() return item().title or "" end, literal=true, w_full=true, truncate=true,
@@ -248,7 +250,7 @@ local function lanes(c)
 	end)
 	return ui.column {
 		ref = box, min_w = 0, grow = 1, basis = 0, gap = 0, overflow = "hidden", relative = true,
-		h = function() return 27 + visible() * height + (if more() then 24 else 0) end,
+		h = function() return S.axisHeight + visible() * height + (if more() then S.pagerHeight else 0) end,
 		focusable = true, focus = { outline = 0 }, on_key = c.key,
 		header(c, names, ticks, cursor),
 		ui.scroll { id = "trace-rows-scroll", w_full = true, min_w = 0, offset = scroll,
@@ -263,7 +265,7 @@ local function lanes(c)
 			},
 		},
 		ui.show(more, function()
-			return ui.row { w_full = true, items = "center", px = "$space.2", gap = "$space.1",
+			return ui.row { w_full = true, h = S.pagerHeight, items = "center", px = "$space.2", gap = "$space.1",
 				S.action("page-up", "alt-arrow-up", "Previous rows", function() page(-c.data().limit) end),
 				S.caption(function()
 					local total = c.data().total or 0
@@ -280,7 +282,7 @@ end
 
 return function(c)
 	local function picked() return c.data().detail ~= nil end
-	local function right() return c.width() >= 642 and picked() end
+	local function right() return c.width() >= S.inspectorWidth and picked() end
 	return ui.column { w_full = true, min_w = 0, shrink = 0,
 		on_wheel = function() return c.page().inline == true end,
 		ui.row { w_full = true, min_w = 0, shrink = 0, items = "start",
@@ -289,7 +291,7 @@ return function(c)
 				return ui.row { w = function() return math.clamp(c.width() * 0.29, 212, 320) end, shrink = 0,
 					ui.div { w = 1, bg = "$border", self = "stretch" },
 					ui.scroll { id = "trace-detail-scroll", min_w = 0, grow = 1, basis = 0,
-						h = function() return math.clamp(27 + 31 * #(c.data().rows or {}), if c.page().mode == "workflow" then 362 else 268, 480) end,
+						h = function() return math.clamp(S.axisHeight + S.rowHeight * #(c.data().rows or {}), if c.page().mode == "workflow" then 362 else 268, 480) end,
 						detail(c) } }
 			end),
 		},
