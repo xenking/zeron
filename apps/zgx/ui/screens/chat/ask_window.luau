@@ -279,7 +279,9 @@ return ui.component(function(p)
         else focus(a.ownRef) end
     end
     local function key(e)
-        if not focused:peek() or not live() or e.cmd or e.ctrl then return false end
+        -- Editor events bubble through the card. Leave text and caret keys to
+        -- the field, including Space, N and the numbered option shortcuts.
+        if e.editing or not focused:peek() or not live() or e.cmd or e.ctrl then return false end
         local name = e.key
         if e.alt then
             if p.move and #c.j().decisions>1 and (name=="ArrowLeft" or name=="ArrowRight") then
@@ -471,14 +473,20 @@ return ui.component(function(p)
                     option(i, k, q.options[k], true), option(i, k+1, q.options[k+1], true) })
             else table.insert(rows,option(i,k,q.options[k],false,stacked)) end
         end
+        -- A shorter preview must not pull the next choice away from the
+        -- pointer. Reserve only the measured row, and only during hover.
+        local split, held = ui.ref(), ui.use_state(0)
         local choices = ui.column { w_full = not wide, min_w = 0, gap = "$zeron.space.hair",
+            on_press = if wide then function() held:set(split.height or 0) end else nil,
+            on_hover = if wide then function(inside) if not inside then held:set(0) end end else nil,
             grow = if wide then 3 else 0, basis = if wide then 0 else nil,
             role = if q.multi_select then "group" else "radiogroup", label = q.question, table.unpack(rows) }
         return ui.column { w_full = true, min_w = 0, gap = "$space.1",
             ui.column { id = "ask-question-" .. i, w_full = true, px = "$space.2", pb = "$space.1",
                 on_click = function() focus(frame) end,
                 read(wording(q), tostring(i)) },
-            if wide then ui.row { w_full = true, min_w = 0, items = "stretch", gap = "$space.3",
+            if wide then ui.row { ref = split, w_full = true, min_w = 0, min_h = function() return held:get() end,
+                items = "stretch", gap = "$space.3",
                 choices,
                 ui.div { w = 1, shrink = 0, bg = "$border" },
                 ui.presence(function()
@@ -579,9 +587,6 @@ return ui.component(function(p)
             -- The answer can grow on a page change or while typing. Reflow the
             -- outer composer even when the scroll's upper bound did not change.
             h=function()
-                -- A different preview must not move the options under the pointer.
-                local a = answers[tab:get()]
-                if a and a.rich then return cap() end
                 local height = body.height or 0
                 return if height > 0 then math.min(cap(),height) else nil
             end,

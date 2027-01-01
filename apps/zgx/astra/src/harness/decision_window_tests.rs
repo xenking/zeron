@@ -188,14 +188,14 @@ fn keyboard_editing_other_and_comments_escapes_back_to_the_composer() {
         state["j"]["decisions"] = json!([request()]);
         publish(app, state);
         keys(app, &["ArrowDown", "n"]);
-        app.fill("#comment-q-1-2", "Keep logs");
+        type_in_reply(app, "Keep logs");
         keys(app, &["Escape", "ArrowDown", "ArrowDown", "Enter"]);
         assert!(
             app.tree()
                 .lines()
                 .any(|l| l.contains("#ask-other-1") && l.contains("focused"))
         );
-        app.fill("#ask-other-1", "Only on the Mac");
+        type_in_reply(app, "Only on the Mac");
         keys(app, &["Tab"]);
         assert!(app.find("#ask-option-2-1").is_some());
         keys(app, &["Escape"]);
@@ -585,11 +585,15 @@ fn rich_options_preview_diagrams_tables_and_code_without_answering_on_focus() {
         click(app, r#"role:button "Show source""#);
         assert!(app.tree().contains("flowchart LR"));
         click(app, r#"role:button "Show diagram""#);
+        app.hover("#ask-option-1-2");
         click(app, "#ask-option-1-2");
         assert_eq!(first.y, app.bounds("#ask-option-1-1").y);
         assert!(app.find("#ask-detail-1-2").is_some());
         assert!(app.tree().contains("Keep text"));
         crate::ui_tests::capture(app, "ask-details-table", 1320, 846);
+        app.hover("#ask-reply-row");
+        app.frames(16);
+        assert!(app.bounds("#ask-option-1-1").y > first.y);
         keys(app, &["ArrowDown"]);
         assert!(app.find("#ask-detail-1-3").is_some());
         assert!(app.tree().contains("sends"));
@@ -794,6 +798,71 @@ fn opening_a_grid_note_keeps_focus_through_the_switch_to_list_layout() {
         assert_eq!(
             vote(&trace.borrow())["answers"][0]["comments"]["Project files"],
             "Use the project root"
+        );
+    });
+}
+
+// Match the desktop event path. TestApp::fill bypasses shortcuts and
+// TestApp::keys only sends the physical events, without committed text.
+fn type_in_reply(app: &mut TestApp, text: &str) {
+    use zgx::input::{InputEvent, Key, Modifiers};
+    let modifiers = Modifiers::default();
+    for ch in text.chars() {
+        let key = if ch == ' ' {
+            Key::Space
+        } else {
+            Key::Character(ch.to_string())
+        };
+        let down = app.ui.dispatch(InputEvent::KeyDown {
+            key: key.clone(),
+            modifiers,
+            repeat: false,
+        });
+        if !down.default_prevented || app.ui.input.has_pending_keys() {
+            app.ui.dispatch(InputEvent::Text(ch.to_string()));
+        }
+        app.ui.dispatch(InputEvent::KeyUp { key, modifiers });
+        app.frames(2);
+    }
+    app.frames(10);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn comment_accepts_spaces_and_a_short_preview_fits_its_content() {
+    window(|app, state, trace| {
+        let mut card = request();
+        card["questions"] = json!([{"header":"main", "question":"Which changes should go into the next release?",
+            "allow_other":false,"multi_select":false,
+            "options":[{"label":"Everything (Recommended)", "description":"Include all the changes currently running on the test server. The previous rollback will be reverted. Keep the test server on the same branch as the release."},
+                {"label":"Only fixes", "description":"Skip new features."}]}]);
+        card["can_attach"] = json!(true);
+        card["reply_files"] = json!(true);
+        card["saved_input"] = json!({});
+        state["j"]["capabilities"] = json!(["transcribe_v1"]);
+        state["j"]["decisions"] = json!([card]);
+        publish(app, state);
+        app.frames(24);
+        click(app, "#ask-comment-1-1");
+        assert!(app.ui.focused_editor().is_some());
+        let note = "check  2 new files";
+        type_in_reply(app, note);
+        crate::ui_tests::capture(app, "ask-compact", 1320, 846);
+        assert_eq!(app.text("#comment-q-1-1"), note);
+        let last = app.bounds("#ask-option-1-2");
+        let detail = app.bounds("#ask-detail-1-1");
+        let gap =
+            app.bounds("#ask-reply-row").y - (last.y + last.height).max(detail.y + detail.height);
+        assert!((0.0..24.0).contains(&gap), "gap below the choices: {gap}");
+        assert!(app.find("#ask-resize").is_none());
+        assert!(app.find("#comment-q-1-2").is_none());
+        keys(app, &["Escape", "ArrowDown", "Space"]);
+        assert!(app.find("#ask-detail-1-2").is_some());
+        keys(app, &["ArrowUp", "Space"]);
+        click(app, "#submit-q");
+        assert_eq!(
+            vote(&trace.borrow())["answers"][0]["comments"]["Everything (Recommended)"],
+            note
         );
     });
 }
