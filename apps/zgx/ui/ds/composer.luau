@@ -139,7 +139,7 @@ export type Props = {
 	on_queue_send: ((id: string) -> ())?,
 	busy_label: (() -> string)?,
 	busy_icon: (() -> Icon.Name)?,
-	replacing_draft: (() -> boolean)?,
+	edit: { save: () -> (), media: any, button: Node }?,
 	on_queue_edit: ((id: string) -> ())?,
 	on_queue_remove: ((id: string) -> ())?,
 	on_queue_reorder: ((from: number, to: number) -> ())?,
@@ -852,6 +852,7 @@ return ui.component(function(props: Props): Node
 	local function tray_h(): number
 		return CHIP_H + tray_gap() * 2 + TRAY_TUCK
 	end
+	local edit = props.edit
 	local value = props.value
 	local replying = props.replying
 	local running = props.running
@@ -987,6 +988,7 @@ return ui.component(function(props: Props): Node
 		value:set("")
 	end
 	local function send()
+		if edit then edit.save() return end
 		if replying and replying:peek() then return end
 		if props.can_send and not props.can_send() then return end
 		if spoken and spoken.before_send and spoken.before_send() then
@@ -1164,7 +1166,7 @@ return ui.component(function(props: Props): Node
 	local function attach_disabled()
 		return disabled() or dictating()
 	end
-	local attach_button = if context_trigger then ui.presence(side, function(at: string): Node
+	local attach_button = if edit then edit.media.button elseif context_trigger then ui.presence(side, function(at: string): Node
 		return context_trigger(attach_disabled, at)
 	end) else Button {
 		id = if inline_wave then "composer-attach" else nil,
@@ -1334,7 +1336,7 @@ return ui.component(function(props: Props): Node
 		folded:set { level = now, access_at = at, where_icon = where_icon, model_at = chip_at }
 	end)
 
-	local model = ui.presence(side, function(at: string): Node
+	local model = if edit then nil else ui.presence(side, function(at: string): Node
 		local function picker(trigger: ((Dropdown.Menu) -> Node)?, browser: ModelPicker.Browser?): Node
 			return ModelPicker {
 				browser = browser,
@@ -1865,10 +1867,15 @@ return ui.component(function(props: Props): Node
 			overflow = "hidden",
 			ui.textarea(EditorMenu.on({
 				id = props.editor_id,
+				on_mount = if edit then function(el)
+					el:focus()
+					local last = #value:peek()
+					el:set_selection_bytes(last, last)
+				end else nil,
 				ref = field,
 				value = value,
-				atoms = props.atoms,
-				atom_style = if props.atoms
+				atoms = if edit then edit.media.atoms else props.atoms,
+				atom_style = if edit or props.atoms
 					then { bg = "$zeron.chip.bg", color = "$text.primary", padding = { 2, 7, 2.4 }, radius = 5 }
 					else nil,
 				on_atom_hover = if props.atoms
@@ -1876,7 +1883,7 @@ return ui.component(function(props: Props): Node
 						hovered_atom = atom
 					end
 					else nil,
-				on_atom_press = if props.atoms
+				on_atom_press = if edit then edit.media.open elseif props.atoms
 					then function(atom: any)
 						if atom then
 							hovered_atom = atom
@@ -1975,7 +1982,7 @@ return ui.component(function(props: Props): Node
 					end
 				end,
 				on_key_up = if spoken then spoken.on_key_up else nil,
-				on_paste = function(e)
+				on_paste = if edit then edit.media.paste else function(e)
 					if e.files and #e.files > 0 and props.on_files then
 						props.on_files(e.files)
 						return true
@@ -2101,7 +2108,7 @@ return ui.component(function(props: Props): Node
 				ui.show(stopping, stop_button),
 				ui.show(function()
 					return not stopping()
-				end, send_button),
+				end, if edit then edit.button else send_button),
 			}),
 		},
 		if props.drop_overlay ~= false
@@ -2115,7 +2122,7 @@ return ui.component(function(props: Props): Node
 
 	local footer: Node? = nil
 	local footer_on_tray: (() -> boolean)? = nil
-	do
+	if not edit then
 		local left: { Child } = {}
 		local over_art = props.over_art
 		local function on_tray(): boolean
@@ -2511,9 +2518,7 @@ return ui.component(function(props: Props): Node
 				end,
 			},
 			ui.column { ref = deck_size, w_full = true, shrink = 0, trays, props.draft_preview },
-			if props.replacing_draft then ui.column {
-				w_full = true, hidden = props.replacing_draft, ui.popover(m.popover(surface)),
-			} else ui.popover(m.popover(surface)),
+			ui.popover(m.popover(surface)),
 		},
 		ui.column { ref = footer_size, w_full = true, shrink = 0, footer },
 		if tray_pill

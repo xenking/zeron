@@ -5,7 +5,7 @@ use std::{fs, path::Path};
 
 pub(super) fn window(root: &Path) -> Window {
     let mut desk = Desktop::new(Store::open(root.join("profile")).unwrap()).unwrap();
-    desk.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    desk.rig = Rig::standalone();
     desk.hosts[0].profile = Profile::Local {
         socket: root.join("api.sock"),
     };
@@ -528,7 +528,7 @@ fn history_image_is_loaded_for_the_right_prompt_and_forgotten_on_disconnect() {
 fn history_image_receipts_place_inline_and_viewed_items_in_visual_order() {
     let dir = tempfile::tempdir().unwrap();
     let mut desk = Desktop::new(Store::open(dir.path().join("test")).unwrap()).unwrap();
-    desk.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    desk.rig = Rig::standalone();
     let tab = &mut desk.tabs[0];
     tab.target = Some("photos".into());
     tab.harness.view.session_id = tab.target.clone();
@@ -633,7 +633,7 @@ fn history_image_receipts_place_inline_and_viewed_items_in_visual_order() {
 fn history_file_names_open_only_the_bound_journal_entry_on_click() {
     let dir = tempfile::tempdir().unwrap();
     let mut desk = Desktop::new(Store::open(dir.path().join("test")).unwrap()).unwrap();
-    desk.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    desk.rig = Rig::standalone();
     let tab = &mut desk.tabs[0];
     tab.target = Some("journal".into());
     tab.harness.view.session_id = tab.target.clone();

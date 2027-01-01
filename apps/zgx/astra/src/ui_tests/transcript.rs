@@ -50,7 +50,8 @@ fn local_clean_keeps_live_text_answers_and_expanded_results_in_their_chat() {
     assert!(app.tree().contains("next chunk"));
     assert!(app.host.run_command("results"));
     app.frames(20);
-    assert!(app.texts().join("\n").contains("read · done"));
+    assert!(app.find("#tool-result-index-complete").is_some());
+    assert!(app.find("#tool-output-complete").is_none());
     assert!(app.host.run_command("dismiss"));
     app.frames(20);
     assert_eq!(app.text("#draft"), "Keep this draft");

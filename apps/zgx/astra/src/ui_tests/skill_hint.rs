@@ -91,12 +91,13 @@ fn skill_hint_steps_aside_for_details_and_real_alerts() {
     app.frames(15);
     assert!(app.find("#skill-hint").is_none());
     assert!(app.find("#skill-accept").is_some());
-    app.host
-        .shared("astra.panel", Value::Nil)
-        .set(Value::from("Mode"));
+    assert!(app.host.run_command("mode"));
     app.frames(18);
     assert!(app.find("#skill-hint").is_none());
-    assert!(app.find("#skill-accept").is_some());
+    assert!(app.find("#skill-accept").is_none());
+    assert!(app.host.run_command("dismiss"));
+    app.frames(24);
+    assert!(app.shown("#skill-hint"));
 }
 
 #[test]

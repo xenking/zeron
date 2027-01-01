@@ -42,7 +42,7 @@ fn studio_press_issue_navigation_and_people() {
     let (_studio, url) = studio(dir.path());
     let mut d = Desktop::new(Store::open(dir.path().join("profile")).unwrap()).unwrap();
     d.studio = url;
-    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.rig = Rig::standalone();
     let mut w = Window::new(d);
     w.app.fill("#draft", "Keep this draft");
     w.app.frames(16);

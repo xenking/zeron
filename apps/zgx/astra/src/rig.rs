@@ -283,7 +283,9 @@ impl Operation {
                 let snapshot = if let Some(seat) = seat {
                     decisions::recheck(base, &seat, &item, routes)?
                 } else {
-                    core::fetch_inventory(base, true)
+                    Snapshot::decision(base, &host, &item.id).ok_or(
+                        "The source of this request is unavailable. Refresh and try again.",
+                    )?
                 };
                 if !panel::can_decide(&snapshot, &item)
                     .is_some_and(|(h, t)| h == host && t == &target)
@@ -527,18 +529,17 @@ enum Reply {
     Write(Result<String, String>),
 }
 
-// A new panel must not fetch the pre-write state while the previous one is awaiting a receipt.
-struct WriteGuard(Arc<AtomicBool>);
-impl Drop for WriteGuard {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
+// A write belongs to its original conversation, not the currently visible tab.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum ReceiptTarget {
+    Section(String),
+    Decision(String, String),
 }
 
 struct Job {
     rx: Receiver<Reply>,
     active: Arc<AtomicBool>,
-    write: bool,
+    write: Option<ReceiptTarget>,
 }
 
 impl Drop for Job {
@@ -555,6 +556,7 @@ enum FleetFocus {
 pub struct Rig {
     routes: Arc<[Executor]>,
     base: Option<String>,
+    require_core: bool,
     checked: BTreeMap<String, InventoryState>,
     lookup: BTreeMap<String, Receiver<(InventoryState, Page)>>,
     view: View,
@@ -566,7 +568,7 @@ pub struct Rig {
     detail: Detail,
     events: Option<Subscription>,
     job: Option<Job>,
-    writing: Arc<AtomicBool>,
+    receipts: BTreeMap<ReceiptTarget, String>,
     open: Option<(String, String)>,
     location: Option<Box<Seat>>,
     focus: Option<FleetFocus>,
@@ -578,7 +580,9 @@ pub struct Rig {
 
 impl Default for Rig {
     fn default() -> Self {
-        Self::new(&core::default_base_url()).unwrap_or_else(|_| Self::init(None))
+        let mut rig = Self::new(&core::default_base_url()).unwrap_or_else(|_| Self::init(None));
+        rig.require_core = std::env::var_os("OPENRIG_URL").is_some_and(|url| !url.is_empty());
+        rig
     }
 }
 
@@ -602,6 +606,11 @@ impl Rig {
         Ok(Self::init(Some(base.trim_end_matches('/').to_owned())))
     }
 
+    #[cfg(test)]
+    pub(crate) fn standalone() -> Self {
+        Self::init(None)
+    }
+
     pub(crate) fn local_origin(&self) -> Result<&str, String> {
         self.base
             .as_deref()
@@ -612,6 +621,7 @@ impl Rig {
         Self {
             base,
             routes: Arc::default(),
+            require_core: true,
             checked: BTreeMap::new(),
             lookup: BTreeMap::new(),
             view: View::default(),
@@ -623,7 +633,7 @@ impl Rig {
             detail: Detail::List,
             events: None,
             job: None,
-            writing: Arc::default(),
+            receipts: BTreeMap::new(),
             open: None,
             location: None,
             focus: None,
@@ -698,6 +708,7 @@ impl Rig {
             || routes
                 .iter()
                 .any(|r| r.host_id == id || r.executor_host_id == id);
+        let configured = self.require_core;
         let mut ids = BTreeSet::from([id.to_owned()]);
         ids.extend(
             routes
@@ -709,7 +720,11 @@ impl Rig {
         let selected = id.to_owned();
         self.lookup.insert(selected.clone(), rx);
         thread::spawn(move || {
-            let mut fleet = core::fetch_hud_fleet(&base, &ids).unwrap_or_default();
+            // An offline configured Core has not established that the session
+            // is personal. Only the optional loopback discovery may be absent.
+            let fleet = core::fetch_hud_fleet(&base, &ids);
+            let required = required || (configured && fleet.is_none());
+            let mut fleet = fleet.unwrap_or_default();
             if !routes.is_empty() {
                 managed::resolve_executors(&mut fleet);
             }
@@ -757,6 +772,25 @@ impl Rig {
         self.show_for(section, None);
     }
 
+    fn writing(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.write.is_some())
+    }
+
+    fn receipt_target(&self) -> ReceiptTarget {
+        match &self.detail {
+            Detail::Decisions(host, session) => {
+                ReceiptTarget::Decision(host.clone(), session.clone())
+            }
+            _ => ReceiptTarget::Section(self.view.section.clone()),
+        }
+    }
+
+    fn restore_receipt(&mut self) {
+        if let Some(notice) = self.receipts.remove(&self.receipt_target()) {
+            self.view.notice = notice;
+        }
+    }
+
     pub fn show_for(&mut self, section: &str, seat: Option<(String, String)>) {
         self.workflow = None;
         self.trace_focus = None;
@@ -768,7 +802,11 @@ impl Rig {
         self.location = None;
         self.detail = Detail::List;
         self.actions.clear();
-        self.job = None;
+        // Cancel obsolete reads. A confirmed write must complete, even if
+        // the operator navigates away before the first request leaves.
+        if !self.writing() {
+            self.job = None;
+        }
         self.view = View {
             section: section.into(),
             ..Default::default()
@@ -782,8 +820,9 @@ impl Rig {
             self.view.notice = "Invalid OpenRig origin. Configure a trusted loopback Core.".into();
             return;
         };
+        self.restore_receipt();
         self.events.get_or_insert_with(|| Subscription::new(base));
-        if self.writing.load(Ordering::Acquire) {
+        if self.writing() {
             self.refresh = true;
             self.view.busy = true;
         } else {
@@ -800,16 +839,15 @@ impl Rig {
         let Some(base) = self.base.clone() else {
             return;
         };
+        if self.writing() {
+            return;
+        }
         let (tx, rx) = mpsc::sync_channel(1);
         let active = Arc::new(AtomicBool::new(true));
         let flag = active.clone();
-        let write_guard = write.then(|| {
-            self.writing.store(true, Ordering::Release);
-            WriteGuard(self.writing.clone())
-        });
+        let write = write.then(|| self.receipt_target());
         thread::spawn(move || {
             let reply = run(base, &flag);
-            drop(write_guard);
             let _ = tx.send(reply);
         });
         self.job = Some(Job { rx, active, write });
@@ -1050,14 +1088,12 @@ impl Rig {
             let reply = match job.rx.try_recv() {
                 Ok(reply) => reply,
                 Err(mpsc::TryRecvError::Empty) => return changed,
+                Err(mpsc::TryRecvError::Disconnected) if job.write.is_some() => {
+                    Reply::Write(Err("No receipt from Core".into()))
+                }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.view.busy = false;
-                    self.view.notice = if job.write {
-                        "No receipt. Check Core before trying again."
-                    } else {
-                        "Core read failed."
-                    }
-                    .into();
+                    self.view.notice = "Core read failed.".into();
                     self.job = None;
                     self.workflow = None;
                     self.view.workflow_scope = None;
@@ -1065,6 +1101,7 @@ impl Rig {
                     return true;
                 }
             };
+            let write = job.write.clone();
             changed |= self.view.busy;
             self.view.busy = false;
             self.job = None;
@@ -1092,19 +1129,23 @@ impl Rig {
                     self.refresh = true;
                 }
                 Reply::Write(result) => {
-                    self.view.notice =
-                        result.map(|value| panel::safe(&value)).unwrap_or_else(|e| {
-                            format!(
-                                "{} · Check the refreshed state before trying again.",
-                                panel::safe(&e)
-                            )
-                        });
-                    self.refresh = true;
+                    let notice = result.map(|value| panel::safe(&value)).unwrap_or_else(|e| {
+                        format!(
+                            "{} · Check the refreshed state before trying again.",
+                            panel::safe(&e)
+                        )
+                    });
+                    if let Some(target) = write
+                        && target != self.receipt_target()
+                    {
+                        self.receipts.insert(target, notice);
+                    } else {
+                        self.view.notice = notice;
+                    }
+                    self.refresh = self.events.is_some();
+                    changed = true;
                 }
             }
-        }
-        if self.writing.load(Ordering::Acquire) {
-            return changed;
         }
         if let Some(events) = &self.events {
             let elapsed = self.last_read.elapsed();

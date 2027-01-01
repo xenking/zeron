@@ -64,11 +64,11 @@ pub(super) fn apply(app: &mut TestApp, state: &Json) {
 }
 
 fn show(app: &mut TestApp, name: &str) {
-    app.host
-        .shared("astra.panel", Value::Nil)
-        .set(Value::from(name));
-    app.frames(12);
+    assert!(app.host.run_command(&name.to_lowercase()));
+    app.frames(22);
     assert_eq!(app.error(), None);
+    assert!(!app.shown("#session-action"));
+    assert!(app.shown("#composer-menu-back"), "{}", app.tree());
 }
 
 fn resize(app: &mut TestApp, surface: &str, list: &str) {
@@ -203,34 +203,14 @@ fn native_skills_show_pending_changes_phase_source_and_complete_advice() {
         "suggestion":{"id":"test-id","skill":"inspect","reason":"The second change has no regression coverage.","is_mode":false}
     });
     apply(&mut app, &state);
-    show(&mut app, "Skills");
-    let tree = app.tree();
-    for label in [
-        "Pin after this turn",
-        "Pinned · Testing",
-        "Suggested",
-        "Project",
-        "The second change has no regression coverage.",
-    ] {
-        assert!(tree.contains(label), "{label}: {tree}");
-    }
-    assert_eq!(tree.matches("#skill-row-inspect").count(), 1);
+    show(&mut app, "Mode");
+    assert!(app.tree().contains("Pin after this turn"));
+    assert!(app.tree().contains("Pinned · Testing"));
     assert!(app.find("#skill-cancel-review").is_some());
     assert!(app.find("#skill-pin-plan").is_some());
-    capture(&mut app, "skills-advice", 1320, 840);
-    assert!(app.bounds("#skill-title-inspect").width > 200.);
-    assert!(app.bounds("#skill-title-plan").width > 200.);
     app.click("#skill-title-plan");
     app.frames(12);
     assert!(app.tree().contains("Phase · test · todo"));
-    app.click("#skill-title-inspect");
-    app.frames(12);
-    assert!(app.find("#skill-details-plan").is_none());
-    assert!(app.find("#skill-details-inspect").is_some());
-    assert!(app.find("#skill-use-inspect").is_none());
-    assert!(app.find("#skill-accept").is_some());
-    assert!(app.tree().contains("Check output"));
-    capture(&mut app, "skills-advice-expanded", 1320, 840);
     app.click("#skill-cancel-review");
     app.frames(5);
     assert!(
@@ -239,6 +219,24 @@ fn native_skills_show_pending_changes_phase_source_and_complete_advice() {
             .iter()
             .any(|e| e["arg"]["kind"] == "cancel_pin" && e["arg"]["name"] == "review")
     );
+    show(&mut app, "Skills");
+    let tree = app.tree();
+    for label in [
+        "Suggested",
+        "Project",
+        "The second change has no regression coverage.",
+    ] {
+        assert!(tree.contains(label), "{label}: {tree}");
+    }
+    assert_eq!(tree.matches("#skill-row-inspect").count(), 1);
+    capture(&mut app, "skills-advice", 1320, 840);
+    app.click("#skill-title-inspect");
+    app.frames(12);
+    assert!(app.find("#skill-details-plan").is_none());
+    assert!(app.find("#skill-details-inspect").is_some());
+    assert!(app.find("#skill-accept").is_some());
+    assert!(app.tree().contains("Check output"));
+    capture(&mut app, "skills-advice-expanded", 1320, 840);
     app.click("#skill-accept");
     app.frames(5);
     assert!(
@@ -258,7 +256,7 @@ fn native_skills_follow_current_advice_and_confirmed_pins() {
         |id: &str| json!({"id":id,"skill":"inspect","reason":"Check the changes.","is_mode":false});
     state["j"]["skill_context"]["advice"]["suggestion"] = recommendation("old");
     apply(&mut app, &state);
-    show(&mut app, "Skills");
+    show(&mut app, "Mode");
     events.borrow_mut().clear();
     app.click("#skills-refresh");
     app.click("#skill-pin-plan");
@@ -277,6 +275,7 @@ fn native_skills_follow_current_advice_and_confirmed_pins() {
                 && e["arg"]["name"] == "plan"
                 && e["arg"]["enabled"] == false)
     );
+    show(&mut app, "Skills");
     state["j"]["skill_context"]["advice"]["suggestion"] = recommendation("current");
     apply(&mut app, &state);
     app.click(r#"role:button "Mute suggestions""#);
@@ -292,7 +291,7 @@ fn native_skills_follow_current_advice_and_confirmed_pins() {
     state["j"]["skill_context"]["advice"]["muted"] = json!(true);
     apply(&mut app, &state);
     assert!(app.find("#skill-accept").is_none());
-    assert!(app.find("#skill-use-inspect").is_some());
+    assert!(app.find("#skill-row-inspect").is_some());
     app.click(r#"role:button "Resume skill suggestions""#);
     app.frames(10);
     assert!(
@@ -338,7 +337,7 @@ fn native_skills_search_and_details_stay_compact_and_keep_the_draft() {
         "{tree}"
     );
     assert!(
-        tree.contains("Next prompt only") && tree.contains("Pinned"),
+        tree.contains("Next prompt only") && app.find("#skill-clear-inspect").is_some(),
         "{tree}"
     );
     for noise in [
@@ -353,13 +352,13 @@ fn native_skills_search_and_details_stay_compact_and_keep_the_draft() {
     }
     let summary = app.bounds("#skill-summary-release-notes");
     let row = app.bounds("#skill-row-release-notes");
-    let once = app.bounds("#skill-use-release-notes");
+    let info = app.bounds("#skill-title-release-notes");
     let pin = app.bounds("#skill-pin-release-notes");
     assert!(
         summary.width > 160. && summary.height <= 22. && row.height <= 60.,
         "{summary:?} {row:?}"
     );
-    assert!(summary.x + summary.width <= once.x + 1. && once.x + once.width <= pin.x + 1.);
+    assert!(summary.x + summary.width <= info.x + 1. && info.x + info.width <= pin.x + 1.);
     assert!((0.0..=10.).contains(&(row.x + row.width - pin.x - pin.width)));
     app.click("#skill-title-release-notes");
     app.frames(18);
@@ -392,10 +391,14 @@ fn native_skills_search_and_details_stay_compact_and_keep_the_draft() {
     }
     app.fill("#skills-search", "unknown-skill");
     app.frames(12);
-    assert!(app.tree().contains("No matching skills"));
+    assert!(
+        app.tree().to_lowercase().contains("no matching skills"),
+        "{}",
+        app.tree()
+    );
     app.fill("#skills-search", "PROJECT-49");
     app.frames(14);
-    app.click("#skill-use-project-49");
+    app.click("#skill-row-project-49 >> role:option");
     app.frames(12);
     assert!(events.borrow().iter().any(|e| e["op"] == "draft"
         && e["arg"]["skill"] == "project-49"
@@ -412,7 +415,7 @@ fn native_skills_narrow_search_keeps_refresh_reachable() {
     show(&mut app, "Mode");
     app.fill("#skills-search", &"long search ".repeat(10));
     app.frames(18);
-    let panel = app.bounds("#jcode-inspector");
+    let panel = app.bounds("#skill-picker-page");
     let field = app.bounds("#skills-search");
     let refresh = app.bounds("#skills-refresh");
     assert!(field.width > 80. && field.x + field.width < refresh.x);
@@ -473,23 +476,41 @@ fn native_skills_draft_pins_are_removable_without_session_commands() {
 #[test]
 fn native_tools_show_only_explicit_local_controls_and_attach_the_reviewed_receipt() {
     let (mut app, mut state, events) = fixture(1320.);
-    state["j"]["details"] = json!([{"name":"lookup","description":"Search the catalog"}]);
+    state["j"]["session_tools"] =
+        json!({"tools":[{"name":"lookup","description":"Search the catalog"}]});
     apply(&mut app, &state);
     show(&mut app, "Tools");
-    assert!(!app.tree().contains("#mcp-list"));
+    assert!(app.find("#mcp-check-local").is_none());
+    app.click("#mcp-server-1");
+    app.frames(10);
     assert!(app.tree().contains("Search the catalog"));
+    state["j"]["working_dir"] = json!("/project");
     state["j"]["skill_context"]["local_mcp"] = json!(true);
     state["j"]["skill_context"]["mcp"] = json!([
         {"name":"docs","enabled":false,"transport":"Local","revision":"revision-one","tools":[],"skills":[]},
         {"name":"lookup","enabled":true,"transport":"Local","revision":"revision-two","tools":[{"name":"verify"}],"skills":[]}
     ]);
     apply(&mut app, &state);
-    assert!(app.tree().contains("docs · Disabled"));
-    assert!(app.tree().contains("lookup · Enabled"));
-    assert!(!events.borrow().iter().any(|e| e["arg"]["kind"] == "mcp"));
+    assert!(app.tree().contains("Disabled"));
+    assert!(app.tree().contains("Cached"));
+    assert!(app.find("#mcp-check-local").is_some());
+    app.click("#mcp-server-1");
+    app.frames(8);
+    assert_eq!(app.error(), None);
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|e| e["arg"]["kind"] == "mcp" && e["arg"]["action"] != "tools")
+    );
     app.click(r#"role:button "Enable startup""#);
     app.frames(6);
-    assert!(!events.borrow().iter().any(|e| e["arg"]["kind"] == "mcp"));
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|e| e["arg"]["kind"] == "mcp" && e["arg"]["action"] != "tools")
+    );
     app.click(r#"role:button "Confirm""#);
     app.frames(6);
     assert!(events.borrow().iter().any(|e| e["arg"]["kind"] == "mcp"
@@ -500,7 +521,12 @@ fn native_tools_show_only_explicit_local_controls_and_attach_the_reviewed_receip
     state["j"]["skill_context"]["preview"] = json!({"uri":"skill://team/docs/SKILL.md","server":"docs","receipt":"snapshot","text":"# Review then attach"});
     apply(&mut app, &state);
     assert!(app.tree().contains("Review then attach"));
-    assert!(!events.borrow().iter().any(|e| e["arg"]["kind"] == "mcp"));
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|e| e["arg"]["kind"] == "mcp" && e["arg"]["action"] != "tools")
+    );
     app.click("#mcp-attach");
     app.frames(6);
     assert!(events.borrow().iter().any(|e| e["op"] == "attach_skill"

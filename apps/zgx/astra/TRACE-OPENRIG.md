@@ -30,7 +30,7 @@ Approved origin + /healthz.selfHostId
                            Session Trace → Turn Trace → tool result
 ```
 
-The adapter in `vendor/jcode-desktop-openrig/src/work/trace.rs` uses the
+The adapter in `jcode-desktop-openrig/src/work/trace.rs` uses the
 ordinary Work client and terminal authorization. It checks the configured
 origin, including its port, and the Core's `/healthz` identity around the
 read. It rejects redirects, arbitrary URLs and unsafe instance IDs. Each

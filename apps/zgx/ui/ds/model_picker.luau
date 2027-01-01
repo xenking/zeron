@@ -50,6 +50,7 @@ export type Browser = {
 	frame: (list: Node, source: State<string?>, starred: string, close: () -> (), models: Ref, sources: Ref, limit: () -> number) -> Node,
 	starred: (model: string, source: string) -> boolean,
 	toggle_star: (model: string, source: string) -> (),
+	visibility_button: ((model: string, source: () -> string) -> Node)?,
 	visible: (model: string, source: string) -> boolean,
 	pick: (model: string, source: string) -> boolean,
 	enabled: (model: string, source: string) -> boolean,
@@ -869,7 +870,8 @@ return ui.component(function(props: Props): Node
 		end else nil,
 		trailing_item = if browser then function(item, lit)
 			return ui.row { items = "center", shrink = 0, gap = "$space.2",
-				if item.details and browser.controls then browser.controls() else nil,
+				if item.details and browser.controls then browser.controls()
+				elseif browser.visibility_button then browser.visibility_button(item.value, viewed) else nil,
 				star(item, lit),
 			}
 		end else star,

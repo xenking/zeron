@@ -272,8 +272,7 @@ local function direct(c,d,submit,first)
         end
         table.insert(options,ds.Button {choice,label=choice,id=if first then "choice-"..i else "choice-"..d.stamp.."-"..i,
             ref=ref,tone="secondary",size="sm",w_full=true,on_click=pick,on_key=navigate,
-            disabled=function()return pending(c,d)end,
-            on_mount=if first and i==1 then function(el)el:focus()end else nil})
+            disabled=function()return pending(c,d)end})
         if d.kind=="routing" then
             if #choice>40 then table.insert(options,note(choice)) end
         elseif d.questions[1] then
@@ -688,16 +687,15 @@ local function workerSummary(v)
     return table.concat(lines,"\n")
 end
 
-function M.swarm(c,formatted)
-    local function group(name,worker,finished)
+function M.swarm(c)
+    local function group(name,finished)
         local expanded=ui.use_state(not finished)
         local function items()
             local rows={}
             local j=c.j()
-            local src=if worker then workers(j) else (j.background or {}).tasks or {}
-            for _,v in ipairs(src) do
+            for _,v in ipairs(workers(j)) do
                 local done=ended[string.lower(v.status or "")]==true
-                if done==finished and (not worker or v.session_id~=j.session_id) then table.insert(rows,v) end
+                if done==finished and v.session_id~=j.session_id then table.insert(rows,v) end
             end
             return rows
         end
@@ -706,26 +704,16 @@ function M.swarm(c,formatted)
                 function()expanded:toggle()end,"secondary","work-"..string.lower(string.gsub(name," ","-"))),
                 ui.show(function()return expanded:get()end,function()
                     return each(items,function(w,_,now)
-                        local detail=ui.use_state(false)
                         local editing=ui.use_state(false)
-                        local link=if worker then c.button(w.agent_label or w.session_id,function()c.open(w.session_id)end,"secondary")
-                            else title(w.label or w.task_id)
-                        return card(link,
-                            note(function()
-                                local v=now:get()
-                                return if worker then workerSummary(v) else v.status..(if v.stalled then " · stalled" else "")
-                            end),
-                            row(c.button("Details",function()detail:toggle()end),
-                                if worker and not finished then ui.show(function()
-                                    return c.j().local_owner and activeDescendant(c.j(),now:get())
-                                end,function()return c.button("Edit limits",function()editing:toggle()end,"ghost","grant-"..w.session_id)end) else nil),
-                            ui.show(function()return detail:get()end,function()
-                                return note(function()return formatted(now:get(),0)end)
-                            end),
+                        return card(c.button(w.agent_label or w.session_id,function()c.open(w.session_id)end,"secondary"),
+                            note(function()return workerSummary(now:get())end),
+                            if not finished then ui.show(function()
+                                return c.j().local_owner and activeDescendant(c.j(),now:get())
+                            end,function()return c.button("Edit limits",function()editing:toggle()end,"ghost","grant-"..w.session_id)end) else nil,
                             ui.show(function()return editing:get() and c.j().local_owner end,function()
                                 return Grant {c=c,source=now}
                             end))
-                    end,function(w)return c.state:get().token.."/"..(w.task_id or w.session_id) end)
+                    end,function(w)return c.state:get().token.."/"..w.session_id end)
                 end))
         end)
     end
@@ -734,8 +722,8 @@ function M.swarm(c,formatted)
     end),ui.show(function()return c.j().worker_notice~=nil end,function()
         return note(function()return c.j().worker_notice or "" end)
     end),
-    todoList(c),group("Workers",true,false),group("Background tasks",false,false),
-    group("Completed workers",true,true),group("Task history",false,true),
+    todoList(c),group("Workers",false),group("Completed workers",true),
+    require("@app/screens/chat/results").tasks(c,true),
     ui.show(function()return c.j().local_owner and c.has("worker_budget_v1") and c.j().session_id~=nil end,function()
         return budget(c)
     end),

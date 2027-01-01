@@ -11,7 +11,7 @@ mod tests {
             );
             host.shared(
                 "astra",
-                Value::from_json(r#"{"workspace_tokens":["local","remote"]}"#).unwrap(),
+                Value::from_json(r#"{"tabs":[{"id":"local"},{"id":"remote"}]}"#).unwrap(),
             );
             host.window_size(runtime.signal((355., 650.)));
             host
@@ -23,7 +23,7 @@ mod tests {
     }
 
     #[test]
-    fn drafts_survive_navigation_but_not_a_disconnected_tab() {
+    fn drafts_survive_navigation_and_reconnect_but_not_a_closed_tab() {
         let mut app = workspace();
         let change = |app: &mut TestApp, key: &str, value: Value| {
             app.host.set_state(key, value).unwrap();
@@ -54,9 +54,23 @@ mod tests {
         app.frames(8);
         assert!(app.tree().contains("Discard"));
         change(&mut app, "owner", Value::Bool(false));
-        // Drop the background tab, then reuse its test token and file path.
-        for tokens in [r#"["remote"]"#, r#"["local","remote"]"#] {
-            let json = format!(r#"{{"workspace_tokens":{tokens}}}"#);
+        change(&mut app, "generation", Value::from("2"));
+        change(&mut app, "owner", Value::Bool(true));
+        assert!(app.tree().contains("Discard"), "{}", app.tree());
+        app.click("#astra-save");
+        app.frames(8);
+        assert!(
+            app.tree().contains("save/draft 2@/workspace:a/b/file.rs"),
+            "{}",
+            app.tree()
+        );
+        change(&mut app, "owner", Value::Bool(false));
+        // Closing a background tab must retire the draft before its ID can be reused.
+        for tabs in [
+            r#"[{"id":"remote"}]"#,
+            r#"[{"id":"local"},{"id":"remote"}]"#,
+        ] {
+            let json = format!(r#"{{"tabs":{tabs}}}"#);
             app.host
                 .shared("astra", Value::Nil)
                 .set(Value::from_json(&json).unwrap());

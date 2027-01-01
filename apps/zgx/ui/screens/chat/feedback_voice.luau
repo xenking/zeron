@@ -152,13 +152,18 @@ local function button(p)
 	}, Capture.recovery(id, binding.key, enabled, start)
 end
 
-function M.field(props, slot, multiline, disabled, context)
+function M.prepare(props, slot, multiline, disabled, context)
 	if multiline then props.dictation = false end
 	local recovery
 	if not (context and context.sensitive) then
 		Media.prepare(props, props.reply, multiline, disabled or props.disabled)
 		props.trailing, recovery = button { props = props, slot = slot, disabled = disabled or props.disabled, context = context }
 	end
+	return recovery
+end
+
+function M.field(props, slot, multiline, disabled, context)
+	local recovery = M.prepare(props, slot, multiline, disabled, context)
 	-- In a compact row it is the column that shares space with the action
 	-- buttons. The inner editor must fit the column, even below its default width.
 	local grow = props.grow

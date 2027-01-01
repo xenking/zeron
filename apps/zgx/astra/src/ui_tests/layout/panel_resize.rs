@@ -7,14 +7,14 @@ const EDGE: &str = "#panel-resize";
 const GRIP: &str = "#panel-resize-grip";
 
 fn inspector(storage: &std::path::Path) -> TestApp {
-    let Shell { mut app, .. } = shell_with_storage(1500., Some(storage));
+    let Shell { app, .. } = shell_with_storage(1500., Some(storage));
     let signal = app.host.shared("astra", Value::Nil);
     let mut state: Json = serde_json::from_str(&signal.get().to_json()).unwrap();
     state["bookmark_key"] = json!("test-host:current");
     state["name"] = json!("This Mac");
     signal.set(Value::from_json(&state.to_string()).unwrap());
     app.frames(25);
-    app.click("#connect");
+    assert!(app.host.run_command("workers"));
     app.frames(48);
     assert_eq!(app.error(), None);
     app
@@ -122,7 +122,7 @@ fn panel_resize_temporarily_shows_the_focused_chat_when_the_split_no_longer_fits
     app.frames(60);
     let before = app.bounds(other);
     assert!(before.x < app.bounds(&active).x && before.width >= 288.);
-    assert!(app.host.run_command("cache"));
+    assert!(app.host.run_command("workers"));
     app.frames(60);
     let chosen = drag(&mut app, 500.);
     let after = app.bounds(other);
@@ -182,7 +182,7 @@ fn panel_resize_follows_the_pointer_and_remembers_the_choice_after_window_change
     }
     assert!(app.host.run_command("dismiss"));
     app.frames(48);
-    app.click("#connect");
+    assert!(app.host.run_command("workers"));
     app.frames(48);
     assert!((width(&mut app) - chosen).abs() <= 1.);
     app.click("#panel-expand");

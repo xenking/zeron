@@ -53,7 +53,7 @@ fn composer_plus_keeps_all_actions_and_never_nests_another_mcp_picker() {
         app.frames(24);
         assert_eq!(app.error(), None);
         assert!(!app.shown(FILE) && !app.shown(MCP));
-        assert_eq!(app.shown(r#"role:option "Plan""#), action == MODES);
+        assert_eq!(app.shown("#skill-row-Plan"), action == MODES);
         assert_eq!(app.shown(r#"role:option "Inspect EGM""#), action == SKILLS);
         if action == MCP {
             app.click("#mcp-server-1");
@@ -83,7 +83,7 @@ fn composer_plus_keeps_all_actions_and_never_nests_another_mcp_picker() {
                 app.frames(10);
                 assert!(app.tree().contains("pstack"));
                 assert!(!app.shown(r#"role:option "Inspect EGM""#));
-                assert!(app.shown(r#"role:option "review-artifacts pstack""#));
+                assert!(app.shown("#skill-row-review-artifacts") && app.tree().contains("pstack"));
             }
         }
         if action == MODES {
@@ -127,7 +127,7 @@ fn pinned_icons_open_modes_directly_and_the_unpinned_plus_still_opens_add() {
         app.click(icon);
         app.frames(24);
         assert!(app.shown(r#"role:textbox "Find a mode""#), "{}", app.tree());
-        assert!(app.shown(r#"role:option "plan""#));
+        assert!(app.shown("#skill-row-plan"));
         assert!(!app.shown(FILE) && !app.shown(MODES) && !app.shown(SKILLS));
         if icon == "#mode-icon-2" {
             capture(&mut app, "composer-pinned-modes", 1320, 840);

@@ -146,7 +146,9 @@ pub enum Command {
         revision: u64,
     },
     Cancel,
-    Stop,
+    Stop {
+        turn_epoch: u64,
+    },
     CancelRollout {
         id: String,
     },
@@ -495,6 +497,9 @@ pub struct View {
     #[serde(skip)]
     pub trace: crate::trace::Journal,
     pub running: bool,
+    /// Scope destructive actions even when a whole idle transition is
+    /// coalesced between two published snapshots of the same attachment.
+    pub turn_epoch: u64,
     pub clean: bool,
     pub earlier: bool,
     // Server-scoped, cleared on detach. Never persist or publish the preview itself.
@@ -1141,6 +1146,7 @@ impl View {
     fn clear_session(&mut self, generation: u64) {
         *self = View {
             generation,
+            turn_epoch: self.turn_epoch,
             applied_commands: if generation == self.generation {
                 self.applied_commands
             } else {
@@ -1596,6 +1602,13 @@ impl Worker {
             .ok_or_else(|| "Open a Jcode session first".into())
     }
 
+    fn set_running(&mut self, running: bool) {
+        if running && !self.view.running {
+            self.view.turn_epoch += 1;
+        }
+        self.view.running = running;
+    }
+
     fn set_status(&mut self, status: String) {
         // Session announcements are separate from a processing snapshot in Attached.
         if status == "attached" {
@@ -1608,10 +1621,10 @@ impl Worker {
             self.view.egress = None;
             self.view.persistent_turn = None;
         }
-        self.view.running = matches!(
+        self.set_running(matches!(
             status.as_str(),
             "running" | "generating" | "tool_running" | "thinking" | "streaming" | "processing"
-        );
+        ));
         if let Some(row) = self
             .view
             .catalog

@@ -405,7 +405,7 @@ fn pinned_report_keeps_one_editor_and_one_submission_in_wide_and_narrow_windows(
         let draft = app.bounds("#draft");
         let submit = app.bounds(changes);
         assert!(
-            side.x >= draft.x + draft.width && side.x + side.width <= width,
+            side.y + side.height <= draft.y && side.x >= 0. && side.x + side.width <= width,
             "{width} {side:?} {draft:?}"
         );
         assert!(
@@ -426,6 +426,12 @@ fn pinned_report_keeps_one_editor_and_one_submission_in_wide_and_narrow_windows(
         app.click(r#"role:tab "Checks""#);
         app.frames(12);
         app.fill(note, "Cover the retry");
+        app.click("#fold-report");
+        app.frames(12);
+        assert!(app.bounds("#report-dock").height < 50.);
+        app.click("#unfold-report");
+        app.frames(12);
+        assert_eq!(app.text(note), "Cover the retry");
         capture(
             &mut app,
             &format!("surface-pinned-{}", width as u32),
@@ -530,7 +536,7 @@ fn pinned_report_survives_virtualization_and_closes_on_owner_change() {
     app.frames(48);
     assert!(app.host.run_command("cache"));
     app.frames(40);
-    assert!(app.find("#jcode-inspector").is_some() && app.find("#pinned-surface").is_none());
+    assert!(app.find("#session-action").is_some() && app.find("#pinned-surface").is_none());
     assert!(app.host.run_command("dismiss"));
     app.frames(48);
     app.click(pin);

@@ -20,7 +20,7 @@ return function(c, chip)
 	end
 	return ui.show(function()
 		local j = c.j()
-		return measured() or j.prompt_tokens ~= nil or j.budget ~= nil
+		return measured() or j.prompt_tokens ~= nil or j.budget ~= nil or details().categories ~= nil
 	end, function()
 		local open = ui.use_state(false)
 		local preview = ui.use_state(false)
@@ -80,6 +80,15 @@ return function(c, chip)
 				end
 			end)
 			local function data() return snapshot:get() end
+			local function measurement()
+				local d = details()
+				local m = d.measurement or (data().action_forecast or {}).compact_measurement
+				if not m or not m.before_tokens or not m.after_tokens then return "" end
+				local change = m.after_tokens - m.before_tokens
+				return (if d.measurement then "Last cleanup" else "Last compaction")
+					.. "   " .. Usage.grouped(m.before_tokens) .. " → " .. Usage.grouped(m.after_tokens)
+					.. "   (" .. (if change > 0 then "+" else "") .. change .. " tokens)"
+			end
 			local function usage()
 				local j, d = c.j(), data()
 				local m = d.meter or {}
@@ -141,7 +150,10 @@ return function(c, chip)
 							},
 							ui.show(expanded, function()
 								return ui.scroll { id = "context-scroll", w_full = true, max_h = edge.limit,
-									ui.column { ref = body, shrink = 0, w_full = true, list },
+									ui.column { ref = body, shrink = 0, w_full = true, list,
+										ui.show(function() return measurement() ~= "" end, function()
+											return ds.Text { measurement, style = "caption", tone = "secondary", wrap = true }
+										end) },
 								}
 							end),
 						}

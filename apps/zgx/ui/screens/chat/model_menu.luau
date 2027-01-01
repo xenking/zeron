@@ -337,9 +337,10 @@ end
 function M.browser(c)
 	local source_height = ui.use_state(0)
 	local routing = ui.use_state(false)
-	local preferences = ui.computed(function() return Routes.preferences(c.state:get()) end)
+	local showHidden = ui.use_state(false)
+	local preferences = ui.computed(function() return Routes.preferences(c.state:get(), showHidden:get()) end)
 	local function preference(id, source)
-		local group = preferences:get()[id]
+		local group = preferences:get().groups[id]
 		if not group then return nil end
 		return group[if string.sub(source, 1, 1) == "*" then "jcode" else source]
 	end
@@ -378,14 +379,27 @@ function M.browser(c)
 		enabled = enabled,
 		selected = selected,
 		visible = function(id, source)
-			return not preferences:get()[id] or preference(id, source) ~= nil
+			return not preferences:get().groups[id] or preference(id, source) ~= nil
 		end,
 		starred = function(id, source)
 			local p = preference(id, source)
 			return p ~= nil and p.starred
 		end,
 		toggle_star = function(id, source)
-			if c.active() then Routes.toggle_star(preference(id, source)) end
+			if c.active() then Routes.toggle(preference(id, source), "starred") end
+		end,
+		visibility_button = function(id, source)
+			local function hidden()
+				local p = preference(id, source())
+				return p ~= nil and p.hidden
+			end
+			local function label() return if hidden() then "Unhide" else "Hide" end
+			return ds.Button { icon = true, size = "xs", label = label, tooltip = label, tone = "ghost",
+				on_click = function()
+					if c.active() then Routes.toggle(preference(id, source()), "hidden") end
+				end,
+				ds.Icon { name = function() return if hidden() then "eye-closed" else "eye" end,
+					color = "$text.tertiary", size = 15 } }
 		end,
 		pick = function(id, source)
 			if not c.active() or not enabled(id, source) then return true end
@@ -398,7 +412,7 @@ function M.browser(c)
 		frame = function(list, source, starred, close, models, input, limit)
 			local panel = ui.ref()
 			local height
-			ui.on_cleanup(function() routing:set(false) end)
+			ui.on_cleanup(function() routing:set(false) showHidden:set(false) end)
 			local function open_routes()
 				if not c.can_route() or not c.active() then return false end
 				height = panel.height or 294
@@ -414,24 +428,42 @@ function M.browser(c)
 			ui.effect(function()
 				if routing:get() and not c.can_route() then back() end
 			end)
+			local function resettable()
+				local j = c.j()
+				return j.pending_model ~= nil or (not j.session_id and j.route_blocked ~= nil and j.route_blocked ~= false)
+			end
+			local function hidden_controls() return preferences:get().hasHidden end
+			local function footer() return c.can_route() or resettable() or hidden_controls() end
 			local contents = ui.column { id = "model-picker-page", ref = panel, w_full = true,
 				ui.row { w_full = true, items = "stretch",
 					sources(source, starred, models, input, limit, source_height, open_routes),
 					ui.div { w = 1, bg = "$border.subtle", shrink = 0 },
 					ui.column { grow = 1, min_w = 0, basis = 0, list },
 				},
-				ui.show(c.can_route, function()
+				ui.show(footer, function()
 					return ui.column { w_full = true, rule(),
-						ui.div { w_full = true, p = "$space.1",
-							ds.Button { id = "model-picker-account", label = "Routing & limits", tone = "ghost",
-								w_full = true, justify = "start", gap = "$space.2", size = "sm",
+						ui.row { w_full = true, p = "$space.1", items = "center", gap = "$space.1",
+							ui.show(hidden_controls, function()
+								local function label() return if showHidden:get() then "Hide excluded" else "Show hidden" end
+								return ds.Button { icon = true, size = "sm", tone = "ghost", label = label, tooltip = label,
+									on_click = function() showHidden:toggle() end,
+									ds.Icon { name = function() return if showHidden:get() then "eye" else "eye-closed" end, size = 15 } }
+							end),
+							ui.show(resettable, function()
+								return ds.Button { function() return if c.j().session_id then "Cancel switch" else "Use server defaults" end,
+									tone = "secondary", size = "sm", on_click = function()
+										if c.active() and resettable() then c.cmd("cancel_model") end
+									end }
+							end),
+							ui.show(c.can_route, ds.Button { id = "model-picker-account", label = "Routing & limits", tone = "ghost",
+								grow = 1, min_w = 0, justify = "start", gap = "$space.2", size = "sm",
 								on_click = open_routes,
 								ds.Icon { name = "routing", size = 15 },
 								ui.text { "Routing & limits", color = "$text.primary" },
 								ui.div { grow = 1 },
-								ui.text { function() return Accounts.state(c.j()) end, max_w = 250, truncate = true },
+								ui.text { function() return Accounts.state(c.j()) end, min_w = 0, max_w = 250, truncate = true },
 								ds.Icon { name = "alt-arrow-right", size = 12 },
-							},
+							}),
 						},
 					}
 				end),

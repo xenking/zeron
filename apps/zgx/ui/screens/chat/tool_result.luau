@@ -117,7 +117,7 @@ function M.render(block, pictures, media)
 					else ui.column { w_full = true, h = 240, Diff { raw = result.diff } },
 				}
 			end
-			return Results.detail({button = button}, now, turn, true, pictures, media)
+			return Results.detail(button, now, turn, pictures, media)
 		end, { w_full = true }),
 	}
 end

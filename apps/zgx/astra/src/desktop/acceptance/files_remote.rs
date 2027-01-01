@@ -251,7 +251,7 @@ fn paired_workspace() {
     let file = root.join("edit.rs");
     assert_eq!(fs::read_to_string(&file).unwrap(), "new ✓");
     let mut desktop = Desktop::new(Store::open(dir.join("test-profile")).unwrap()).unwrap();
-    desktop.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    desktop.rig = Rig::standalone();
     desktop.hosts[0].profile = Profile::Local {
         socket: dir.join("approved.sock"),
     };

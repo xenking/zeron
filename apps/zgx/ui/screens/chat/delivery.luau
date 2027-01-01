@@ -101,11 +101,6 @@ local function action(icon, title, tip, click, narrow, disabled)
 	}
 end
 
-function M.control(mode,click,disabled)
-	local opt = choices[mode]
-	return action(opt.icon,opt.label,opt.hint,click,function()return false end,disabled)
-end
-
 function M.strip(c)
 	local folded = ui.use_state(false)
 	local size = ui.use_state(0)
@@ -126,7 +121,11 @@ function M.strip(c)
 	local function canBatch()
 		return has(j(),"queued_prompt_batch_interrupt_v1") and #eligible(j())>1
 	end
+	local reviewing = ui.shared("astra.panel","")
 	local function header() return #items()>1 end
+	ui.effect(function()
+		if reviewing:get()=="Queue" then folded:set(false) end
+	end)
 	local function row(item)
 		local owner = c.state:peek().token
 		local id = item.id
@@ -171,7 +170,18 @@ function M.strip(c)
 			end, action("arrow-up","Send","Send this message now",function()
 				if current() and not j().running then c.interrupt(id) end
 			end,narrow)) else nil,
-			action("pen","Edit","Edit message",function() local r=current(); if r then c.edit(r) end end),
+			ui.show(function() return reviewing:get()=="Queue" and not item.editing and has(j(),"queued_prompt_editing") end,function()
+				return action("clock-circle","Hold","Pause delivery",function()
+					if current() then c.cmd("hold",{id=id,editing=true}) end
+				end)
+			end),
+			action("pen","Edit","Edit message",function()
+				local r=current()
+				if r then
+					if reviewing:peek()=="Queue" then reviewing:set("") end
+					c.edit(r)
+				end
+			end),
 			action("trash-bin-minimalistic","Remove","Remove message",function()
 				if current() then c.cmd("remove",{id=id}) end
 			end),
@@ -240,50 +250,63 @@ function M.strip(c)
 	end)
 end
 
--- Mount a queue-scoped field in the composer's input slot. The normal
--- editor (including its selection, attachments and paste atoms) stays alive.
-function M.editor(state,current,cmd,finish,allowed)
-	return ui.presence(function()
-		local r=current()
-		if r then return ui.json.encode({state:get().token,r.id}) end
-		return nil
-	end,function()
-		local feedback = require("@app/screens/chat/feedback_voice")
-		local item = current()
-		local owner = state:peek().token
-		local slot = "queue-"..item.id
-		local body = ui.use_state(item.text)
-		local function pending()
-			return owner~=state:get().token or feedback.pending(slot)
-		end
-		local function save()
-			if not pending() and allowed() and current() and current().id==item.id then
-				cmd("edit",{id=item.id,text=body:peek()})
-				if body:peek()==item.text then finish() end
-			end
-		end
-		local function cancel()
-			if pending() or not current() or current().id~=item.id then return end
-			finish(true)
-		end
-		local c = {state=state,button=function(label,fn)
-			return ds.Button {label,size="xs",tone="ghost",on_click=fn}
-		end}
-		return ui.column {w_full=true, p="$space.3",gap="$space.1",
-			ui.row {w_full=true,items="center",gap="$space.1",
-				ds.Icon {name="pen",size=14},
-				ui.text {"Editing queued message",text_size="$font.size.sm",grow=1,truncate=true},
-				ds.Button {"Cancel",size="sm",tone="ghost",on_click=cancel,disabled=pending},
-				ds.Button {"Save",id="delivery-save",size="sm",on_click=save,disabled=pending},
+-- The main composer edits one server item at a time. Keep the unsent draft
+-- and the edit in different states: only an acknowledged change ends editing.
+function M.edit_props(state, current, cmd, finish, allowed)
+	local feedback = require("@app/screens/chat/feedback_voice")
+	local item = current()
+	local owner = state:peek().token
+	local slot = "queue-" .. item.id
+	local body = ui.use_state(item.text)
+	local function pending()
+		return owner ~= state:get().token or feedback.pending(slot)
+	end
+	local function save()
+		local row = current()
+		if pending() or not allowed() or not row or row.id ~= item.id then return end
+		cmd("edit", {id=item.id, text=body:peek()})
+		if body:peek() == item.text then finish() end
+	end
+	local function cancel()
+		local row = current()
+		if not pending() and row and row.id == item.id then finish(true) end
+		return true
+	end
+	local field = {
+		value = body,
+		reply = {scope="queue", key=item.id, button="queue-attach-" .. item.id},
+	}
+	local recovery = feedback.prepare(field, slot, true, nil, {queue=item.id})
+	local previews = require("@app/screens/chat/pastes").previews({
+		state = state,
+		button = function(label, fn)
+			return ds.Button {label, size="xs", tone="ghost", on_click=fn}
+		end,
+	}, body, function() return item.pastes end)
+	return {
+		editor_id = "delivery-edit", value = field.value,
+		on_editor_key = field.on_key, on_escape = cancel,
+		on_files = field.media.drop, drop_overlay = false,
+		edit = {
+			save = save, media = field.media,
+			button = ds.Button {"Save", id="delivery-save", size="sm", shape="pill", on_click=save, disabled=pending},
+		},
+		dictation = {
+			editor = field.input_ref, on_caret = field.voice_caret,
+			on_focus = function() field.on_focus_change(true) end,
+			on_blur = function() field.on_focus_change(false) end,
+			mic = function() return field.trailing end,
+		},
+		draft_preview = ui.column {w_full=true, px="$space.3", pt="$space.1",
+			ui.row {w_full=true, items="center", gap="$space.1",
+				ds.Icon {name="pen", size=14},
+				ui.text {"Editing queued message", text_size="$font.size.sm", grow=1, truncate=true},
+				ds.Button {"Cancel", size="sm", tone="ghost", on_click=cancel, disabled=pending},
 			},
-			if item.media then ui.text {table.concat(item.media," · "),text_size="$font.size.xs"} else nil,
-			feedback.field({id="delivery-edit",value=body,autofocus=true,rows=1,max_rows=6,w_full=true,
-				reply={scope="queue",key=item.id,button="queue-attach-"..item.id},on_submit=save,
-				on_key=function(e) if e.key=="Escape" then cancel() return true end return false end},
-				slot,true,nil,{queue=item.id}),
-			require("@app/screens/chat/pastes").previews(c,body,function()return item.pastes end),
-		}
-	end)
+			if item.media then ui.text {table.concat(item.media," · "), text_size="$font.size.xs"} else nil,
+			previews, recovery,
+		},
+	}
 end
 
 return M

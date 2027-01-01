@@ -422,7 +422,7 @@ impl Worker {
                 }
             },
         };
-        self.view.running = true;
+        self.set_running(true);
         let anchor = key.clone();
         if replace && text.is_empty() {
             self.view.rows.retain(|r| !r.live || r.id != key);

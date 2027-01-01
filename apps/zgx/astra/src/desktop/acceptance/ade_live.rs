@@ -144,7 +144,7 @@ fn isolated_ade_control() {
     assert_ne!(daemon, std::process::id());
 
     let mut desk = Desktop::new(Store::open(dir.join("profile")).unwrap()).unwrap();
-    desk.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    desk.rig = Rig::standalone();
     desk.hosts[0].profile = Profile::Local {
         socket: socket.clone(),
     };

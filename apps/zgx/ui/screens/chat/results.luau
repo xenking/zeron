@@ -55,7 +55,7 @@ function M.turn(detail)
     return label
 end
 
-function M.summary(row, tasks, expanded)
+function M.summary(row, tasks)
     local d = row.detail or {}
     local tool = d.tool or {}
     local info = calls(row)
@@ -67,12 +67,8 @@ function M.summary(row, tasks, expanded)
     end
     local name = d.name or tool.name or "Tool"
     -- Intent is free text. It can include a command or its arguments.
-    local args = if expanded or name == "bg" then input(row) else nil
-    local intent = if expanded and type(args) == "table" then args.intent else nil
+    local args = if name == "bg" then input(row) else nil
     local title = name
-    if type(intent) == "string" and intent ~= "" then
-        title ..= " · " .. string.gsub(intent, "%s+", " ")
-    end
     if name == "bg" and type(args) == "table" and type(args.task_id) == "string" then
         for _, task in ipairs(tasks or {}) do
             if args.task_id and task.task_id == args.task_id then
@@ -394,9 +390,7 @@ function M.ownsImages(row, media)
     return Report.display(row, name, nil, input(row), media).bound
 end
 
-function M.detail(c, now, turn, inline, pictures, media)
-    local open = ui.use_state(inline == true)
-    local function tool() return now:get().role == "tool" end
+function M.detail(button, now, turn, pictures, media)
     local original = desktop:peek()
     local owner, host, session = original.token, original.j.host_id, original.j.session_id
     local stored, sequence = ui.use_state(nil), ui.use_state(0)
@@ -424,25 +418,12 @@ function M.detail(c, now, turn, inline, pictures, media)
         sequence:set(ticket)
         stored:set({id=row.id, handle=handle, loading=ticket})
         local function finish(value)
-            if open:peek() and (expanded() or {}).loading == ticket then
+            if (expanded() or {}).loading == ticket then
                 stored:set({id=row.id, handle=handle, text=value})
             end
         end
         ui.call("jcode.stored_result", {token=owner, host=host, session=session, id=row.id, handle=handle})
             :after(finish, function() finish(nil) end)
-    end
-    local function output(row)
-        local data = expanded()
-        if data and data.text then return data.text end
-        return if row.role ~= "tool" then row.text or "" else Report.body(row)
-    end
-    local function chips()
-        local items = {}
-        for i, x in ipairs(calls(now:get()).codemode_calls or {}) do
-            if i > 6 then break end
-            table.insert(items, {id=tostring(i)..x.status..x.tool, tool=x.tool, failed=failed(x)})
-        end
-        return items
     end
     local id = now:peek().id
     local arguments = ui.use_state(false)
@@ -456,13 +437,12 @@ function M.detail(c, now, turn, inline, pictures, media)
     end)
     local fields = ui.computed(function()
         local d = now:get().detail or {}
-        return Report.arguments(nameOf(d.name or (d.tool or {}).name), args:get(), inline, report:get().nestedInputs)
+        return Report.arguments(nameOf(d.name or (d.tool or {}).name), args:get(), true, report:get().nestedInputs)
     end)
     local function source() return fields:get().source or "" end
     local function link()
         return if allowed() then now:get().result_ref else nil
     end
-    local function copy() ui.clipboard.write(output(now:peek())) end
     local function copyOriginal()
         ui.clipboard.write((expanded() or {}).text or now:peek().text or "")
     end
@@ -479,6 +459,10 @@ function M.detail(c, now, turn, inline, pictures, media)
                 if preview then ui.clipboard.write(report:get().text) else copyOriginal() end
             end,
         }}
+        if not preview and Report.body(now:get()) ~= now:get().text then
+            table.insert(items,ui.menu_item {label="Copy result only",
+                on_click=function() ui.clipboard.write(Report.body(now:peek())) end})
+        end
         if source() ~= "" then
             table.insert(items,ui.menu_item {label="Copy source",on_click=function() ui.clipboard.write(source()) end})
         end
@@ -501,18 +485,6 @@ function M.detail(c, now, turn, inline, pictures, media)
     local function content()
         local function displayed()
             return report:get().text
-        end
-        local function metadata()
-            local d, parts = now:get().detail or {}, {}
-            local ms = (d.tool or {}).duration_ms
-            if not inline and (d.name or (d.tool or {}).name) == "bg" then
-                if ms then table.insert(parts,"Invocation " .. ms .. " ms")
-                elseif d.observed_ms then table.insert(parts,"Observed " .. d.observed_ms .. " ms") end
-            end
-            if d.tokens then
-                table.insert(parts, "Estimated tokens · " .. d.tokens.arguments .. " in · " .. d.tokens.result .. " out")
-            end
-            return table.concat(parts,"\n")
         end
         local function err()
             local row = now:get()
@@ -541,9 +513,7 @@ function M.detail(c, now, turn, inline, pictures, media)
                 return report:get().name == "batch" and string.match(displayed(), "^%-%-%- %[%d+%] ") ~= nil
             end, function() return text("Combined result · Could not match every step") end),
             Code.output(displayed, id, function() return report:get().name end),
-            ui.show(function() return metadata() ~= "" end,function() return text(metadata, "tertiary") end),
         }
-        if not inline then return ui.column {w_full=true, receipts(now, report), body} end
         -- Keep the controls reachable for long reports. A child list shares
         -- the bounded scroll with the output, directly below its parent.
         return ui.scroll {id="tool-output-" .. id, context_menu=outputMenu, w_full=true, min_w=0, offset=offset, shrink=0,
@@ -555,107 +525,136 @@ function M.detail(c, now, turn, inline, pictures, media)
         }
     end
     return ui.column {w_full=true, min_w=0, gap="$space.1",
-        if inline then nil else ui.show(tool, function()
-            return ui.column {w_full=true, gap="$space.1",
-                text(function() return M.summary(now:get(), (c.j().background or {}).tasks, open:get()) end, "primary"),
-                ui.show(function() return not open:get() and #chips() > 0 end, function()
-                    return ui.row {w_full=true, flex_wrap=true, gap="$space.1",
-                        ui.each(ui.computed(chips),function(x)
-                            return ds.Badge {x.tool, max_w=124, tone=if x.failed then "danger" else "neutral",
-                                icon=if x.failed then "status-failed" else nil}
-                        end,{key=function(x)return x.id end}),
-                    }
-                end),
-            }
-        end),
-        if inline then content() else nil,
-        ui.row {w_full=true, gap="$space.1", flex_wrap=true, items="center", shrink=0, pl=if inline then "$space.5" else nil,
-            if inline then disclosure() else ui.show(tool,function()
-                return c.button(function() return if open:get() then "Collapse" else "Show result" end,
-                    function() open:toggle() arguments:set(false) stored:set(nil) end, "secondary")
-            end),
-            if inline then nil else ui.show(function() return not tool() or open:get() end,function()
-                return c.button("Copy result", copy)
-            end),
-            ui.show(function() return open:get() and link() ~= nil end, function()
+        content(),
+        ui.row {w_full=true, gap="$space.1", flex_wrap=true, items="center", shrink=0, pl="$space.5",
+            disclosure(),
+            ui.show(function() return link() ~= nil end, function()
                 return ui.row {gap="$space.1",flex_wrap=true,
                     ui.show(function() return ((now:get().result_ref or {}).bytes or 0) <= 1048576 end, function()
-                        return c.button(function()
+                        return button(function()
                             local data = expanded() or {}
                             if data.loading then return "Loading…" end
                             return if data.text then "Show preview" else "Open stored result"
                         end, inspect)
                     end),
-                    if inline then nil else c.button("Copy result link",function()
-                        local ref = link()
-                        if ref then ui.clipboard.write(ref.handle) end
-                    end)}
+                }
             end),
-            if inline then nil else ui.show(function()
-                return tool() and open:get() and not (expanded() or {}).text and #Report.body(now:get()) < #now:get().text
-            end, function()
-                return c.button("Copy unformatted output",copyOriginal)
+            ui.show(function() return now:get().turn_diff == true end, function()
+                return button("Turn diff",turn)
             end),
-            if turn then ui.show(function() return now:get().turn_diff == true end, function()
-                return c.button("Turn diff",turn)
-            end) else nil,
         },
-        if inline then nil else ui.show(function() return not tool() or open:get() end, function()
-            if not tool() then return text(function() return output(now:get()) end, "primary") end
-            return ui.column {w_full=true, min_w=0, shrink=0, gap="$space.1",
-                content(),
-                ui.show(function() return fields:get().text ~= "" end, function()
-                    return ui.row {w_full=true, gap="$space.1", flex_wrap=true,
-                        ui.show(function()return source() ~= "" end,function()
-                            return c.button("Copy source",function() ui.clipboard.write(source()) end)
-                        end),
-                        c.button(function() return if arguments:get() then "Hide arguments" else "Show arguments" end,
-                            function() arguments:toggle() end),
-                    }
-                end),
-            }
-        end),
     }
 end
 
-function M.tasks(c)
-    return ui.each(ui.computed(function()
-        local rows = {}
-        for _, task in ipairs((c.j().background or {}).tasks or {}) do
-            table.insert(rows, {key=c.state:get().token .. "/" .. task.task_id, task=task})
+-- A status query links to the job, but its copy of the status is not
+-- another task. Only associate exact identifiers from this attachment.
+function M.job(row)
+    local d = row.detail or {}
+    if (d.name or (d.tool or {}).name) ~= "bg" then return nil end
+    local args = input(row)
+    if type(args) == "table" and type(args.task_id) == "string" then
+        return args.task_id, args
+    end
+    return nil, args
+end
+
+function M.tasks(c, grouped)
+    local selected = ui.use_state("")
+    local function snapshot() return c.j().background or {} end
+    local function allowed()
+        return not c.state:get().managed and not c.j().read_only and c.has("background_tasks_v1")
+    end
+    local commands = ui.computed(function()
+        local items = {}
+        for _, r in ipairs(c.j().rows or {}) do
+            local id, args = M.job(r)
+            if id and type(args.command) == "string" then items[id] = args.command end
         end
-        return rows
-    end),function(entry, _, current)
-        local task = entry.task
-        local function allowed()
-            return not c.state:get().managed and not c.j().read_only and c.has("background_tasks_v1")
-        end
+        return items
+    end)
+    local function entryRow(entry, _, current)
+        local id, key = entry.task.task_id, entry.key
         local function output()
-            local o = (c.j().background or {}).output
-            return if allowed() and o and o.task_id == task.task_id then o else nil
+            local o = snapshot().output
+            return if allowed() and o and o.task_id == id then o else nil
         end
-        return ui.column {w_full=true, gap="$space.1",
-            text(function()
-                local t = current:get().task
-                return t.label .. " · " .. t.status .. (if t.exit_code then " · exit " .. t.exit_code else "")
-                    .. jobTime(t) .. (if t.started_at then " · " .. t.started_at else "")
-            end),
-            ui.show(allowed,function()
-                return c.button("View task output", function()c.cmd("task_output", {task_id=task.task_id})end)
-            end),
-            ui.show(function() return output() ~= nil end,function()
-                return ui.column {w_full=true, gap="$space.1",
-                    ui.show(function() return (output() or {}).truncated == true end,function()
-                        return text("Truncated · only the latest output is available")
-                    end),
-                    c.button("Copy task output",function()
-                        local o = output()
-                        if o then ui.clipboard.write(o.tail) end
-                    end),
-                    text(function() return (output() or {}).tail or "" end),
-                }
+        local function open() return selected:get() == key and allowed() end
+        local function toggle()
+            if not allowed() or key ~= c.state:peek().token .. "/" .. id then return end
+            if open() then
+                selected:set("")
+                c.cmd("task_output")
+            else
+                selected:set(key)
+                if not output() then c.cmd("task_output", {task_id=id}) end
+            end
+        end
+        local item = ui.computed(function()
+            local t = current:get().task
+            local failed = t.status == "failed" or t.stalled or (t.exit_code and t.exit_code ~= 0)
+            local info = if t.stalled then "stalled" else t.status
+            if t.exit_code then info ..= " · exit " .. t.exit_code end
+            return {name="task", title=t.label, icon="clock-circle", failed=failed, running=t.status=="running",
+                state=info, ms=if t.duration_secs then t.duration_secs*1000 else nil}
+        end)
+        return ui.column {w_full=true, min_w=0, shrink=0,
+            M.header("job-" .. id,item,toggle,open,nil,allowed),
+            ui.show(open,function()
+                local function log() return (output() or {}).tail or "" end
+                return ui.row {w_full=true, min_w=0, gap="$space.2", pl="$space.1", pb="$space.1",
+                    ui.div {w=1, shrink=0, bg="$border.subtle", self="stretch"},
+                    ui.column {grow=1, basis=0, min_w=0, gap="$space.1",
+                        ui.show(function() return commands:get()[id] ~= nil end,function()
+                            return Code.input(ui.computed(function()
+                                return {text=commands:get()[id] or "",language="bash"}
+                            end), "job-" .. id)
+                        end),
+                        ui.show(function() return current:get().task.error ~= nil end,function()
+                            return text(function()return current:get().task.error or "" end,"danger")
+                        end),
+                        ui.row {w_full=true,items="center",gap="$space.2",flex_wrap=true,
+                            ui.show(function() return (output() or {}).truncated == true end,function()
+                                return text("Latest output only")
+                            end),
+                            ui.show(function()return log()~=""end,function()
+                                return c.button("Copy task output",function()if open() then ui.clipboard.write(log()) end end)
+                            end),
+                            c.button("Refresh",function()if open() then c.cmd("task_output",{task_id=id}) end end)
+                        },
+                        ui.show(function()return log()~=""end,function()
+                            return ui.scroll {w_full=true, max_h=182, shrink=0,
+                                Code.output(log,"job-" .. id,function()return "bg"end)}
+                        end,function()return text(function()return current:get().task.last_output_line or "No output yet"end)end)
+                    }}
             end),
         }
-    end, {key=function(x)return x.key end, w_full=true})
+    end
+    local function group(finished)
+        local rows = ui.computed(function()
+            local list = {}
+            for _, task in ipairs(snapshot().tasks or {}) do
+                local live = task.status == "running" or task.status == "queued" or task.status == "starting"
+                if finished == nil or live ~= finished then
+                    table.insert(list, {key=c.state:get().token .. "/" .. task.task_id, task=task})
+                end
+            end
+            return list
+        end)
+        local function body()
+            return ui.each(rows, entryRow, {key=function(x)return x.key end, w_full=true})
+        end
+        if finished == nil then return body() end
+        local expanded = ui.use_state(not finished)
+        return ui.show(function() return #rows:get()>0 end, function()
+            local name = if finished then "Task history" else "Background tasks"
+            local id = if finished then "work-task-history" else "work-background-tasks"
+            return ui.column {w_full=true,
+                c.button(function() return (if expanded:get() then "⌄  " else "›  ")..name.."   "..#rows:get() end,
+                    function()expanded:toggle()end,"ghost",id),
+                ui.show(expanded,body)}
+        end)
+    end
+    if not grouped then return group(nil) end
+    return ui.column {w_full=true,group(false),group(true)}
 end
 return M

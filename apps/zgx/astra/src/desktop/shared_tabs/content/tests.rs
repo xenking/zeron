@@ -168,6 +168,40 @@ fn shared_drafts_refuse_paths_symlinks_and_hardlinks() {
 }
 
 #[test]
+fn peer_typing_keeps_private_routing_and_reuses_only_matching_uploads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path().join("profile")).unwrap();
+    let mut draft = Draft::default();
+    draft.route.model = Some("model@local".into());
+    draft.route.account = Some("work".into());
+    draft.route.effort = Some("high".into());
+    let incoming = |text: &str, bytes: &[u8]| {
+        Content(Arc::new(Decoded {
+            text: format!("{text} [#file 1]"),
+            files: vec![("[#file 1]".into(), Some("note.txt".into()), bytes.to_vec())],
+            ..Default::default()
+        }))
+    };
+    incoming("first", b"hi")
+        .apply(&store, &mut draft, true)
+        .unwrap();
+    let original = draft.files[0].clone();
+    incoming("second", b"hi")
+        .apply(&store, &mut draft, true)
+        .unwrap();
+    assert!(draft.text.starts_with("second "));
+    assert_eq!(draft.files[0], original);
+    assert_eq!(draft.route.account.as_deref(), Some("work"));
+    assert_eq!(draft.route.model.as_deref(), Some("model@local"));
+    assert_eq!(draft.route.effort.as_deref(), Some("high"));
+    incoming("other", b"no")
+        .apply(&store, &mut draft, true)
+        .unwrap();
+    assert_ne!(draft.files[0], original);
+    assert_eq!(fs::read(&draft.files[0]).unwrap(), b"no");
+}
+
+#[test]
 fn staging_failure_retires_only_the_new_copies() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("b")).unwrap();
@@ -179,7 +213,7 @@ fn staging_failure_retires_only_the_new_copies() {
     let incoming = Content(Arc::new(Decoded {
         text: "[#file 1][#file 2]".into(),
         files: vec![
-            ("[#file 1]".into(), Some("one".into()), vec![1]),
+            ("[#file 1]".into(), Some("keep.txt".into()), b"old".to_vec()),
             ("[#file 2]".into(), Some("../bad".into()), vec![2]),
         ],
         ..Default::default()

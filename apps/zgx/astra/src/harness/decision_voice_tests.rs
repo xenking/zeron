@@ -453,15 +453,17 @@ fn queue_feedback_waits_for_the_matching_clip_and_resets_on_attachment_change() 
         publish(app, state);
         assert!(app.host.run_command("queue"));
         app.frames(16);
+        app.click(r##"#delivery-strip >> role:button "Edit""##);
+        app.frames(12);
         app.click("#dictate-queue-same");
         state["recording"] = json!(true);
         publish(app, state);
-        app.click("#queue-save-same");
+        app.click("#delivery-save");
         app.click("#finish-queue-same");
         state["recording"] = json!(false);
         state["j"]["transcribing"] = json!(true);
         publish(app, state);
-        app.click("#queue-save-same");
+        app.click("#delivery-save");
         app.frames(4);
         assert!(!trace.borrow().iter().any(|e| e["arg"]["kind"] == "edit"));
         state["j"]["transcribing"] = json!(false);
@@ -474,7 +476,10 @@ fn queue_feedback_waits_for_the_matching_clip_and_resets_on_attachment_change() 
         state["token"] = json!("other-4");
         publish(app, state);
         assert!(!app.tree().contains("keep this private"));
-        app.click("#queue-save-same");
+        assert!(app.find("#delivery-edit").is_none());
+        app.click(r##"#delivery-strip >> role:button "Edit""##);
+        app.frames(12);
+        app.click("#delivery-save");
         app.frames(4);
         let edit = trace
             .borrow()

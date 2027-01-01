@@ -62,6 +62,7 @@ pub struct WorkspaceView {
 
     pub request_revision: u32,
     pub tree_revision: u32,
+    pub tree_truncated: bool,
     pub document_revision: u32,
     pub git_revision: u32,
     pub comparison_revision: u32,
@@ -82,6 +83,7 @@ pub struct WorkspaceView {
     pub branch: String,
     pub head: String,
     pub changes: Vec<Change>,
+    pub git_omitted: usize,
     pub basis: String,
     pub diff: String,
 
@@ -93,6 +95,7 @@ impl WorkspaceView {
         self.branches.clear();
         self.head.clear();
         self.changes.clear();
+        self.git_omitted = 0;
         self.branch.clear();
         if !self.historical {
             self.diff.clear();
@@ -788,6 +791,7 @@ impl Workspace {
             } => {
                 view.tree_revision += 1;
                 view.files = rows;
+                view.tree_truncated = clipped;
                 view.query = query;
                 if clipped {
                     view.notice = "Showing a limited result set".into();
@@ -800,6 +804,7 @@ impl Workspace {
             } => {
                 view.tree_revision += 1;
                 view.files[index].expanded = true;
+                view.tree_truncated = clipped;
                 view.files.splice(index + 1..index + 1, rows);
                 if clipped {
                     view.notice = "Directory listing truncated".into();
@@ -871,6 +876,7 @@ impl Workspace {
                 view.branch = status.branch;
                 view.head = status.head;
                 view.changes = status.changes;
+                view.git_omitted = status.omitted;
                 if !view.historical {
                     view.diff.clear();
                     view.basis.clear();

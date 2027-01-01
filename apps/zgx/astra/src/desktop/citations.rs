@@ -1,5 +1,5 @@
 // Adapted from xenking/jcode-desktop 740849bc, jcode-desktop-model/citation_display.rs.
-// Copyright (c) 2026 Jeremy Huang, MIT. See vendor/jcode-desktop-openrig/LICENSE.
+// Copyright (c) 2026 Jeremy Huang, MIT. See astra/JCODE-DESKTOP-LICENSE.
 //! Hide provider-only citation IDs from assistant prose, not code or link destinations.
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use std::borrow::Cow;

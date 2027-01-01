@@ -295,7 +295,7 @@ fn picker_restores_a_stale_account_only_by_explicit_replacement() {
 }
 
 #[test]
-fn picker_and_inspector_share_stars_and_hidden_routes_per_host() {
+fn command_and_chip_share_stars_and_hidden_routes_per_host() {
     window(|app, state, trace| {
         sample(state);
         let keys = |state: &mut Value, scope| {
@@ -312,11 +312,11 @@ fn picker_and_inspector_share_stars_and_hidden_routes_per_host() {
         publish(app, state);
         assert!(app.host.run_command("models"));
         app.frames(18);
-        app.fill("#route-search", "claude-opus");
+        app.fill(r#"role:textbox "Search""#, "claude-opus");
         app.frames(6);
         app.click(r#"role:button "Star""#);
         app.frames(6);
-        app.fill("#route-search", "gemini");
+        app.fill(r#"role:textbox "Search""#, "gemini");
         app.frames(6);
         app.click(r#"role:button "Hide""#);
         app.frames(6);
@@ -358,7 +358,7 @@ fn picker_and_inspector_share_stars_and_hidden_routes_per_host() {
         app.frames(26);
         assert!(app.host.run_command("models"));
         app.frames(18);
-        app.fill("#route-search", "claude-opus");
+        app.fill(r#"role:textbox "Search""#, "claude-opus");
         app.frames(6);
         assert!(app.find(r#"role:button "Star""#).is_some());
         assert!(
@@ -1271,14 +1271,14 @@ fn route_descriptions_never_expose_contact_details_in_the_menu_or_ax_tree() {
 }
 
 #[test]
-fn usage_inspector_shares_the_compact_limits_and_does_not_auto_refresh() {
+fn routing_page_shares_the_compact_limits_and_does_not_auto_refresh() {
     window(|app, state, trace| {
         sample(state);
         state["j"]["account_usage_available"] = json!(true);
         publish(app, state);
         assert!(app.host.run_command("models"));
         app.frames(24);
-        app.click(r#"role:button "Quota""#);
+        app.click("#model-picker-account");
         app.frames(35);
         capture(app, "picker-usage", 1320, 846);
         assert_eq!(app.error(), None);
@@ -1300,7 +1300,7 @@ fn usage_inspector_shares_the_compact_limits_and_does_not_auto_refresh() {
                 .count()
         };
         assert_eq!(requests(), 0);
-        app.click("#usage-refresh");
+        app.click("#route-refresh-usage");
         app.frames(8);
         assert_eq!(requests(), 1);
     });

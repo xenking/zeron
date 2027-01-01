@@ -69,6 +69,10 @@ export type Props = {
 	search: (string | Message | boolean | () -> string)?,
 	search_ref: Ref?,
 	search_leading: Node?,
+	search_trailing: Node?,
+	search_id: string?,
+	list_id: string?,
+	keep_search_position: boolean?,
 	tab_target: Ref?,
 	filter: ((item: Item) -> boolean)?,
 	on_open: (() -> ())?,
@@ -544,8 +548,8 @@ return ui.component(function(props: Props): Node
 	end
 	local function list_height(): number
 		if resize and resize.fill then return limit() end
-		if edge and props.expanded and props.expanded() then
-			-- Keep the search field in place while filtering an expanded model list.
+		if edge and (props.keep_search_position or (props.expanded and props.expanded())) then
+			-- Keep the search field in place when the filtered list shrinks.
 			return math.min(limit(), math.max(EMPTY_H, list_h(#items()), whole:get()))
 		end
 		if #shown:get() == 0 then
@@ -1129,7 +1133,7 @@ return ui.component(function(props: Props): Node
 						then given
 						else locale.t("ds.dropdown.search_placeholder")
 					local field = MenuSearch(props.search_leading, {
-						ref = props.search_ref, value = query, placeholder = search,
+						id = props.search_id, ref = props.search_ref, value = query, placeholder = search, trailing = props.search_trailing,
 						label = if named or type(given) ~= "function" then search else locale.t("common.search"),
 						on_key = keys, on_mount = function(el) search_el = el end,
 					})
@@ -1327,6 +1331,7 @@ return ui.component(function(props: Props): Node
 								then function(): number
 									return math.max(EMPTY_H, view_h:get()) - INSET * 2
 								end
+								elseif props.keep_search_position then function() return list_height() - INSET * 2 end
 								else EMPTY_H - INSET * 2,
 							relative = true,
 							overflow = "hidden",
@@ -1398,7 +1403,7 @@ return ui.component(function(props: Props): Node
 							return #shown:get() > 0
 						end,
 						ui.list {
-							w_full = true,
+							id = props.list_id, w_full = true,
 							h = h,
 							px = "$space.1",
 							py = ui.raw(INSET - gap() / 2, "the list's inset, less a row's half gap"),

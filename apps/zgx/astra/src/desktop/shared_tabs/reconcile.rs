@@ -86,14 +86,14 @@ impl Tab {
             .apply(store, &mut next, compose)
             .map_err(|_| "Could not stage the shared attachments.")?;
         if store.save(&self.key(), &mut next).is_err() {
-            for path in next.files {
-                store.discard(&path)
+            for path in next.files.iter().filter(|p| !self.draft.files.contains(p)) {
+                store.discard(path)
             }
             return Err("Could not save the shared draft. Both copies are unchanged.".into());
         }
         let old = std::mem::replace(&mut self.draft, next);
         for path in old.files {
-            if !self.draft.parked_files.contains(&path) {
+            if !self.draft.parked_files.contains(&path) && !self.draft.files.contains(&path) {
                 store.discard(&path)
             }
         }

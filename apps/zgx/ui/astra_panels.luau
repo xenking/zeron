@@ -115,7 +115,15 @@ local function hosts(c)
         if state=="unavailable" then return "Tabs & drafts · Reconnect" end
         return "Tabs & drafts · Connecting…"
     end
-    return column(card(
+    local tab=ui.use_state("Machines")
+    local function choose(label,key)
+        return ui.button {id=key,label=label,h=26,px="$space.2",rounded="$radius.md",items="center",cursor="pointer",
+            bg=function()return if tab:get()==label then "$zeron.secondary.bg" else "#00000000" end,
+            hover={bg="$hover"},on_click=function()tab:set(if tab:peek()==label then "Machines" else label)end,
+            ui.text {label,text_size="$font.size.sm",color=function()return if tab:get()==label then "$text.primary" else "$text.secondary" end}}
+    end
+    local function home()
+        return column(card(
         ui.row {w_full=true,items="center",gap="$space.2",
             ds.Icon {name="remote-server",size=17,color="$zeron.tone.accent.ink"},
             ui.column {grow=1,min_w=0,title(function()return current().name end),line(status)},
@@ -171,86 +179,33 @@ local function hosts(c)
                 ui.show(function()return c.j().local_owner end,function()
                     return row(c.button("Browse…",function()c.fire("folder")end))
                 end))
-        end),
-        ui.show(function()return c.j().online end,function()
-            return disclosure("Open a session by ID","session-by-id",function()
-                return column(field(id,"Session ID",external),row(c.button("Open session",external,"secondary")))
-            end)
-        end),
-        disclosure("Connect with SSH","ssh-settings",function()
-            return column(field(alias,"SSH alias or user@host",function()ssh(false)end,"ssh-alias"),
-                line("Uses your SSH config and trusted hosts. Jcode must already be installed."),
-                row(c.button("Connect with SSH",function()ssh(false)end,"secondary"),
-                    c.button("Save profile",function()ssh(true)end)))
-        end),
-        disclosure("Connect with Iroh","iroh-settings",function()
-            return column(field(name,"Name (optional)"),field(target,"Endpoint ID or ticket"),field(relays,"Relay URLs (optional)"),
-                line("Uses your Jcode device and pairing permissions."),
-                row(c.button("Connect with Iroh",function()iroh(false)end,"secondary"),
-                    c.button("Save profile",function()iroh(true)end)))
         end))
+    end
+    return column(
+        row(choose("Machines","connection-machines"),choose("SSH","ssh-settings"),choose("Iroh","iroh-settings"),
+            ui.show(function()return c.j().online end,function()return choose("Session ID","session-by-id")end)),
+        ui.switch(tab,{
+            SSH=function()
+                return column(field(alias,"SSH alias or user@host",function()ssh(false)end,"ssh-alias"),
+                    row(c.button("Connect with SSH",function()ssh(false)end,"secondary"),
+                        c.button("Save profile",function()ssh(true)end)))
+            end,
+            Iroh=function()
+                return column(field(name,"Name (optional)"),field(target,"Endpoint ID or ticket"),field(relays,"Relay URLs (optional)"),
+                    row(c.button("Connect with Iroh",function()iroh(false)end,"secondary"),
+                        c.button("Save profile",function()iroh(true)end)))
+            end,
+            ["Session ID"]=function()
+                return column(field(id,"Session ID",external),row(c.button("Open session",external,"secondary")))
+            end,
+        },home))
 end
 
 local routes=require("@app/screens/chat/routes")
-local function models(c)
-    return routes.models(c)
-end
-
 local Pastes=require("@app/screens/chat/pastes")
 local Results=require("@app/screens/chat/results")
-local Delivery=require("@app/screens/chat/delivery")
-local QueueItem=ui.component(function(p)
-    local c,item=p.c,p.item
-    local feedback=require("@app/screens/chat/feedback_voice")
-    local slot="queue-"..item.id
-    local owner=c.state:peek().token
-    local function pending()
-        return owner~=c.state:get().token or feedback.pending(slot)
-    end
-    local body=ui.use_state(item.text)
-    local function blocked()
-        return pending() or item.editing or body:get()~=item.text or c.j().rollout~=nil
-    end
-    local function action(kind,args)
-        if pending() then return end
-        local a=args or {}
-        a.id=item.id c.cmd(kind,a)
-    end
-    local function move(up)
-        local ids={}
-        for i,v in ipairs(c.j().queue) do ids[i]=v.id end
-        local i=table.find(ids,item.id)
-        if not i then return end
-        local n=i+(if up then -1 else 1)
-        if ids[n] then ids[i],ids[n]=ids[n],ids[i] c.cmd("reorder",{ids=ids}) end
-    end
-    local label=if item.editing then "On hold" elseif item.mode=="steer" then "Steer" else "Queued"
-    return card(title(label..(if item.attachments>0 then " · "..item.attachments.." attached" else "")),
-        if item.skill then line(item.skill) else nil,
-        if item.media then line(table.concat(item.media," · ")) else nil,
-        feedback.field({value=body,reply={scope="queue",key=item.id,button="queue-attach-"..item.id},rows=2,max_rows=6,w_full=true},slot,true,nil,{queue=item.id}),
-        Pastes.previews(c,body,function()return item.pastes end),
-        ui.show(function()return body:get()~=item.text end,function()return line("Save changes before sending.")end),
-        row(if item.mode=="steer" then
-                Delivery.control("queue",function()
-                    action("mode",{mode=if c.has("queued_prompt_fifo_v1") then "queue" else "after_yield"})
-                end,blocked)
-            else
-                Delivery.control("steer",function()action("mode",{mode="steer"})end,
-                    function()return blocked() or not c.j().running end),
-            ui.show(function()return c.j().running end,function()
-                return Delivery.control("interrupt",function()action("interrupt")end,blocked)
-            end,function()return c.button("Send",function()action("interrupt")end,nil,nil,blocked)end)),
-        row(c.button("Save",function()action("edit",{text=body:peek()})end,"secondary","queue-save-"..item.id,pending),
-            c.button(if item.editing then "Resume" else "Hold",function()action("hold",{editing=not item.editing})end,nil,nil,
-                function()return pending() or body:get()~=item.text end),
-            c.button("↑",function()move(true)end),c.button("↓",function()move(false)end),
-            c.button("Remove",function()action("remove")end,"danger",nil,pending)))
-end)
-
 local function topics(c)
     return column(
-        title("Side questions"),
         ui.show(function()return c.j().session_id~=nil and c.has("side_questions_v1") and not c.state:get().managed end,function()
             return column(row(c.button("New side question",function()c.cmd("fork_topic")end,"secondary","new-side-question"),
                 c.button("Refresh",function()c.cmd("details",{panel="topics"})end)),
@@ -285,89 +240,72 @@ local function results(c)
         end),
         Results.tasks(c),
         each(function()
-            local rows={}
-            for _,r in ipairs(c.j().rows) do
+            local rows, tasks={},{}
+            for _,task in ipairs((c.j().background or {}).tasks or {}) do tasks[task.task_id]=true end
+            local source=c.j().rows
+            for i=#source,1,-1 do
+                local r=source[i]
+                local id,args=Results.job(r)
+                local detail=r.detail or {}
+                if id and tasks[id] and args.action=="status" and not args.command
+                    and not (detail.failed or detail.error or (detail.tool or {}).is_error or r.turn_diff or r.result_ref)
+                    and (r.text=="running" or r.text=="completed" or r.text=="queued") then continue end
                 if r.role=="tool" or r.role=="assistant" or memory(r) or (r.detail or {}).ask then
-                    table.insert(rows,{key=c.state:get().token.."/"..r.role.."/"..r.id, row=r})
+                    table.insert(rows,{key=c.state:get().token.."/"..r.role.."/"..r.id,row=r})
                 end
             end
             return rows
         end,function(item,_,current)
             local r=item.row
             local now=ui.computed(function()return current:get().row end)
-            local function turn()
-                c.show("Git")
-                c.fire("workspace",{action="turn_diff",value=r.id})
+            local owner=c.state:peek().token
+            local function jump(kind)
+                if c.state:peek().token~=owner then return end
+                if require("@app/screens/chat/markers").reveal(owner,{row=r.id,kind=kind}) then c.show("") end
             end
-            return card(if r.role~="tool" then title(function()return now:get().role end) else nil,
-                Results.detail(c,now,if r.role=="assistant" or r.role=="tool" then turn else nil))
+            if memory(r) or (r.detail or {}).memory then
+                return column(title(r.role),line(function()return now:get().text end),
+                    row(c.button("Copy memory",function()
+                        if c.state:peek().token==owner then ui.clipboard.write(now:peek().text) end
+                    end)))
+            end
+            if r.role=="tool" then
+                local info=ui.computed(function()
+                    return Results.presentation(now:get(), (c.j().background or {}).tasks)
+                end)
+                return Results.header("index-"..r.id,info,function()jump("result")end,function()return false end)
+            end
+            return ui.row {w_full=true,items="center",gap="$space.1",min_w=0,
+                ui.button {id="reply-index-"..r.id,label="Show message",min_w=0,grow=1,basis=0,
+                    h=27,px="$space.1",bg="#00000000",hover={bg="$hover"},rounded="$radius.sm",
+                    items="center",gap="$space.2",on_click=function()jump("message")end,
+                    ds.Icon{name="chat-round-line",size=14,color="$text.secondary"},
+                    ui.text {function()
+                        local v=now:get()
+                        if (v.detail or {}).ask then return "Answered question" end
+                        return (string.gsub(v.text or "", "%s+", " "))
+                    end,literal=true,min_w=0,truncate=true,text_size="$font.size.sm",color="$text.primary"}},
+                ui.show(function()return now:get().turn_diff==true end,function()
+                    return c.button("Turn diff",function()
+                        c.show("Git")
+                        c.fire("workspace",{action="turn_diff",value=r.id})
+                    end)
+                end)}
         end,function(item)return item.key end))
 end
 
-local ContextBuckets=require("@app/screens/chat/context_buckets")
-
-local function context(c)
-    local threshold=ui.state("threshold","")
-    return column(title(function()return tostring(c.j().prompt_tokens or "—").." / "..tostring(c.j().budget or "—").." tokens"end),
-        ui.show(function()local d=c.j().details return type(d)=="table" and d.categories~=nil end,function()
-            return card(line(function()
-                local d=c.j().details or {}
-                local m=d.meter or {}
-                return (if d.estimated then "Estimated" else "Reported").." · "..(m.route or d.model or "Current session")
-            end),ContextBuckets(function()return c.j().details or {} end,function()return c.j().budget end),
-            line(function()
-                local forecast=(c.j().details or {}).action_forecast or {}
-                local measurement=forecast.compact_measurement
-                if not measurement then return "No measured compaction yet" end
-                local before,after=measurement.before_tokens,measurement.after_tokens
-                local delta=after-before
-                return "Last compaction   "..before.." → "..after.."   ("..(if delta>0 then "+" else "")..delta.." tokens)"
-            end))
-        end),
-        row(c.button("Remeasure",function()c.cmd("details",{panel="context"})end),c.button("Compact now",function()c.cmd("compact")end,"secondary"),
-            c.button("Preview Shake Tools",function()c.cmd("shake",{})end)),
-        ui.show(function()local d=c.j().details return type(d)=="table" and type(d.confirmation)=="string" end,function()
-            return c.button("Apply cleanup",function()c.cmd("shake",{confirmation=c.j().details.confirmation})end,"secondary")
-        end),
-        line(function()
-            local d=c.j().details or {}
-            local measurement=d.measurement
-            if measurement then
-                local change=measurement.after_tokens-measurement.before_tokens
-                return "Shake   "..measurement.before_tokens.." → "..measurement.after_tokens.."   ("..
-                    (if change>0 then "+" else "")..change.." tokens)"
-            end
-            local limit=d.effective_threshold or (d.meter and d.meter.compaction_threshold_tokens)
-            if limit then return "Current threshold · "..limit.." tokens" end
-            if d.kind=="preview" and d.cache_at_risk then return "Applying cleanup may invalidate the prompt cache." end
-            return ""
-        end),
-        disclosure("Compaction settings","context-advanced",function()
-            return column(field(threshold,"Compaction threshold in tokens"),
-        c.button("Apply threshold",function()local n=tonumber(threshold:peek()) if n then c.cmd("threshold",{tokens=n}) end end),
-        line(function()
-            local d=c.j().details or {}
-            if d.categories then return formatted({budget=d.meter,forecast=d.action_forecast,tools=d.on_demand_tools},0) end
-            return formatted(d,0)
-        end))
-        end))
-end
-
-local skills = require("@app/screens/chat/skills")
 
 local function swarm(c)
-    return approvals.swarm(c,formatted)
+    return approvals.swarm(c)
 end
 
-local function scrolling(c)
+function M.view(c)
     return ui.column {grow=1,basis=0,gap="$space.2",min_h=0,w_full=true,
         ui.scroll {grow=1,basis=0,w_full=true,
             ui.switch(c.panel,{
-                Hosts=function()return hosts(c)end, Models=function()return models(c)end,
-                Routing=function()return routes.routing(c)end, Cache=function()return routes.cache(c,formatted)end,
-                Topics=function()return topics(c)end, Usage=function()return routes.usage(c)end,
-                Context=function()return context(c)end,Results=function()return results(c)end,
-                Swarm=function()return swarm(c)end,Todos=function()return swarm(c)end,Tools=function()return skills.tools(c)end,
+                Hosts=function()return hosts(c)end, Cache=function()return routes.cache(c,formatted)end,
+                Topics=function()return topics(c)end, Results=function()return results(c)end,
+                Swarm=function()return swarm(c)end,Todos=function()return swarm(c)end,
                 Queue=function()
                     return column(ui.show(function()return c.j().rollout~=nil end,function()
                         return card(line(function()return c.j().rollout or ""end),
@@ -388,41 +326,34 @@ local function scrolling(c)
                             end)))
                     end),
                     ui.show(function()return c.j().running and c.has("force_stop_turn_v1") and not c.state:get().managed end,function()
-                        -- Scope confirmation to this running turn. Disposing the
-                        -- running branch clears it even when the host is reused.
                         local stop=ui.use_state("")
-                        return row(c.button("Force stop…",function()stop:set(c.state:peek().token)end,"danger"),
-                            ui.show(function()return stop:get()==c.state:get().token end,function()
+                        local function current()
+                            local s=c.state:get()
+                            return tostring(s.token).."/"..tostring(s.j.turn_epoch)
+                        end
+                        return row(c.button("Force stop…",function()stop:set(current())end,"danger"),
+                            ui.show(function()return stop:get()==current() end,function()
                                 return row(c.button("Cancel",function()stop:set("")end),
                                     c.button("Confirm force stop",function()
-                                        if stop:peek()==c.state:peek().token and c.j().running then c.cmd("stop") end
+                                        local turn=c.j()
+                                        if stop:peek()==current() and turn.running then
+                                            c.cmd("stop",{turn_epoch=turn.turn_epoch})
+                                        end
                                         stop:set("")
                                     end,"danger"))
                             end))
                     end),
-                    c.button(function()return if c.state:get().draft.parked~="" then "Swap parked text" else "Park draft text" end,
+                    row(c.button(function()return if c.state:get().draft.parked~="" then "Swap parked text" else "Park draft text" end,
                         function()c.fire("park")end),
-                    line(function()return if #c.j().queue==0 then "No queued messages" else "Server queue" end),
-                    ui.presence(function()return c.state:get().token end,function()
-                        return each(function()return c.j().queue end,function(item)return QueueItem {c=c,item=item}end,
-                            function(r)return r.id..r.mode..tostring(r.editing)..r.text..table.concat(r.media or {},",") end)
-                    end))
+                        ui.show(function()return #c.j().queue==0 end,function()return line("No queued messages")end)))
                 end,
             },function()
-                return column(line(function()
-                    local d=c.j().details or {}
-                    if d.message and d.message~="" then return d.message end
-                    if not c.j().session_id then return "Open a session to see usage." end
-                    return if d.data then formatted(d.data,0) else "No usage reported yet."
-                end))
-
+                return line(function()
+                    return if not c.j().session_id then "Open a session to use this action."
+                        else "This action isn't available in this session."
+                end)
             end)
         },
     }
-end
-function M.view(c)
-    -- The skill list owns its viewport so the search field stays in place.
-    local function catalog() return skills.panel(c) end
-    return ui.switch(c.panel, { Skills=catalog, Mode=catalog }, function() return scrolling(c) end)
 end
 return M

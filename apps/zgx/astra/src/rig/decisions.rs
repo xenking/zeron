@@ -121,7 +121,9 @@ impl Rig {
         self.detail = Detail::Decisions(host, native);
         self.view.decision_owner = Some(token);
         self.events = Some(Subscription::new(base));
-        if self.writing.load(Ordering::Acquire) {
+        self.restore_receipt();
+        if self.writing() {
+            self.view.busy = true;
             self.refresh = true;
         } else {
             self.read(true);

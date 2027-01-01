@@ -36,8 +36,23 @@ local function command(kind, arg)
 	fire("command", data)
 end
 
+local shortcuts = {
+	Models = "Model picker", Routing = "Accounts", Usage = "Accounts", Context = "Context",
+	Skills = "Skills", Mode = "Modes", Tools = "MCP",
+}
 function M.show(name)
 	if name == "Voice" then route.settings("voice") return end
+	local target = shortcuts[name]
+	local menus = require("@app/screens/chat/agent_menu")
+	if target then
+		if menus.show(target) then panel:set("") return end
+		-- A disconnected session has no mutable popovers.
+		local s = desktop:peek()
+		if s.j and not s.j.online then panel:set("Hosts") return end
+		panel:set(name)
+		return
+	end
+	menus.close()
 	panel:set(name)
 end
 
@@ -167,7 +182,7 @@ local function clear_command(text)
 	return string.match(text, "^%s*/cls%s*$") or string.match(text, "^%s*/clear%-view%s*$")
 end
 
-local skillAdapter = { state = desktop, cmd = command, cwd = M.cwd, text = M.text, skill = M.skill,
+local skillAdapter = { state = desktop, cmd = command, fire = fire, cwd = M.cwd, text = M.text, skill = M.skill,
 	pins = M.pins, local_command = clear_command }
 local slash = {
     ["/voice"] = "Voice",
@@ -323,16 +338,16 @@ function M.messages(j, owner, scope, passive)
 	return messages, live, reply
 end
 
-local picture_owner
+local picture_owner, picture_access
 local function transcript(s)
 	local j = s.j
 	local id = j.session_id
 	local owner = if j.online and id then s.token else nil
-	if picture_owner and owner ~= picture_owner then
+	if picture_owner and (owner ~= picture_owner or picture_access ~= s.can_preview) then
 		Lightbox.close()
 		ReplyImages.forget()
 	end
-	picture_owner = owner
+	picture_owner, picture_access = owner, s.can_preview
 	local messages = {}
 	local session = nil
 	local live = { id = "", text = "" }
@@ -342,7 +357,7 @@ local function transcript(s)
 			if item.id == id then title = item.title break end
 		end
 		session = {
-			id = id, state = "ready", title = title, cwd = j.working_dir, picture_owner = owner,
+			id = id, state = "ready", title = title, cwd = j.working_dir, picture_owner = owner, can_preview = s.can_preview,
 			harness = "jcode", running = j.running, model = j.model, model_label = j.model,
 			effort = j.effort, context_tokens = j.prompt_tokens, context_window = j.budget,
 		}
@@ -580,7 +595,7 @@ function M.controls(session_id, model_open, slide)
 	local function currentEdit()
 		local ref = edit:get()
 		local s = desktop:get()
-		if ref and ref.token == s.token and writable(s) and panel:get() ~= "Queue" then
+		if ref and ref.token == s.token and writable(s) then
 			for _, item in ipairs(s.j.queue or {}) do
 				if item.id == ref.id and item.text == ref.text then return item end
 			end
@@ -689,7 +704,11 @@ function M.controls(session_id, model_open, slide)
 		running = ui.computed(turn_running),
 		busy_label = Delivery.label,
 		busy_icon = Delivery.icon,
-		replacing_draft = function() return currentEdit() ~= nil end,
+		composer_key = function()
+			local item = currentEdit()
+			return if item then ui.json.encode({desktop:get().token, item.id}) else "draft"
+		end,
+		edit_props = function() return Delivery.edit_props(desktop, currentEdit, command, finish, allowed) end,
 		turn_running = turn_running,
 		model = model, effort = effort,
 		on_model = function(id)
@@ -754,11 +773,12 @@ function M.controls(session_id, model_open, slide)
 		on_paste_image = paste_image,
 		dictation = voice,
         draft_preview = ui.column {w_full=true,
+            require("@app/screens/shell/jcode").in_chat(session_id),
 			Delivery.strip {
 				state = desktop, cmd = command, allowed = allowed, interrupt = interrupt,
 				visible = function()
 					local s = desktop:get()
-					return writable(s) and s.j.session_id == session_id:get() and panel:get() ~= "Queue" and not currentEdit()
+					return writable(s) and s.j.session_id == session_id:get() and not currentEdit()
 				end,
 				edit = function(item)
 					local s = desktop:peek()
@@ -768,11 +788,11 @@ function M.controls(session_id, model_open, slide)
 					if hold then command("hold", {id = item.id, editing = true}) end
 				end,
 			},
-			Delivery.editor(desktop, currentEdit, command, finish, allowed),
             modes.picker,
             require("@app/screens/chat/skill_hint")(skillAdapter, function()
                 local s = desktop:get()
-                return panel:get() ~= "Skills" and panel:get() ~= "Mode" and s.j and s.draft
+                local _, current = require("@app/screens/chat/agent_menu").snapshot()
+                return current ~= "Skills" and current ~= "Modes" and s.j and s.draft
                     and not submitting and s.j.session_id == session_id:get()
                     and not replying:get() and not modes.visible()
                     and not s.recording and not s.j.transcribing and not s.j.transcript

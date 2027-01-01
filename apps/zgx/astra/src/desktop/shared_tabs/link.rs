@@ -148,6 +148,15 @@ struct Worker {
     commands: Receiver<Write>,
     results: SyncSender<Event>,
 }
+fn retry_delay(failures: usize) -> Duration {
+    Duration::from_millis(
+        [250, 750, 2_000, 5_000]
+            .get(failures)
+            .copied()
+            .unwrap_or(15_000),
+    )
+}
+
 impl Worker {
     fn run(self) {
         let mut failures = 0;
@@ -158,15 +167,15 @@ impl Worker {
             {
                 return;
             }
-            let Some(delay) = [250, 750, 2000, 5000].get(failures).copied() else {
-                return;
-            };
-            failures += 1;
+            // Lost clears the mirror, but the tab still owns this link.
+            // Keep recovering a long outage while that attachment is alive.
+            let delay = retry_delay(failures);
+            failures = failures.saturating_add(1);
             // A broken state stream may outlive the peer. Never redial after
             // the foreground connection (or this tab's authority) is gone.
             if self.active.is_closed()
                 || matches!(
-                    self.commands.recv_timeout(Duration::from_millis(delay)),
+                    self.commands.recv_timeout(delay),
                     Err(mpsc::RecvTimeoutError::Disconnected)
                 )
             {
@@ -197,7 +206,7 @@ impl Worker {
             .supports(DESKTOP_ACTIVITY_CAPABILITY)
             .then(Watch::default);
         self.refresh_watch(&mut watch, &stream, &doc)?;
-        // A stable subscription restores the reconnect budget. An endpoint
+        // A stable subscription resets the backoff. An endpoint
         // that repeatedly accepts and immediately closes still backs off.
         let subscribed = Instant::now();
         loop {
@@ -575,6 +584,13 @@ mod tests {
         assert!(d.shared_open(&arg, false).is_err());
         assert_eq!(d.tabs.len(), 1);
         d.tabs[0].harness.view.online = false;
+    }
+
+    #[test]
+    fn a_long_outage_caps_the_delay_instead_of_stranding_a_live_tab() {
+        assert_eq!(retry_delay(0), Duration::from_millis(250));
+        assert_eq!(retry_delay(4), Duration::from_secs(15));
+        assert_eq!(retry_delay(usize::MAX), Duration::from_secs(15));
     }
 
     #[test]

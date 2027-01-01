@@ -13,7 +13,7 @@ fn refresh() -> Command {
 }
 
 #[test]
-fn mcp_picker_keeps_context_and_only_caches_server_tools_for_this_session() {
+fn mcp_picker_keeps_context_and_only_caches_names_and_help_for_this_session() {
     for local in [true, false] {
         let (mut w, peer) = tests::worker(local);
         w.view.details = json!({"total_tokens":45});
@@ -22,7 +22,10 @@ fn mcp_picker_keeps_context_and_only_caches_server_tools_for_this_session() {
         let cache = json!(w.view.session_tools);
         assert_eq!(cache["count"], 14);
         assert_eq!(cache["failed"], json!(["calendar"]));
-        assert_eq!(cache["tools"], json!([{"name":"mcp__docs__lookup"}]));
+        assert_eq!(
+            cache["tools"],
+            json!([{"name":"mcp__docs__lookup","description":"Find a page"},{"name":"read","description":"Read files"}])
+        );
         assert_eq!(w.view.details["total_tokens"], 45);
         w.event(ready("other", 1));
         assert_eq!(json!(w.view.session_tools), cache);

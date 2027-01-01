@@ -311,7 +311,7 @@ impl Profile {
 }
 
 // From jcode-desktop-harness 33acbbb2, remote_targets.rs.
-// Copyright (c) 2026 Jeremy Huang, MIT (vendor/jcode-desktop-openrig/LICENSE).
+// Copyright (c) 2026 Jeremy Huang, MIT (astra/JCODE-DESKTOP-LICENSE).
 /// Validate a single SSH destination, not an SSH command or URL.
 ///
 /// Surrounding spaces are trimmed. Control characters, non-ASCII characters,
@@ -413,7 +413,7 @@ fn can_discover(socket: &Path) -> bool {
     default_route(socket) && local_start::missing(socket)
 }
 
-pub(crate) const SDK_REVISION: &str = "d39f9b35abb5b10903096e9fa41469406d7d37d2";
+pub(crate) const SDK_REVISION: &str = "7871c14d9b4504aa2c0a79c7e4d74fb32489eb16";
 const BUNDLE_081: &str = "6780266a4450b95a8d0620dd5127005662460425";
 const BUNDLE_080: &str = "a5b18b39d09d0f78476257462837d23091e8395d";
 const BUNDLE_075: &str = "cd555c0c089eacd5fac80b7bc21821fe98412150";

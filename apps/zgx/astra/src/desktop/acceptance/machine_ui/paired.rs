@@ -43,7 +43,7 @@ fn paired_wait_keeps_an_attached_session_and_rejections_never_redial() {
         fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
         let mut d = Desktop::new(store).unwrap();
         fs::remove_file(&settings).unwrap();
-        d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+        d.rig = Rig::standalone();
         let host = d.hosts[1].clone();
         d.select(host, Some("existing".into()), false, false)
             .unwrap();
@@ -185,10 +185,7 @@ fn paired_wait_keeps_an_attached_session_and_rejections_never_redial() {
         "{tree}"
     );
     assert!(!tree.contains(&format!("{:064}", 200)));
-    for (command, label) in [
-        ("models", "Serving · serving"),
-        ("context", "1000 / 8000 tokens"),
-    ] {
+    for (command, label) in [("models", "#model-picker-page"), ("context", "1k / 8k")] {
         assert!(ui.app.host.run_command(command));
         ui.settle(|d| {
             let view = &d.tab().harness.view;

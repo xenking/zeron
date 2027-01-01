@@ -257,7 +257,7 @@ function M.get(key: string, target: Target, name: string): Workspace
 		filter = slot.filter,
 		problem = slot.problem,
 		confirm = slot.confirm,
-		drafts = slot.drafts,
+		drafts = ((api :: any).buffer_store and (api :: any).buffer_store(target)) or slot.drafts,
 		places = slot.places,
 		can_move = false,
 		can_delete = false,
@@ -1196,7 +1196,7 @@ function M.forget()
 end
 
 -- The Jcode host revokes the whole attachment when its token disappears.
--- Drop both cached tree slots and viewer state (including edits) at that point.
+-- Drop cached tree slots and viewer state. Unsaved text belongs to the tab.
 local bridge = api :: any
 bridge.prune = function(tokens: { string })
 	for key, w in cache do

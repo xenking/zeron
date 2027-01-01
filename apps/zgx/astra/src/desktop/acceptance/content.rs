@@ -8,7 +8,7 @@ mod stored_result;
 fn content(text: &str, role: &str, detail: Value) -> Window {
     let dir = tempfile::tempdir().unwrap();
     let mut d = Desktop::new(Store::open(dir.path().join("test")).unwrap()).unwrap();
-    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.rig = Rig::standalone();
     let t = &mut d.tabs[0];
     t.target = Some("diagram".into());
     let v = &mut t.harness.view;
@@ -22,6 +22,18 @@ fn content(text: &str, role: &str, detail: Value) -> Window {
     row.detail = detail;
     v.rows.push(row);
     Window::make(d, true)
+}
+
+fn open_indexed_result(ui: &mut Window) {
+    assert!(ui.app.host.run_command("results"));
+    wait(ui, "#tool-result-index-row-1");
+    ui.app.frames(22);
+    assert!(ui.app.find("#jcode-inspector").is_none());
+    assert!(ui.app.find("#tool-output-row-1").is_none());
+    ui.app.click("#tool-result-index-row-1");
+    wait(ui, "#tool-output-row-1");
+    ui.app.frames(22);
+    assert!(ui.app.find("#session-action").is_none());
 }
 
 fn output_menu(ui: &mut Window, row: &str) {
@@ -157,29 +169,30 @@ fn code_mode_single_todo_and_exact_report_boundaries() {
             "codemode_calls":[{"tool":"todo","status":"error","duration_ms":0,"diagnostic":"Missing test task"}],
             "report_body_bytes":result.len(),"codemode_status":"success","duration_ms":120}}),
     );
-    assert!(ui.app.host.run_command("results"));
-    wait(&mut ui, "Show result");
-    ui.app.frames(28);
-    assert_eq!(ui.app.tree().matches("todo").count(), 1);
+    ui.app.frames(20);
     assert!(ui.app.tree().contains("1 failed"));
     assert!(!ui.app.tree().contains("listTasks()"));
+    open_indexed_result(&mut ui);
+    assert!(ui.app.find("#tool-result-row-1-call-1").is_some());
     ui.capture("tool-todo");
-    ui.app.click(r#"role:button "Show result""#);
-    ui.app.frames(10);
     assert!(!ui.app.tree().contains("0.1s"));
     assert!(ui.app.tree().contains("Missing test task"));
-    ui.app.click(r#"role:button "Copy result""#);
+    output_menu(&mut ui, "row-1");
+    ui.app.click(r#"role:menuitem "Copy result only""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), result);
-    ui.app.click(r#"role:button "Copy unformatted output""#);
+    output_menu(&mut ui, "row-1");
+    ui.app.click(r#"role:menuitem "Copy tool output""#);
     assert!(!ui.app.tree().contains("0.1s"));
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), raw);
-    ui.app.click(r#"role:button "Copy source""#);
+    output_menu(&mut ui, "row-1");
+    ui.app.click(r#"role:menuitem "Copy source""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), "listTasks()");
-    ui.app.click(r#"role:button "Show arguments""#);
+    ui.app.click("#tool-arguments-row-1");
     ui.app.frames(8);
-    assert!(ui.app.tree().contains("intent"));
-    ui.app.click(r#"role:button "Collapse""#);
-    ui.app.frames(10);
+    assert!(ui.app.tree().contains("listTasks"));
+    assert!(!ui.app.tree().contains("intent"));
+    ui.app.click("#tool-result-row-1");
+    ui.app.frames(8);
     assert!(!ui.app.tree().contains("listTasks()"));
     assert!(!ui.app.tree().contains("Пример"));
 }
@@ -194,18 +207,16 @@ fn compact_tool_invalid_boundary_and_omitted_calls_keep_all_text() {
             "observed_ms":11,"complete":true,"tokens":{"arguments":5,"result":450},
             "receipts":{"codemode_calls_omitted":2,"report_body_bytes":2}}),
     );
-    assert!(ui.app.host.run_command("results"));
-    wait(&mut ui, "Show result");
-    ui.app.frames(25);
-    ui.app.click(r#"role:button "Show result""#);
-    wait(&mut ui, "Estimated tokens");
+    open_indexed_result(&mut ui);
     let tree = ui.app.tree();
-    for part in ["~11 ms", "5 in", "450 out", "omitted by Jcode · 2"] {
+    assert!(!tree.contains("Estimated tokens"));
+    for part in ["~11 ms", "omitted by Jcode · 2"] {
         assert!(tree.contains(part), "{part} in {tree}");
     }
     assert_eq!(tree.matches("exit 7").count(), 1);
     assert!(!tree.contains("Copy original"));
-    ui.app.click(r#"role:button "Copy result""#);
+    output_menu(&mut ui, "row-1");
+    ui.app.click(r#"role:menuitem "Copy tool output""#);
     assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), output);
 }
 
@@ -233,10 +244,14 @@ fn compact_tool_background_job_time_differs_from_invocation_and_copy_is_only_tai
         assert_eq!(ui.app.error(), None);
     };
     update(&mut ui, &state);
-    ui.app.click(r#"role:button "Show result""#);
-    wait(&mut ui, "Invocation 41 ms");
+    assert!(ui.app.find("#tool-result-index-row-1").is_none());
+    assert!(!ui.app.tree().contains("only tail"));
+    ui.app.click("#tool-result-job-job-1");
+    wait(&mut ui, "Latest output only");
     let tree = ui.app.tree();
-    for part in ["job failed · 12.5 s", "exit 7", "08:10:21", "Truncated"] {
+    assert!(!tree.contains("08:10:21"));
+    assert!(ui.app.find("#tool-duration-job-job-1").is_some());
+    for part in ["Compile", "failed · exit 7", "12.5 s", "Latest output only"] {
         assert!(tree.contains(part), "{part} in {tree}");
     }
     ui.app.click(r#"role:button "Copy task output""#);
@@ -244,7 +259,7 @@ fn compact_tool_background_job_time_differs_from_invocation_and_copy_is_only_tai
     ui.capture("tool-background");
     state["j"]["background"]["output"]["truncated"] = json!(false);
     update(&mut ui, &state);
-    assert!(!ui.app.tree().contains("Truncated"));
+    assert!(!ui.app.tree().contains("Latest output only"));
     state["j"]["read_only"] = json!(true);
     update(&mut ui, &state);
     assert!(!ui.app.tree().contains("only tail"));
@@ -311,19 +326,24 @@ fn compact_tool_regular_messages_do_not_show_wire_metadata() {
         json!({"stats":{"test_metadata":"internal-field"}}),
     );
     assert!(ui.app.host.run_command("results"));
-    wait(&mut ui, "Copy result");
+    wait(&mut ui, "#reply-index-row-1");
     ui.app.frames(20);
     assert!(!ui.app.tree().contains("internal-field"));
     assert!(!ui.app.tree().contains("Show arguments"));
-    ui.app.click(r#"role:button "Copy result""#);
-    assert_eq!(ui.app.desktop.as_ref().unwrap().clipboard(), "Ready");
+    ui.app.click("#reply-index-row-1");
+    ui.app.frames(16);
+    assert!(ui.app.find("#session-action").is_none());
+    assert_eq!(
+        copy_message_selection(&mut ui, "#transcript >> .message-assistant"),
+        "Ready"
+    );
 }
 
 #[test]
 fn inline_failure_opens_only_its_turn_and_returns_to_result() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = Desktop::new(Store::open(dir.path().join("profile")).unwrap()).unwrap();
-    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.rig = Rig::standalone();
     let tab = &mut d.tabs[0];
     tab.target = Some("chat".into());
     tab.draft.text = "unfinished response".into();

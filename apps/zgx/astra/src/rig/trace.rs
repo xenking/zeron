@@ -326,7 +326,7 @@ impl Rig {
         run: impl FnOnce(&str, Arc<[Executor]>) -> Reply + Send + 'static,
     ) -> Result<(), String> {
         let base = self.base.clone().ok_or("Configure a trusted Core first.")?;
-        if self.writing.load(Ordering::Acquire) || self.prompt.is_some() {
+        if self.writing() || self.prompt.is_some() {
             return Err("Finish the pending Core action first.".into());
         }
         self.show("");

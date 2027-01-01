@@ -20,9 +20,12 @@ val requestedAbis = (System.getenv("ZERON_ANDROID_ABIS") ?: "arm64-v8a x86_64").
 require(requestedAbis.isNotEmpty() && requestedAbis.all { it in setOf("arm64-v8a", "x86_64") })
 val skipCore = providers.gradleProperty("zeronSkipCore").isPresent
 
+val jcodeManifest = repoRoot.resolve("apps/zgx/astra/Cargo.toml").readText()
 val workspaceVersion = Regex("(?m)^version = \"([^\"]+)\"")
-    .find(repoRoot.resolve("Cargo.toml").readText())?.groupValues?.get(1) ?: "0.0.0"
-val buildNumber = providers.gradleProperty("zeronVersionCode").orNull?.toInt() ?: 1
+    .find(jcodeManifest)?.groupValues?.get(1) ?: error("Missing Jcode version")
+val buildNumber = providers.gradleProperty("zeronVersionCode").orNull?.toInt()
+    ?: Regex("(?m)^build = ([0-9]+)$").find(jcodeManifest)?.groupValues?.get(1)?.toInt()
+    ?: error("Missing Jcode build number")
 
 val releaseKeystore = System.getenv("ZERON_ANDROID_KEYSTORE")?.takeIf { file(it).exists() }
 

@@ -3,7 +3,6 @@
 local ds = require("@ds")
 local Menu = require("@ds/menu")
 local Resize = require("@ds/resize_edge")
-local Origin = require("@app/screens/chat/skills_origin")
 local Skills = require("@app/screens/chat/skills")
 
 local function query(text)
@@ -19,29 +18,12 @@ local function pins(c)
 end
 
 local function items(c,filter)
-    local j = c.state:get().j
-    local by, rows, seen = {}, {}, {}
-    for _, skill in ipairs(j.skills or {}) do
-        local name = Skills.info(skill)
-        if name then by[name] = skill end
-    end
-    local function add(name, group)
-        if not name or seen[name] or name == "off" then return end
-        local info = Origin.info(by[name])
-        local tip = (info.label or "") .. (if info.location then "\n" .. info.location else "")
-        local keywords = tip .. " " .. (info.description or "")
-        if not string.find(string.lower(name .. " " .. keywords), filter, 1, true) then return end
-        seen[name] = true
-        local _, glyph = Skills.info(by[name] or name)
-        table.insert(rows,{name=name, icon=glyph or (if group=="Skills" then "magic-stick" else "pin"),
-            origin=info.origin,tip=tip,keywords=keywords,group=group,owner=Skills.owner(c.state:get()),index=#rows+1})
-    end
-    for _, change in ipairs(Skills.context(j).pending or {}) do add(change.name,"Pending") end
-    for _, name in ipairs(pins(c)) do add(name,"Active") end
-    for _, modes in {true,false} do
-        for _, skill in ipairs(j.skills or {}) do
-            local name,_,mode = Skills.info(skill)
-            if mode==modes then add(name,if modes then "Modes" else "Skills") end
+    local catalog,rows=Skills.catalog(c,filter),{}
+    for _,group in {"Pending","Active","Modes","Skills"} do
+        for _,item in ipairs(catalog) do
+            if item.group~=group or item.name=="off" or not (item.available or item.change or item.pinned or item.draftPin) then continue end
+            item.index=#rows+1
+            table.insert(rows,item)
         end
     end
     return rows
@@ -143,6 +125,6 @@ return function(c,allowed,actions)
             ui.text {function()return c.skill:get()end,max_w=145,truncate=true,text_size="$font.size.xs"},
             ds.Icon {name="close",size=11}}
     end)
-    local control, attach = require("@app/screens/chat/composer_menu")(c, allowed, pins, items, actions)
+    local control, attach = require("@app/screens/chat/composer_menu")(c, allowed, pins, actions)
     return {key=key, visible=visible, picker=picker, control=control, attach=attach, skill=skill, has_skill=has_skill}
 end

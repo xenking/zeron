@@ -301,7 +301,13 @@ impl Worker {
                 answers,
             } => self.answer(id, revision, None, Some(answers))?,
             Cancel => self.client.cancel(self.id()?).map_err(reason)?,
-            Stop => {
+            Stop { turn_epoch } => {
+                // Drain events that arrived while waiting for the UI command.
+                // A saturated stream is not a safe point to guess the turn.
+                let (_, wait) = self.pump_events();
+                if wait.is_zero() || !self.view.running || self.view.turn_epoch != turn_epoch {
+                    return Err("The active turn changed. Review it before stopping.".into());
+                }
                 self.supports("force_stop_turn_v1")?;
                 self.client.force_stop_turn(self.id()?).map_err(reason)?;
             }

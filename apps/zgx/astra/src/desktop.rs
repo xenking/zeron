@@ -1321,7 +1321,7 @@ impl Desktop {
         let mut state = json!({"diagnostics":self.diagnostics.status(),"ade":self.agent_view(),"return_tab":self.return_tab(tab),"seat_by_session":seat_by_session,"folders":tab.folder_view(),"places":self.places(),"pane":tab.pane,"peers":self.peers(),"workspace_tokens":workspace_tokens,"root":root,"search":self.search.view(),"bookmark_key":tab.key(),"token":tab.token(),"id":tab.id,"name":tab.host.name,"tabs":null,
             "shared_layout":self.shared.incoming,"imported_rows":self.imported_rows,"machine_list":self.machine_list(),"hosts":self.hosts.iter().map(|h|&h.name).collect::<Vec<_>>(),"j":null,
             "new_draft":tab.target.is_none() && tab.harness.view.session_id.is_none(),
-            "reveal_memory":tab.reveal_memory,"can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":draft,"rig":self.rig.view(),"workspace":tab.workspace.view,
+            "reveal_memory":tab.reveal_memory,"can_undo":tab.removed.is_some(),"managed":tab.managed,"draft":draft,"rig":self.rig.view(),"workspace":tab.workspace.view,"can_preview":chat_image::allowed(tab),
             "reply_files":tab.replies.view(),"rig_mail":self.mail_view(),"rig_press":self.press_view(),"rig_files":self.files_view(),
             "notice":self.notice,"recording":self.recording.is_some(),"voice_live":self.voice_live(tab),"voice_feedback":tab.feedback.is_some(),"rig_voice":self.role_voice_view(),"jump":self.jump});
         state["j"] = harness;

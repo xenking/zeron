@@ -7,7 +7,7 @@ fn draft(root: &std::path::Path, scenario: &str) -> (Peer, Window) {
     );
     assert_eq!(started, "Ready");
     let mut d = Desktop::new(Store::open(root.join("profile")).unwrap()).unwrap();
-    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.rig = Rig::standalone();
     d.hosts[0].profile = Profile::Local {
         socket: root.join("api.sock"),
     };
@@ -83,7 +83,7 @@ fn select_a_mode_or_next_skill_before_creation() {
         "{}",
         ui.app.tree()
     );
-    ui.app.click(r#"role:option "quiet""#);
+    ui.app.click("#skill-row-quiet >> role:option");
     ui.settle(|d| d.tab().draft.pins.is_empty());
     ui.app.frames(14);
     ui.app.keys("alt+Enter");

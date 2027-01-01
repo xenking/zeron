@@ -3,7 +3,7 @@ use super::*;
 
 fn open_profile(dir: &std::path::Path) -> Desktop {
     let mut desktop = Desktop::new(Store::open(dir.join("drafts")).unwrap()).unwrap();
-    desktop.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    desktop.rig = Rig::standalone();
     desktop
 }
 
@@ -118,7 +118,7 @@ fn hidden_memory_never_reaches_native_detail_copy_or_transcript() {
     ui.app.frames(10);
     assert!(!ui.app.tree().contains("hidden-example"));
     assert!(ui.app.tree().contains("Content hidden"));
-    ui.app.click(r#"role:button "Copy result""#);
+    ui.app.click(r#"role:button "Copy memory""#);
     assert_eq!(
         ui.app.desktop.as_ref().unwrap().clipboard(),
         "Content hidden"

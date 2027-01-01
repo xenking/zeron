@@ -59,12 +59,14 @@ impl Binding {
             branch,
             head,
             changes,
+            omitted,
         } = self.run_remote_git(action)?
         else {
             bail!("No Git status for this checkout")
         };
         Ok(Status {
-            branch: branch.unwrap_or_default(),
+            branch: branch.unwrap_or_else(|| "Detached HEAD".to_owned()),
+            omitted,
             head,
             changes: changes
                 .into_iter()

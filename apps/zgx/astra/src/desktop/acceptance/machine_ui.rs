@@ -27,8 +27,7 @@ fn isolated_desktop_restore() {
         root.join("runtime/verified.sock").canonicalize().unwrap()
     );
     let mut w = launch(&root);
-    w.app
-        .click(r##"#jcode-inspector >> role:button "Connect""##);
+    w.app.click(r##"#session-action >> role:button "Connect""##);
     w.settle(|d| d.machine_info()["can_restore"] == true);
     let pid = env::var("ASTRA_RESTORE_PID")
         .unwrap()
@@ -49,7 +48,7 @@ fn isolated_desktop_restore() {
     );
     w.app.frames(24);
     w.app
-        .click(r##"#jcode-inspector >> role:button "Restore Desktop tabs""##);
+        .click(r##"#session-action >> role:button "Restore Desktop tabs""##);
     w.settle(|d| d.tabs.len() == 3 && d.visible.len() == 2);
     w.app.frames(36);
     let d = w.desk.borrow();
@@ -64,8 +63,7 @@ fn isolated_desktop_restore() {
     let b = w.app.bounds(&right).width;
     assert!((a / (a + b) - 0.4).abs() < 0.01);
     w.capture("desktop-import");
-    w.app
-        .click(r##"#jcode-inspector >> role:button "Connect""##);
+    w.app.click(r##"#session-action >> role:button "Connect""##);
     w.settle(|d| {
         d.tab()
             .harness
@@ -82,8 +80,7 @@ fn isolated_desktop_restore() {
     w.settle(|d| d.tab().pane == d.tabs[1].pane);
     w.app.frames(28);
     if !w.desk.borrow().tab().harness.view.online {
-        w.app
-            .click(r##"#jcode-inspector >> role:button "Connect""##);
+        w.app.click(r##"#session-action >> role:button "Connect""##);
     }
     w.settle(|d| !d.tab().harness.view.models.is_empty());
     w.app.frames(36);
@@ -270,7 +267,7 @@ fn ssh(dir: &Path) {
 
     let mut ui = launch();
     assert_eq!(ui.desk.borrow().machines.default_host.as_ref(), Some(&key));
-    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.click(r##"#session-action >> role:button "Close""##);
     ui.app.frames(40);
     ui.app.click(r#"role:button "New chat""#);
     ui.settle(|d| d.tab().host.key() == key);
@@ -288,7 +285,7 @@ fn ssh(dir: &Path) {
     assert!(ui.app.tree().contains("SSH · user@host.invalid"));
     assert!(!ui.app.tree().contains("Restore Desktop tabs"));
     ui.capture("machine-02-ssh-offline");
-    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.click(r##"#session-action >> role:button "Close""##);
     ui.app.frames(34);
     let id = ui.desk.borrow().tab().id;
     ui.app.hover(&format!("#jcode-tab-{id}"));
@@ -438,13 +435,13 @@ fn iroh(root: &Path) {
         !key.try_exists().unwrap(),
         "Save and restart must not dial Iroh"
     );
-    ui.app.click(r##"#jcode-inspector >> role:button "Lab""##);
+    ui.app.click(r##"#session-action >> role:button "Lab""##);
     ui.settle(|d| d.tab().harness.view.catalog.len() == 1 && !d.rig.is_checking("fixture-host"));
     let identity = key.symlink_metadata().unwrap();
     assert!(identity.is_file());
     assert_eq!(identity.mode() & 0o777, 0o600);
     ui.app.frames(38);
-    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.click(r##"#session-action >> role:button "Close""##);
     ui.app.frames(36);
     ui.app
         .click(r##"#shell-sidebar >> role:button "Iroh · Workspace checks""##);
@@ -458,7 +455,7 @@ fn iroh(root: &Path) {
     assert_eq!(ui.desk.borrow().tab().host.name, "Lab");
     assert!(ui.desk.borrow().tab().harness.view.rows.is_empty());
     ui.app
-        .click(r##"#jcode-inspector >> role:button "Connect""##);
+        .click(r##"#session-action >> role:button "Connect""##);
     ui.settle(|d| !d.tab().harness.view.rows.is_empty());
     ui.app.frames(36);
     ui.capture("machine-06-iroh-reopened");
@@ -474,7 +471,7 @@ fn iroh(root: &Path) {
     );
     for number in 1..=2 {
         ui.app
-            .click(r##"#jcode-inspector >> role:button "Restore Desktop tabs""##);
+            .click(r##"#session-action >> role:button "Restore Desktop tabs""##);
         ui.settle(|d| {
             d.restore_request.is_none()
                 && fs::read_to_string(&trace)
@@ -509,7 +506,7 @@ fn iroh(root: &Path) {
     assert!(!ui.app.tree().contains("The local checkout is ready."));
     ui.capture("machine-07-iroh-revoked");
     ui.app
-        .click(r##"#jcode-inspector >> role:button "Connect""##);
+        .click(r##"#session-action >> role:button "Connect""##);
     ui.settle(|d| d.tab().harness.view.error.is_some() && !d.tab().harness.view.online);
     assert_eq!(ui.desk.borrow().tab().host.name, "Lab");
     assert!(ui.desk.borrow().tab().recovery.is_none());
@@ -536,7 +533,7 @@ fn ssh_restore(root: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     let mut ui = launch(&local);
     ui.app
-        .click(r##"#jcode-inspector >> role:button "Lab SSH""##);
+        .click(r##"#session-action >> role:button "Lab SSH""##);
     ui.settle(|d| {
         d.machine_info()["can_restore"] == true && d.tab().harness.view.catalog.len() == 1
     });
@@ -550,7 +547,7 @@ fn ssh_restore(root: &Path) {
         .matches("attach_session")
         .count();
     ui.app
-        .click(r##"#jcode-inspector >> role:button "Restore Desktop tabs""##);
+        .click(r##"#session-action >> role:button "Restore Desktop tabs""##);
     ui.settle(|d| d.restore_request.is_none() && d.tabs.len() == n + 2);
     ui.settle(|d| d.visible.len() == 2);
     ui.app.frames(22);
@@ -606,14 +603,13 @@ fn ssh_restore(root: &Path) {
         .id;
     let before = d.tabs.len();
     drop(d);
-    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.click(r##"#session-action >> role:button "Close""##);
     ui.app.frames(36);
     ui.settle(|d| d.visible.len() == 2);
     let restored = ui.app.bounds(&left).width;
-    // The Connections inspector was open before restart. Closing it gives
-    // both lanes more room without changing the imported 60:40 split.
+    // Closing inline connection controls must preserve both lane widths.
     let available = restored + ui.app.bounds(&right).width;
-    assert!(restored > width);
+    assert!((restored - width).abs() <= 2.);
     assert!((restored - available * ratio).abs() <= 2.);
     ui.app.click(&left);
     ui.settle(|d| d.tab().id == original);

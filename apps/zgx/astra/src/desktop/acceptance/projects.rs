@@ -143,7 +143,7 @@ fn route(ui: &mut Window, model: &str, effort: &str, speed: &str) {
     ui.capture(&format!("settings-{name}-{model}"));
     ui.app.keys("Escape");
     ui.app.frames(30);
-    assert!(ui.app.find("#jcode-inspector").is_none());
+    assert!(ui.app.find("#session-action").is_none());
 }
 
 fn composer_inset(ui: &mut Window) -> f32 {
@@ -185,16 +185,17 @@ fn connections_keeps_the_left_split_focused_when_home_becomes_a_session() {
     ui.settle(|_| true);
     ui.app.frames(44);
     ui.capture("split-connections-after-attach");
-    let width = ui.app.bounds("#shell-files").width;
+    assert!(ui.app.find("#jcode-inspector").is_none());
+    let width = ui.app.bounds("#session-action").width;
     assert!(
         width > 240.,
         "Connections lost its width on attach: {width}"
     );
-    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.click(r##"#session-action >> role:button "Close""##);
     ui.app.frames(42);
     ui.settle(|_| true);
     assert_eq!(ui.desk.borrow().tab().pane, left);
-    assert!(ui.app.find("#jcode-inspector").is_none());
+    assert!(ui.app.find("#session-action").is_none());
     ui.desk.borrow_mut().tabs[0].harness.view.online = false;
 }
 
@@ -398,8 +399,8 @@ fn two_projects_reverse_creation_queue_and_restart() {
             .iter()
             .any(|line| line.contains("Keep the edit in project A?"))
     );
-    if ui.app.find("#jcode-inspector").is_some() {
-        ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    if ui.app.find("#session-action").is_some() {
+        ui.app.click(r##"#session-action >> role:button "Close""##);
         ui.app.frames(46);
     }
     ui.settle(|d| d.visible == panes);
@@ -636,7 +637,7 @@ fn reconnect(ui: &mut Window, root: &Path, panes: &[String]) {
     ui.app.click(r#"role:button "Choose host""#);
     ui.app.frames(40);
     ui.app
-        .click(r##"#jcode-inspector >> role:button "Reconnect""##);
+        .click(r##"#session-action >> role:button "Reconnect""##);
     ui.settle(|d| {
         d.tab().token() != old
             && d.tabs.iter().all(|t| !t.harness.view.rows.is_empty())
@@ -644,7 +645,7 @@ fn reconnect(ui: &mut Window, root: &Path, panes: &[String]) {
             && d.tab().harness.view.queue.len() == 1
     });
     ui.app.frames(40);
-    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.click(r##"#session-action >> role:button "Close""##);
     ui.app.frames(40);
     ui.settle(|d| d.visible == panes);
     assert_eq!(ui.app.text("#draft"), "Keep this draft in B");
@@ -727,10 +728,10 @@ fn same_identity_on_other_machine(ui: &mut Window, root: &Path, panes: &[String]
     assert!(!ui.app.tree().contains("First from Beta"));
     assert_eq!(ui.app.text("#draft"), "Stay on Beta");
     ui.capture("14-beta-offline");
-    ui.app.click(r##"#jcode-inspector >> role:button "Alpha""##);
+    ui.app.click(r##"#session-action >> role:button "Alpha""##);
     ui.settle(|d| d.tab().harness.view.host_id.as_deref() == Some("Alpha"));
     ui.app.frames(42);
-    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.click(r##"#session-action >> role:button "Close""##);
     ui.app.frames(42);
     ui.settle(|d| d.visible == panes);
     assert_eq!(ui.app.text("#draft"), "Keep this draft in B");
@@ -789,10 +790,10 @@ fn host(ui: &mut Window, name: &str) {
     ui.app.click(r#"role:button "Choose host""#);
     ui.app.frames(40);
     ui.app
-        .click(&format!(r##"#jcode-inspector >> role:button "{name}""##));
+        .click(&format!(r##"#session-action >> role:button "{name}""##));
     ui.settle(|d| d.tab().harness.view.host_id.as_deref() == Some(name));
     ui.app.frames(42);
-    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.click(r##"#session-action >> role:button "Close""##);
     ui.app.frames(42);
 }
 
@@ -872,7 +873,7 @@ fn copy_draft_here_preserves_both_projects_and_copies_text_to_a_fresh_tab() {
         assert_ne!(d.tab().id, b);
     }
     ui.settle(|d| d.tab().harness.view.online);
-    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.click(r##"#session-action >> role:button "Close""##);
     ui.app.frames(44);
     assert_eq!(ui.app.text("#draft"), "First from A");
     {

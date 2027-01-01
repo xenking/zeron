@@ -42,6 +42,46 @@ fn inbox_keeps_exact_action_and_remembered_permission_warning() {
 }
 
 #[test]
+fn withheld_or_incomplete_requests_do_not_offer_a_decision() {
+    for body in [
+        "Bearer hidden".into(),
+        "a".repeat(4097),
+        "build\u{202e}log".into(),
+    ] {
+        let mut snap = Snapshot::fixture();
+        assert!(
+            snap.inbox
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .any(|item| { !item.actions().is_empty() && can_decide(&snap, item).is_some() })
+        );
+        for item in &mut snap.inbox.as_mut().unwrap().items {
+            item.body = Some(body.clone());
+        }
+        let mut page = Page::default();
+        page.inbox(&snap);
+        assert!(
+            !page
+                .actions
+                .values()
+                .any(|op| matches!(op, Operation::Decision { .. }))
+        );
+        assert!(
+            page.rows
+                .iter()
+                .any(|r| r.detail.contains("review the full text"))
+        );
+        assert!(
+            !serde_json::to_string(&page.rows)
+                .unwrap()
+                .contains('\u{202e}')
+        );
+    }
+}
+
+#[test]
 fn inbox_hides_sensitive_fields_in_collapsed_and_expanded_views() {
     let mut snap = Snapshot::fixture();
     for item in &mut snap.inbox.as_mut().unwrap().items {

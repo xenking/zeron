@@ -3,6 +3,7 @@ ds.setup()
 local workspace = require("@app/astra_workspace")
 local panel = ui.state("panel", "Files")
 local owner = ui.state("owner", true)
+local generation = ui.state("generation", "1")
 local history = ui.state("history", false)
 local folder = ui.state("folder", "/workspace")
 local context = ui.state("context", false)
@@ -29,7 +30,8 @@ local state = ui.computed(function()
     w.image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     w.path, w.document_revision, w.text, w.editable = "test.png", 2, "", false
   end
-  return {token=if owner:get() then "local" else "remote", workspace = w}
+  local id = if owner:get() then "local" else "remote"
+  return {id=id, bookmark_key=id, token=id .. generation:get(), workspace = w}
 end)
 local function fire(name, item)
   result:set(item.action .. "/" .. item.value .. "@" .. tostring(item.root) .. ":" .. tostring(item.path) .. "#" .. tostring(item.revision))

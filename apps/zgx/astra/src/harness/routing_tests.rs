@@ -683,7 +683,7 @@ mod native {
             app.frames(20);
             assert!(!app.shown(r#"role:option "Modes /mode""#));
             crate::ui_tests::capture(app, "mode-pending", 1260, 846);
-            app.click(r#"role:option "review Cancel pending""#);
+            app.click("#skill-cancel-review");
             app.frames(12);
             assert!(
                 trace
@@ -770,10 +770,11 @@ mod native {
     }
 
     #[test]
-    fn draft_inspector_offers_supported_options_without_serving_account_or_send() {
+    fn draft_picker_offers_supported_options_without_serving_account_or_send() {
         window(|app, state, trace| {
             state["j"]["session_id"] = Value::Null;
             state["j"]["model"] = json!("default");
+            state["j"]["capabilities"] = json!(["draft_model_catalog"]);
             state["j"]["pending_model"] = json!("draft-model");
             state["j"]["models"] = json!(["draft-model"]);
             state["j"]["routes"] = json!([{"model":"draft-model","provider":"test",
@@ -785,8 +786,12 @@ mod native {
             publish(app, state);
             assert!(app.host.run_command("models"));
             app.frames(22);
-            for label in ["high", "fast", "Use server defaults"] {
-                app.click(&format!(r#"role:button "{label}""#));
+            for target in [
+                r#"role:radio "Effort · High""#,
+                "#model-picker-fast",
+                r#"role:button "Use server defaults""#,
+            ] {
+                app.click(target);
                 app.frames(6);
             }
             assert_eq!(app.error(), None);
@@ -903,7 +908,7 @@ mod native {
             app.frames(20);
             assert!(app.host.run_command("models"));
             app.frames(16);
-            app.click("#route-accounts");
+            app.click("#model-picker-account");
             app.frames(18);
             crate::ui_tests::capture(app, "routing-accounts", 1320, 846);
             let labels = app.texts().join("\n");
@@ -955,32 +960,27 @@ mod native {
             assert!(app.host.run_command("models"));
             app.frames(10);
             assert_eq!(app.error(), None);
-            let tree = app.texts().join("\n");
-            assert!(
-                tree.contains("Serving · serving")
-                    && tree.contains("88 left / 100")
-                    && tree.contains("Window at limit"),
-                "{tree}"
-            );
-            app.fill("#route-search", "blocked");
-            app.frames(4);
+            let search = r#"role:textbox "Search""#;
+            assert!(app.find("#model-picker-page").is_some());
+            app.fill(search, "blocked");
+            app.frames(5);
             assert!(app.tree().contains("Login expired"), "{}", app.tree());
-            app.fill("#route-search", "claude");
-            app.frames(4);
-            assert!(app.tree().contains("Default medium") && !app.tree().contains("Login expired"));
+            app.fill(search, "claude");
+            app.frames(5);
+            assert!(app.tree().contains("claude-5.6") && !app.tree().contains("Login expired"));
             app.keys("Tab");
-            app.frames(2);
+            app.frames(3);
             assert!(
                 !app.tree()
                     .lines()
-                    .any(|r| r.contains("#route-search") && r.contains("focused"))
+                    .any(|r| r.contains(r#"textbox "Search""#) && r.contains("focused"))
             );
             app.click(r#"role:button "Star""#);
             app.frames(3);
             assert!(app.tree().contains("Unstar"));
             app.click(r#"role:button "Hide""#);
             app.frames(3);
-            assert!(!app.tree().contains("Default medium"));
+            assert!(app.find(r#"role:option "claude-5.6""#).is_none());
             app.click(r#"role:button "Show hidden""#);
             app.frames(3);
             assert!(app.tree().contains("Unhide") && app.tree().contains("Unstar"));
@@ -988,15 +988,17 @@ mod native {
             app.frames(3);
             app.click(r#"role:button "Unstar""#);
             app.frames(4);
-            app.fill("#route-search", "primary");
-            app.frames(4);
-            assert!(app.tree().contains("Last used"));
-            app.click("#route-accounts");
+            app.fill(search, "primary");
+            app.frames(6);
+            assert!(app.find("#model-picker-controls").is_some());
+            app.click("#model-picker-account");
             app.frames(4);
             let labels = app.texts().join("\n");
             assert!(
-                labels.contains("native:default · Default")
-                    && labels.contains("native:serving · Serving")
+                labels.contains("native · default")
+                    && labels.contains("Next")
+                    && labels.contains("In use")
+                    && labels.contains("Window at limit")
                     && labels.contains("Quota unknown")
                     && labels.contains("88 left / 100")
                     && labels.contains("reset Jan"),
@@ -1011,6 +1013,8 @@ mod native {
             state["j"]["details"] = breakdown();
             publish(app, state);
             assert!(app.host.run_command("context"));
+            app.frames(12);
+            app.click("#context-breakdown");
             app.frames(10);
             assert_eq!(app.error(), None);
             app.click("#context-open-conversation");

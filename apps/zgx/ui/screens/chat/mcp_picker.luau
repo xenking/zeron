@@ -1,6 +1,7 @@
 -- Opening this picker never reads project configuration or contacts an MCP server.
 local ds = require("@ds")
 local Menu = require("@ds/menu")
+local Project = require("@app/screens/chat/mcp_project")
 local M = {}
 
 local function localProject(j)
@@ -32,46 +33,48 @@ local function inventory(snapshot, cached, filter, expanded)
 		end
 		return servers[name]
 	end
-	local named = 0
+	local named, builtin = 0, { name = "Session tools", tools = {} }
 	for _, tool in ipairs(snapshot.tools or {}) do
 		local source, name = string.match(tool.name, "^mcp__(.-)__(.+)$")
 		if source and source ~= "" then
-			table.insert(server(source).tools, name)
+			table.insert(server(source).tools, { name = name, description = tool.description })
 			named += 1
+		else
+			table.insert(builtin.tools, tool)
 		end
 	end
 	for _, name in ipairs(snapshot.failed or {}) do server(name).failed = true end
-	local size = named
-	if named == 0 then
-		for _, item in ipairs(cached) do
-			if servers[item.name] then continue end
-			local group = server(item.name)
+	for _, item in ipairs(cached) do
+		local group = server(item.name)
+		group.project = item
+		if #group.tools == 0 then
 			group.cached = if item.enabled then "Cached" else "Disabled"
-			for _, tool in ipairs(item.tools or {}) do table.insert(group.tools, tool.name) end
-			size += #group.tools
+			group.tools = item.tools or {}
 		end
 	end
 	table.sort(groups, function(a, b) return a.name < b.name end)
+	if #builtin.tools > 0 then table.insert(groups, builtin) end
 	local rows = {}
 	local function matches(name) return string.find(string.lower(name), filter, 1, true) ~= nil end
 	for i, group in ipairs(groups) do
 		local entries = {}
 		local all = matches(group.name)
-		for _, name in ipairs(group.tools) do
-			if all or matches(name) then table.insert(entries, name) end
+		for _, tool in ipairs(group.tools) do
+			if all or matches(tool.name) or matches(tool.description or "") then table.insert(entries, tool) end
 		end
 		if not all and #entries == 0 then continue end
-		local isOpen = expanded[group.name]
+		local key = if group == builtin then "builtin" else "server/" .. group.name
+		local isOpen = expanded[key]
 		if isOpen == nil then isOpen = filter ~= "" end
-		group.open = isOpen
+		group.open, group.key = isOpen, key
 		group.id = "mcp-server-" .. i
 		table.insert(rows, group)
 		if isOpen then
-			table.sort(entries)
-			for _, name in ipairs(entries) do table.insert(rows, { name = name }) end
+			table.sort(entries, function(a, b) return a.name < b.name end)
+			for _, tool in ipairs(entries) do table.insert(rows, tool) end
 		end
 	end
-	return { rows = rows, named = named, size = math.max(size, #groups) }
+	return { rows = rows, named = named }
 end
 
 function M.body(c, limit, body, filter)
@@ -85,15 +88,14 @@ function M.body(c, limit, body, filter)
 	end)
 	local function canCheck()
 		local ctx = context()
-		return localProject(c.j()) and model:get().named == 0 and #(ctx.mcp or {}) == 0
-			and not ctx.loading and not ctx.preview and not ctx.mcp_notice and query() == ""
+		return localProject(c.j()) and not ctx.loading and not ctx.preview and query() == ""
 	end
 	local function status()
 		local s = snapshot()
 		if query() ~= "" then return if #model:get().rows == 0 then "No matches" else "" end
-		if model:get().named == 0 and localProject(c.j()) then
+		if localProject(c.j()) then
 			if context().loading then return "Checking local cache…" end
-			if context().mcp_notice and #(context().mcp or {}) == 0 then return context().mcp_notice end
+			if context().mcp_notice then return context().mcp_notice end
 		end
 		if model:get().named == 0 and (s.count or 0) > 0 then
 			return tostring(s.count) .. (if s.count == 1 then " tool in this session" else " tools in this session")
@@ -107,25 +109,31 @@ function M.body(c, limit, body, filter)
 	end
 	local function row(item)
 		if not item.id then
-			return ds.Text { item.name, style = "caption", tone = "secondary", w_full = true, wrap = true,
-				pl = 34, pr = "$space.2", py = "$space.1" }
+			return ui.column { w_full = true, pl = 34, pr = 8, py = 4,
+				ds.Text { item.name, style = "caption", w_full = true, wrap = true },
+				if item.description and item.description ~= "" then ds.Text { item.description,
+					style = "caption", tone = "secondary", w_full = true, wrap = true } else nil }
 		end
 		local count = #item.tools
-		return Menu.Row {
-			id = item.id, label = item.name, disabled = count == 0,
+		local selectable = count > 0 or item.project ~= nil
+		local head = Menu.Row {
+			id = item.id, label = item.name, disabled = not selectable,
 			icon = if item.failed then "danger-triangle" else "plug-circle",
-			on_click = function() expanded:set_key({ item.name }, not item.open) end,
+			on_click = function() expanded:set_key({ item.key }, not item.open) end,
 			trail = {
 				ds.Text { if item.failed then "Failed" elseif item.cached then item.cached .. " · " .. count
 					else tostring(count), style = "caption",
 					color = if item.failed then "$warning" else "$text.secondary" },
-				if count > 0 then ds.Icon { name = if item.open then "alt-arrow-down" else "alt-arrow-right",
+				if selectable then ds.Icon { name = if item.open then "alt-arrow-down" else "alt-arrow-right",
 					size = 12, color = "$text.secondary" } else nil,
 			},
 		}
+		if not item.open or not item.project then return head end
+		return ui.column { w_full = true, head, Project.settings(c, item.project) }
 	end
 	return ui.scroll { id = "mcp-scroll", w_full = true, max_h = limit,
 		ui.column { ref = body, w_full = true, shrink = 0, gap = "$zeron.list.gap",
+			Project.preview(c),
 			ui.show(function() return status() ~= "" end,
 				ds.Text { status, style = "caption", tone = "secondary", px = "$space.2", py = "$space.1",
 					w_full = true, wrap = true }),
@@ -133,8 +141,9 @@ function M.body(c, limit, body, filter)
 				key = function(item, i)
 					return tostring(i) .. "/" .. item.name .. "/" .. tostring(item.open) .. "/"
 						.. tostring(item.failed) .. "/" .. tostring(item.cached) .. "/" .. tostring(#(item.tools or {}))
+						.. "/" .. ((item.project or {}).revision or item.description or "")
 				end }),
-			ui.show(canCheck, Menu.Row { id = "mcp-check-local", label = "Check local cache", icon = "monitor",
+			ui.show(canCheck, Menu.Row { id = "mcp-check-local", label = "Read project servers", icon = "monitor",
 				on_click = function()
 					if c.active() and canCheck() then c.cmd("mcp", { action = "list" }) end
 				end }),

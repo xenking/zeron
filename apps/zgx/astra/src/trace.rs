@@ -571,6 +571,12 @@ pub(crate) fn valid_id(text: &str) -> bool {
         && safe(text, MAX_ID) == text
 }
 
+pub(crate) fn visible_char(c: char) -> bool {
+    (!c.is_control() || matches!(c, '\n' | '\t'))
+        && !matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
 /// Redact before taking a preview. Withhold entire fields for credential and
 /// internal-message markers, including JSON keys or multi-line shell output.
 pub(crate) fn safe(text: &str, limit: usize) -> String {
@@ -578,11 +584,7 @@ pub(crate) fn safe(text: &str, limit: usize) -> String {
     // it after a scan can reassemble a credential in the resulting preview.
     let mut short =
         text[..text.floor_char_boundary(limit.saturating_add(256).min(text.len()))].to_owned();
-    short.retain(|c| {
-        (!c.is_control() || matches!(c, '\n' | '\t'))
-            && !matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2069}' | '\u{feff}')
-    });
+    short.retain(visible_char);
     let lower = short.to_ascii_lowercase();
     if [
         "password",

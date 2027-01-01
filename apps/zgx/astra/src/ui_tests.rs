@@ -36,6 +36,7 @@ fn window_connect_chat_panels_and_shortcuts() {
     state["j"]["status"] = json!("Running");
     state["j"]["pending_model"] = json!("next-model");
     state["j"]["running"] = json!(true);
+    state["j"]["turn_epoch"] = json!(1);
     state["j"]["rollout"] = json!("Waiting for a slot");
     state["j"]["cancellable_rollout"] = json!("update-1");
     state["j"]["retry_ready"] = json!(true);
@@ -51,7 +52,7 @@ fn window_connect_chat_panels_and_shortcuts() {
         "force_stop_turn_v1"
     ]);
     state["j"]["skills"] = json!([{"name":"plan","mode":true},{"name":"inspect"}]);
-    state["j"]["details"] = json!({"total_tokens":1000,
+    state["j"]["details"] = json!({"total_tokens":1000, "limit_tokens":8000,
         "categories":[{"kind":"conversation","tokens":800},{"kind":"system_prompt","tokens":100}],
         "conversation":{"total_tokens":800,"parts":[{"kind":"user","tokens":790}]},
         "action_forecast":{"compact_measurement":{"before_tokens":700,"after_tokens":1000}}});
@@ -127,6 +128,8 @@ fn window_connect_chat_panels_and_shortcuts() {
             app.frames(12);
         }
         if action == "context" {
+            app.click("#context-breakdown");
+            app.frames(10);
             let text = app.texts().join("\n");
             assert!(text.contains("+300 tokens"), "{text}");
             assert!(!text.contains("Other"), "{text}");
@@ -153,7 +156,7 @@ fn window_connect_chat_panels_and_shortcuts() {
                     ready && !waiting
                 );
                 assert_eq!(
-                    app.find(r##"#jcode-inspector >> role:button "Cancel wait""##)
+                    app.find(r##"#session-action >> role:button "Cancel wait""##)
                         .is_some(),
                     waiting,
                     "{}",
@@ -164,7 +167,9 @@ fn window_connect_chat_panels_and_shortcuts() {
             app.click(r#"role:button "Force stop…""#);
             app.frames(3);
             assert!(app.texts().join("\n").contains("Confirm force stop"));
-            for running in [false, true] {
+            // A running -> running snapshot can span a completed turn.
+            state["j"]["turn_epoch"] = json!(2);
+            for running in [true, false, true] {
                 state["j"]["running"] = json!(running);
                 app.host
                     .shared("astra", Value::Nil)

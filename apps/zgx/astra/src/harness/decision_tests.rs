@@ -689,6 +689,30 @@ pub(in crate::harness) mod native {
     }
 
     #[test]
+    fn incoming_permission_never_captures_a_typing_keystroke() {
+        window(|app, state, trace| {
+            app.fill("#draft", "Keep typing");
+            let editor = app.ui.input.focused().unwrap();
+            state["j"]["decisions"] = json!([{"owner":"root","source":"root-1","stamp":"p",
+                "kind":"mcp_approval","id":"ask:p","revision":1,"requester":"Team","title":"Use a tool",
+                "blocked":false,"groupable":false,"questions":[],"images":[],"fields":[],
+                "choices":["Allow once","Deny"]}]);
+            publish(app, state);
+            assert!(app.find("#choice-1").is_some());
+            assert_eq!(app.ui.input.focused(), Some(editor));
+            app.keys("Space");
+            app.frames(4);
+            assert!(!trace.borrow().iter().any(|v| v["op"] == "decision"));
+            app.click("#choice-2");
+            app.frames(4);
+            let trace = trace.borrow();
+            let votes: Vec<_> = trace.iter().filter(|v| v["op"] == "decision").collect();
+            assert_eq!(votes.len(), 1);
+            assert_eq!(votes[0]["arg"]["votes"][0]["choice"], "Deny");
+        });
+    }
+
+    #[test]
     fn keyboard_routing_gate_selects_the_specific_offered_choice() {
         window(|app, state, trace| {
             state["j"]["decisions"] = json!([{"owner":"root","source":"root-1","stamp":"g",
@@ -697,6 +721,9 @@ pub(in crate::harness) mod native {
                 "choices":["Wait for reset","Cancel this turn"]}]);
             publish(app, state);
             assert!(app.tree().contains("Wait for reset"));
+            let choice = app.find("#choice-1").unwrap();
+            assert_ne!(app.ui.input.focused(), Some(choice));
+            assert!(app.ui.input.focus(&app.ui.scene, Some(choice)));
             app.keys("ArrowDown");
             app.frames(2);
             app.keys("Enter");

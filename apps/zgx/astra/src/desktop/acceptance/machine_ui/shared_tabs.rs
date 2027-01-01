@@ -485,7 +485,7 @@ fn connect(home: &Path, transport: &str, count: usize) -> Window {
     let mut ui = launch(home);
     assert_eq!(ui.desk.borrow().machine_info()["transport"], transport);
     ui.app
-        .click(r##"#jcode-inspector >> role:button "Connect""##);
+        .click(r##"#session-action >> role:button "Connect""##);
     ui.settle(|d| d.tab().harness.view.catalog.len() > count);
     ui
 }
@@ -634,7 +634,7 @@ fn owner(base: &Path, home: &Path, count: usize) {
             .pid,
         pid
     );
-    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.click(r##"#session-action >> role:button "Close""##);
     ui.app.frames(32);
     for id in [&a, &b] {
         act(&ui, "open", json!({"id":id}));
@@ -689,7 +689,7 @@ fn owner(base: &Path, home: &Path, count: usize) {
         }
         // A single Connect attaches only the active chat, even on the source Mac.
         ui.app
-            .click(r##"#jcode-inspector >> role:button "Connect""##);
+            .click(r##"#session-action >> role:button "Connect""##);
         ui.settle(|d| d.tab().harness.view.session_id.as_ref() == Some(&b));
         assert_eq!(
             ui.desk
@@ -702,7 +702,7 @@ fn owner(base: &Path, home: &Path, count: usize) {
         );
     }
     if restore {
-        ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+        ui.app.click(r##"#session-action >> role:button "Close""##);
         ui.app.frames(24);
     }
     checkpoint(&mut ui, count);
@@ -848,7 +848,7 @@ fn viewer(base: &Path, home: &Path, count: usize, guest: Option<std::net::Ipv4Ad
     let a = rows[0]["id"].as_str().unwrap().to_owned();
     let b = rows[1]["id"].as_str().unwrap().to_owned();
     assert!(ui.desk.borrow().tabs.iter().all(|t| t.target.is_none()));
-    ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    ui.app.click(r##"#session-action >> role:button "Close""##);
     ui.app.frames(32);
     ui.capture("iroh-shared-tabs");
     ui.app.click("#remote-tabs");
@@ -999,11 +999,11 @@ fn viewer(base: &Path, home: &Path, count: usize, guest: Option<std::net::Ipv4Ad
             assert!(d.tabs.iter().all(|t| !t.harness.view.online));
         }
         ui.app
-            .click(r##"#jcode-inspector >> role:button "Connect""##);
+            .click(r##"#session-action >> role:button "Connect""##);
         ui.settle(|d| {
             d.tab().harness.view.session_id.as_ref() == Some(&b) && d.tab().sharing.conflicted()
         });
-        ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+        ui.app.click(r##"#session-action >> role:button "Close""##);
         ui.app.frames(24);
         assert_eq!(ui.app.text("#draft"), OFFLINE);
         assert_eq!(

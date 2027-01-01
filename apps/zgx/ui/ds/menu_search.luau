@@ -18,5 +18,6 @@ return function(leading: Node?, input: { [string]: any }): Node
 				ui.after(0, function() el:focus() end)
 			end,
 		})),
+		input.trailing,
 	}
 end

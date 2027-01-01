@@ -16,7 +16,7 @@ local drafts, editing = {}, {}
 local function draft_key(card)
 	return card.draft_key or "surface/" .. card.id .. "/" .. card.revision
 end
--- The inspector borrows the same form as the transcript. Only an opaque
+-- The pin borrows the same form as the transcript. Only an opaque
 -- row key is reactive. Field values never leave the window.
 local inspector = ui.shared("astra.panel", "")
 local selected = ui.state("chat.jcode.pinned_report", "")
@@ -32,12 +32,11 @@ local function dock(owner)
 end
 
 function M.install()
-	local fit = require("@app/screens/shell/fit")
 	local route = require("@app/screens/shell/route")
 	ui.effect(function()
 		if selected:get() == "" or not pinned then return end
 		local s, first = desktop:get(), pinned.first
-		if inspector:get() ~= "Report" or route.current:get().name == "settings" or not fit.current:get().right then
+		if inspector:get() ~= "Report" or route.current:get().name == "settings" then
 			dock(nil)
 			return
 		end
@@ -69,12 +68,31 @@ local function refresh_pin(id)
 	end
 end
 
-function M.inspector()
+function M.pinned()
 	return ui.presence(function() return selected:get() end, function(id)
 		refresh_pin(id)
 		if not pinned or pinned.first.id ~= id then return ui.div {} end
-		return pinned.panel("side")
-	end, { w_full = true, grow = 1, basis = 0, min_h = 0 })
+		local folded = ui.use_state(false)
+		local owner = pinned
+		local function height()
+			return if folded:get() then 36 else math.clamp(((ui.window.size:get() or {}).height or 720)*0.4,110,360)
+		end
+		return ui.column { id = "report-dock", w_full = true, h = height, px = "$space.2",
+			pt = "$space.1", overflow = "hidden", shrink = 0,
+			ui.show(function() return folded:get() end, function()
+				return ui.row { w_full = true, items = "center", gap = "$space.1",
+					ds.Button { id = "unfold-report", label = "Show pinned report", size = "sm", tone = "ghost",
+						on_click = function() folded:set(false) end, grow = 1, min_w = 0, justify = "start",
+						ds.Icon { name = "pin", size = 14 },
+						ui.text { owner.first.card.title or "Pinned report", literal = true, truncate = true },
+						ds.Icon { name = "alt-arrow-up", size = 12 } },
+					ds.IconButton { icon = "close", label = "Return report to chat", size = "sm", tone = "quiet",
+						on_click = function() if owner == pinned then dock(nil) end end },
+				}
+			end, function() return owner.panel("dock",folded) end),
+			ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle" },
+		}
+	end, { w_full = true, min_h = 0 })
 end
 
 function M.attach(messages, rows, j, owner, passive)
@@ -558,8 +576,8 @@ report = function(first)
 			end),
 		}
 	end
-	function owner.panel(mode)
-		local big, side = mode == "expanded", mode == "side"
+	function owner.panel(mode, folded)
+		local big, side = mode == "expanded", mode == "dock"
 		-- Rust rotates the card ID for delivered and ambiguous actions.
 		-- A rejected command may leave the same controls available.
 		ui.effect(function()
@@ -581,11 +599,15 @@ report = function(first)
 				ui.column { grow = 1, min_w = 0, gap = "$space.1", words(title, "heading"),
 					if subtitle then words(subtitle, "caption", "dim") elseif card.forwarded then words("Agent reply", "caption", "dim") else nil },
 				if not side and not big and not ctx.locked then ds.IconButton {
-					icon = "pin", label = "Pin report", tooltip = "Pin beside chat", tone = "quiet", size = "sm",
+					icon = "pin", label = "Pin report", tooltip = "Pin above the draft", tone = "quiet", size = "sm",
 					disabled = pending, on_click = function()
 						if not pending() and current(desktop:peek()) then dock(owner) end
 					end,
 				} else nil,
+				if folded then ds.IconButton { id = "fold-report", icon = "alt-arrow-down", label = "Collapse pinned report",
+					size = "sm", tone = "quiet", disabled = pending, on_click = function()
+						if not pending() then owner.remember() folded:set(true) end
+					end } else nil,
 				ds.IconButton { icon = if big or side then "close" else "expand-arrows",
 					label = if side then "Return report to chat" elseif big then "Close report" else "Expand report",
 					tooltip = if side then "Return to chat  ⌘." else nil, tone = "quiet", size = "sm",

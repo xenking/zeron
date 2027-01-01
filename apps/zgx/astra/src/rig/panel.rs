@@ -53,9 +53,12 @@ pub(super) fn safe(text: &str) -> String {
     }
     let mut clean: String = text
         .chars()
-        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .filter(|&c| crate::trace::visible_char(c))
         .take(4096)
         .collect();
+    if private(&clean) {
+        return "[sensitive field withheld]".into();
+    }
     if text.len() > clean.len() && clean.chars().count() == 4096 {
         clean.push('…');
     }
@@ -451,7 +454,10 @@ impl Page {
             if let Some(link) = &item.session {
                 self.link(&mut row, &snap.fleet, &link.target, &link.native_id, false);
             }
-            let decision = can_decide(snap, item);
+            // A formatted label includes the machine and detail adds metadata.
+            // Neither may push part of the request beyond the display limit.
+            let complete = row.label == label && row.detail == detail;
+            let decision = can_decide(snap, item).filter(|_| complete);
             let unavailable = decision.is_none() && !item.actions().is_empty();
             if let Some((host, target)) = decision {
                 row.decision = decisions::Card::new(item);
@@ -468,7 +474,11 @@ impl Page {
             if row.decision.is_none() {
                 let mut text = inbox_text(item, true);
                 if unavailable {
-                    let notice = " · Cannot verify a unique item and host.";
+                    let notice = if !complete || !can_show_request(item) {
+                        " · Open the original request to review the full text."
+                    } else {
+                        " · Cannot verify a unique item and host."
+                    };
                     row.detail.push_str(notice);
                     text.push_str(notice);
                 }
@@ -771,10 +781,32 @@ fn identity<'a>(fleet: &'a Fleet, h: &'a Host) -> Option<&'a str> {
         .then_some(id)
 }
 
+// Check the same projection when offering and when consuming a decision.
+fn can_show_request(item: &Item) -> bool {
+    let text = [
+        item.title.as_deref(),
+        item.source.as_deref(),
+        item.destination.as_deref(),
+        item.body.as_deref(),
+        item.reason.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(
+        item.questions
+            .iter()
+            .flatten()
+            .filter_map(|q| q["question"].as_str()),
+    )
+    .collect::<Vec<_>>()
+    .join("\n");
+    safe(&text) == text && item.actions().iter().all(|a| safe(a.label()) == a.label())
+}
+
 pub(super) fn can_decide<'a>(snap: &'a Snapshot, item: &Item) -> Option<(&'a str, &'a HostTarget)> {
     let inbox = snap.inbox.as_ref()?;
     let mut same = inbox.items.iter().filter(|i| i.id == item.id);
-    if same.next() != Some(item) || same.next().is_some() {
+    if same.next() != Some(item) || same.next().is_some() || !can_show_request(item) {
         return None;
     }
     let target = snap.attention_target(&item.id)?;

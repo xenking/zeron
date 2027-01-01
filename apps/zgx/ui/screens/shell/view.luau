@@ -45,8 +45,8 @@ end
 -- Integration tools share the same resizable slot as Files. An explicit
 -- file action returns to the file tabs. Closing a tool restores their state.
 local inspector = if desktop then ui.shared("astra.panel", "") else nil
--- Ordinary questions live over the draft. A request for access still
--- belongs to the inspector and must not look like an ordinary answer.
+-- Only ordinary questions can replace the composer. Permission requests
+-- need their own explicit actions even when bundled with a question.
 local function inline_request(): boolean
 	if not desktop or not inspector then return false end
 	if inspector:get() ~= "Decision" then return false end
@@ -66,8 +66,14 @@ function M.inline_answer(): boolean
 	return not ((s.recording or s.j.transcribing or s.j.transcript)
 		and require("@app/screens/chat/voice_capture").in_prompt(s))
 end
+local beside = { Files = true, Git = true, Swarm = true, OpenRig = true }
 function M.inspecting(): boolean
-	return inspector ~= nil and inspector:get() ~= "" and not inline_request()
+	return inspector ~= nil and beside[inspector:get()] == true
+end
+function M.in_chat(): string?
+	if not inspector or M.inspecting() or inline_request() then return nil end
+	local name = inspector:get()
+	return if name ~= "" then name else nil
 end
 M.files = ui.computed(function(): boolean
 	if M.inspecting() then return true end

@@ -48,14 +48,14 @@ fn replay_masks_reads_and_writes_before_rendering_and_copy() {
         );
         wait(&mut ui, &description);
         assert!(ui.app.host.run_command("results"));
-        wait(&mut ui, "Copy result");
+        wait(&mut ui, "Copy memory");
         ui.app.frames(20);
         let tree = ui.app.tree();
         assert!(!tree.contains("synthetic-private"));
         assert!(tree.matches(&description).count() >= 2, "{tree}");
         assert!(tree.contains("Content hidden"));
         ui.capture(&format!("masked-{action}"));
-        ui.app.click(r#"role:button "Copy result""#);
+        ui.app.click(r#"role:button "Copy memory""#);
         assert_eq!(
             ui.app.desktop.as_ref().unwrap().clipboard(),
             "Content hidden"

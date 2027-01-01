@@ -5,20 +5,7 @@ local FileTree = require("@ds/file_tree")
 local CodeEditor = require("@ds/code_editor")
 local Syntax = require("@ds/syntax")
 
--- The module outlives panel mounts. File text stays in this window's Lua
--- heap, never in ui.persist, the chat draft, or host state. A tab's token
--- rotates on reconnect. The host lists live tokens even for background tabs.
-local drafts = {}
-local desktop = ui.shared("astra", {})
-ui.effect(function()
-	local tokens = desktop:get().workspace_tokens
-	if not tokens then return end
-	local live = {}
-	for _, token in tokens do live[token] = true end
-	for token in drafts do
-		if not live[token] then drafts[token] = nil end
-	end
-end)
+local Buffers = require("@app/screens/files/buffers")
 
 local function scope(w)
 	return table.concat({ w.host, w.session, w.cwd, tostring(w.draft), tostring(w.local_owner), tostring(w.context_only), tostring(w.can_browse), tostring(w.remote_git) }, "\0")
@@ -26,13 +13,16 @@ end
 
 local conflict = "File changed since this draft. Copy your edits or discard them to load the new version."
 local function restore(files, w)
-	local draft = files[w.path]
-	if not w.editable or not draft or draft.text == w.text then
-		files[w.path] = nil
+	if not w.editable or not files then return w.text, "" end
+	local draft = files:peek()[w.path]
+	if not draft then return w.text, "" end
+	if draft.text == w.text then
+		files:set_key(w.path, nil)
 		return w.text, ""
 	end
 	if draft.saving == w.text then
-		draft.base, draft.saving = w.text, nil
+		draft = {base=w.text, text=draft.text}
+		files:set_key(w.path, draft)
 	end
 	return draft.text, if draft.base ~= w.text then conflict else ""
 end
@@ -97,14 +87,14 @@ local function editor(c)
 	local w = c.peek()
 	local function save(value)
 		local current = c.peek()
-		if c.live() and current.document_revision == w.document_revision and current.path == w.path
+		if c.files and c.live() and current.document_revision == w.document_revision and current.path == w.path
 			and current.editable and not current.busy and value ~= current.text then
-			local draft = c.files[w.path]
+			local draft = c.files:peek()[w.path]
 			if draft and draft.base ~= current.text then
 				c.warning:set(conflict)
 				return
 			end
-			c.files[w.path] = { base = current.text, text = value, saving = value }
+			c.files:set_key(w.path, { base = current.text, text = value, saving = value })
 			c.warning:set("")
 			c.send("save", value)
 		end
@@ -122,7 +112,7 @@ local function editor(c)
 			if w.local_owner then button("Finder", function() c.send("reveal", w.path) end, "ghost") else nil,
 			if w.editable then ui.show(c.dirty, button("Discard", function()
 				if not c.live() or c.peek().path ~= w.path then return end
-				c.files[w.path] = nil
+				c.files:set_key(w.path, nil)
 				c.text:set(c.peek().text)
 				c.warning:set("")
 			end, "ghost", "astra-discard")) else nil,
@@ -196,6 +186,10 @@ local function gitList(c)
 		end
 		if file.unstaged then table.insert(rows, side(false)) end
 		if file.staged then table.insert(rows, side(true)) end
+	end
+	if (w.git_omitted or 0) > 0 then
+		table.insert(rows, hint(string.format("Use Git on the host to review %d more %s.", w.git_omitted,
+			if w.git_omitted == 1 then "change" else "changes")))
 	end
 	if #rows == 0 and w.git_revision > 0 and (not remoteChanges(w) or w.head ~= "") then
 		table.insert(rows, hint(if remoteChanges(w) then "No visible changes" else "Working tree clean"))
@@ -355,14 +349,11 @@ local workspace = ui.component(function(props)
 	local function view() return state:get().workspace end
 	local function peek() return state:peek().workspace end
 	local binding = scope(peek())
-	-- A context folder shares the chat token and may use the same relative
-	-- file names. Never replace the working folder's draft cache on a switch.
-	local cache = drafts[token] or {}
-	drafts[token] = cache
-	local filesByPath = cache[binding] or {}
-	if peek().local_owner then cache[binding] = filesByPath end
+	local s = state:peek()
+	local filesByPath = if not peek().context_only and s.id and s.bookmark_key
+		then Buffers.open({tab=s.id, buffer_key=Buffers.key(s)}) else nil
 	local function live()
-		return state:peek().token == token and scope(peek()) == binding and drafts[token] == cache
+		return state:peek().token == token and scope(peek()) == binding
 	end
 	local initial, warning = restore(filesByPath, peek())
 	local function send(action, value, snapshot)
@@ -395,17 +386,19 @@ local workspace = ui.component(function(props)
 			c.text:set(restored)
 			c.active:set(w.path)
 			c.warning:set(reason)
-		elseif not w.editable or value == w.text then
-			filesByPath[path] = nil
+		elseif not filesByPath or not w.editable then
+			return
+		elseif value == w.text then
+			if filesByPath:peek()[path] then filesByPath:set_key(path, nil) end
 			c.warning:set("")
 		else
-			local draft = filesByPath[path] or { base = w.text }
+			local draft = table.clone(filesByPath:peek()[path] or { base = w.text })
 			if draft.saving == w.text then
 				-- The save may finish while further keystrokes are pending.
 				draft.base, draft.saving = w.text, nil
 			end
 			draft.text = value
-			filesByPath[path] = draft
+			filesByPath:set_key(path, draft)
 			c.warning:set(if draft.base == w.text then "" else conflict)
 		end
 	end)

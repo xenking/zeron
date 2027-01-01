@@ -338,7 +338,7 @@ fn isolated_window(voice: bool, scope: &str) -> (Window, PathBuf, Value) {
     let dialog: Value =
         serde_json::from_slice(&fs::read(base.join("dialog.json")).unwrap()).unwrap();
     let mut desk = Desktop::new(Store::open(base.join("profile")).unwrap()).unwrap();
-    desk.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    desk.rig = Rig::standalone();
     desk.hosts[0].profile = if scope == "synthetic-live-only" {
         Profile::ThisMac { socket }
     } else {

@@ -96,6 +96,52 @@ fn markdown_chat_image_uses_the_attached_sdk_host_and_releases_pixels() {
 }
 
 #[test]
+fn markdown_chat_image_returns_after_browsing_a_context_folder() {
+    let (tmp, _peer, mut ui, root) = checkout();
+    fs::write(root.join("chart.png"), png_data(42)).unwrap();
+    let other = tmp.path().join("context");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("chart.png"), png_data(3)).unwrap();
+    let token = ui.desk.borrow().tab().token();
+    let first = request(&mut ui, &token);
+    let prior = first["src"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("host:")
+        .unwrap();
+    let choose = |ui: &mut Window, action: &str, value: &Path| {
+        let mut d = ui.desk.borrow_mut();
+        d.act(json!({"op":"folders","token":token,"arg":{"action":action,"value":value}}))
+            .unwrap();
+        d.poll();
+        let state = d.state();
+        drop(d);
+        ui.app
+            .host
+            .shared("astra", Lua::Nil)
+            .set(Lua::from_json(&state.to_string()).unwrap());
+        ui.app.frames(12);
+    };
+    choose(&mut ui, "add", &other);
+    choose(&mut ui, "select", &other);
+    assert!(ui.desk.borrow().tab().workspace.view.context_only);
+    assert!(ui.app.host.hosted_image(prior).is_none());
+    choose(&mut ui, "select", &root);
+    assert_eq!(ui.desk.borrow().tab().token(), token);
+    let restored = request(&mut ui, &token);
+    let key = restored["src"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("host:")
+        .unwrap();
+    assert_ne!(key, prior);
+    assert_eq!(
+        ui.app.host.hosted_image(key).unwrap().pixels(),
+        &[42, 0, 0, 255]
+    );
+}
+
+#[test]
 fn markdown_chat_image_rejects_a_stale_tab_even_with_the_same_session() {
     let (_tmp, _peer, mut ui, root) = checkout();
     fs::write(root.join("chart.png"), png_data(33)).unwrap();

@@ -61,7 +61,7 @@ fn isolated_two_model_history() {
     assert!(matches!(phase.as_str(), "first" | "restart"));
 
     let mut desk = Desktop::new(Store::open(dir.join("profile")).unwrap()).unwrap();
-    desk.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    desk.rig = Rig::standalone();
     assert_eq!(desk.tabs.len(), 1);
     if phase == "restart" {
         assert_eq!(desk.tab().target.as_deref(), Some(SESSION));

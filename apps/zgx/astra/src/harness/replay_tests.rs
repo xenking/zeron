@@ -706,6 +706,25 @@ fn explicit_removal_survives_late_snapshot_and_new_sdk_connection_without_saving
 }
 
 #[test]
+fn a_stop_confirmation_cannot_cross_a_coalesced_turn_boundary() {
+    let requests = exercise(|w| {
+        w.set_status("generating".into());
+        let turn_epoch = w.view.turn_epoch;
+        w.set_status("tool_running".into());
+        assert_eq!(turn_epoch, w.view.turn_epoch);
+        event(w, json!({"ev":"turn_done","session_id":"s","success":true}));
+        w.set_status("generating".into());
+        assert_ne!(turn_epoch, w.view.turn_epoch);
+        assert!(
+            w.command(Command::Stop { turn_epoch })
+                .unwrap_err()
+                .contains("active turn changed")
+        );
+    });
+    assert!(!requests.iter().any(|r| r["req"] == "force_stop_turn"));
+}
+
+#[test]
 fn terminal_events_clear_the_previous_persistent_deadline_and_fallback() {
     exercise(|w| {
         for (state, end) in [

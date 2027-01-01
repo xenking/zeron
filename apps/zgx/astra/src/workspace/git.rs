@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use jcode_sdk::workspace_git::{FileRules, require_unfiltered};
 use serde::{Deserialize, Serialize};
 
 use super::{Binding, relative};
@@ -57,6 +58,7 @@ pub(super) struct Status {
     pub branch: String,
     pub head: String,
     pub changes: Vec<Change>,
+    pub omitted: usize,
 }
 
 pub(crate) struct Comparison {
@@ -257,6 +259,7 @@ fn read_status(root: &Path) -> Result<Status> {
         branch,
         head,
         changes,
+        omitted: 0,
     })
 }
 
@@ -273,8 +276,51 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
 }
 
 fn run_git(root: &Path, args: &[&str], pinned: Option<File>) -> Result<String> {
+    let mut command = git_command(root, pinned.as_ref())?;
+    if matches!(
+        args.first().copied(),
+        Some("status" | "diff" | "add" | "switch" | "restore" | "rm")
+    ) {
+        // Never launch checkout-defined filters during background status or a preview.
+        // Query names only, keeping the directory handle pinned for mutations.
+        let keys = execute_git(
+            git_command(root, pinned.as_ref())?,
+            &[
+                "config",
+                "--null",
+                "--name-only",
+                "--get-regexp",
+                r"^filter\..*\.(clean|smudge|process|required)$",
+            ],
+        )?;
+        for key in keys.split_terminator('\0') {
+            ensure!(
+                !key.contains(['=', '\n', '\r']),
+                "Unsupported Git filter name"
+            );
+            let value = if key.ends_with(".required") {
+                "false"
+            } else {
+                ""
+            };
+            command.arg("-c").arg(format!("{key}={value}"));
+        }
+        let rules = FileRules::read()?;
+        rules.apply(&mut command)?;
+        if let ["add", "--", path] = args {
+            let mut attrs = git_command(root, pinned.as_ref())?;
+            rules.apply(&mut attrs)?;
+            let attributes = execute_git(attrs, &["check-attr", "-z", "filter", "--", path])?;
+            require_unfiltered(path, &attributes)?;
+        }
+    }
+    execute_git(command, args)
+}
+
+fn git_command(root: &Path, pinned: Option<&File>) -> Result<Command> {
     let mut command = Command::new("/usr/bin/git");
     if let Some(directory) = pinned {
+        let directory = directory.try_clone()?;
         // An index mutation must not resolve the checkout by name again.
         // SAFETY: the child runs only async-signal-safe fchdir on an owned fd.
         unsafe {
@@ -283,7 +329,7 @@ fn run_git(root: &Path, args: &[&str], pinned: Option<File>) -> Result<String> {
     } else {
         command.current_dir(root);
     }
-    let mut child = command
+    command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("LC_ALL", "C")
@@ -302,7 +348,14 @@ fn run_git(root: &Path, args: &[&str], pinned: Option<File>) -> Result<String> {
             "core.hooksPath=/dev/null",
             "-c",
             "color.ui=false",
-        ])
+            "-c",
+            "submodule.recurse=false",
+        ]);
+    Ok(command)
+}
+
+fn execute_git(mut command: Command, args: &[&str]) -> Result<String> {
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -332,7 +385,10 @@ fn run_git(root: &Path, args: &[&str], pinned: Option<File>) -> Result<String> {
         .join()
         .map_err(|_| anyhow::anyhow!("Git error reader stopped"))??;
     if status.code() == Some(1)
-        && (args.contains(&"--no-index") || args.contains(&"--quiet") || args.contains(&"-q"))
+        && (args.contains(&"--get-regexp")
+            || args.contains(&"--no-index")
+            || args.contains(&"--quiet")
+            || args.contains(&"-q"))
         && errors.is_empty()
     {
         return Ok(output);

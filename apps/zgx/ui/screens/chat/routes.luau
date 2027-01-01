@@ -16,12 +16,6 @@ end
 local function column(...)
     return ui.column {w_full=true,gap="$zeron.space.tight",...}
 end
-local function row(...)
-    return ui.row {w_full=true,flex_wrap=true,gap="$space.1",items="center",...}
-end
-local function each(get,build,key)
-    return ui.each(ui.computed(get),build,{key=key,gap="$space.1",w_full=true})
-end
 local function date(t)
     if type(t)~="number" then return "unknown" end
     local ok,value=pcall(os.date,"%b %d · %H:%M",t)
@@ -43,19 +37,7 @@ local function usage(meters)
     return if #list>0 then table.concat(list,"\n") else "Quota unknown"
 end
 local serving=Accounts.serving
-local function summary(j)
-    local route=j.route_decision or {}
-    local result={(if not j.session_id then j.pending_model else nil) or j.model or "Choose a model"}
-    if j.account or j.provider then table.insert(result,"Serving · "..(j.account or j.provider)) end
-    if route.account then table.insert(result,"Next · "..route.account.." · "..(route.reason or "")) end
-    if route.pending then table.insert(result,"Pending account · "..route.pending) end
-    for _,warning in ipairs(route.warnings or {}) do table.insert(result,warning) end
-    return Accounts.mask(table.concat(result,"\n"))
-end
 local meterData=Accounts.windows
-local function meters(j,account)
-    return usage(meterData(j,account))
-end
 
 -- Account selection is session-scoped. Until the first turn the SDK publishes
 -- only the settings supported by every eligible account for the draft.
@@ -367,6 +349,7 @@ function M.picker(j,model)
         row.can_switch=row.available and canPin
         row.disabled=not row.can_switch
         local info=if row.id==choice.account then choice.reason else row.info
+        row.info=info
         row.reason=if not row.available then Accounts.mask(hold(row,model)) else nil
         row.detail=row.reason or Accounts.mask((if info and info~="" then info.." · " else "")..usage(row.windows))
     end
@@ -383,93 +366,12 @@ function M.accounts(j)
                 windows=Accounts.windows(j,nil,report),plan="Provider",disabled=true,can_switch=false})
         end
     end
-    return rows
-end
-
-local function activeMeters(j)
-    for _,r in ipairs(j.routes or {}) do
-        if r.model==j.model and Accounts.provider(j,r.provider) and serving(j,r.account) then return meters(j,r.account) end
+    for _,budget in ipairs((j.routing or {}).budgets or {}) do
+        local label=Accounts.mask((budget.name or "Budget").." · "..(budget.scope or "Shared"))
+        table.insert(rows,{key="budget/"..label,name=label,provider=label,windows={budget},
+            plan="Budget",disabled=true,can_switch=false})
     end
-    return "Quota unknown"
-end
-local function action(c,r)
-    return ui.show(function()return r.account~=nil and c.j().session_id~=nil and Accounts.exact(c.j()) end,function()
-        local function disabled()
-            local j=c.j()
-            return not Accounts.can_pick(j) or not r.available or (r.model~=nil and r.model~=j.model)
-        end
-        return ds.Button {"Use account",label="Use account",disabled=disabled,size="sm",tone="ghost",
-            on_click=function()
-                local now=c.j()
-                if disabled() then return end
-                for _,row in ipairs(M.picker(now,now.model)) do
-                    local route = row.route
-                    if route and row.can_switch and row.id==r.account and
-                        (not r.key or row.key==r.key) and (not r.api_method or
-                            (route.provider==r.provider and route.api_method==r.api_method)) then
-                        c.cmd("route",Accounts.request(now,route))
-                        return
-                    end
-                end
-            end}
-    end)
-end
-
-local function accountList(c, routing)
-    local q=ui.use_state("")
-    local list=ui.computed(function()
-        local matches={}
-        local needle=string.lower(q:get())
-        for _,a in ipairs(M.accounts(c.j())) do
-            local label=a.name.." "..a.provider.." "..(a.plan or "").." "..Accounts.note(a)
-            if string.find(string.lower(label),needle,1,true) then table.insert(matches,a) end
-        end
-        return matches
-    end)
-    return column(
-        ds.TextField {value=q,placeholder="Search accounts or providers",input_id="account-search",w_full=true},
-        Accounts.refresh(c,if routing then "routing-refresh" else "usage-refresh"),
-        ui.show(function()return #list:get()==0 end,function()
-            return text(function()
-                if q:get()~="" then return "No matching accounts." end
-                return if c.j().session_id then "No accounts reported." else "Open a session to see usage."
-            end)
-        end),
-        ui.each(list,function(a,_,now)
-            local mark=M.mark(a.provider)
-            local function current() return now:get() end
-            return Accounts.card(current,ui.column {w_full=true,px="$space.3",pt="$space.2",gap="$space.1",
-                ui.row {w_full=true,items="center",gap="$space.2",
-                    if mark then ds.Mark {name=mark,bare=true,size=16} else nil,
-                    ds.Text {function()
-                        local v=current()
-                        local name=if v.account then Accounts.mask(v.account) else v.name
-                        return name..(if v.active then " · Serving" elseif v.default then " · Default" elseif v.plan then " · "..v.plan else "")
-                    end,grow=1,min_w=0,wrap=true,style="body",weight="$font.weight.semibold"},
-                    if routing and a.account and a.available then action(c,a) else nil},
-                ui.show(function()return current().reason~=nil end,function()
-                    return text(function()return current().reason or "" end)
-                end)})
-        end,{w_full=true,gap="$space.2",key=function(a)return a.key.."/"..tostring(a.can_switch) end}))
-end
-
-function M.usage(c)
-    return accountList(c,false)
-end
-
-function M.routing(c)
-    return column(title(function()return summary(c.j())end),
-        row(ui.show(function()return Accounts.can_pick(c.j())end,function()
-                return c.button("Auto account",function()if Accounts.can_pick(c.j())then c.cmd("route",{})end end)
-            end),
-            c.button("Refresh",function()c.cmd("models")end)),
-        ui.show(function()return #((c.j().routing or {}).problems or {})>0 end,function()
-            return text(function()return Accounts.mask(table.concat((c.j().routing or {}).problems or {},"\n"))end)
-        end),
-        accountList(c,true),
-        each(function()return (c.j().routing or {}).budgets or {} end,function(a,_,now)
-            return column(title(Accounts.mask(a.name.." · "..a.scope)), text(function()return window(now:get())end))
-        end,function(a)return a.scope.."/"..a.name end))
+    return rows
 end
 
 -- Older builds kept two different kinds of stars. Read both as defaults
@@ -496,8 +398,9 @@ end
 
 -- A source-specific star applies only to that route. All and Favorites
 -- represent the union, so removing a star there clears the visible variants.
-function M.preferences(s)
+function M.preferences(s,showHidden)
     local j,groups,offered=s.j or {},{},{}
+    local hasHidden=false
     local function add(r)
         local id=r.model
         local variants=groups[id] or {}
@@ -507,10 +410,14 @@ function M.preferences(s)
             table.clear(variants)
         elseif not r.available and offered[id] then return end
         local pref=preference(s,r)
-        if pref.hidden and not selected(j,r) then return end
+        if pref.hidden then
+            hasHidden=true
+            if not showHidden and not selected(j,r) then return end
+        end
         local source,provider=Accounts.source(j,r),Accounts.provider_source(r.provider)
         for _,key in ipairs({"jcode",provider,if source~=provider then source else nil}) do
-            local row=variants[key] or {keys={},starred=false}
+            local row=variants[key] or {keys={},starred=false,hidden=true}
+            row.hidden=row.hidden and pref.hidden
             variants[key]=row
             row.starred=row.starred or pref.starred
             table.insert(row.keys,pref.key)
@@ -520,105 +427,15 @@ function M.preferences(s)
     for _,id in ipairs(j.models or {}) do
         if not groups[id] then add({model=id,available=true}) end
     end
-    return groups
+    return {groups=groups,hasHidden=hasHidden}
 end
 
-function M.toggle_star(row)
+function M.toggle(row,field)
     if not row then return end
-    local list=table.clone(favorites:peek())
-    for _,key in ipairs(row.keys) do list[key]=not row.starred end
-    favorites:set(list)
-end
-
-function M.models(c)
-    local q,provider,showHidden=ui.use_state(""),ui.use_state(""),ui.use_state(false)
-    local function pref(r) return preference(c.state:get(),r) end
-    local function toggle(set,r)
-        local list,p=table.clone(set:peek()),pref(r)
-        list[p.key]=if set==favorites then not p.starred else not p.hidden
-        set:set(list)
-    end
-    local function sources()
-        local list={"All"}
-        for _,r in ipairs(c.j().routes) do
-            if not table.find(list,r.provider) then table.insert(list,r.provider) end
-        end
-        return list
-    end
-    local function choices()
-        local starred,others={},{}
-        local needle=string.lower(q:get())
-        local filter=provider:get()
-        local routes=c.j().routes
-        if #routes==0 then
-            routes={}
-            for _,m in ipairs(c.j().models) do table.insert(routes,{model=m,available=true}) end
-        end
-        for _,r in ipairs(routes) do
-            local p=pref(r)
-            if (filter=="" or filter=="All" or r.provider==filter)
-                and (not p.hidden or showHidden:get())
-                and string.find(string.lower(r.model.." "..(r.account or "")),needle,1,true) then
-                table.insert(if p.starred then starred else others,r)
-            end
-        end
-        for _,r in ipairs(others) do table.insert(starred,r) end
-        return starred
-    end
-    return column(title(function()return summary(c.j())end),
-        text(function()return activeMeters(c.j())end),
-        ui.show(function()return c.j().pending_model~=nil and c.j().session_id~=nil end,function()
-            return row(text(function()return "Pending for next turn · "..(c.j().pending_model or "")end),
-                c.button("Cancel switch",function()c.cmd("cancel_model")end))
-        end),
-        ui.show(function()local j=c.j() return not j.session_id and (j.pending_model~=nil or j.route_blocked) end,function()
-            return row(c.button("Use server defaults",function()c.cmd("cancel_model")end))
-        end),
-        row(c.button("Quota",function()c.show("Usage")end),c.button("Routing",function()c.show("Routing")end,"ghost","route-accounts"),
-            c.button(function()return if showHidden:get() then "Hide excluded" else "Show hidden" end,function()showHidden:toggle()end)),
-        ds.TextField {value=q,placeholder="Find a model",input_id="route-search",w_full=true,autofocus=true,
-            on_key=function(e)if e.key=="Escape" then c.show("") return true end return false end},
-        ui.row {gap="$space.2",w_full=true,items="start",
-            ui.column {w=112,gap="$space.1",each(sources,function(name)
-                return c.button(name,function()provider:set(name)end,"secondary")
-            end,function(name)return name end)},
-            -- The inspector already scrolls. A second scroll view kept the
-            -- collapsed height after choosing a draft model and clipped its controls.
-            ui.column {grow=1,basis=0,min_w=0,each(choices,function(r,_,now)
-                local function blocked() return not now:get().available or not M.supports_pending(c.j(),r.model) end
-                return column(ds.Button {r.model,label=r.model,size="sm",tone="secondary",disabled=blocked,
-                    on_click=function()if not blocked() then c.cmd("set_model",{model=r.model})end end},
-                    text(function()
-                        local data=now:get()
-                        local usageInfo=data.usage or {}
-                        local used=usageInfo.last_used_unix_secs or usageInfo.last_selected_unix_secs
-                        return Accounts.mask(data.account or data.provider or "").." · "..Accounts.mask(data.detail or "")..
-                            (if used then "\nLast used · "..date(used) else "")
-                    end),
-                    row(c.button(function()return if pref(r).starred then "Unstar" else "Star" end,
-                            function()toggle(favorites,r)end),
-                        c.button(function()return if pref(r).hidden then "Unhide" else "Hide" end,
-                            function()toggle(hidden,r)end),action(c,r)),
-                    ui.show(function()return selected(c.j(),now:get())end,function()
-                        local function efforts()
-                            return M.efforts(c.j())
-                        end
-                        return column(ui.show(function()return #efforts()>0 end,function()
-                            return title(function()return "Effort · "..(c.j().effort or "Default")end)
-                        end),each(efforts,function(e)
-                            return c.button(e,function()c.cmd("effort",{effort=e})end,"secondary")
-                        end),each(function()return M.speed_toggles(c.j()) end,function(mode)
-                            local name = if mode=="fast" then "Fast" else "Super Fast"
-                            return ds.Button {label=mode,size="sm",tone="secondary",
-                                on_click=function()M.choose_speed(c, mode)end,
-                                ui.text {function()
-                                    if c.j().speed == mode then return "Turn off "..name end
-                                    return if M.unverified(c.j(), mode) then name.." · Paid, eligibility unverified" else name
-                                end}}
-                        end,function(mode)return mode end))
-                    end))
-            end,function(r)return pref(r).key.."/"..(r.account or "").."/"..tostring(r.available)end)},
-        })
+    local store=if field=="hidden" then hidden else favorites
+    local list=table.clone(store:peek())
+    for _,key in ipairs(row.keys) do list[key]=not row[field] end
+    store:set(list)
 end
 
 local function cacheTotals(t)

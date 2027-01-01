@@ -441,12 +441,13 @@ fn pending_switch_cancel_then_escape_returns_to_same_conversation() {
     let signal = app.host.shared("astra", Value::Nil);
     let mut state: Json = serde_json::from_str(&signal.get().to_json()).unwrap();
     state["j"]["pending_model"] = json!("Other model");
+    state["j"]["account_reports"] = json!([{"provider":"team","windows":[]}]);
     signal.set(Value::from_json(&state.to_string()).unwrap());
     app.frames(12);
     assert!(app.host.run_command("models"));
     app.frames(30);
     assert!(
-        focused(&mut app).contains("#route-search"),
+        focused(&mut app).contains(r#"textbox "Search""#),
         "{}",
         focused(&mut app)
     );
@@ -464,7 +465,7 @@ fn pending_switch_cancel_then_escape_returns_to_same_conversation() {
     signal.set(Value::from_json(&state.to_string()).unwrap());
     app.frames(10);
     assert!(app.find(r#"role:button "Cancel switch""#).is_none());
-    app.click("#route-search");
+    app.click(r#"role:textbox "Search""#);
     app.keys("Escape");
     app.frames(30);
     assert_eq!(
@@ -478,12 +479,13 @@ fn pending_switch_cancel_then_escape_returns_to_same_conversation() {
     );
     assert!(app.host.run_command("models"));
     app.frames(24);
-    app.click(r#"role:button "Quota""#);
+    app.click("#model-picker-account");
     app.frames(16);
     assert_eq!(
         app.host.shared("astra.panel", Value::Nil).get().to_json(),
-        r#""Usage""#
+        r#""""#
     );
+    assert!(app.shown("#routing-page"));
     assert!(!focused(&mut app).contains("#draft"));
     assert!(app.host.run_command("dismiss"));
     app.frames(24);
@@ -586,19 +588,19 @@ fn connection_tools_reuse_zeron_panel_and_never_cover_inbox_or_erase_the_draft()
             tree.contains("Waiting for capacity") && !tree.contains("internal-test-capability"),
             "{tree}"
         );
-        let bounds = app.bounds("#jcode-inspector");
-        let pane = app.bounds("#shell-files");
+        let bounds = app.bounds("#session-action");
+        let draft = app.bounds("#draft");
+        assert!(app.find("#jcode-inspector").is_none());
         assert!(
-            bounds.width > 200. && bounds.x >= pane.x - 2. && bounds.x + bounds.width <= width,
-            "{pane:?} {bounds:?}"
+            bounds.width > 200.
+                && bounds.x >= 0.
+                && bounds.x + bounds.width <= width
+                && bounds.y + bounds.height <= draft.y,
+            "{draft:?} {bounds:?}"
         );
-        let expand = app.bounds("#panel-expand");
         let fleet = app.bounds("#fleet");
         let inbox = app.bounds("#inbox");
-        assert!(
-            expand.x + expand.width <= fleet.x && fleet.x + fleet.width <= inbox.x,
-            "{expand:?} {fleet:?} {inbox:?}"
-        );
+        assert!(fleet.x + fleet.width <= inbox.x, "{fleet:?} {inbox:?}");
         capture(
             &mut app,
             &format!("17-connections-{}", width as u32),
@@ -625,7 +627,7 @@ fn connection_tools_reuse_zeron_panel_and_never_cover_inbox_or_erase_the_draft()
         );
         assert!(app.host.run_command("dismiss"));
         app.frames(45);
-        assert!(app.find("#jcode-inspector").is_none());
+        assert!(app.find("#session-action").is_none());
         assert_eq!(app.text("#draft"), "Keep this draft");
         assert!(
             !actions

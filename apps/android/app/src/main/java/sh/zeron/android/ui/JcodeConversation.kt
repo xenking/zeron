@@ -39,8 +39,10 @@ private enum class Picker(val heading: String) { Models("Models"), Effort("Reaso
 
 @Composable
 internal fun ColumnScope.JcodeConversation(
-    host: JcodeHost, session: JcodeSession, draft: ComposerModel, back: () -> Unit, disconnect: () -> Unit,
+    host: JcodeHost, session: JcodeSession, state: JcodeDraft,
+    delivery: Delivery, chooseDelivery: (Delivery) -> Unit, back: () -> Unit, disconnect: () -> Unit,
 ) {
+    val draft = state.composer
     val context = LocalContext.current
     val uri = LocalUriHandler.current
     val scope = rememberCoroutineScope()
@@ -53,7 +55,7 @@ internal fun ColumnScope.JcodeConversation(
     var models by remember { mutableStateOf<JcodeModels?>(null) }
     var picker by remember { mutableStateOf<Picker?>(null) }
     var preview by remember { mutableStateOf<Preview?>(null) }
-    var skill by remember { mutableStateOf<String?>(null) }
+    val locked = pending || state.request != null || state.sending
     val transcript = remember { TranscriptState() }
     var viewing by remember { mutableStateOf<ImageBitmap?>(null) }
     suspend fun load(ref: String, maxSide: Int): ImageBitmap? {
@@ -82,9 +84,11 @@ internal fun ColumnScope.JcodeConversation(
             val connection = withContext(Dispatchers.IO) { host.open(session.id).also { opened = it } }
             chat = connection
             while (isActive) {
-                val state = withContext(Dispatchers.IO) { connection.poll(transcript.engine) }
-                live = state
-                state.error?.let { issue = it }
+                val pendingId = state.request?.id
+                val update = withContext(Dispatchers.IO) { connection.poll(transcript.engine, pendingId) }
+                update.confirmed?.let(state::acknowledge)
+                live = update
+                update.error?.let { issue = it }
                 delay(16)
             }
         } catch (e: CancellationException) { throw e }
@@ -115,13 +119,22 @@ internal fun ColumnScope.JcodeConversation(
         }
     }
     fun send(mode: String) {
-        val content = draft.text
-        val images = draft.images.toList()
-        val selected = skill
-        perform({ connection ->
-            val encoded = images.map { Base64.encodeToString(it.bytes, Base64.NO_WRAP) }
-            connection.send(content, encoded, selected, mode, UUID.randomUUID().toString())
-        }) { draft.clear(); skill = null }
+        val connection = chat ?: return
+        if (pending) return
+        val submission = state.begin(mode) ?: return
+        issue = null
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var accepted = false
+            try {
+                withContext(Dispatchers.IO) {
+                    val encoded = submission.images.map { Base64.encodeToString(it.bytes, Base64.NO_WRAP) }
+                    connection.send(submission.text, encoded, submission.skill, submission.mode, submission.id)
+                }
+                accepted = true
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { issue = e.message ?: "Could not confirm delivery" }
+            finally { state.finish(submission.id, accepted) }
+        }
     }
     val photo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { result ->
         if (result != null) scope.launch {
@@ -162,7 +175,7 @@ internal fun ColumnScope.JcodeConversation(
         }
     }
     val working = live?.working == true
-    val enabled = !pending && chat != null && live != null
+    val enabled = !pending && !state.sending && chat != null && live != null
     Box(Modifier.weight(1f).fillMaxWidth()) {
         Transcript(transcript, TranscriptActions(
             openUrl = { url ->
@@ -182,7 +195,7 @@ internal fun ColumnScope.JcodeConversation(
             onClick = { transcript.following = true }, modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp)
         ) { ZIcon(ZIcons.ArrowDown, "Jump to latest") }
     }
-    if (pending || working) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (pending || working || state.sending) LinearProgressIndicator(Modifier.fillMaxWidth())
     live?.prompt?.let { prompt ->
         key(prompt.id, prompt.revision) {
             QuestionCard(prompt, enabled) { allow, answers ->
@@ -194,8 +207,18 @@ internal fun ColumnScope.JcodeConversation(
         LazyColumn(Modifier.heightIn(max = 116.dp).padding(horizontal = 12.dp)) {
             items(live?.queued.orEmpty(), key = { it.id }) { row ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    ZIcon(ZIcons.Queue, "Queued")
+                    ZIcon(if (row.steering) ZIcons.ArrowRight else ZIcons.Queue, if (row.steering) "Steering" else "Queued")
                     Text(row.text.ifBlank { "Image" }, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (row.editing) {
+                        Text("Editing", style = MaterialTheme.typography.labelSmall)
+                    } else if (working) {
+                        val next = if (row.steering) Delivery.Queue else Delivery.Steer
+                        TextButton({ perform({ it.deliverQueued(row.id, next.wire) }) }, enabled = enabled) {
+                            ZIcon(if (row.steering) ZIcons.Queue else ZIcons.ArrowRight, null, Modifier.size(16.dp))
+                            Text(next.label)
+                        }
+                        TextButton({ perform({ it.deliverQueued(row.id, "interrupt") }) }, enabled = enabled) { Text("Interrupt") }
+                    }
                     IconButton({ perform({ it.removeQueued(row.id, UUID.randomUUID().toString()) }) }, enabled = enabled) { ZIcon(ZIcons.Delete, "Remove from queue") }
                 }
             }
@@ -203,25 +226,32 @@ internal fun ColumnScope.JcodeConversation(
     }
     Surface(Modifier.fillMaxWidth().padding(10.dp), shape = RoundedCornerShape(26.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
-            if (skill != null || draft.images.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            state.request?.takeUnless { state.sending }?.let { request ->
+                Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Delivery unconfirmed", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    TextButton({ send(request.mode) }, enabled = enabled) { Text("Retry") }
+                    TextButton({ state.editAsNew(); issue = null }, enabled = !pending) { Text("Edit as new") }
+                }
+            }
+            if (state.skill != null || draft.images.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 draft.images.forEach { attachment ->
                     Image(attachment.thumb, "Attached image", Modifier.padding(4.dp).size(52.dp))
-                    IconButton({ draft.images.remove(attachment) }, enabled = !pending) { ZIcon(ZIcons.Close, "Remove image") }
+                    IconButton({ draft.images.remove(attachment) }, enabled = !locked) { ZIcon(ZIcons.Close, "Remove image") }
                 }
-                skill?.let { name ->
-                    InputChip(true, { skill = null }, label = { Text("/$name", maxLines = 1, overflow = TextOverflow.Ellipsis) }, enabled = !pending,
+                state.skill?.let { name ->
+                    InputChip(true, { state.skill = null }, label = { Text("/$name", maxLines = 1, overflow = TextOverflow.Ellipsis) }, enabled = !locked,
                         trailingIcon = { ZIcon(ZIcons.Close, "Remove skill", Modifier.size(16.dp)) })
                 }
             }
             val transparent = androidx.compose.ui.graphics.Color.Transparent
             TextField(draft.value, { draft.value = it }, modifier = Modifier.fillMaxWidth(), maxLines = 5,
-                enabled = !pending, placeholder = { Text(if (working) "Steer or queue a message" else "Ask anything") },
+                enabled = !locked, placeholder = { Text(if (working) "Add a message" else "Ask anything") },
                 colors = TextFieldDefaults.colors(focusedContainerColor = transparent, unfocusedContainerColor = transparent,
                     focusedIndicatorColor = transparent, unfocusedIndicatorColor = transparent))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 var actions by remember { mutableStateOf(false) }
                 Box {
-                    IconButton({ actions = true }, enabled = enabled) { ZIcon(ZIcons.Plus, "Add") }
+                    IconButton({ actions = true }, enabled = enabled && !locked) { ZIcon(ZIcons.Plus, "Add") }
                     DropdownMenu(actions, { actions = false }) {
                         DropdownMenuItem({ Text("Attach image") }, { actions = false; photo.launch("image/*") }, leadingIcon = { ZIcon(ZIcons.Image, null) })
                         DropdownMenuItem({ Text("Skills") }, { actions = false; picker = Picker.Skills }, leadingIcon = { ZIcon(ZIcons.Magic, null) })
@@ -234,13 +264,14 @@ internal fun ColumnScope.JcodeConversation(
                     ZIcon(ZIcons.ChevronDown, null, Modifier.size(16.dp))
                 }
                 if (working) {
-                    if (draft.hasContent) {
-                        TextButton({ send("steer") }, enabled = enabled) { Text("Steer") }
-                        IconButton({ send("queue") }, enabled = enabled) { ZIcon(ZIcons.Queue, "Queue for next turn") }
-                    }
+                    DeliveryChip(delivery, true, chooseDelivery)
                     FilledTonalIconButton({ perform({ it.stop() }) }, enabled = enabled) { ZIcon(ZIcons.Stop, "Stop") }
-                } else {
-                    FilledIconButton({ send("send") }, enabled = enabled && draft.hasContent) { ZIcon(ZIcons.ArrowUp, "Send") }
+                }
+                if (!working || draft.hasContent) {
+                    val mode = if (working) delivery.wire else "send"
+                    FilledIconButton({ send(mode) }, enabled = enabled && !locked && draft.hasContent) {
+                        ZIcon(ZIcons.Send, if (working) delivery.label else "Send")
+                    }
                 }
             }
         }
@@ -253,7 +284,7 @@ internal fun ColumnScope.JcodeConversation(
                 Picker.Models -> perform({ it.model(name); it.models() }) { models = it }
                 Picker.Effort -> perform({ it.effort(name); it.models() }) { models = it }
                 Picker.Speed -> perform({ it.speed(name); it.models() }) { models = it }
-                Picker.Skills -> skill = name
+                Picker.Skills -> state.skill = name
                 Picker.Files -> perform({ it.read(name) }) { preview = Preview(name, it, true) }
             }
         }

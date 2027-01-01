@@ -7,7 +7,9 @@ local Resize = require("@ds/resize_edge")
 local Skills = require("@app/screens/chat/skills")
 local MCP = require("@app/screens/chat/mcp_picker")
 
-return function(c, allowed, pins, catalog, actions)
+local SkillPicker = require("@app/screens/chat/skill_picker")
+
+return function(c, allowed, pins, actions)
 	local function j() return c.state:get().j or {} end
 	local function has(cap) return table.find(j().capabilities or {}, cap) ~= nil end
 	local function scope()
@@ -38,60 +40,11 @@ return function(c, allowed, pins, catalog, actions)
 		return rows
 	end
 
-	local function skills(page, active, close, place, navigation)
-		local mode = page == "Modes"
-		local value = ui.use_state(nil)
-		local function choose(name, alt)
-			value:set(nil)
-			if not active() then return end
-			for _, row in ipairs(catalog(c, "")) do
-				if row.name ~= name or (row.group ~= "Skills") ~= mode then continue end
-				if row.group == "Pending" then c.cmd("cancel_pin", {name = name}) return end
-				local pin = mode ~= alt
-				if pin and not has("runtime_commands") or not pin and not Skills.can_once(j()) then return end
-				Skills.select(c, name, pin)
-				if not pin then close() end
-				return
-			end
-		end
-		return Dropdown {
-			embedded = true, keep_open = true, placement = place,
-			resize = {id = "skills-resize", label = "Resize " .. page},
-			search_leading = navigation.back, on_escape = navigation.escape,
-			tab_target = navigation.previous, search_ref = navigation.search,
-			label = page, search = if mode then "Find a mode" else "Find a skill", value = value,
-			items = function()
-				local list = {}
-				for _, row in ipairs(catalog(c, "")) do
-					if (row.group ~= "Skills") ~= mode then continue end
-					local pending, pinned = row.group == "Pending", row.group == "Active"
-					local replace = not mode and c.skill:get() ~= "" and c.skill:get() ~= row.name
-					table.insert(list, {value = row.name, label = row.name, icon = row.icon, keywords = row.keywords,
-						badge = row.origin, badge_tip = row.tip,
-						icon_color = if pinned then "$accent" else nil,
-						tag = if pending then "Cancel pending" elseif replace then "Replace" else nil,
-						disabled = not pending and (if mode then not has("runtime_commands") else not Skills.can_once(j()))})
-				end
-				return list
-			end,
-			trailing_item = function(item)
-				return ui.row { items = "center", gap = "$space.1", shrink = 0,
-					if item.badge then ds.Badge { item.badge, max_w = 84, tooltip = item.badge_tip } else nil,
-					Menu.check(function()
-						return if mode then table.find(pins(c), item.value) ~= nil else c.skill:get() == item.value
-					end),
-				}
-			end,
-			on_choose = function(name) choose(name, false) end,
-			on_alt_choose = function(name) choose(name, true) end,
-		}
-	end
-
 	local function popup(owner, place, trigger, primary)
 		local open = ui.use_state(false)
 		local function active() return owner == scope() and allowed() end
 		local function close() open:set(false) end
-		local view = { j = j, active = active, cmd = c.cmd, has = has }
+		local view = { j = j, active = active, cmd = c.cmd, has = has, fire = c.fire, state = c.state }
 		local page = ui.use_state("Add")
 		local function choose(value)
 			if not owner or owner ~= scope() then return end
@@ -172,11 +125,14 @@ return function(c, allowed, pins, catalog, actions)
 						edge.handle,
 					}
 				end
-				return skills(name, active, close, place, { back = back, previous = previous, search = search, escape = escape })
+				return SkillPicker(c, view, name, close, place, { back = back, previous = previous, search = search, escape = escape })
 			end)
 		end
 		return ui.popover(Menu.panel {
-			open = open, w = 294, placement = place,
+			open = open, w = function()
+				local wide = page:get() ~= "Add"
+				return math.min(if wide then 414 else 294, (ui.window.size:get().width or 760) - 28)
+			end, placement = place,
 			anchor = trigger(function()
 				if not open:peek() then
 					if not primary and (#pins(c) > 0 or #(Skills.context(j()).pending or {}) > 0) then

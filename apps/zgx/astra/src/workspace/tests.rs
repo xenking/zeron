@@ -308,6 +308,42 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn stage_checks_per_checkout_attributes_and_status_never_launches_a_filter() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-b", "fixture"]);
+    fs::write(root.join("report.txt"), "first\n").unwrap();
+    git(root, &["add", "report.txt"]);
+    git(root, &["commit", "-m", "initial"]);
+    fs::write(root.join("report.txt"), "updated content\n").unwrap();
+    fs::write(
+        root.join(".git/info/attributes"),
+        "report.txt filter=fixture\n",
+    )
+    .unwrap();
+    git(
+        root,
+        &["config", "filter.fixture.clean", "touch filter-ran; cat"],
+    );
+    let mut panel = owner(root);
+    ok(&mut panel, "git", "");
+    ok(&mut panel, "diff", "report.txt");
+    assert!(panel.view.diff.contains("updated content"));
+    act(&mut panel, "stage", "report.txt");
+    assert!(
+        panel.view.error.contains("Git filter"),
+        "{}",
+        panel.view.error
+    );
+    assert!(!root.join("filter-ran").exists());
+    assert_eq!(git(root, &["show", ":report.txt"]), "first");
+    fs::write(root.join(".git/info/attributes"), "report.txt -filter\n").unwrap();
+    ok(&mut panel, "git", "");
+    ok(&mut panel, "stage", "report.txt");
+    assert_eq!(git(root, &["show", ":report.txt"]), "updated content");
+}
+
+#[test]
 fn git_literal_actions_staged_untracked_rename_and_immutable_turn_base() {
     let dir = tempdir().unwrap();
     let root = dir.path();
@@ -1181,6 +1217,7 @@ fn native_transcript_links_open_session_text_and_png_without_local_fallback() {
         .borrow_mut()
         .bind("local", "same", root, true, None, &[]);
     state["token"] = json!("local");
+    state["j"]["host_id"] = json!("trusted-local");
     state["name"] = json!("local");
     state["workspace_tokens"] = json!(["local"]);
     state["j"]["rows"] =
@@ -1264,6 +1301,49 @@ fn native_transcript_links_open_session_text_and_png_without_local_fallback() {
     assert_eq!(app.error(), None);
     assert!(!panel.borrow().in_use(), "{}", app.tree());
     assert_eq!(read(), "// Café ☕");
+
+    // An attachment owns no unsaved text. Revoke even within the editor's
+    // 300 ms debounce and then explicitly open the same path on a new checkout.
+    for (token, machine, expected) in [
+        ("local", "trusted-local", "// Café ☕"),
+        ("unrelated", "other", "// Café ☕"),
+        ("local-reconnected", "trusted-local", "before the drop"),
+    ] {
+        panel
+            .borrow_mut()
+            .bind(token, "same", root, true, None, &[]);
+        state["token"] = json!(token);
+        state["j"]["host_id"] = json!(machine);
+        state["j"]["online"] = json!(true);
+        state["workspace_tokens"] = json!([token]);
+        update(&app, &mut state);
+        app.frames(36);
+        let node = app.find(r#"role:link "the source""#).unwrap();
+        let bounds = app.ui.scene.borrow().hit_bounds(node);
+        zgx_script::driver::right_click_at(&mut app.ui, zgx_script::driver::middle(bounds));
+        app.frames(18);
+        app.click(r#"role:menuitem "Open""#);
+        for _ in 0..24 {
+            panel.borrow_mut().poll();
+            update(&app, &mut state);
+            thread::sleep(Duration::from_millis(4));
+        }
+        let editor = app.find("#code-editor").unwrap();
+        assert_eq!(
+            app.ui.editor(editor).unwrap().editor.borrow().text(),
+            expected,
+            "{token}"
+        );
+        if token == "local" {
+            app.fill("#code-editor", "before the drop");
+        }
+        state["j"]["online"] = json!(false);
+        state["workspace_tokens"] = json!([]);
+        update(&app, &mut state);
+        app.frames(24);
+        assert!(app.find("#session-file-save").is_none());
+        assert_eq!(read(), "// Café ☕");
+    }
 }
 
 #[test]

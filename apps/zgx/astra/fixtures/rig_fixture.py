@@ -180,7 +180,7 @@ if __name__ == '__main__':
     if config.repair:
         request['tags'] = ['context-repair:fixture']
     if config.catalog:
-        fixtures = Path(__file__).resolve().parents[1] / 'vendor/jcode-desktop-openrig/tests/fixtures'
+        fixtures = Path(__file__).resolve().parent / 'openrig'
         catalog = {path: json.loads((fixtures / (capture + '.json')).read_text()) for path, capture in {
             '/api/specs/library': 'build-specs-get',
             '/api/specs/library/workflow:basic-loop:1/review': 'build-workflow-review-get',

@@ -237,12 +237,15 @@ pub struct JcodeReply {
 pub struct JcodeQueued {
     id: String,
     text: String,
+    steering: bool,
+    editing: bool,
 }
 #[derive(Clone, Default, uniffi::Record)]
 pub struct JcodeState {
     working: bool,
     prompt: Option<JcodePrompt>,
     queued: Vec<JcodeQueued>,
+    confirmed: Option<String>,
     error: Option<String>,
     empty: bool,
 }
@@ -269,7 +272,11 @@ pub struct JcodeChat {
 impl JcodeChat {
     /// A single reader performs bounded drains and submits immutable entries to
     /// Zeron's existing text/layout worker. Idle polls do not trigger layout.
-    pub fn poll(&self, view: Arc<TranscriptView>) -> Result<JcodeState> {
+    pub fn poll(
+        &self,
+        view: Arc<TranscriptView>,
+        pending_id: Option<String>,
+    ) -> Result<JcodeState> {
         let mut guard = self.reader.lock().map_err(err)?;
         let (stream, feed) = &mut *guard;
         if self.client.is_closed() {
@@ -305,7 +312,11 @@ impl JcodeChat {
         }
         feed.state.empty = feed.rows.is_empty();
         feed.state.prompt = feed.prompts.first().cloned();
-        let state = feed.state.clone();
+        let mut state = feed.state.clone();
+        // A replayed history row or the live queue can prove acceptance after
+        // a lost response. Never match by text or by position in the queue.
+        state.confirmed = pending_id
+            .filter(|id| feed.retired.contains(id) || state.queued.iter().any(|row| row.id == *id));
         feed.state.error = None;
         Ok(state)
     }
@@ -337,65 +348,57 @@ impl JcodeChat {
         mode: String,
         request: String,
     ) -> Result<()> {
-        let for_display = if mode == "send" {
-            image.clone()
-        } else {
-            vec![]
+        // QueuePrompt also starts an idle session. Its stable client ID makes
+        // retry safe if the connection fails between acceptance and the reply.
+        let delivery = match mode.as_str() {
+            "steer" => api::QueuedPromptMode::Steer,
+            "queue" | "send" | "interrupt" => api::QueuedPromptMode::Queue,
+            _ => return Err(err("Unknown send mode")),
         };
-        let images: Vec<_> = image
-            .into_iter()
-            .map(|data| ("image/jpeg".to_owned(), data))
-            .collect();
-        match mode.as_str() {
-            "steer" | "queue" => {
-                let mode = if mode == "steer" {
-                    api::QueuedPromptMode::Steer
-                } else {
-                    api::QueuedPromptMode::Queue
-                };
-                self.client
-                    .queue_prompt(
-                        &self.id,
-                        api::QueuedPrompt {
-                            client_id: request,
-                            content: text,
-                            images,
-                            attachments: vec![],
-                            mode,
-                            active_skill: skill,
-                            editing: false,
-                        },
-                    )
-                    .map_err(err)
-            }
-            "send" => {
-                // Keep the accepted prompt before the first delta, even on fast local models.
-                let mut guard = self.reader.lock().map_err(err)?;
-                if let Some(name) = skill {
-                    self.client
-                        .send_skill_message(&self.id, &text, &name, images, None)
-                        .map_err(err)?;
-                } else {
-                    self.client
-                        .send_message(&self.id, &text, images, Some(Duration::from_secs(15)))
-                        .map_err(err)?;
-                }
-                let feed = &mut guard.1;
-                let refs: Vec<_> = for_display
-                    .into_iter()
-                    .map(|data| feed.store_image(data))
-                    .collect();
-                feed.text(
-                    true,
-                    zeron_client::attachments::with_attachments(&text, &refs),
-                    None,
-                    false,
-                );
-                feed.state.working = true;
-                Ok(())
-            }
-            _ => Err(err("Unknown send mode")),
+        if mode == "interrupt" && !self.client.supports("queued_prompt_batch_interrupt_v1") {
+            return Err(err(
+                "This host cannot interrupt a turn with a queued message",
+            ));
         }
+        self.client
+            .queue_prompt(
+                &self.id,
+                api::QueuedPrompt {
+                    client_id: request.clone(),
+                    content: text,
+                    images: image
+                        .into_iter()
+                        .map(|data| ("image/jpeg".into(), data))
+                        .collect(),
+                    attachments: vec![],
+                    mode: delivery,
+                    active_skill: skill,
+                    editing: false,
+                },
+            )
+            .map_err(err)?;
+        if mode == "interrupt" {
+            // Only the accepted replacement may interrupt. If the host already
+            // consumed it, do not stop whatever it is running now.
+            self.deliver_queued(request, mode)?;
+        }
+        Ok(())
+    }
+    pub fn deliver_queued(&self, id: String, mode: String) -> Result<()> {
+        if mode == "interrupt" {
+            return self
+                .client
+                .interrupt_queued_prompts(&self.id, vec![id])
+                .map_err(err);
+        }
+        let mode = match mode.as_str() {
+            "queue" => api::QueuedPromptMode::Queue,
+            "steer" => api::QueuedPromptMode::Steer,
+            _ => return Err(err("Unknown delivery mode")),
+        };
+        self.client
+            .set_queued_prompt_mode(&self.id, &id, mode)
+            .map_err(err)
     }
     pub fn remove_queued(&self, id: String, request: String) -> Result<()> {
         match self
@@ -634,6 +637,8 @@ impl Feed {
             .map(|p| JcodeQueued {
                 id: p.client_id,
                 text: p.content,
+                steering: p.mode == api::QueuedPromptMode::Steer,
+                editing: p.editing,
             })
             .collect();
     }
@@ -641,6 +646,8 @@ impl Feed {
         self.state.working = matches!(
             status,
             "running"
+                | "generating"
+                | "tool_running"
                 | "working"
                 | "busy"
                 | "processing"

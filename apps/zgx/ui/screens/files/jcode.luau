@@ -134,7 +134,7 @@ local function listing(target, dir, w)
 		end
 	end
 	complete({ checkout = target.device, here = w.local_owner, can_move = false, can_delete = false,
-		truncated = w.notice ~= "", entries = entries })
+		truncated = w.tree_truncated == true, entries = entries })
 end
 
 local function guide(s)
@@ -254,9 +254,15 @@ local function comment(target, view, draft, value, context)
 	}
 end
 
+-- File edits have a different lifetime from a checkout. Keep only the
+-- text and merge base for a live tab. Never carry an edit grant, document
+-- handle or a pending request over a transport reconnect.
+local Buffers = require("@app/screens/files/buffers")
+
 function M.install()
 	if api.jcode then return end
 	api.jcode = true
+	api.buffer_store = Buffers.open
 	api.comment, api.may_comment = comment, may_comment
 	local route = require("@app/screens/shell/route")
 	local shown = nil
@@ -306,7 +312,12 @@ function M.install()
 		local id = if type(chat) == "table" then chat.id else chat
 		local s = desktop:get()
 		if not allowed(s) or s.workspace.session ~= id then return nil end
-		return { device = s.token, chat = id, root = s.workspace.cwd, owner = s.workspace.local_owner }
+		local target = { device = s.token, chat = id, root = s.workspace.cwd, owner = s.workspace.local_owner }
+		if s.id and s.bookmark_key and not s.j.read_only then
+			target.tab = s.id
+			target.buffer_key = Buffers.key(s)
+		end
+		return target
 	end
 	api.list = function(target, dir)
 		return request(target, function(w)

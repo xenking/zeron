@@ -102,6 +102,12 @@ return function(c, chip)
 				return if j.session_id and j.pending_model then "clock-circle" else "routing"
 			end, size = 15 })
 	end
+	local function warnings()
+		local j, lines = c.j(), {}
+		for _, warning in ipairs((j.route_decision or {}).warnings or {}) do table.insert(lines, warning) end
+		for _, issue in ipairs((j.routing or {}).problems or {}) do table.insert(lines, issue) end
+		return Accounts.mask(table.concat(lines, " · "))
+	end
 	local function popup(back, close, height)
 		local search, previous = ui.ref(), ui.ref()
 		local function leading()
@@ -128,7 +134,11 @@ return function(c, chip)
 			end, placement = c.place, trigger = if back then nil else trigger,
 			frame = function(list)
 				return ui.column { id = "routing-page", w_full = true, list,
-					ui.column { ref = footer, w_full = true, Accounts.refresh(c, "route-refresh-usage") } }
+					ui.column { ref = footer, w_full = true,
+						ui.show(function() return warnings() ~= "" end, function()
+							return ds.Text { warnings, w_full = true, wrap = true, style = "caption", tone = "secondary", p = "$space.2" }
+						end),
+						Accounts.refresh(c, "route-refresh-usage") } }
 			end,
 			wrap_item = function(item, button)
 				if item.value == "auto" and item.disabled then

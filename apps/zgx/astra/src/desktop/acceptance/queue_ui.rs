@@ -11,7 +11,7 @@ fn start(root: &Path, scenario: &str) -> (Peer, Window) {
 
 fn connected_window(root: &Path) -> Window {
     let mut d = Desktop::new(Store::open(root.join("profile")).unwrap()).unwrap();
-    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.rig = Rig::standalone();
     d.hosts[0].profile = Profile::Local {
         socket: root.join("api.sock"),
     };
@@ -219,9 +219,13 @@ fn retry_egress_and_cancel_rollout_only_in_the_waiting_chat() {
     assert_eq!(ops[1]["rollout"], "rollout-B");
 }
 
-fn inspector(ui: &mut Window, label: &str) {
+fn queue_action(ui: &mut Window, label: &str) {
+    let scope = match label {
+        "Steer" | "Interrupt" => "#delivery-strip",
+        _ => "#session-action",
+    };
     ui.app
-        .click(&format!(r##"#jcode-inspector >> role:button "{label}""##));
+        .click(&format!(r#"{scope} >> role:button "{label}""#));
     ui.app.frames(10);
 }
 
@@ -246,10 +250,10 @@ fn rollout_holds_already_queued_interrupt_until_explicit_release() {
     ui.app.frames(24);
     queue_editor(&mut ui);
     ui.capture("queue-blocked");
-    inspector(&mut ui, "Interrupt");
-    inspector(&mut ui, "Cancel wait");
+    queue_action(&mut ui, "Interrupt");
+    queue_action(&mut ui, "Cancel wait");
     ui.settle(|d| d.tab().harness.view.cancellable_rollout.is_none());
-    inspector(&mut ui, "Interrupt");
+    queue_action(&mut ui, "Interrupt");
     assert!(ui.desk.borrow().tab().harness.view.rollout.is_some());
     assert_eq!(ui.desk.borrow().tab().harness.view.queue.len(), 1);
     fs::write(tmp.path().join("cancel_rollout"), []).unwrap();
@@ -261,7 +265,7 @@ fn rollout_holds_already_queued_interrupt_until_explicit_release() {
             .iter()
             .all(|r| r["req"] != "interrupt_queued_prompt")
     );
-    inspector(&mut ui, "Interrupt");
+    queue_action(&mut ui, "Interrupt");
     ui.settle(|d| d.tab().harness.view.queue.is_empty());
     let rows = trace(tmp.path(), "queued-hold");
     let ops: Vec<_> = rows.iter().filter(|r| r["ev"] == "received").collect();
@@ -294,13 +298,13 @@ fn steer_then_interrupt_targets_the_visible_prompt_only() {
     visible(&mut ui, interrupt);
     ui.capture("queue-ready");
     queue_editor(&mut ui);
-    visible(&mut ui, r##"#jcode-inspector >> role:button "Steer""##);
+    visible(&mut ui, r##"#delivery-strip >> role:button "Steer""##);
     ui.capture("queue-actions");
-    inspector(&mut ui, "Steer");
+    queue_action(&mut ui, "Steer");
     ui.settle(|d| d.tab().harness.view.queue[0].mode == "steer");
     assert!(ui.app.tree().contains("Steer"));
     ui.capture("queue-steer");
-    inspector(&mut ui, "Close");
+    queue_action(&mut ui, "Close");
     ui.app.frames(22);
     visible(&mut ui, interrupt);
     ui.app.click(interrupt);
@@ -397,7 +401,7 @@ fn ime_and_parked_text_stay_in_the_owning_composer() {
     ui.app.keys("Tab");
     ui.settle(|d| d.tab().draft.text.is_empty());
     ui.app.frames(24);
-    assert!(ui.app.find("#jcode-inspector").is_some());
+    assert!(ui.app.find("#session-action").is_some());
     draft(&mut ui, "План ");
     let node = ui.app.find("#draft").unwrap();
     let editor = ui.app.ui.editor(node).unwrap();
@@ -425,13 +429,13 @@ fn ime_and_parked_text_stay_in_the_owning_composer() {
     ui.app.ui.dispatch(InputEvent::ImeCommit("日本".into()));
     ui.settle(|d| d.tab().draft.text == "План 日本");
     assert!(editor.editor.borrow().preedit().is_none());
-    inspector(&mut ui, "Park draft text");
+    queue_action(&mut ui, "Park draft text");
     ui.settle(|d| d.tab().draft.text.is_empty() && d.tab().draft.parked == "План 日本");
     ui.capture("ime-parked");
     draft(&mut ui, "Другой текст");
-    inspector(&mut ui, "Swap parked text");
+    queue_action(&mut ui, "Swap parked text");
     ui.settle(|d| d.tab().draft.text == "План 日本" && d.tab().draft.parked == "Другой текст");
-    inspector(&mut ui, "Close");
+    queue_action(&mut ui, "Close");
     let b = open(&mut ui, "B");
     assert!(ui.desk.borrow().tab().draft.text.is_empty());
     assert!(!ui.app.text("#draft").contains("План"));
@@ -499,9 +503,9 @@ fn held_prompt_cannot_interrupt_even_via_shortcut() {
     ui.app.click("#draft");
     ui.app.keys("cmd+enter");
     ui.app.frames(24);
-    visible(&mut ui, r##"#jcode-inspector >> role:button "Resume""##);
-    inspector(&mut ui, "Interrupt");
-    inspector(&mut ui, "Steer");
+    visible(&mut ui, r##"#delivery-strip >> role:button "Resume""##);
+    assert!(ui.app.find(r#"role:button "Interrupt""#).is_none());
+    assert!(ui.app.find(r#"role:button "Steer""#).is_none());
     ui.app.frames(24);
     assert!(ui.desk.borrow().tab().harness.view.running);
     assert!(
@@ -617,6 +621,11 @@ fn inline_edit_never_overwrites_the_composer_draft() {
     ui.app.frames(24);
     ui.settle(|d| d.tab().harness.view.queue[0].editing);
     assert_eq!(ui.app.text("#delivery-edit"), "Follow up in A");
+    assert!(
+        ui.app.find("#draft").is_none(),
+        "only one composer is mounted"
+    );
+    assert!(ui.app.find("#delivery-strip").is_none());
     ui.app.fill("#delivery-edit", "Discard this change");
     ui.app.click(r#"role:button "Cancel""#);
     ui.settle(|d| !d.tab().harness.view.queue[0].editing);

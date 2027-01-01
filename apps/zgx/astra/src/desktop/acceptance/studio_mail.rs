@@ -57,7 +57,7 @@ fn ask_with_file(paired: bool) {
     };
     let (_studio, address) = peer("studio_mail.py", &[journal.to_str().unwrap(), mode]);
     let mut d = Desktop::new(Store::open(dir.path().join("profile")).unwrap()).unwrap();
-    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.rig = Rig::standalone();
     d.studio = address;
     let mut ui = Window::make(d, true);
     assert!(ui.app.host.run_command("mail"));
@@ -107,7 +107,7 @@ fn studio_mail_search_draft_reply_and_network_thread() {
     let journal = dir.path().join("writes");
     let (_studio, address) = peer("studio_mail.py", &[journal.to_str().unwrap()]);
     let mut d = Desktop::new(Store::open(dir.path().join("profile")).unwrap()).unwrap();
-    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.rig = Rig::standalone();
     d.studio = address;
     let mut ui = Window::new(d);
     assert!(ui.app.host.run_command("mail"));
@@ -211,7 +211,7 @@ fn studio_mail_filters_review_remote_step_and_preserve_uncertain_draft() {
     let journal = dir.path().join("writes");
     let (_studio, address) = peer("studio_mail.py", &[journal.to_str().unwrap()]);
     let mut d = Desktop::new(Store::open(dir.path().join("profile")).unwrap()).unwrap();
-    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.rig = Rig::standalone();
     d.studio = address;
     let mut ui = Window::new(d);
     assert!(ui.app.host.run_command("mail"));

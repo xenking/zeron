@@ -1,7 +1,6 @@
 [workspace]
 members = ["astra"]
 default-members = ["astra"]
-exclude = ["astra/vendor/jcode-desktop-openrig"]
 resolver = "2"
 
 [patch.crates-io]

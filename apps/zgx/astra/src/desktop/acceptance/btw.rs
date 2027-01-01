@@ -25,7 +25,7 @@ fn start_with_files(
     }
     let (harness, _) = peer("harness_fixture.py", &settings);
     let mut d = Desktop::new(Store::open(dir.join("profile")).unwrap()).unwrap();
-    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.rig = Rig::standalone();
     d.hosts[0].profile = Profile::Local { socket: sock };
     d.tabs[0].host = d.hosts[0].clone();
     let mut ui = Window::make(d, true);

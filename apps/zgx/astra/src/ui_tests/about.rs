@@ -97,7 +97,7 @@ fn compatibility_review_tracks_the_selected_host_and_reports_missing_data() {
     app.frames(36);
     assert!(app.find("#host-details").is_none());
     assert!(
-        app.find(r##"#jcode-inspector >> role:button "Connect""##)
+        app.find(r##"#session-action >> role:button "Connect""##)
             .is_some()
     );
     assert_local(&events.borrow());
@@ -172,7 +172,7 @@ fn update_review_distinguishes_active_chats_from_an_actual_server_hold() {
     app.click(r#"role:button "Review queue""#);
     app.frames(36);
     assert!(
-        app.find(r##"#jcode-inspector >> role:button "Cancel wait""##)
+        app.find(r##"#session-action >> role:button "Cancel wait""##)
             .is_some()
     );
     assert_local(&events.borrow());

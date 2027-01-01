@@ -1385,7 +1385,14 @@ local function Composer(): Node
 				return state:get().managed == true
 			end, function()
 				return require("@app/screens/chat/managed")(state)
-			end, function() return ds.Composer(props) end)
+			end, function()
+				return ui.presence(props.composer_key, function(key)
+					if key == "draft" then return ds.Composer(props) end
+					local editing = props.edit_props()
+					editing.on_sizes, editing.snap, editing.send_with = props.on_sizes, props.snap, props.send_with
+					return ds.Composer(editing)
+				end)
+			end)
 		end
 		return ds.Composer(props)
 	end

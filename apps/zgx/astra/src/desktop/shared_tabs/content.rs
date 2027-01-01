@@ -350,14 +350,24 @@ impl Content {
         }
         let mut files = Vec::new();
         let mut labels = HashMap::new();
+        let root = store.directory();
         for (label, name, data) in &self.0.files {
-            let staged = if let Some(name) = name {
+            // A text/cursor change repeats all payloads. Reuse only this
+            // tab's private slot after validating both path and exact bytes.
+            let unchanged = draft.files.get(files.len()).filter(|path| {
+                name.as_ref()
+                    .is_none_or(|n| path.file_name() == Some(n.as_ref()))
+                    && staged(&root, path, data.len()).is_ok_and(|bytes| bytes == *data)
+            });
+            let staged = if let Some(path) = unchanged {
+                Ok(path.clone())
+            } else if let Some(name) = name {
                 store.stage_reply(name, data, &files)
             } else {
                 store.stage_desktop_image(data, &files)
             };
             let Ok(path) = staged else {
-                for p in &files {
+                for p in files.iter().filter(|p| !draft.files.contains(p)) {
                     store.discard(p);
                 }
                 return Err(());
@@ -373,7 +383,15 @@ impl Content {
         draft.text = text;
         draft.inline = !draft.files.is_empty();
         draft.pastes.clone_from(&self.0.pastes);
-        if compose && !draft.route.blocked {
+        // Account-qualified models are intentionally omitted on the wire.
+        // Absence of that hint cannot reset the local provider or effort.
+        let private_choice = self.0.route.model.is_none()
+            && draft
+                .route
+                .model
+                .as_deref()
+                .is_some_and(|m| m.contains('@'));
+        if compose && !draft.route.blocked && !private_choice {
             if draft.route.model != self.0.route.model {
                 draft.route = self.0.route.clone();
             } else {

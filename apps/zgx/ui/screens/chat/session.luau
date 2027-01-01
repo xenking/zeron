@@ -18,7 +18,10 @@ local boundary = require("@app/screens/shell/boundary")
 
 local pictures = ReplyImages.for_session(function(): any
 	local s = store.session:get()
-	if s and jcode and s.state ~= "missing" then return { id = s.id, device = s.picture_owner, cwd = s.cwd } end
+	if s and jcode and s.state ~= "missing" then
+		if s.can_preview == false then return nil end
+		return { id = s.id, device = s.picture_owner, cwd = s.cwd }
+	end
 	return if s and s.state ~= "missing" then s else nil
 end)
 local sessions = require("@account/sessions")

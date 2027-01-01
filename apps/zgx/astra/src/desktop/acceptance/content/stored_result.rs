@@ -57,7 +57,7 @@ fn isolated_stored_result() {
     let spec: Value = serde_json::from_slice(&fs::read(base.join("spec.json")).unwrap()).unwrap();
     let legacy = spec["legacy"].as_bool().unwrap();
     let mut desk = Desktop::new(Store::open(base.join("profile")).unwrap()).unwrap();
-    desk.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    desk.rig = Rig::standalone();
     desk.hosts[0].profile = Profile::Local { socket };
     desk.tabs[0].host = desk.hosts[0].clone();
     desk.tabs[0].target = Some(SESSION.into());

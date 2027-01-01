@@ -478,18 +478,13 @@ struct Tool {
     description: String,
 }
 
-#[derive(Clone, Serialize)]
-struct SessionTool {
-    name: String,
-}
-
 // ListTools is the effective surface, which can be a single MCP search tool
 // even when discovery reports many live tools. Keep both observations.
 #[derive(Clone, Default, Serialize)]
 pub struct SessionTools {
     count: Option<usize>,
     failed: Vec<String>,
-    tools: Option<Vec<SessionTool>>,
+    tools: Option<Vec<Tool>>,
     unavailable: bool,
     #[serde(skip)]
     fetched: Option<Instant>,
@@ -532,8 +527,11 @@ impl Worker {
         cache.tools = Some(
             tools
                 .into_iter()
-                .filter(|t| t.name.starts_with("mcp__"))
-                .map(|t| SessionTool { name: t.name })
+                // Never ship parameter schemas to the picker.
+                .map(|t| Tool {
+                    name: t.name,
+                    description: t.description.chars().take(600).collect(),
+                })
                 .collect(),
         );
         cache.fetched = Some(Instant::now());

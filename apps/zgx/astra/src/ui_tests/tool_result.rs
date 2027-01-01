@@ -141,7 +141,7 @@ fn inline_html_replay_keeps_one_native_report_and_only_pins_on_a_click() {
     app.frames(48);
     let side = app.bounds("#pinned-surface");
     let draft = app.bounds("#draft");
-    assert!(side.x >= draft.x + draft.width && side.x + side.width <= 1350.);
+    assert!(side.y + side.height <= draft.y && side.x >= 0. && side.x + side.width <= 1350.);
     let pinned = app.find(&body).unwrap();
     state["j"]["rows"][1]["id"] = json!("history-again");
     publish(&mut app, &state);

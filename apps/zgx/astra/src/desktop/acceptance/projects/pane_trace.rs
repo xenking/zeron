@@ -90,8 +90,8 @@ fn r1_split_trace_diff_preserves_other_draft_and_layout() {
     ui.settle(|d| d.tab().id == a);
     ui.app.frames(42);
     assert!(ui.app.tree().contains("Keep the edit in project A?"));
-    if ui.app.find("#jcode-inspector").is_some() {
-        ui.app.click(r##"#jcode-inspector >> role:button "Close""##);
+    if ui.app.find("#session-action").is_some() {
+        ui.app.click(r##"#session-action >> role:button "Close""##);
         ui.app.frames(46);
     }
     ui.settle(|d| d.visible == panes);

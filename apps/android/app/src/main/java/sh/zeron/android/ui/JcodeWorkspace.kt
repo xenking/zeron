@@ -49,7 +49,14 @@ class DirectWorkspace(app: Application) : AndroidViewModel(app) {
     var current by mutableStateOf<JcodeSession?>(null)
     var busy by mutableStateOf(false)
     var problem by mutableStateOf<String?>(null)
-    val drafts = mutableMapOf<String, ComposerModel>()
+    internal val drafts = mutableMapOf<String, JcodeDraft>()
+    internal var delivery by mutableStateOf(Delivery.from(prefs.getString("delivery", null)))
+        private set
+
+    internal fun chooseDelivery(mode: Delivery) {
+        delivery = mode
+        prefs.edit().putString("delivery", mode.wire).apply()
+    }
     private var generation = 0
 
     init {
@@ -156,7 +163,8 @@ internal fun JcodeWorkspace(exit: () -> Unit) {
         Column(Modifier.widthIn(max = 840.dp).fillMaxSize()) {
             if (host != null && session != null) {
                 key(host, session.id) {
-                    JcodeConversation(host, session, state.drafts.getOrPut(session.id) { ComposerModel() }, ::back, state::disconnect)
+                    JcodeConversation(host, session, state.drafts.getOrPut(session.id) { JcodeDraft() },
+                        state.delivery, state::chooseDelivery, ::back, state::disconnect)
                 }
             } else {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {

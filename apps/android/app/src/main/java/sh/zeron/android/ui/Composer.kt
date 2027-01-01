@@ -90,7 +90,15 @@ import uniffi.zeron_core.UserInputAnswer
 import uniffi.zeron_core.fallbackModels
 import uniffi.zeron_core.reasoningLabel
 
-private enum class Delivery(val label: String) { Queue("Queue"), Steer("Steer"), Interrupt("Stop & send") }
+internal enum class Delivery(val wire: String, val label: String, val detail: String) {
+    Steer("steer", "Steer", "After the active tool finishes"),
+    Queue("queue", "Queue", "After the whole turn finishes"),
+    Interrupt("interrupt", "Interrupt", "Stop this turn and send now");
+
+    companion object {
+        fun from(key: String?) = entries.firstOrNull { it.wire == key } ?: Steer
+    }
+}
 
 @Composable
 fun Composer(
@@ -275,11 +283,18 @@ private fun replacingVisible(raw: String, visible: String, edited: String): Stri
 }
 
 @Composable
-private fun DeliveryChip(current: Delivery, canSteer: Boolean, onChange: (Delivery) -> Unit) {
+internal fun DeliveryChip(current: Delivery, canSteer: Boolean, onChange: (Delivery) -> Unit) {
     var open by remember { mutableStateOf(false) }
     ContextChip(
         current.label,
-        leading = { ZIcon(ZIcons.Queue, null, Modifier.size(16.dp)) },
+        leading = {
+            val icon = when (current) {
+                Delivery.Steer -> ZIcons.ArrowRight
+                Delivery.Queue -> ZIcons.Queue
+                Delivery.Interrupt -> ZIcons.Stop
+            }
+            ZIcon(icon, null, Modifier.size(16.dp))
+        },
         onClick = { open = true },
         tint = MaterialTheme.colorScheme.primary,
     ) {
@@ -289,11 +304,9 @@ private fun DeliveryChip(current: Delivery, canSteer: Boolean, onChange: (Delive
             listOf(
                 MenuSection(
                     "While the agent works",
-                    listOfNotNull(
-                        MenuChoice("Queue", current == Delivery.Queue, "Send when this turn ends") { onChange(Delivery.Queue) },
-                        if (canSteer) MenuChoice("Steer", current == Delivery.Steer, "Add to the running turn") { onChange(Delivery.Steer) } else null,
-                        MenuChoice("Stop & send", current == Delivery.Interrupt, "Stop the turn, then send") { onChange(Delivery.Interrupt) },
-                    ),
+                    Delivery.entries.filter { canSteer || it != Delivery.Steer }.map { mode ->
+                        MenuChoice(mode.label, current == mode, mode.detail) { onChange(mode) }
+                    },
                 ),
             ),
         )

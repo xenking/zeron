@@ -16,7 +16,7 @@ fn guest_connections_and_trace() {
     assert!(matches!(mode.as_str(), "ssh" | "iroh"));
     let tmp = tempfile::tempdir().unwrap();
     let mut ui = launch(tmp.path());
-    ui.desk.borrow_mut().rig = Rig::new("http://127.0.0.1:1").unwrap();
+    ui.desk.borrow_mut().rig = Rig::standalone();
     ui.app.click(&format!("#{mode}-settings"));
     ui.app.frames(20);
     if mode == "ssh" {
@@ -39,9 +39,9 @@ fn guest_connections_and_trace() {
     drop(ui);
 
     let mut ui = launch(tmp.path());
-    ui.desk.borrow_mut().rig = Rig::new("http://127.0.0.1:1").unwrap();
+    ui.desk.borrow_mut().rig = Rig::standalone();
     ui.app
-        .click(&format!(r##"#jcode-inspector >> role:button "{name}""##));
+        .click(&format!(r##"#session-action >> role:button "{name}""##));
     ui.settle(|d| {
         let v = &d.tab().harness.view;
         assert!(v.error.is_none(), "{:?}", v.error);

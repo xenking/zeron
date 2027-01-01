@@ -35,7 +35,7 @@ local function show(name)
     if name=="Press" or name=="People" or name=="Agents" or name=="Sent" or name=="Messages" or name=="Replies" then places.go(name) return end
     if name=="Fleet" or name=="Inbox" or name=="Needs" or name=="Work" then showRig(name) return end
     places.close()
-    panel:set(name)
+    chat.show(name)
 end
 function M.work() show("Work") end
 function M.fleet() show("Fleet") end
@@ -297,13 +297,12 @@ function M.install()
         previous=name
         if name=="OpenRig" and not sectionRequested and state:peek().rig.section=="" then fire("rig",{action="show",value="Fleet"}) end
         sectionRequested=false
-        if name=="Models" then cmd("models") end
         local snapshot=state:peek()
         if (name=="Swarm" or name=="Results") and snapshot.j.session_id and not snapshot.managed and
             not snapshot.j.read_only and table.find(snapshot.j.capabilities or {}, "background_tasks_v1") then
             cmd("task_output")
         end
-        if table.find({"Context","Skills","Tools","Routing","Usage","Cache","Todos","Topics","Swarm","Mode"},name) then
+        if table.find({"Cache","Todos","Topics","Swarm"},name) then
             cmd("details",{panel=string.lower(name)})
         end
     end)
@@ -348,13 +347,17 @@ function M.install()
     command("agent-controls","Agent controls…",nil,function()route.settings("agent-controls")end)
     command("voice","Voice settings…",nil,function()route.settings("voice")end)
     command("models","Jcode models",nil,function()show("Models")end)
+    command("skills","Skills",nil,function()show("Skills")end)
+    command("mode","Modes",nil,function()show("Mode")end)
+    command("tools","Tools and MCP",nil,function()show("Tools")end)
+    command("routing","Routing and limits",nil,function()show("Routing")end)
     command("cache","Cache usage",nil,function()show("Cache")end)
     command("context","Context",nil,function()show("Context")end)
     command("workers","Workers",nil,function()show("Swarm")end)
     command("changes","Git changes",nil,function()show("Git")end)
     command("files","Open files",nil,function()show("Files")end)
     command("dismiss","Dismiss inspector","cmd+.",function()
-        if not places.back() and not preview.close() and not Trace.key({key="Escape"}) then show("") end
+        if not require("@app/screens/chat/agent_menu").close() and not places.back() and not preview.close() and not Trace.key({key="Escape"}) then show("") end
     end)
     command("session-trace","Session trace","cmd+alt+t",function()
         if j().session_id then fire("trace",{action="open_session"}) end
@@ -407,32 +410,61 @@ function M.controls(size)
         ds.IconButton {id="inbox",icon="inbox",label="OpenRig Inbox",tooltip="Core requests",tone="bar",w=size,h=size,on_click=function()show("Inbox")end}}
 end
 local titles = { Hosts = "Connections", Topics = "Side questions", Decision = "Requests", Swarm = "Active work",
-    Mode = "Modes", Tools = "Tools and MCP", Results = "Turn results", Routing = "Accounts", Todos = "Tasks" }
-function M.inspector(width)
+    Mode = "Modes", Tools = "Tools and MCP", Results = "Turn results", Routing = "Accounts", Todos = "Tasks",
+    Cache = "Cache usage", Branches = "Switch branch", Queue = "Message delivery" }
+local function body()
     local kit={state=state,j=j,cmd=cmd,fire=fire,show=show,button=button,panel=panel,
         skill=chat.skill,pins=chat.pins,text=chat.text,cwd=chat.cwd,open=open,
         has=function(name)return table.find(j().capabilities or {},name)~=nil end}
     local function files()return workspace(state,fire,panel)end
+    return ui.switch(panel,{
+        Decision=function()return panels.decisions(kit)end,
+        Report=function()return require("@app/screens/chat/surfaces").pinned()end,
+        Git=files, Branches=files, Files=files, Terminal=files,
+        OpenRig=function()return require("@app/astra_rig")(state,fire,panel)end,
+    },function()return panels.view(kit)end)
+end
+local function header()
+    return ui.row { w_full=true,items="center",pl="$space.1",shrink=0,
+        ds.Text {function()return titles[panel:get()] or panel:get()end,style="body",weight="$font.weight.semibold",grow=1},
+        ds.IconButton { icon="close",id="session-action-close",label="Close",tooltip="Close  ⌘.",size="sm",tone="quiet",on_click=function()show("")end },
+    }
+end
+local function warning()
+    return ui.show(function()return state:get().notice~="" or (j().error~=nil and panel:get()~="OpenRig")end,function()
+        return ds.Text {function()return j().error or state:get().notice end,wrap=true,tone="danger"}
+    end)
+end
+function M.inspector(width)
     return ui.show(function()return view.inspecting() and route.current:get().name~="settings" end,function()
         return ui.column {
             id="jcode-inspector", absolute=true,top=0,bottom=0,right=0,w=width,
             rounded="$zeron.inset.radius",border=1,border_color="$zeron.inset.edge",bg="$zeron.inset.bg",
             px="$space.3",py="$space.2",gap="$space.2",overflow="hidden",
-            ui.show(function()return panel:get()~="OpenRig" and panel:get()~="Report" end,function()
-                return ui.row { w_full=true,items="center",pl="$space.1",
-                    ds.Text {function()return titles[panel:get()] or panel:get()end,style="body",weight="$font.weight.semibold",grow=1},
-                    ds.IconButton { icon="close",label="Close",tooltip="Close  ⌘.",tone="quiet",on_click=function()show("")end },
-                }
-            end),
-            ui.show(function()return state:get().notice~="" or (j().error~=nil and panel:get()~="OpenRig")end,function()
-                return ds.Text {function()return j().error or state:get().notice end,wrap=true,tone="danger"}
-            end),
-            ui.switch(panel,{
-                Decision=function()return panels.decisions(kit)end,
-                Report=function()return require("@app/screens/chat/surfaces").inspector()end,
-                Git=files, Branches=files, Files=files, Terminal=files,
-                OpenRig=function()return require("@app/astra_rig")(state,fire,panel)end,
-            },function()return panels.view(kit)end)}
+            ui.show(function()return panel:get()~="OpenRig" end,header),warning(),body()}
+    end)
+end
+function M.in_chat(session)
+    return ui.presence(function()
+        if j().session_id ~= session:get() or route.current:get().name=="settings" then return nil end
+        local name=view.in_chat()
+        return if name then ui.json.encode({state:get().token,name}) else nil
+    end,function()
+        local name=panel:peek()
+        if name=="Report" then return body() end
+        local function height()
+            local cap=math.max(96,math.floor(((ui.window.size:get() or {}).height or 720)*0.44))
+            if name=="Queue" then
+                return math.min(cap,if j().unconfirmed_id or j().rollout then 156 else 82)
+            end
+            if name=="Topics" then return math.min(cap,90+math.max(1,#(j().topics or {}))*70) end
+            if name=="Todos" then return math.min(cap,86+math.max(1,#((j().todos or {}).todos or {}))*39) end
+            return math.min(cap,380)
+        end
+        return ui.column {
+            id="session-action", w_full=true,h=height,min_h=0,shrink=0,overflow="hidden",
+            px="$space.3",pt="$space.2",pb="$space.1",gap="$space.1",
+            header(),warning(),body(),ui.div{h=1,w_full=true,bg="$border.subtle",shrink=0}}
     end)
 end
 M.show = show

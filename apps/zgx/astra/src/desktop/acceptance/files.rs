@@ -71,7 +71,7 @@ fn checkout_window(clipboard: bool) -> (tempfile::TempDir, Peer, Window, PathBuf
         ],
     );
     let mut desktop = Desktop::new(Store::open(tmp.path().join("profile")).unwrap()).unwrap();
-    desktop.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    desktop.rig = Rig::standalone();
     desktop.hosts[0].profile = Profile::Local { socket };
     desktop.hosts[0].self_host_id = Some("workspace-test".into());
     desktop.tabs[0].host = desktop.hosts[0].clone();

@@ -36,7 +36,7 @@ fn missing_inventory_holds_direct_access_until_a_verified_reconnect() {
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
     let sock = tmp.path().join("api.sock");
     let missing = tmp.path().join("unavailable");
-    fs::write(&missing, "/api/rigs/rig-1/nodes").unwrap();
+    fs::write(&missing, "/healthz").unwrap();
     let (_core, base) = peer(
         "rig_fixture.py",
         &["--unavailable", missing.to_str().unwrap()],
@@ -62,7 +62,7 @@ fn missing_inventory_holds_direct_access_until_a_verified_reconnect() {
     assert!(event(&ui, "send", json!({})).is_err());
     assert!(event(&ui, "ade", json!({"action":"access","value":"full"})).is_err());
     assert_eq!(ui.desk.borrow().agent_view()["available"], false);
-    for route in ["/api/rigs/summary", "/healthz"] {
+    for route in ["/api/rigs/summary", "/api/rigs/rig-1/nodes", "/healthz"] {
         fs::write(&missing, route).unwrap();
         event(&ui, "reconnect", json!({})).unwrap();
         ui.settle(read_only);

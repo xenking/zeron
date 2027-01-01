@@ -7,6 +7,27 @@ use std::{
 };
 
 #[test]
+fn navigating_before_dispatch_preserves_a_decision_and_returns_its_receipt_to_the_right_chat() {
+    let mut rig = Rig::new("http://127.0.0.1:1").unwrap();
+    rig.detail = Detail::Decisions("here".into(), "one".into());
+    let (tx, rx) = mpsc::channel();
+    rig.start(true, true, move |_, active| {
+        rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(active.load(Ordering::Acquire));
+        Reply::Write(Err("Runner refused".to_owned()))
+    });
+    rig.show("");
+    rig.detail = Detail::Decisions("here".into(), "two".into());
+    tx.send(()).unwrap();
+    settle(&mut rig);
+    assert!(rig.view.notice.is_empty());
+    rig.detail = Detail::Decisions("here".into(), "one".into());
+    rig.restore_receipt();
+    assert!(rig.view.notice.contains("Runner refused"));
+    assert!(rig.receipts.is_empty());
+}
+
+#[test]
 fn only_local_operator_origins_can_be_primary() {
     for invalid in [
         "https://example.invalid",

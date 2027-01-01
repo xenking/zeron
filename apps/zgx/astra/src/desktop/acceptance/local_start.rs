@@ -82,7 +82,7 @@ fn isolated_local_start_and_reuse() {
     );
     assert_eq!(jcode_sdk::api::legacy_socket_path(), native);
     let mut d = Desktop::new(Store::open(root.join("profile")).unwrap()).unwrap();
-    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.rig = Rig::standalone();
     let mut ui = Window::new(d);
     ui.app.click("#connect");
     ui.settle(|d| d.tab().harness.view.can_start_jcode);
@@ -105,13 +105,13 @@ fn isolated_local_start_and_reuse() {
 
     // Real cold launch. Only the restored focused pane may start a worker.
     let mut d = Desktop::new(Store::open(root.join("profile")).unwrap()).unwrap();
-    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.rig = Rig::standalone();
     d.select(d.hosts[0].clone(), None, false, false).unwrap();
     d.save_layout().unwrap();
     let focus = d.tab().pane.clone();
     drop(d);
     let mut d = Desktop::new(Store::open(root.join("profile")).unwrap()).unwrap();
-    d.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    d.rig = Rig::standalone();
     assert_eq!(d.tab().pane, focus);
     assert_eq!(d.active, 1);
     d.connect_on_launch();
@@ -129,7 +129,7 @@ fn isolated_local_start_and_reuse() {
     assert!(socket.starts_with(root.join("runtime")));
     assert_ne!(socket, jcode_sdk::api_socket_path());
     let mut second = Desktop::new(Store::open(root.join("second")).unwrap()).unwrap();
-    second.rig = Rig::new("http://127.0.0.1:1").unwrap();
+    second.rig = Rig::standalone();
     second.connect_on_launch();
     let mut second = Window::new(second);
     second.settle(|d| d.tab().harness.view.online);

@@ -73,6 +73,8 @@ fn queue_expands_both_pastes_at_edited_positions_without_sending() {
     publish(&mut app, &state);
     assert!(app.host.run_command("queue"));
     app.frames(24);
+    app.click(r##"#delivery-strip >> role:button "Edit""##);
+    app.frames(12);
     for anchor in [4, 9] {
         app.click(&format!(r#"role:button "Preview paste #{anchor}""#));
         app.frames(16);
@@ -97,6 +99,12 @@ fn queue_expands_both_pastes_at_edited_positions_without_sending() {
             .iter()
             .any(|e| e["op"] == "send" || e["arg"]["kind"] == "interrupt")
     );
+    // The editor owns the composer until the server acknowledges replacement.
+    assert!(app.find("#draft").is_none());
+    state["j"]["queue"][0] = json!({"id":"queued", "text":edits[0]["arg"]["text"], "mode":"queue", "attachments":0, "editing":false});
+    drop(actions);
+    publish(&mut app, &state);
+    assert!(app.find("#delivery-edit").is_none());
     assert_eq!(app.text("#draft"), "Keep this draft");
     assert_eq!(app.error(), None);
 }
