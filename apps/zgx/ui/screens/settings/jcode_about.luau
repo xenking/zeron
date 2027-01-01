@@ -2,6 +2,47 @@ local ds = require("@ds")
 local route = require("@app/screens/shell/route")
 local state = ui.shared("astra", {})
 local build = ui.shared("jcode.build", {}):peek()
+local desktop = ui.shared("jcode.desktop_build", "")
+local checking = ui.state("jcode.checking_desktop", false)
+
+-- Both the application menu and Settings use the same check. The Mac
+-- updater owns its preferences, verification and installation prompt.
+local function check()
+	if desktop:peek() == "" or checking:peek() then return end
+	checking:set(true)
+	ui.call("jcode.check_updates", {}):after(function(result)
+		checking:set(false)
+		if result == "started" then return end
+		ds.toast.show { title = if result == "unpublished" then "No desktop release is published yet."
+			else "An update check is already in progress." }
+	end, function()
+		checking:set(false)
+		ds.toast.show { title = "Couldn’t check for desktop updates.", tone = "danger" }
+	end)
+end
+
+local function desktop_updates()
+	local automatic = ui.use_state(ui.call_sync("jcode.automatic_updates"))
+	return ds.Settings.Group {
+		ds.Settings.Row {
+			label = "Desktop updates",
+			description = "Stable releases from GitHub. You choose when to install and restart.",
+			control = ds.Button {
+				function() return if checking:get() then "Checking…" else "Check for Updates…" end,
+				id = "desktop-update-check", size = "sm", tone = "secondary",
+				disabled = function() return checking:get() end, on_click = check,
+			},
+		},
+		ds.Settings.Row {
+			label = "Check automatically",
+			description = "Check once a day while Zeron Jcode is open.",
+			control = ds.Switch {
+				label = "Check automatically", value = automatic,
+				on_change = function(on) automatic:set(ui.call_sync("jcode.automatic_updates", on)) end,
+			},
+		},
+	}
+end
 
 -- Hello can carry arbitrary peer labels. Only display recognized version fields.
 local function version(j)
@@ -80,7 +121,7 @@ local function readiness()
 	local s = state:get()
 	local j = s.j
 	if not j.online then
-		return { label = "Update status unavailable", target = "Hosts", action = "Connections" }
+		return { label = "Server status unavailable", target = "Hosts", action = "Connections" }
 	end
 	local personal = not s.managed and not j.read_only
 	if j.rollout then
@@ -112,10 +153,10 @@ local function readiness()
 	end
 	if j.running then return { label = "Turn in progress", text = "Wait for this turn to finish before updating." } end
 	if running then return { label = "Active chats", text = "Wait for turns on this host to finish before updating." } end
-	return { label = "No update hold reported", text = "Updates are manual. Reconnect after changing the server.", target = "Hosts", action = "Connections" }
+	return { label = "No update hold reported", text = "Reconnect after updating the server.", target = "Hosts", action = "Connections" }
 end
 
-local function updates()
+local function server_status()
 	local status = ui.computed(readiness)
 	return ds.Settings.Row {
 		label = function() return status:get().label end,
@@ -135,10 +176,16 @@ end
 local function view()
 	return ds.Settings.Page {
 		title = "About Zeron Jcode",
-		description = "Version " .. build.version .. " · Jcode SDK " .. string.sub(build.revision, 1, 10),
-		ds.Settings.Group { connection(), updates() },
+		description = "Version " .. build.version .. (if desktop:peek() ~= "" then " (" .. desktop:peek() .. ")" else "")
+			.. " · Jcode SDK " .. string.sub(build.revision, 1, 10),
+		ui.show(function() return desktop:get() ~= "" end, desktop_updates),
+		ds.Settings.Section { title = "Server compatibility", ds.Settings.Group { connection(), server_status() } },
 		ds.Settings.Section { title = "Release notes",
 			ds.Settings.Group {
+				ds.Settings.Row {
+					label = "0.8.3",
+					description = "Check for signed desktop updates. Start a chat in a project and review changes before sending your first message.",
+				},
 				ds.Settings.Row {
 					label = "0.8.2",
 					description = "Edit files and stage changes in each chat on a trusted Jcode host.\n"
@@ -161,4 +208,4 @@ local function view()
 	}
 end
 
-return { view = view }
+return { view = view, check = check }

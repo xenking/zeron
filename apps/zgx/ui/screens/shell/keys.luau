@@ -50,7 +50,7 @@ do
 end
 
 if ui and ui.shared("jcode",false):peek() then
-    local omit={["shell.check_updates"]=true,["shell.reload"]=true,["shell.reload_interface"]=true,
+    local omit={["shell.check_updates"]=ui.shared("jcode.desktop_build", ""):peek()=="",["shell.reload"]=true,["shell.reload_interface"]=true,
         ["shell.archive"]=true}
     for i=#M.LIST,1,-1 do
         local id=M.LIST[i].id

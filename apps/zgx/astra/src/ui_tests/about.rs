@@ -177,3 +177,53 @@ fn update_review_distinguishes_active_chats_from_an_actual_server_hold() {
     );
     assert_local(&events.borrow());
 }
+
+#[test]
+fn desktop_checks_work_offline_and_do_not_touch_server_or_draft() {
+    use std::{cell::Cell, rc::Rc};
+    let automatic = Rc::new(Cell::new(true));
+    let count = Rc::new(Cell::new(0));
+    let (mut app, mut state, events) = super::skills::fixture_with(1024., |host| {
+        host.shared("jcode.desktop_build", "38");
+        let pref = automatic.clone();
+        host.function("jcode.automatic_updates", move |arg| {
+            if let Value::Bool(on) = arg {
+                pref.set(on);
+            }
+            Value::Bool(pref.get())
+        });
+        let calls = count.clone();
+        host.async_action("jcode.check_updates", move |_| {
+            calls.set(calls.get() + 1);
+            async { Ok(Value::from("unpublished")) }
+        });
+    });
+    state["j"]["online"] = json!(false);
+    apply(&mut app, &state);
+    app.fill("#draft", "Unsent while offline");
+    events.borrow_mut().clear();
+    assert!(app.host.run_command("shell.check_updates"));
+    app.frames(16);
+    assert_eq!(count.get(), 1);
+    assert!(
+        app.texts()
+            .join(" ")
+            .contains("No desktop release is published yet.")
+    );
+    open_about(&mut app);
+    assert!(app.find("#about-check").is_none());
+    assert!(app.texts().join(" ").contains("Desktop updates"));
+    app.click(r#"role:switch "Check automatically""#);
+    app.frames(22);
+    assert!(!automatic.get());
+    app.click("#desktop-update-check");
+    app.frames(12);
+    assert_eq!(count.get(), 2);
+    assert_eq!(app.error(), None);
+    app.frames(220);
+    capture(&mut app, "desktop-updates", 1024, 840);
+    app.click(r#"role:button "Back to chats""#);
+    app.frames(36);
+    assert_eq!(app.text("#draft"), "Unsent while offline");
+    assert_local(&events.borrow());
+}

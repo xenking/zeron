@@ -1,4 +1,4 @@
-# Zeron Jcode 0.8.2 for macOS
+# Zeron Jcode 0.8.3 for macOS
 
 This fork runs Zeron's desktop interface against Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -7,6 +7,10 @@ OpenRig Studio opens in the same tab strip. Jcode details, Git, project
 files and Core inspectors use the resizable work panel.
 Open a section from the menu or with ⌘K. Closing it returns to the previous workspace.
 The internal Rust workspace member and bridge key are called `astra`.
+
+## In 0.8.3
+
+* **Desktop updates** — check for signed GitHub releases from the application menu or **Settings → About**. Daily checks are on by default while the app is running. Turn them off with **Check automatically**. You decide when to install and restart.
 
 ## In 0.8.2
 
@@ -48,11 +52,41 @@ scripts/ci/test-zgx.sh ui
 scripts/package-zgx-macos.sh
 ```
 
-Open the printed app in Finder. The local build uses ad hoc signing,
-bundle identifier `io.github.xenking.zeron-jcode` and manual updates only.
-The package has a single executable. The old upstream application, its
-release scripts and the root Rust workspace are outside this build.
-Do not use upstream installation instructions for this branch.
+Open the printed app in Finder. The local build uses ad hoc code signing
+and bundle identifier `io.github.xenking.zeron-jcode`. Packaging fetches
+a pinned [Sparkle](https://sparkle-project.org/documentation/publishing/)
+archive and checks its SHA-256 and framework signature. Set `SPARKLE_ARCHIVE`
+to an absolute path to reuse a downloaded copy. This build does not
+include an Apple Developer ID signature or notarization.
+
+### Desktop releases
+
+Install the first updater-enabled build (38 or newer) manually. It checks
+`xenking/zeron` on GitHub for the latest stable release with an
+`appcast.xml` asset. Reserve GitHub Latest for these releases. An empty
+channel has no update to offer. Branch pushes do not install software.
+The server, CLI and older Jcode Desktop use separate update paths.
+
+On the release Mac, keep the Sparkle signing key in Keychain under
+`io.github.xenking.zeron-jcode`. Existing clients trust its public key.
+Do not replace it when rebuilding or put the private key in the checkout.
+Increase `package.metadata.zeron.build` in `apps/zgx/astra/Cargo.toml`
+for every release. Update the package version and lockfile as appropriate.
+Test and commit the changes, then run from the repository root with a
+plain text notes file outside the clean working tree.
+
+```sh
+scripts/release-zgx-macos.sh /absolute/path/notes.txt
+```
+
+The printed directory contains a signed feed with embedded notes and
+the arm64 ZIP. The script verifies both signatures and the extracted
+app. To publish an approved revision already on GitHub, run the same
+command with `--publish` on the signing Mac with GitHub CLI access.
+That flag rebuilds from source and creates a GitHub Release containing
+both assets. A local dry run does not publish or move any tag.
+
+### Testing
 
 Tests use disposable profiles and synthetic loopback peers. Set
 `ASTRA_TEST_RENDER` to an existing directory for Metal captures.

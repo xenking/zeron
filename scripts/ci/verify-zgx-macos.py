@@ -1,5 +1,7 @@
 """Run only on a new GitHub-hosted Mac. Never open Finder on a developer machine."""
+import base64
 import os
+import plistlib
 from pathlib import Path
 import subprocess
 import sys
@@ -37,6 +39,16 @@ out = Path(os.environ["RUNNER_TEMP"]) / "zeron-bundle"
 subprocess.run([root / "scripts/package-zgx-macos.sh"], check=True,
                env={**os.environ, "ASTRA_OUT": str(out)})
 app, = out.glob("build.*/Zeron Jcode.app")
+with (app / "Contents/Info.plist").open("rb") as source:
+    plist = plistlib.load(source)
+if (plist.get("SUFeedURL") != "https://github.com/xenking/zeron/releases/latest/download/appcast.xml"
+        or plist.get("SURequireSignedFeed") is not True
+        or plist.get("SUVerifyUpdateBeforeExtraction") is not True
+        or plist.get("SUAllowsAutomaticUpdates") is not False
+        or len(base64.b64decode(plist.get("SUPublicEDKey", ""), validate=True)) != 32):
+    sys.exit("Invalid desktop update configuration")
+framework = app / "Contents/Frameworks/Sparkle.framework"
+subprocess.run(["codesign", "--verify", "--strict", "--deep", framework], check=True)
 if can_control:
     if not finder('on run argv\nset targetApp to POSIX file (item 1 of argv) as alias\n'
                   'tell application "Finder" to open targetApp\nend run', app):

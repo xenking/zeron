@@ -110,6 +110,10 @@ return function(): Node
 		route.settings()
 	end
 	runs["shell.check_updates"] = function()
+		if ui.shared("jcode", false):peek() then
+			require("@app/screens/settings/jcode_about").check()
+			return
+		end
 		route.settings("about")
 		local about: any = boundary.load("@app/screens/settings/about")
 		if about and about.check then

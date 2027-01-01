@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build ad-hoc, side-by-side. No provisioning, installation, update feed or upload.
+# Build ad-hoc, side-by-side. Includes the signed release feed. Does not install or publish.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root/apps/zgx"
@@ -13,8 +13,16 @@ if [[ -z "${ASTRA_BIN:-}" ]]; then
   export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$'\037'}--remap-path-prefix=$HOME=/builder"$'\037'"--remap-path-prefix=$root=/src"
   justrust build --local="macOS bundle with native ZGX and CoreAudio" --release --locked
 fi
+read -r version build < <(python3 - <<'PYTHON'
+import tomllib
+from pathlib import Path
+app = tomllib.loads(Path("astra/Cargo.toml").read_text())["package"]
+print(app["version"], app["metadata"]["zeron"]["build"])
+PYTHON
+)
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[1-9][0-9]*$ ]]
 bin="${ASTRA_BIN:-$PWD/target/release/astra}"
-[[ -x "$bin" && "$("$bin" --version)" == "Zeron Jcode 0.8.2" ]] || { echo "Expected the Zeron Jcode executable" >&2; exit 1; }
+[[ -x "$bin" && "$("$bin" --version)" == "Zeron Jcode $version" ]] || { echo "Expected the Zeron Jcode executable" >&2; exit 1; }
 out="${ASTRA_OUT:-$root/target/astra}"
 mkdir -p "$out"
 dir="$(mktemp -d "$out/build.XXXXXXXX")"
@@ -33,7 +41,7 @@ cp "$root"/crates/zatex/fonts/{GUST-FONT-LICENSE,OFL-*}.txt "$res/Notices/"
 cp astra/ZGX-LICENSE "$res/Notices/"
 cp astra/JCODE-DESKTOP-LICENSE "$res/Notices/Jcode-Desktop.txt"
 "$root/scripts/macos-app-icon.sh" "$res"
-cat > "$contents/Info.plist" <<'PLIST'
+cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -44,8 +52,16 @@ cat > "$contents/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>zeron.icns</string>
 <key>CFBundleIconName</key><string>Zeron</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>37</string>
-<key>CFBundleShortVersionString</key><string>0.8.2</string>
+<key>CFBundleVersion</key><string>$build</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>SUFeedURL</key><string>https://github.com/xenking/zeron/releases/latest/download/appcast.xml</string>
+<key>SUPublicEDKey</key><string>daUA3TMiqHJOVU8ti/dMjzKD0QOPg8SwSZ6AHgcx76c=</string>
+<key>SURequireSignedFeed</key><true/>
+<key>SUVerifyUpdateBeforeExtraction</key><true/>
+<key>SUEnableAutomaticChecks</key><true/>
+<key>SUScheduledCheckInterval</key><integer>86400</integer>
+<key>SUAllowsAutomaticUpdates</key><false/>
+<key>SUEnableSystemProfiling</key><false/>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Dictate into the selected field. Jcode sends audio to your speech provider while recording in Live mode or when you press Stop.</string>
@@ -67,6 +83,13 @@ if LC_ALL=C grep -aFq -e "$HOME/" -e "$root/" "$contents/MacOS/Zeron Jcode"; the
   echo "Private build path in executable. Rebuild with this script." >&2
   exit 1
 fi
+# The only bundle symlinks are those inside the pinned Mac framework.
+sparkle="$(mktemp -d "$dir/sparkle.XXXXXXXX")"
+trap 'rm -rf "$sparkle"' EXIT
+"$root/scripts/fetch-sparkle.sh" "$sparkle"
+mkdir "$contents/Frameworks"
+ditto "$sparkle/Sparkle.framework" "$contents/Frameworks/Sparkle.framework"
+cp "$sparkle/LICENSE" "$res/Notices/Sparkle.txt"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict --deep "$app"
 printf '%s\n' "$app"

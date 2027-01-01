@@ -4,6 +4,13 @@ use std::{cell::RefCell, rc::Rc};
 
 type Events = Rc<RefCell<Vec<Json>>>;
 pub(super) fn fixture(width: f32) -> (TestApp, Json, Events) {
+    fixture_with(width, |_| {})
+}
+
+pub(super) fn fixture_with(
+    width: f32,
+    install: impl FnOnce(&ScriptHost),
+) -> (TestApp, Json, Events) {
     let dir = tempfile::tempdir().unwrap();
     let store = crate::profile::Store::open(dir.path().join("profile")).unwrap();
     let mut state = Desktop::new(store).unwrap().state();
@@ -18,6 +25,7 @@ pub(super) fn fixture(width: f32) -> (TestApp, Json, Events) {
         host.shared("platform", "macos");
         host.shared("jcode", true);
         crate::shell_services(&host);
+        install(&host);
         host.shared("astra", Value::from_json(&state.to_string()).unwrap());
         host.action("astra", move |event| {
             output

@@ -1,4 +1,4 @@
-//! A separate entry point. No engine lifecycle, updater, plugin loader or script network.
+//! A separate entry point. No engine lifecycle, plugin loader or script network.
 use std::{path::PathBuf, sync::Arc};
 use zgx_desktop::{
     AppMenu, AppMenuEntry, Application, FontData, Glass, GlassMaterial, MenuAccelerator, Titlebar,
@@ -21,6 +21,8 @@ mod profile;
 mod rig;
 mod surfaces;
 mod trace;
+#[cfg(target_os = "macos")]
+mod updater;
 mod voice;
 mod workspace;
 const ID: &str = "io.github.xenking.zeron-jcode";
@@ -123,6 +125,8 @@ fn window(cx: &mut WindowContext, path: PathBuf) {
     host.shared("window", "main");
     host.shared("jcode", true);
     crate::shell_services(&host);
+    #[cfg(target_os = "macos")]
+    updater::install(&host);
     let handle = cx.window.clone();
     host.action("appearance.set_heavier_text", move |on| {
         zgx_gpu::text::set_font_smoothing(Some(matches!(on, zgx_script::Value::Bool(true))));
