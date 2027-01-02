@@ -1,5 +1,5 @@
-Desktop timelines now show actions and results together in the event list. Compare a command with its output, copy either one, and follow a retry without opening a sidebar.
+Android opens directly into Jcode connections. Enter your own HTTPS Iroh relay or paste the host identity to fill both fields. Relay only keeps traffic on that relay. SSH remains available.
 
-Filter by event type and status, search within the results, or use Slowest to rank measured work. The time summary distinguishes elapsed and active time, including lower bounds when clocks differ.
+This update removes the Android Zeron account flow and cloud callbacks. Updating an existing installation preserves the phone identity. Existing Iroh connections need the relay URL once after upgrading. Check that both your host and relay allow this device.
 
-Workflow details keep ownership, execution time, dependencies and links to the responsible session. The Android ARM64 client is included with the same connection and chat features as build 39.
+The desktop app is unchanged in this release.

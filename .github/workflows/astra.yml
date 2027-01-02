@@ -81,8 +81,8 @@ jobs:
           rustup target add aarch64-linux-android
           cargo install --locked --path .ci-justrust
           cargo install --locked cargo-ndk --version 4.1.2
-      - name: Test Android message rendering on the host
-        run: justrust test --locked -p zeron-mobile --lib -- jcode_response
+      - name: Test Android Jcode routing and message rendering on the host
+        run: justrust test --locked -p zeron-mobile --lib -- jcode_
       - name: Compile ARM64 and test the Android client
         working-directory: apps/android
         run: ./gradlew --max-workers=3 :app:assembleDebug :app:testDebugUnitTest

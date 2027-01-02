@@ -1,6 +1,7 @@
 package sh.zeron.android.core
 
 import android.app.Application
+import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -81,6 +82,14 @@ data class LaunchOptions(
     val sendOnOpen: String? = null,
 )
 
+internal fun savedAppearance(context: Context): Appearance {
+    val settings = context.getSharedPreferences("settings", 0)
+    return Appearance(
+        ThemeMode.entries.firstOrNull { it.name == settings.getString("theme", "System") } ?: ThemeMode.System,
+        settings.getBoolean("dynamicColor", false),
+    )
+}
+
 class AppModel(private val app: Application) {
     private val scope = MainScope()
     private val main = Handler(Looper.getMainLooper())
@@ -91,7 +100,6 @@ class AppModel(private val app: Application) {
         sh.zeron.android.voice.VoiceController(app, client, workspace)
     }
 
-    val jcodeOpen = MutableStateFlow(false)
     private val _client = MutableStateFlow<CoreClient?>(null)
     val client: StateFlow<CoreClient?> = _client.asStateFlow()
 
@@ -114,12 +122,7 @@ class AppModel(private val app: Application) {
     }
 
     private val settings = app.getSharedPreferences("settings", 0)
-    private val _appearance = MutableStateFlow(
-        Appearance(
-            runCatching { ThemeMode.valueOf(settings.getString("theme", "System")!!) }.getOrDefault(ThemeMode.System),
-            settings.getBoolean("dynamicColor", false),
-        ),
-    )
+    private val _appearance = MutableStateFlow(savedAppearance(app))
     val appearance: StateFlow<Appearance> = _appearance.asStateFlow()
 
     fun setAppearance(value: Appearance) {

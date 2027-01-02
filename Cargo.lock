@@ -11390,6 +11390,7 @@ dependencies = [
  "jcode-harness-api",
  "jcode-sdk",
  "jcode-session-types",
+ "n0-error",
  "rand 0.10.2",
  "russh",
  "serde",

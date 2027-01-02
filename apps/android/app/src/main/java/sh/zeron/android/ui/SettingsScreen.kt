@@ -106,12 +106,6 @@ fun SettingsScreen(
         }
         section("Agents")
         item {
-            Column(Modifier.padding(horizontal = 16.dp)) {
-                CloudRow(0, 1, "Jcode", "Connect directly over Iroh or SSH", leading = { IconTile(ZIcons.Laptop) },
-                    onClick = { model.jcodeOpen.value = true })
-            }
-        }
-        item {
             val cloud = model.cloud
             LaunchedEffect(Unit) { cloud.refresh() }
             val offered = model.cloudOffered

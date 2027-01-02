@@ -1,6 +1,6 @@
 # Zeron for Android
 
-A Jetpack Compose viewport onto the zeron mesh, built on the same Rust mobile
+A native Jetpack Compose client for Jcode, built on the same Rust mobile
 core as the iOS app (`crates/mobile`). **Rust decides what to paint and
 where; Kotlin paints, scrolls and handles gestures.** The transcript's text
 measurement, markdown layout, prefix-sum virtualization and display lists are
@@ -12,22 +12,29 @@ segmented lists) themed with Zeron's own palette and Geist type.
 
 ## Direct Jcode sessions
 
-The fork installs as `sh.zeron.android.jcode` alongside the stock app.
-**Connect to Jcode** on the sign-in screen or in Settings opens a native client.
-The project, model providers and tool execution stay on your Jcode host.
-Mesh sign-in and demo mode remain separate.
+The fork installs as `sh.zeron.android.jcode` alongside the stock app. It opens
+directly into connection settings. The Android launcher does not initialize a
+Zeron account, mesh discovery, sign-in callbacks, or a cloud session.
 
 ### Iroh
 
-1. Open **Connect to Jcode → Iroh** and copy the phone's public endpoint ID.
-2. On the intended host, use the same Jcode home as the server. Authorize
-   only your own trusted device with `jcode iroh allow PHONE_ENDPOINT_ID android --role owner-device`.
-   This grants owner access. Revoke it with `jcode iroh revoke PHONE_ENDPOINT_ID`.
-3. If needed, enable `[iroh]` with `enabled = true` in the host's Jcode
-   config.toml and restart the daemon when no turns are running.
-4. Paste the host ID from `jcode iroh identity` or the daemon's Iroh ticket
-   into the Android client and connect. The startup ticket includes addresses
-   and is useful when ID lookup is unavailable. Keep the ticket private.
+1. Set `enabled = true` under `[iroh]` on the computer and configure
+   `relay_urls = ["https://relay.example.org"]`. Restart the daemon when idle.
+2. In **Iroh** on the phone, use **Copy command** and run the command on
+   the intended host. This gives the device owner access. If the relay
+   has an allowlist, use **Copy phone ID** to register the same public key.
+   Revoke access with `jcode iroh revoke PHONE_ENDPOINT_ID` and remove the
+   phone from the relay's list.
+3. Paste the output of `jcode iroh identity` in the endpoint field, or enter
+   the computer's public ID and HTTPS relay URL separately. Keep any path
+   prefix. A private Tailscale relay needs Tailscale on the phone. A publicly
+   reachable relay works over a normal internet connection.
+4. **Relay only** is on by default. Turning it off also allows direct paths.
+   For a direct connection without a relay, paste a ticket with an IP address,
+   turn off **Relay only** and leave the URL empty. The client ignores
+   relay URLs embedded in tickets and never falls back to public discovery.
+5. Select **Connect**. After a successful connection the settings are saved
+   on the phone. From Sessions, the gear returns to connection settings.
 
 ### SSH
 
@@ -100,51 +107,8 @@ the APK and SHA-256 checksum to the Zeron Jcode GitHub release.
 
 ## Layout
 
-```
-core/        AppModel (owns CoreClient, republishes snapshots as flows),
-             CredentialStore, Fonts + AndroidMeasurer (Minikin fallback
-             measurement for glyphs Geist lacks)
-design/      ZeronTheme (Material 3 Expressive), transcript palette
-transcript/  TranscriptState (layout engine + viewport: anchoring, follow the
-             tail), Transcript (virtualized rows over LayoutFrame), RowModel
-             (canvas painter for Rust display lists, streaming veil, fades),
-             Widgets (copy, disclosures, tool rail, shimmer, images…)
-terminal/    TerminalView (a shell on the chat's host: paints the Rust
-             emulator's frames, IME and hardware keys, scrollback fling,
-             pinch to resize, selection), TerminalGlyphs (box drawing, blocks)
-ui/          Sign-in and the welcome pages, sessions (a Material 3 bottom
-             app bar with the New session FAB), session + composer,
-             companions (subagents, side chats, terminals: chips above the
-             composer and a sheet), subagent transcripts, terminal + key bar,
-             new session (Cloud too), search, settings, and Cloud: Providers,
-             an agent's accounts, Cloud, Billing, GitHub, Cloud projects.
-             TabletShell: large screens (≥ 700dp wide) put the sessions
-             sidebar beside the open session and its companions in an
-             inspector column (iPad's split); Settings is a dialog there.
-```
-
-The core links C++ (`libc++_shared.so` ships beside it: `build-core.sh` passes
-`--link-libcxx-shared` to cargo-ndk).
-
-## Launch extras
-
-Mirrors the iOS launch arguments:
-
-```sh
-adb shell am start -n sh.zeron.android/.MainActivity \
-  --ez demo true --es route chat:chat-veil
-```
-
-| Extra | Effect |
-| --- | --- |
-| `--ez demo true` | Offline demo workspace (Rust `DemoHost`) |
-| `--ez fast true` / `--ez longreply true` | Demo stream speed / reply length |
-| `--ez big true` / `--ez huge true` | Demo transcripts with 120 / 600 turns |
-| `--es route chat:<id>` / `new` / `search` / `settings` (`more`) / `archived` | Open a screen at launch (with nobody signed in, on the demo) |
-| `--es route cloud` / `cloud:billing` / `cloud:repos` / `billing` / `providers[:cloud\|:<device id>]` / `accounts:cloud:<harness>` / `accounts:device:<id>:<harness>` / `new:cloud` / `welcome[:<step>]` | Cloud pages, a new session set to Cloud, the welcome pages |
-| `--ez cloud true` | Offer Cloud in the demo (its pages read the demo's Cloud) |
-| `--es companion companions` / `terminal` / `side-chat:<id>` / `subagent:<tool id>` / `model-picker` | With `route chat:<id>`, open the companions sheet, a terminal, a side chat, a subagent or the model picker over it (`model-picker` also works with `route new`) |
-| `--ez terminal-demo true` | The opened terminal types a short script (screenshots) |
-| `--ez signedout true` | Clear stored credentials |
-| `--es wallpaper <path>` / `none` | Set (or clear) the wallpaper from a file the app can read, e.g. `adb push art.jpg /data/local/tmp/ && adb shell run-as sh.zeron.android cp /data/local/tmp/art.jpg files/` then `--es wallpaper /data/user/0/sh.zeron.android/files/art.jpg` |
-| `--es wallpaper-effect <none\|dither\|ascii\|halftone\|scanlines>` | Wallpaper effect |
+`JcodeWorkspace` owns connection settings and the session catalog.
+`JcodeConversation` attaches the native transcript and composer to the
+current session. The Rust adapter in `crates/mobile/src/jcode.rs` opens
+the authenticated connection. The route policy in `jcode_relay.rs` uses
+the active Android network for DNS, including split DNS with a VPN.

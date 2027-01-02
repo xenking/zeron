@@ -9,8 +9,6 @@ use std::{
     time::Duration,
 };
 
-use iroh::{Endpoint, EndpointAddr, EndpointId, endpoint::presets};
-use iroh_tickets::endpoint::EndpointTicket;
 use jcode_sdk::{
     AskAnswer, AskResponse, ConnectOptions, EventStream, IrohConnection, IrohIdentity,
     IrohTransport, JcodeClient, NativeSshKey, NativeSshOptions, NativeSshTransport, Transport,
@@ -135,18 +133,15 @@ pub struct JcodeHost {
 #[uniffi::export]
 impl JcodeHost {
     #[uniffi::constructor]
-    pub fn new(directory: String, target: String) -> Result<Arc<Self>> {
-        let target = target.trim();
-        let address = match target.parse::<EndpointId>() {
-            Ok(id) => EndpointAddr::new(id),
-            Err(_) => EndpointAddr::from(
-                target
-                    .parse::<EndpointTicket>()
-                    .map_err(|_| err("Enter a Jcode endpoint ID or Iroh ticket"))?,
-            ),
-        };
-        let builder =
-            Endpoint::builder(presets::N0).secret_key(identity(&directory)?.into_secret_key());
+    pub fn new(
+        directory: String,
+        target: String,
+        relay_url: String,
+        relay_only: bool,
+    ) -> Result<Arc<Self>> {
+        let (builder, address) =
+            crate::jcode_relay::route(&target, &relay_url, relay_only).map_err(err)?;
+        let builder = builder.secret_key(identity(&directory)?.into_secret_key());
         let conn = Connection::Iroh(IrohConnection::dial(builder, address).map_err(host_error)?);
         let catalog = client(&conn)?;
         Ok(Arc::new(Self { conn, catalog }))

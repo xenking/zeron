@@ -1,10 +1,6 @@
 package sh.zeron.android.ui
 
 import android.net.Uri
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,26 +63,18 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import kotlinx.coroutines.launch
 import sh.zeron.android.core.AppModel
+import sh.zeron.android.core.savedAppearance
 import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
 import sh.zeron.android.design.ZeronTheme
 
 @Composable
-fun ZeronRoot(model: AppModel) {
-    val appearance by model.appearance.collectAsState()
+fun ZeronRoot() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val appearance = remember(context) { savedAppearance(context) }
     ZeronTheme(appearance) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            val client by model.client.collectAsState()
-            val direct by model.jcodeOpen.collectAsState()
-            if (direct) {
-                RequestLocalNetworkOnce(model, true)
-                JcodeWorkspace { model.jcodeOpen.value = false }
-            } else Box(Modifier.fillMaxSize()) {
-                AnimatedContent(client != null, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "root") { signedIn ->
-                    if (signedIn) MainNav(model) else SignInScreen(model)
-                }
-                sh.zeron.android.voice.VoiceHost(model.voice)
-            }
+            JcodeWorkspace()
         }
     }
 }
