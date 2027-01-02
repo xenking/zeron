@@ -61,6 +61,7 @@ return function(c,id)
 		if l.actor and l.actor~=t.actor then table.insert(parts,"By "..l.actor) end
 		if l.role and l.role~=t.title then table.insert(parts,l.role) end
 		if t.start_ms or t.end_ms then table.insert(parts,S.timing(t)) end
+		if t.exec_ms and t.exec_ms~=t.start_ms then table.insert(parts,"Executing at "..S.time(t.exec_ms,true)) end
 		return table.concat(parts,"  ·  ")
 	end
 	local edges=ui.computed(function()
@@ -89,10 +90,13 @@ return function(c,id)
 				return ui.row {w_full=true,items="center",gap="$space.1",flex_wrap=true,
 					scope("actor","participant"),
 					if workflow() then scope("host","host") else nil,
-					if workflow() then S.caption(owner,nil,true) else nil}
+					if workflow() then S.text(owner,"$text.secondary") else nil}
 			end),
-			require("@app/screens/chat/trace/usage").detail(c,d),
-			ui.show(function()return d().description~=nil and d().description~=d().label and d().description~=d().title end,
+			ui.show(function() return c.width()<530 end,function()
+				return S.caption(function() return S.status(d()) end,function() return S.color(d()) end)
+			end),
+			require("@app/screens/chat/trace/usage").detail(d),
+			ui.show(function()return d().description~=nil and (not payload() or d().description~=d().label) and d().description~=d().title end,
 				function()return S.text(function()return d().description or "" end)end),
 			ui.show(payload,io),
 			ui.show(function()
@@ -135,7 +139,7 @@ return function(c,id)
 			end,function()
 				return S.action("turn-jump","arrow-right","Open turn",function() c.send("turn",d().turn or id) end)
 			end),
-			jump("open_session","chat-round-line","Open executing session",function()return links().session==true or allowed("session")end),
+			jump("open_session","chat-round-line",if workflow() then links().session_label or "Open executing session" else "Open agent chat",function()return links().session==true or allowed("session")end),
 			jump("fleet","user-rounded","Locate in Fleet",function()return links().fleet==true end),
 		},
 	}

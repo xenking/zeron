@@ -75,14 +75,14 @@ local function values(g)
 		.. tally(g.output,g.tokens_partial) .. " out  ·  " .. tally(g.cached_input,g.cache_partial) .. " cached"
 end
 
-function U.detail(c, detail)
+function U.detail(detail)
 	return ui.show(function() return detail().usage ~= nil end, function()
 		return S.text(function()
 			local u, bits = detail().usage or {}, {}
 			if u.model and u.model~=detail().title then table.insert(bits,u.model) end
 			if u.provider and u.provider~=u.model then table.insert(bits,u.provider) end
 			local function add(n,label) if n then table.insert(bits,count(n).." "..label) end end
-			add(u.input or u.prompt_tokens or u.raw_input,if u.input then "in" else "prompt")
+			add(u.input or u.prompt_tokens or u.raw_input,if u.input then "in" elseif u.prompt_tokens then "prompt" else "raw in")
 			add(u.output,"out")
 			add(u.cached_input,"cached")
 			if not u.input and not u.output then add(u.tokens,"tokens") end
@@ -165,7 +165,8 @@ function U.summary(c)
 	local function timing()
 		local t, v = m(), {}
 		if t.observed_elapsed_ms or t.observed_active_ms then table.insert(v,"≥ is a lower bound from independent clocks.") end
-		if t.active_ms then table.insert(v,S.time(t.active_ms,true) .. (if t.partial then " observed" else " active")) end
+		if t.active_ms then table.insert(v,S.time(t.active_ms,true) .. (if t.partial then " observed" else " active"))
+		elseif t.observed_active_ms then table.insert(v,"≥"..S.time(t.observed_active_ms,true).." active") end
 		if t.tool_ms then table.insert(v,S.time(t.tool_ms,true) .. " in tools") end
 		if t.waiting_ms then table.insert(v,S.time(t.waiting_ms,true) .. " waiting") end
 		table.insert(v,"Overlapping intervals count once in active time.")
@@ -199,7 +200,7 @@ function U.summary(c)
 	local function filter(key)
 		return function() c.send("filter", nil, if c.data().filter == key then "all" else key) end
 	end
-	local function failed() return c.data().status_filter=="failed" or c.data().filter=="error" end
+	local function failed() return c.data().status_filter=="failed" end
 	local function toggleFailed() c.send("status",nil,if failed() then "all" else "failed") end
 	local function amountRow()
 		return ui.row { w = function() return (width(false)+1)*(if c.width()>=780 then 5 else 4)-1 end, min_w = 0,
@@ -236,38 +237,31 @@ function U.summary(c)
 		}
 	end
 	local function counters()
-		local flow, session = c.page().mode == "workflow", c.page().mode == "session"
+		local session = c.page().mode == "session"
 		return ui.row { w = function() return (width(true)+1)*(if c.width()>=780 then 4 else 3)-1 end, min_w = 0,
 			ui.show(function() return c.width()>=780 end,function()
 				return ui.row {
 					if session then tile("tools","Tools",function() return count(m().tools) end,"Filter tool calls",filter("tool"))
-					elseif flow then tile("waits","Waits",function() return count(m().waits) end,"Filter waits",filter("wait"))
 					else tile("steps","Steps",function() return count(m().steps) end,"Recorded steps"),
 					sep()}
 			end),
-			if flow then tile("steps","Attempts",function() return count(m().attempts) end,"Recorded attempts for workflow steps")
-			else tile("models",function() return if width(true)<90 then "LLM calls" else "Model calls" end,function() return count(m().models) end,"Usage by model", toggle) ,
+			tile("models",function() return if width(true)<90 then "LLM calls" else "Model calls" end,function() return count(m().models) end,"Usage by model", toggle) ,
 			sep(),
-			if flow then tile("agents","Participants",function() return count(m().participants) end,"Known participants across hosts")
-			elseif session then tile("turns","Turns",function() return count(m().turns) end,"Turns in the loaded history")
+			if session then tile("turns","Turns",function() return count(m().turns) end,"Turns in the loaded history")
 			else tile("tools","Tool calls",function() return count(m().tools) end,"Filter tool calls", filter("tool"),
 				function() return c.data().filter == "tool" end),
 			sep(), tile("errors","Errors",function() return count(m().failures) end,"Filter failed calls",toggleFailed,failed,function() return (m().failures or 0)>0 end),
 		}
 	end
-	local function noWorkflowReceipts()
-		local t=m()
-		return c.page().mode=="workflow" and t.cost==nil and t.tokens==nil and #(t.amounts or {})==0
+	if c.page().mode=="workflow" then
+		return ui.row {w_full=true,gap="$space.3",items="center",flex_wrap=true,py="$space.1",
+			S.caption(function() return "Elapsed  "..(if m().duration_ms then S.time(m().duration_ms) else "Partial") end,"$text.primary"),
+			S.caption(function() return "Active  "..(if m().active_ms then S.time(m().active_ms) else "Partial") end,"$text.primary"),
+			S.caption(function()return S.count(m().attempts or 0,"attempt") end),
+			S.caption(function()return S.count(m().participants or 0,"participant") end),
+			S.chip("errors",function()return S.count(m().failures or 0,"error") end,toggleFailed,failed,
+				function() return if (m().failures or 0)>0 then "$danger" else "$text.secondary" end)}
 	end
-	local function brief()
-			return ui.row {w_full=true,gap="$space.3",items="center",flex_wrap=true,py="$space.1",
-				S.caption(function() return "Elapsed  "..S.time(m().duration_ms or m().observed_elapsed_ms) end,"$text.primary"),
-				S.caption(function() return "Active  "..S.time(m().active_ms or m().observed_active_ms) end,"$text.primary"),
-				S.caption(function()return S.count(m().attempts or 0,"attempt") end),
-				S.caption(function()return S.count(m().participants or 0,"participant") end),
-				S.chip("errors",function()return S.count(m().failures or 0,"error") end,toggleFailed,failed,"$danger")}
-	end
-	local function measured()
 	return ui.column { w_full = true, min_w = 0,
 		S.rule(),
 		ui.presence(function() return if c.width() >= 647 then "wide" else "small" end,function(layout)
@@ -281,9 +275,7 @@ function U.summary(c)
 		ui.show(details, function() return ui.column { w_full = true, S.rule(), list(c) } end),
 		S.rule(),
 	}
-	end
-	return ui.presence(function() return if noWorkflowReceipts() then "brief" else "usage" end,
-		function(mode) return if mode=="brief" then brief() else measured() end,{w_full=true})
+
 end
 
 return U

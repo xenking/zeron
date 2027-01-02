@@ -36,7 +36,6 @@ local function controls(c)
 		if position:peek() ~= n then position:set(n) end
 		local selected = model().filter or "all"
 		local result = model().status_filter or "all"
-		if selected == "error" then selected, result = "all", "failed" end
 		if status:peek() ~= result then status:set(result) end
 		if filterValue:peek() ~= selected then filterValue:set(selected) end
 		local from = model().query or ""
@@ -106,7 +105,7 @@ local function controls(c)
 			ds.Select { value=status, name="Filter status", size="sm", w=function() return if c.width()<385 then 88 else 112 end,
 				options={{value="all",label="Status"},{value="failed",label="Failed"},{value="running",label="Running"},
 					{value="waiting",label="Waiting"},{value="queued",label="Queued"},{value="succeeded",label="Success"},
-					{value="interrupted",label="Stopped"},{value="cancelled",label="Cancelled"},{value="unknown",label="Partial"}},
+					{value="interrupted",label="Stopped"},{value="cancelled",label="Cancelled"},{value="unknown",label="Unconfirmed"}},
 				on_change=function(value) c.send("status",nil,value) end },
 			ui.show(function() return totals().slowest ~= nil or model().ranked end, function()
 				local function ranked() return model().ranked end
@@ -123,6 +122,9 @@ local function controls(c)
 		local groups = ui.computed(function() return model().groups or {} end)
 		return ui.show(function() return #groups:get()>1 and not c.filtering() and not model().ranked end,function()
 			return ui.scroll_x {wheel_across=true,w_full=true,h=30,shrink=0,
+				ui.show(function() return (model().group_count or 0)>#groups:get() end,function()
+					return S.caption(function()return tostring((model().group_count or 0)-#groups:get()).." earlier" end)
+				end),
 				ui.each(groups,function(e,_,source)
 					local function group() return source:get() or e end
 					local function label()

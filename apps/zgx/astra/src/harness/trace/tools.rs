@@ -29,7 +29,7 @@ fn hidden(row: &Row) -> bool {
             })
 }
 
-fn input(value: &Value, detail: &mut Detail) {
+fn input(value: &Value, detail: &mut Detail, codemode: bool) {
     if value.is_null() {
         return;
     }
@@ -64,6 +64,13 @@ fn input(value: &Value, detail: &mut Detail) {
         detail.command = args
             .get("command")
             .or_else(|| args.get("cmd"))
+            .or_else(|| {
+                if codemode {
+                    args.get("code").or_else(|| args.get("js"))
+                } else {
+                    None
+                }
+            })
             .and_then(Value::as_str)
             .map(|s| safe(s, 1024));
         if let Some(file) = args
@@ -119,7 +126,7 @@ pub(super) fn enrich(span: &mut Span, row: &Row, allow_diff: bool) {
                 span.status = Status::Cancelled;
             }
         } else {
-            input(&source["input"], d);
+            input(&source["input"], d, span.title == "codemode");
             d.output = (!row.text.is_empty()).then(|| safe(&row.text, 16 * 1024));
             d.truncated |= row.text.len() > 16 * 1024;
             d.error = source["error"].as_str().map(|s| safe(s, 4096));

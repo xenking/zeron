@@ -278,9 +278,7 @@ impl Layout {
                 .filter(|&i| {
                     let span = &j.0.spans[i];
                     let f = self.frames[i];
-                    !matches!(span.kind, Kind::Turn | Kind::Gap | Kind::Event)
-                        && f.duration.is_some_and(|d| d > 0)
-                        && matches(span, f, &self.filter, &query)
+                    f.rank_duration(span.kind).is_some() && matches(span, f, &self.filter, &query)
                 })
                 .collect();
             self.rows
@@ -383,6 +381,16 @@ impl Layout {
         }
     }
 
+    pub(super) fn expandable_turns<'a>(
+        &'a self,
+        j: &'a Journal,
+    ) -> impl Iterator<Item = (&'a Span, bool)> {
+        self.groups.iter().filter_map(|&i| {
+            let s = j.0.spans[i].as_ref();
+            (s.kind == Kind::Turn && self.tree[i].count > 0).then_some((s, self.tree[i].collapsed))
+        })
+    }
+
     fn row(&self, i: usize, j: &Journal, state: &TraceState) -> Value {
         let s = &j.0.spans[i];
         let n = &self.tree[i];
@@ -393,6 +401,7 @@ impl Layout {
                 f.duration.map(|ms| ms as f64 / self.longest as f64),
             )
         } else if state.turn.is_none()
+            && !matches!(s.kind, Kind::Turn | Kind::Gap | Kind::Background)
             && state.replay.is_none()
             && state.pos.zoom == 1.0
             && let Some(&parent) = s.turn.as_deref().and_then(|id| j.0.index.get(id))
@@ -423,7 +432,7 @@ impl Layout {
             // Recorded output says nothing about whether the turn succeeded.
             "response": f.final_data && s.kind == Kind::Model &&
                 s.usage.as_ref().and_then(|u| u.output_tokens).is_some_and(|n| n > 0),
-            "label":s.detail.description.as_ref().filter(|_| f.final_data && matches!(s.kind,Kind::Tool|Kind::Background)),
+            "label":s.detail.description.as_ref().filter(|_| f.final_data && s.detail.input.is_some() && matches!(s.kind,Kind::Tool|Kind::Background)),
         })
     }
 
@@ -530,8 +539,9 @@ impl Layout {
         let replay = state.replay.as_ref();
         let (stepwise, limit) = self.replay_range();
         let position = replay.map_or(limit, |r| r.position);
-        let playhead = (!stepwise && replay.is_some() && (a..=b).contains(&position))
-            .then(|| (position - a) as f64 / (b - a).max(1) as f64);
+        let playhead =
+            (!self.filter.ranked && !stepwise && replay.is_some() && (a..=b).contains(&position))
+                .then(|| (position - a) as f64 / (b - a).max(1) as f64);
         let coverage = if j.0.coverage == Coverage::Complete
             && (!self.gaps.is_empty() || j.0.cursor.is_some())
         {
@@ -539,7 +549,8 @@ impl Layout {
         } else {
             j.0.coverage
         };
-        let groups:Vec<_>=self.groups.iter().take(64).map(|&i|{
+        let recent = &self.groups[self.groups.len().saturating_sub(64)..];
+        let groups:Vec<_>=recent.iter().map(|&i|{
             let s=&j.0.spans[i];
             json!({"id":s.id,"title":s.title,"duration_ms":self.frames[i].duration,
                 "gap":s.kind==Kind::Gap,"status":self.frames[i].status,"collapsed":self.tree[i].collapsed})
@@ -548,6 +559,7 @@ impl Layout {
         json!({
             "turn":self.turn, "coverage":coverage, "gaps":self.gaps,
             "groups":groups,"group_count":self.groups.len(),
+            "turns_collapsed":self.expandable_turns(j).map(|(_, collapsed)| collapsed).reduce(|a,b| a || b),
             "total":self.len(), "offset":offset,"limit":p.limit,"matches":self.matches.len(),
             "padding":padding, "playhead_row":playhead_row.map(|i| &j.0.spans[self.rows[i]].id),
             "before":slice(offset-before, before),"after":slice(offset+p.limit, margin),
@@ -581,7 +593,7 @@ fn matches(s: &Span, frame: Frame, filter: &state::Filter, text: &str) -> bool {
     let status = frame.status;
     let by_status = |name: &str| match name {
         "" => true,
-        "error" | "failed" => status == Status::Failed,
+        "failed" => status == Status::Failed,
         "running" => status == Status::Running,
         "waiting" => status == Status::Waiting,
         "queued" => status == Status::Queued,
@@ -604,7 +616,8 @@ fn matches(s: &Span, frame: Frame, filter: &state::Filter, text: &str) -> bool {
         "background" => s.kind == Kind::Background,
         "event" => s.kind == Kind::Event,
         "gap" => s.kind == Kind::Gap,
-        other => by_status(other),
+        "" => true,
+        _ => false,
     };
     kind && (filter.actor.is_empty() || s.actor.as_ref() == Some(&filter.actor))
         && (filter.host.is_empty() || s.host.as_ref() == Some(&filter.host))

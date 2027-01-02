@@ -1,7 +1,7 @@
 -- The same legends, labels and clock format apply to all three projections.
 local ds = require("@ds")
 local Tip = require("@ds/tooltip")
-local S = { rowHeight = 31, axisHeight = 28, pagerHeight = 24 }
+local S = { inlineWidth = 642, rowHeight = 31, axisHeight = 28, pagerHeight = 24 }
 local colors = {
 	model = "$zeron.visual.series.violet", agent = "$zeron.tone.success.ink",
 	tool = "$zeron.visual.series.sky", step = "$zeron.visual.series.teal",
@@ -25,7 +25,7 @@ function S.status(r)
 end
 function S.elapsed(r)
 	if r.duration_ms~=nil then return S.time(r.duration_ms) end
-	if r.start_ms or r.end_ms then return S.time(r.start_ms or r.end_ms) end
+	if r.start_ms or r.end_ms then return "At " .. S.time(r.start_ms or r.end_ms) end
 	return if r.status=="running" then "Live" else "No time"
 end
 function S.color(r)
@@ -85,7 +85,7 @@ function S.chip(id, label, action, lit, color, tip)
 		bg = function() return if active() then "$zeron.tone.accent.wash" else "#00000000" end,
 		on_click = action,
 		ui.text { label, literal = true, min_w = 0, truncate = true, text_size = "$font.size.xs",
-			color = function() return if active() then "$zeron.tone.accent.ink" else color or "$text.secondary" end,
+			color = function() return if active() then "$zeron.tone.accent.ink" elseif type(color)=="function" then color() else color or "$text.secondary" end,
 			weight = "$font.weight.medium" },
 	}
 end

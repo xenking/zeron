@@ -33,14 +33,13 @@ local function header(c, nameWidth, resultWidth)
 					S.action("next","arrow-down","Next match",send("next")),
 					S.action("reset","close","Reset filters",c.reset)}
 			end),
-			ui.show(function() return not filtered() and not c.data().ranked and #(c.data().groups or {})>0 and c.width()>=540 end,function()
+			ui.show(function() return not filtered() and not c.data().ranked and c.data().turns_collapsed~=nil and c.width()>=540 end,function()
 				return S.chip("expand-all",function()
-					for _,t in ipairs(c.data().groups or {}) do if t.collapsed then return "Expand all" end end
-					return "Collapse all"
+					return if c.data().turns_collapsed then "Expand all" else "Collapse all"
 				end,send("expand_all"))
 			end),
 			ui.show(function() return c.data().blocker~=nil and c.page().mode=="workflow" end,function()
-				return S.action("blocker","clock-circle","Waiting for approval",send("blocker"))
+				return S.action("blocker","clock-circle","Show blocking step",send("blocker"))
 			end),
 		},
 		ui.row { grow=1,basis=0,min_w=0, items="center",justify="end",
@@ -48,11 +47,12 @@ local function header(c, nameWidth, resultWidth)
 				return S.caption(function()
 					local a=axis()
 					if c.data().ranked then return "Duration" end
-					if c.page().mode=="session" and a.zoom==1 and not (c.data().replay or {}).active then return "Per turn" end
+					if a.unsynced then return "Local clocks" end
+					if c.page().mode=="session" and a.zoom==1 and not (c.data().replay or {}).active then return "Session · steps per turn" end
 					return if a.end_ms and a.end_ms>0 then S.time(a.start_ms).." – "..S.time(a.end_ms) else "Order"
 				end,nil,true)
 			end),
-			ui.show(function() return not c.data().ranked and (axis().total_ms or 0)>0 and c.width()>=380 end,function()
+			ui.show(function() return not c.data().ranked and (axis().total_ms or 0)>0 end,function()
 				local function panned() return (axis().zoom or 1)>1 and c.width()>590 end
 				return ui.row {items="center",
 					ui.show(panned,function() return S.action("left","arrow-left","Pan earlier",pan(-0.7)) end),
@@ -134,7 +134,7 @@ local function lanes(c)
 		end
 		local function name()
 			local s = r()
-			if s.label and s.label~="" and #s.label<=192 then return s.label end
+			if s.label and s.label~="" then return s.label end
 			return s.title or ""
 		end
 		local function tooltip()
@@ -291,13 +291,13 @@ local function lanes(c)
 				local y = ((pointer:get() or {}).y or 0) + S.axisHeight
 				return math.max(0, if y + 82 < (box.height or 0) then y + 16 else y - 76)
 			end,
-			ui.text { id = "trace-hover-name", function() return item().title or "" end, literal=true, w_full=true, truncate=true,
+			ui.text { id = "trace-hover-name", function() return item().label or item().title or "" end, literal=true, w_full=true, truncate=true,
 				text_size="$font.size.sm", weight="$font.weight.medium", color="$text.primary" },
 			S.caption(function() return S.status(item()) .. " · " .. S.elapsed(item()) end),
 			S.caption(function() return S.timing(item()) end),
 		}
 	end
-	local applied, requested, lastY, restoring, previous
+	local applied, requested, lastY, restoring, previous, followed
 	local function listKey(m)
 		return table.concat({m.query or "",m.filter or "",m.status_filter or "",m.host or "",m.actor or "",tostring(m.ranked)},"\0")
 	end
@@ -314,6 +314,21 @@ local function lanes(c)
 			previous,applied,requested=key,nil,nil
 			leave()
 		end
+		-- Keep the playhead in view if a tall result splits the visible rows.
+		-- Defer until layout, and only follow changes in playback or geometry.
+		local target
+		if (m.replay or {}).playing and m.playhead_row then
+			for i,row in ipairs(rows:get()) do
+				if row.id==m.playhead_row then
+					target=math.max(0,top(start()+i-1)-(viewportHeight()-height)/2)
+					break
+				end
+			end
+		end
+		if target~=followed then
+			followed,restoring=target,nil
+			if target then applied,requested=nil,nil end
+		end
 		if first ~= applied then
 			applied = first
 			if requested ~= first then
@@ -322,8 +337,8 @@ local function lanes(c)
 				requested = nil
 				restoring = first
 				ui.after(0, function()
-					if not mounted or restoring ~= first then return end
-					scroll:set(top(first))
+					if not mounted or restoring ~= first or followed ~= target then return end
+					scroll:set(target or top(first))
 					restoring = nil
 				end)
 				return
@@ -345,7 +360,7 @@ local function lanes(c)
 		local m=c.data()
 		local at,extra=split()
 		if not m.selected then chosen=nil end
-		if extra<=0 or chosen==m.selected or at==math.huge then return end
+		if (m.replay or {}).playing or extra<=0 or chosen==m.selected or at==math.huge then return end
 		chosen=m.selected
 		ui.after(0,function()
 			if not mounted or m.selected~=c.data().selected then return end
@@ -373,14 +388,16 @@ local function lanes(c)
 		},
 		ui.show(more, function()
 			return ui.row { w_full = true, h = S.pagerHeight, items = "center", px = "$space.2", gap = "$space.1",
-				S.action("page-up", "alt-arrow-up", "Previous rows", function() page(-c.data().limit) end),
+				S.action("page-up", "alt-arrow-up", "Previous rows", function() page(math.min(-1,math.floor(logical(scroll:get()-viewportHeight()))-(c.data().offset or 0))) end),
 				S.caption(function()
 					local total = c.data().total or 0
-					local at = math.max(0, logical(scroll:get()))
-					local last = math.min(total, math.ceil(at) + visible())
-					return (math.floor(at) + 1) .. "–" .. last .. " of " .. total
+					local y = scroll:get()
+					local at,extra = split()
+					local first = if extra>0 and y>=at*height and y<at*height+extra then at else math.floor(logical(y))+1
+					local last = math.min(total, math.ceil(logical(y+viewportHeight())))
+					return math.clamp(first,1,math.max(1,last)) .. "–" .. last .. " of " .. total
 				end, nil, true),
-				S.action("page-down", "alt-arrow-down", "Next rows", function() page(c.data().limit) end),
+				S.action("page-down", "alt-arrow-down", "Next rows", function() page(math.max(1,math.floor(logical(scroll:get()+viewportHeight()))-(c.data().offset or 0))) end),
 			}
 		end),
 		ui.show(function() return underPointer() ~= nil end, tip),

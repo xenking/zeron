@@ -29,6 +29,16 @@ pub(super) struct Filter {
     pub host: String,
 }
 
+fn status_filter(value: &str) -> Option<&str> {
+    match value {
+        "" | "all" => Some(""),
+        "error" => Some("failed"),
+        "failed" | "queued" | "running" | "waiting" | "succeeded" | "cancelled" | "interrupted"
+        | "unknown" => Some(value),
+        _ => None,
+    }
+}
+
 impl Filter {
     pub fn active(&self) -> bool {
         !self.kind.is_empty()
@@ -437,11 +447,9 @@ impl TraceState {
             }
             "expand_all" => {
                 let layout = self.layout(self.journal(j));
-                let turns: Vec<_> = self
-                    .journal(j)
-                    .spans()
-                    .filter(|s| s.kind == Kind::Turn && layout.contains(self.journal(j), &s.id))
-                    .map(|s| s.id.clone())
+                let turns: Vec<_> = layout
+                    .expandable_turns(self.journal(j))
+                    .map(|(s, _)| s.id.clone())
                     .collect();
                 let expand = turns.iter().any(|id| !self.pos.changed.contains(id));
                 for id in turns {
@@ -469,31 +477,27 @@ impl TraceState {
                     "reset" => *filter = Filter::default(),
                     "slowest" => filter.ranked = !filter.ranked,
                     "status" => {
-                        filter.status = match text {
-                            "" | "all" => String::new(),
-                            "failed" | "queued" | "running" | "waiting" | "succeeded"
-                            | "cancelled" | "interrupted" | "unknown" => text.into(),
-                            _ => return false,
+                        let Some(status) = status_filter(text) else {
+                            return false;
                         };
-                        if filter.kind == "error" {
-                            filter.kind.clear();
-                        }
+                        filter.status = status.into();
                     }
                     "search" => filter.query = safe(text, MAX_LABEL),
                     "actor" => filter.actor = safe(text, MAX_LABEL),
                     "host" => filter.host = safe(text, MAX_LABEL),
                     _ => {
-                        if text == "error" {
-                            filter.status.clear();
-                        }
-                        filter.kind = match text {
-                            "" | "all" => String::new(),
-                            "error" | "failed" | "tool" | "agent" | "turn" | "wait" | "model"
-                            | "background" | "step" | "event" | "gap" | "queued" | "running"
-                            | "waiting" | "succeeded" | "cancelled" | "interrupted" | "unknown" => {
-                                text.into()
+                        // Previously the single picker also stored status values in "filter".
+                        match text {
+                            "" | "all" => filter.kind.clear(),
+                            "tool" | "agent" | "turn" | "wait" | "model" | "background"
+                            | "step" | "event" | "gap" => filter.kind = text.into(),
+                            _ => {
+                                let Some(status) = status_filter(text) else {
+                                    return false;
+                                };
+                                filter.kind.clear();
+                                filter.status = status.into();
                             }
-                            _ => return false,
                         }
                     }
                 }
@@ -562,6 +566,9 @@ impl TraceState {
             .as_ref()
             .map(|(id, _)| format!("{:x}", Sha256::digest(id)))
             .or_else(|| self.restored_scope.clone());
+        let mut changed: Vec<_> = self.pos.changed.iter().collect();
+        changed.sort_unstable();
+        changed.truncate(128);
         json!({
             "scope":scope,
             "turn": self.turn,
@@ -572,7 +579,7 @@ impl TraceState {
             "filter": self.pos.filter.kind,
             "status": self.pos.filter.status,
             "ranked": self.pos.filter.ranked,
-            "changed": self.pos.changed.iter().take(128).collect::<Vec<_>>(),
+            "changed": changed,
         })
     }
 

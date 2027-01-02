@@ -113,6 +113,11 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    pub(super) fn rank_duration(&self, kind: Kind) -> Option<u64> {
+        self.duration
+            .filter(|&d| d > 0 && !matches!(kind, Kind::Turn | Kind::Gap | Kind::Event))
+    }
+
     pub fn at(s: &Span, axis: &Axis, now: i64, cursor: Option<u64>) -> Self {
         let start = s.start_ms.map(|t| axis.relative(s, t));
         let end = s.end_ms.map(|t| axis.relative(s, t));
@@ -281,7 +286,7 @@ impl Totals {
             if s.kind != Kind::Turn {
                 totals.steps += 1;
                 totals.failures += usize::from(f.status == Status::Failed);
-                if let Some(duration) = f.duration
+                if let Some(duration) = f.rank_duration(s.kind)
                     && totals.slowest_ms.is_none_or(|prev| duration > prev)
                 {
                     totals.slowest = Some(s.id.clone());

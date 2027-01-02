@@ -458,6 +458,8 @@ impl Desktop {
                 | "reveal"
                 | "back"
                 | "slowest"
+                | "expand_all"
+                | "status"
                 | "blocker"
                 | "filter"
                 | "fit"

@@ -228,10 +228,10 @@ local function content(inline, viewport)
 				border = 1, border_color = "$border",
 				ui.column { ref = toolbar, w_full = true, min_w = 0, shrink = 0, top, S.rule() },
 				ui.show(function() return (data().total or 0)>0 or filtering() or data().ranked or (data().replay or {}).active end, function() return chart(c) end),
-				ui.column { ref=transportBox, w_full=true, S.rule(),transport },
+				ui.column { ref=transportBox, w_full=true, ui.show(function() return (data().replay or {}).limit_ms and data().replay.limit_ms > 0 end,S.rule),transport },
 			}
 		end),
-		ui.show(function() return not filtering() and not data().ranked and (data().total or 0) == 0 end, function()
+		ui.show(function() return not filtering() and not data().ranked and not (data().replay or {}).active and (data().total or 0) == 0 end, function()
 			return ui.column { w_full = true, p = "$space.3", gap = "$space.2",
 				S.text(empty, "$text.secondary"),
 				ui.show(function() return bound().status == "offline" end, function()
@@ -329,7 +329,7 @@ function M.row(state)
 	local function open()
 		if not active() or not t().turn then return end
 		if inline() then send("close") return end
-		fire(state:peek().trace_owner, "open_turn", t().turn, ((ref:peek() or {}).width or 0) >= 642)
+		fire(state:peek().trace_owner, "open_turn", t().turn, ((ref:peek() or {}).width or 0) >= S.inlineWidth)
 	end
 	return ui.show(active, function()
 		local work = state:peek().work
@@ -363,7 +363,7 @@ function M.row(state)
 				ui.show(function() return not inline() and (t().failures or 0) > 0 end, function()
 					return S.chip("failed-" .. first, function() return t().failures .. " failed" end, function()
 						if not inline() then open() end
-						fire(state:peek().trace_owner, "filter", nil, "error")
+						fire(state:peek().trace_owner, "status", nil, "failed")
 					end, nil, "$danger")
 				end),
 			},

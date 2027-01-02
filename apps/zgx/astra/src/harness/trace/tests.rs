@@ -594,7 +594,14 @@ fn withdrawn_arguments_never_enter_the_journal_or_frozen_replay() {
             json!({"ev":"tool_input_delta","call_id":"card",
             "delta":r#"{"command":"fixture-private","path":"fixture-private","description":"fixture-private"}"#}),
         );
+        event(
+            w,
+            json!({"ev":"tool_token_usage","call_id":"card","argument_tokens":8,"result_tokens":0}),
+        );
         let id = key("call", &turn, "card");
+        let pending = &w.view.trace.span(&id).unwrap().detail;
+        assert_eq!(pending.argument_tokens, Some(8));
+        assert!(pending.input.is_none() && pending.command.is_none());
         let mut state = TraceState::default();
         state.open_turn(&w.view.trace, &turn);
         assert!(state.action(&w.view.trace, &json!({"action":"select","id":id})));
