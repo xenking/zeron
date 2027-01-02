@@ -5,8 +5,15 @@ local host = require("@app/screens/settings/host")
 
 local M = {}
 
+M.delivery = ui.persist("jcode.delivery.during_turn", "queue")
+M.delivery_options = {
+	{ value = "steer", label = "Steer" },
+	{ value = "queue", label = "Queue" },
+	{ value = "interrupt", label = "Interrupt" },
+}
 M.send_with = ui.persist("settings_send_with", "enter")
 M.dictation = ui.persist("settings_dictation", false)
+M.jcode_live_voice = ui.persist("jcode_live_voice", true)
 M.dictation_input = ui.persist("settings_dictation_input", "system")
 M.dictation_model = ui.persist("settings_dictation_model", "")
 M.dictation_upgrade = ui.persist("settings_dictation_upgrade", "")
@@ -21,6 +28,7 @@ M.dictation_clean = ui.persist("settings_dictation_clean", false)
 M.escape_stops = ui.persist("settings_escape_stops", false)
 M.close_panel_with_last_tab = ui.persist("settings_close_panel_with_last_tab", true)
 M.compact_transcript = ui.persist("settings_compact_transcript", false)
+M.clean_chat = ui.persist("settings_clean_chat_default", false)
 local compact_shown = ui.shared("chat.compact", false)
 ui.effect(function()
 	compact_shown:set(M.compact_transcript:get())
@@ -59,7 +67,7 @@ ui.effect(function()
 	pcall(host.invoke, "appearance.set_heavier_text", M.heavier_text:get())
 end)
 
-M.sounds = ui.persist("settings_sounds", true)
+M.sounds = ui.persist("settings_sounds", not ui.shared("jcode", false):peek())
 local each = {
 	done = ui.persist("settings_sound_done", true),
 	request = ui.persist("settings_sound_request", true),

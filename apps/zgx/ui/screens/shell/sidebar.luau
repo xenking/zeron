@@ -19,6 +19,23 @@ local control = require("@ds/control")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
+local jcode = ui.shared("jcode", false):peek()
+local desktop = ui.shared("astra", {} :: any)
+local function writable(): boolean
+	local s = desktop:peek()
+	return s.j and s.j.online and not s.j.read_only and not s.managed
+end
+
+local rename_token: string? = nil
+local function rename_session(id: string, title: string)
+	if jcode then
+		if writable() and rename_token == desktop:peek().token then
+			ui.invoke("astra", { token = rename_token, op = "rename", arg = { id = id, title = title } })
+		end
+	else
+		sessions.rename(id, string.sub(title, 1, 200))
+	end
+end
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -30,8 +47,8 @@ export type Props = {
 }
 
 local shared = {
-	compact = ui.persist("shell_sidebar_compact", true),
-	organize = ui.persist("shell_sidebar_organize", { "project", "device" } :: any),
+	compact = ui.persist("shell_sidebar_compact", not jcode),
+	organize = ui.persist("shell_sidebar_organize", (if jcode then { "project" } else { "project", "device" }) :: any),
 	organize_order = ui.persist("shell_sidebar_organize_order", { "project", "device" }),
 	sort = ui.persist("shell_sidebar_sort", "updated"),
 	width = ui.persist("shell_sidebar_width", fit.SIDEBAR_DEFAULT),
@@ -41,7 +58,7 @@ local shared = {
 		harness = ui.persist("shell_sidebar_show_harness", true),
 		project_icon = ui.persist("shell_sidebar_show_project_icon", true),
 		location = ui.persist("shell_sidebar_show_location", true),
-		archived = ui.persist("shell_sidebar_show_archived", false),
+		archived = ui.persist("shell_sidebar_show_archived", jcode),
 		project_filter = ui.persist("shell_sidebar_show_project_filter", false),
 		empty_projects = ui.persist("shell_sidebar_show_empty_projects", false),
 		keep_active = ui.persist("shell_sidebar_keep_active", true),
@@ -84,8 +101,13 @@ local heard: sessions.Places? = nil
 local sent: sessions.Places? = nil
 local sent_at = 0
 local ANSWER_MS = 5000
+local placement_token: string? = nil
 ui.effect(function()
 	local theirs = plain(sessions.places:get())
+	if jcode and placement_token ~= desktop:get().token then
+		placement_token = desktop:get().token
+		sent, heard = nil, nil
+	end
 	if heard and same(theirs, heard) then
 		return
 	end
@@ -109,13 +131,20 @@ ui.effect(function()
 	if sessions.now:peek().state ~= "ready" then
 		return
 	end
-	if (heard and same(mine, heard)) or (last_placed and same(mine, last_placed)) then
+	if (heard and same(mine, heard)) or (not jcode and last_placed and same(mine, last_placed)) then
 		return
 	end
 	sent, sent_at, last_placed = mine, ui.now(), mine
-	sessions.place(mine)
+	if jcode then
+		if writable() and placement_token == desktop:peek().token then
+			ui.invoke("astra", { token = placement_token, op = "collection", arg = mine })
+		end
+	else
+		sessions.place(mine)
+	end
 end)
 ui.effect(function()
+	if jcode then return end
 	local sections = sessions.places:get().sections
 	local mine = shared.folded:peek()
 	local next: { [string]: boolean }? = nil
@@ -131,6 +160,7 @@ ui.effect(function()
 	end
 end)
 ui.effect(function()
+	if jcode then return end
 	local mine = shared.folded:get()
 	for _, s in sessions.now:peek().places.sections do
 		local folded = mine[s.id] == true
@@ -147,6 +177,7 @@ ui.effect(function()
 		return
 	end
 	if id and id ~= route.chat:peek().session then
+		if jcode then require("@app/screens/rig").close() end
 		route.open_session(id)
 	end
 end)
@@ -272,6 +303,8 @@ ui.effect(function()
 	end
 end)
 
+local active_only = ui.state("jcode_active_only", false)
+
 local made_rows: { [string]: { [string]: any } } = {}
 local function kept(row: { [string]: any }): { [string]: any }
 	local was = made_rows[row.id]
@@ -363,6 +396,10 @@ local groups = ui.computed(function(): Groups
 	return out
 end)
 
+local function listed_time(updated: number?): number?
+	return if jcode and (updated or 0) <= 0 then nil else updated
+end
+
 local shelf = ui.computed(function(): { any }
 	local names = devices()
 	local of = groups:get().of
@@ -371,9 +408,13 @@ local shelf = ui.computed(function(): { any }
 		table.insert(out, {
 			id = c.id,
 			title = c.title,
-			time = c.updated,
+			summary = (c :: any).role_name,
+			role_icon = (c :: any).role_icon,
+			role_emoji = (c :: any).role_emoji,
+			role_color = (c :: any).role_color,
+			time = listed_time(c.updated),
 			created = c.created,
-			agent = c.agent,
+			agent = if jcode then nil else c.agent,
 			harness = c.harness,
 			agent_icon = c.agent_icon,
 			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
@@ -409,7 +450,8 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	local just_group = if just then by[just] else nil
 	local listed: { [any]: boolean } = {}
 	for _, c in now.chats do
-		local group = if c.project then by[c.project] else nil
+		local project = (if jcode and not just then (c :: any).swarm_project else nil) or c.project
+		local group = if project then by[project] else nil
 		if group then
 			listed[group] = true
 		end
@@ -433,7 +475,8 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		if just and not (just_group and c.project and by[c.project] == just_group) then
 			continue
 		end
-		local group = (c.project and by[c.project]) or loose
+		local project = (if jcode and not just then (c :: any).swarm_project else nil) or c.project
+		local group = (project and by[project]) or loose
 		local status = ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status
 		local act = activity.on:get()
 		if act and c.woke and (status == nil or status == "done") then
@@ -447,14 +490,20 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		table.insert(group.sessions, kept({
 			id = c.id,
 			title = c.title,
+			summary = (c :: any).role_name,
+			role_icon = (c :: any).role_icon,
+			role_emoji = (c :: any).role_emoji,
+			role_color = (c :: any).role_color,
 			status = status :: any,
-			time = if on_shelf == "asleep" and c.sleep_until then activity.wakes_in(c.sleep_until) else c.updated,
+			tab_status = (c :: any).tab_status,
+			time = if on_shelf == "asleep" and c.sleep_until then activity.wakes_in(c.sleep_until) else listed_time(c.updated),
 			shelf = on_shelf,
 			rank = rank,
 			created = c.created,
-			agent = c.agent :: any,
+			agent = if jcode then (c :: any).provider_mark else c.agent :: any,
 			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
 			branch = c.branch,
+			parent = if jcode then (c :: any).parent else nil,
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
 		}) :: any)
 	end
@@ -472,6 +521,45 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	end
 	return out
 end)
+
+local function catalog_bar(count: () -> number, expanded: State<boolean>): Node
+	local add: any = boundary.load("@app/screens/shell/add_project")
+	local function tab(active: boolean, title: string): Node
+		return ui.button {
+			id = if active then "jcode-active" else "jcode-projects", label = title,
+			h = 24, px = "$zeron.space.tight", py = 0, gap = "$space.1", items = "center", rounded = "$radius.sm",
+			color = function() return if active_only:get() == active then "$text.primary" else "$text.tertiary" end,
+			bg = function() return if active and active_only:get() then "$hover" else "#00000000" end,
+			hover = { bg = "$hover", color = "$text.primary" },
+			on_click = function()
+				if active_only:peek() == active then
+					if not active then expanded:set(not expanded:peek()) end
+					return
+				end
+				shared.offset:set(0)
+				if not active and not expanded:peek() then expanded:set(true) end
+				active_only:set(active)
+			end,
+			ui.text { title, text_size = "$font.size.xs", weight = "$font.weight.medium" },
+			if not active then ui.show(function() return not expanded:get() end, function()
+				return ds.Icon { name = "alt-arrow-right", size = 11 }
+			end) else nil,
+			if active then ui.show(function() return count() > 0 end, ui.text {
+				function() return tostring(count()) end, tabular = true, text_size = "$font.size.xs",
+			}) else nil,
+		}
+	end
+	return ui.row {
+		w_full = true, h = 24, gap = "$zeron.space.hair", items = "center",
+		tab(false, "Projects"), tab(true, "Active"), ui.div { grow = 1 },
+		if add then ui.show(add.can_open, function()
+			return ds.IconButton {
+				id = "sidebar-add-project", icon = "add-folder", label = "Add project", tooltip = "Add project",
+				tone = "bar", w = 24, h = 24, on_click = add.open,
+			}
+		end) else nil,
+	}
+end
 
 local ALL = "::all"
 local function project_filter(): Node
@@ -717,6 +805,11 @@ end
 local renaming = ui.state("shell_renaming", nil :: string?)
 local rename_open = ui.state("shell_rename_open", false)
 local renaming_row = ui.state("shell_renaming_row", nil :: string?)
+ui.effect(function()
+	if jcode and (renaming_row:get() or rename_open:get()) then
+		rename_token = desktop:peek().token
+	end
+end)
 local deleting = ui.state("shell_deleting_ids", {} :: { string })
 local delete_open = ui.state("shell_delete_open", false)
 local delete_of = ui.state("shell_delete_of", 1)
@@ -753,8 +846,8 @@ local function is_side(id: string): boolean
 	return chat(id) ~= nil
 end
 
-local function put(ids: { string }, where: string?)
-	local p = plain(shared.places:peek())
+local function put(ids: { string }, where: string?, initial: sessions.Places?)
+	local p = initial or plain(shared.places:peek())
 	local function after(list: { string }, here: boolean): { string }
 		local out: { string } = {}
 		for _, id in list do
@@ -789,6 +882,7 @@ local M = {}
 M.user = user
 M.account = {
 	on_user = function()
+        if ui.shared("jcode",false):peek() then require("@app/screens/shell/jcode").show("Hosts") return end
 		route.settings("profile")
 	end,
 	user_open = function(): boolean
@@ -874,6 +968,7 @@ fit.sidebar_width(function(): number
 end)
 
 function M.archive(id: string)
+	if jcode then return end
 	if route.current:peek().session == id then
 		route.new_chat()
 	end
@@ -897,8 +992,31 @@ M.pin = function(id: string)
 	put({ id }, if pinned then nil else "pinned")
 end
 
+local creating = ui.state("jcode_new_collection", false)
+local collection_name = ui.state("jcode_collection_name", "")
+local new_members: { string } = {}
+local collection_token: string? = nil
+local function collection_dialog(): Node
+	local function done()
+		creating:set(false)
+		if collection_token ~= desktop:peek().token or not writable() then return end
+		local name = string.match(collection_name:peek(), "^%s*(.-)%s*$") or ""
+		if name == "" then return end
+		local sid = `section-{os.time()}-{math.random(1, 1e6)}`
+		local now = plain(shared.places:peek())
+		table.insert(now.sections, { id = sid, name = name, sessions = {} })
+		put(new_members, sid, now)
+	end
+	return ds.Dialog {
+		open = creating, title = "New collection", size = "sm",
+		confirm = { label = "Create", on_click = done },
+		ds.TextField { value = collection_name, label = "Collection name", w_full = true, autofocus = true },
+	}
+end
+
 local function sections_menu(ids: { string }): { any }
-	local into: { any } = { { heading = locale.s("shell.sidebar.menu.sections") } }
+	local into: { any } = { { heading = if jcode then "Collections" else locale.s("shell.sidebar.menu.sections") } }
+	local token = desktop:peek().token
 	for _, s in shared.places:peek().sections do
 		local here = all_in(ids, s.sessions)
 		table.insert(into, {
@@ -908,15 +1026,21 @@ local function sections_menu(ids: { string }): { any }
 				return here
 			end,
 			on_select = function()
-				put(ids, if here then nil else s.id)
+				if not jcode or token == desktop:peek().token then put(ids, if here then nil else s.id) end
 			end,
 		})
 	end
 	table.insert(into, { separator = true })
 	table.insert(into, {
-		label = locale.s("shell.sidebar.menu.new_section"),
+		label = if jcode then "New collection…" else locale.s("shell.sidebar.menu.new_section"),
 		icon = "plus",
 		on_select = function()
+			if jcode then
+				new_members, collection_token = ids, token
+				collection_name:set("")
+				creating:set(true)
+				return
+			end
 			local sid = `section-{os.time()}-{math.random(1, 1e6)}`
 			local now = plain(shared.places:peek())
 			table.insert(now.sections, { id = sid, name = locale.s("shell.sidebar.menu.new_section"), sessions = {} })
@@ -937,6 +1061,11 @@ local function copies_menu(c: sessions.Chat): { any }
 			end,
 		},
 	}
+	if jcode then
+		table.insert(copies, { label = locale.s("shell.sidebar.menu.session_id"), icon = "document",
+			on_select = function() copy(c.id, locale.s("shell.sidebar.menu.session_id")) end })
+		return copies
+	end
 	table.insert(copies, {
 		label = locale.s("shell.sidebar.menu.zeron_link"),
 		icon = "arrow-up-right",
@@ -1107,6 +1236,21 @@ local function menu_of(wanted: { string }): { any }?
 		return nil
 	end
 	local one = if #ids == 1 then chats[1] else nil
+	if jcode then
+		local items: { any } = {}
+		if writable() then
+			local token = desktop:peek().token
+			if one then
+				table.insert(items, { label = locale.s("common.rename"), icon = "pen",
+					on_select = function()
+						if desktop:peek().token == token then M.rename(ids[1]) end
+					end })
+			end
+			table.insert(items, { label = "Move to collection", icon = "folder-with-files", submenu = sections_menu(ids) })
+		end
+		if one then table.insert(items, { label = locale.s("common.copy"), icon = "copy", submenu = copies_menu(one) }) end
+		return if #items > 0 then items else nil
+	end
 	local side = one ~= nil and is_side(one.id)
 	local pinned = all_in(ids, shared.places:peek().pinned)
 	local all: { any } = {
@@ -1435,7 +1579,7 @@ local function rename_dialog(): Node
 		renaming:set(nil)
 		rename_open:set(false)
 		if id and title ~= "" then
-			sessions.rename(id, string.sub(title, 1, 200))
+			rename_session(id, title)
 		end
 	end
 	return ds.Dialog {
@@ -1482,25 +1626,38 @@ M.Sidebar = ui.component(function(props: Props): Node
 			return here
 		end :: any,
 		user = user,
+		user_control = if jcode and not props.island then require("@app/screens/shell/jcode").connection() else nil,
 		top = props.top,
 		card = card,
+		show_project_new = jcode,
 		on_new = function(project: string?, device: string?)
+			if jcode then
+				route.new_chat(project)
+				return
+			end
 			route.new_chat(if device then project else checkout_here(project), if device then device_named(device, project) else nil)
 		end,
-		on_archive = M.archive,
+		waiting_first = jcode,
+		active_only = if jcode and not props.island then active_only else nil,
+		catalog_bar = if jcode and not props.island then catalog_bar else nil,
+		before_catalog = if jcode and not props.island then require("@app/screens/shell/remote_tabs") else nil,
+		on_archive = if jcode then nil else M.archive,
 		archived = shelf,
 		known = function(): { ds.SidebarProject }
 			return groups:get().list
 		end :: any,
-		activity = activity.on,
-		on_activity_settings = function()
+		activity = if jcode then active_only else activity.on,
+		on_activity_settings = if jcode then nil else function()
 			route.settings("activity")
 		end,
-		on_unarchive = function(id: string)
+		on_unarchive = if jcode then nil else function(id: string)
 			sessions.unarchive(id)
 		end,
-		pages = ui.shared("plugins.pages", {} :: { any }),
+		place_open = if jcode then require("@app/screens/rig").active else nil,
+		leave_place = if jcode then require("@app/screens/rig").close else nil,
+		pages = if jcode and not props.island then require("@app/screens/rig").pages else ui.shared("plugins.pages", {} :: { any }),
 		on_page = function(page: any)
+			if jcode and page.plugin == "openrig" then require("@app/screens/rig").go(page.id) return end
 			route.plugin_page(page.plugin, page.id)
 		end,
 		on_search = function()
@@ -1515,12 +1672,16 @@ M.Sidebar = ui.component(function(props: Props): Node
 		menu_many = menu_of,
 		project_menu = project_menu,
 		narrowed = function(): boolean
-			return narrow:get() ~= nil
+			return narrow:get() ~= nil or (jcode and active_only:get())
 		end,
 		notice = if props.island
 			then nil
-			else ui.column { w_full = true, gap = "$zeron.list.gap", project_filter(), filter_notice() },
-		tip = if props.island then nil else foot_notes(),
+			else ui.show(function(): boolean
+				return shared.details.project_filter:get() or narrow:get() ~= nil
+			end, function(): Node
+				return ui.column { w_full = true, gap = "$zeron.list.gap", project_filter(), filter_notice() }
+			end),
+		tip = if props.island or jcode then nil else foot_notes(),
 		offset = if props.island then nil else shared.offset,
 		folded = if props.island then nil else shared.folded,
 		expanded = if props.island then nil else shared.expanded,
@@ -1536,9 +1697,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 			else function(c: Card?)
 				M.card:set(c)
 			end,
-		on_rename = function(id: string, title: string)
-			sessions.rename(id, string.sub(title, 1, 200))
-		end,
+		on_rename = rename_session,
 	}
 	if props.island then
 		return bar
@@ -1570,6 +1729,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 	end
 	table.insert(holder, bar)
 	table.insert(holder, rename_dialog())
+	if jcode then table.insert(holder, collection_dialog()) end
 	table.insert(holder, delete_dialog())
 	table.insert(holder, sleep_dialog())
 	table.insert(holder, project_dialogs())

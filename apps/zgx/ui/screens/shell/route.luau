@@ -277,6 +277,7 @@ M.device = steady(function(): string?
 end)
 
 M.needs_project = ui.computed(function(): boolean
+	if ui.shared("jcode", false):peek() then return false end
 	return sessions.state:get() == "ready" and #sessions.projects:get() == 0 and M.chat:get().name == "home" and chosen:get() ~= "none"
 end)
 
@@ -467,8 +468,19 @@ ui.effect(function()
 	end
 end)
 
-function M.new_chat(project: string?, device: string?)
-	if project == nil and device == nil then
+function M.new_chat(project: string?, device: string?, projecting: boolean?)
+    if not projecting and ui.shared("jcode",false):peek() then
+        require("@app/screens/rig").close()
+        local state = ui.shared("astra",{} :: any):peek()
+        if state.token then
+            ui.invoke("astra",{op="new",token=state.token,arg={project=project}})
+            ui.shared("astra.panel",""):set("")
+            return
+        end
+    end
+	-- A projected Jcode draft already owns its working directory. Replaying
+	-- the previous chat's project here would overwrite the chosen folder.
+	if not projecting and project == nil and device == nil then
 		project = narrowed_to()
 		if project == nil then
 			local c = chat_of(last_chat:peek())
@@ -514,6 +526,9 @@ local function reopened(): string
 end
 
 function M.settings(page: string?)
+    if ui.shared("jcode",false):peek() and not table.find({"files","appearance","shortcuts","jcode","voice","agent-controls","about"},page) then
+        page="appearance"
+    end
 	local r = at()
 	local to = page or (if r.name == "settings" then r.params.page else nil) or reopened()
 	if r.name == "settings" then

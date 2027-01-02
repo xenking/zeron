@@ -14,7 +14,7 @@ export type Submitter = {
 export type Props = {
 	value: State<string>,
 	label: Label?,
-	placeholder: (string | Message)?,
+	placeholder: (Reactive<string> | Message)?,
 	hint: Label?,
 	error: Props_error,
 	count: field.Count?,
@@ -31,6 +31,12 @@ export type Props = {
 	highlight: any?,
 	mono: boolean?,
 	dictation: boolean?,
+	trailing: Node?,
+	media: any?,
+	input_id: string?,
+	input_ref: Ref?,
+	on_focus_change: ((focused: boolean) -> ())?,
+	voice_caret: (() -> ())?,
 	w: number?,
 	w_full: boolean?,
 	grow: number?,
@@ -136,7 +142,9 @@ return ui.component(function(props: Props): Node
 	local hovered = ui.use_state(false)
 	local measure = ui.ref()
 	local spoken: Dictation.Binding? = nil
-	if props.dictation ~= false and (props.dictation or not props.mono) then
+	local media = props.media
+	local trailing = if props.trailing or media then ui.ref() else nil
+	if not trailing and props.dictation ~= false and (props.dictation or not props.mono) then
 		spoken = Dictation.bind(value, function(): boolean
 			return props.disabled == true
 		end)
@@ -166,8 +174,12 @@ return ui.component(function(props: Props): Node
 			end
 		end)
 	end
-	local input_ref = if spoken then spoken.editor else ui.ref()
+	local input_ref = if spoken then spoken.editor else props.input_ref or ui.ref()
 	local function room(): number
+		if trailing then
+			local width = trailing.width or 0
+			return if width > 0 then math.max(0, width + (if media then PAD_Y else mic_room(size) - 1) + GAP - control.PAD_PT[size]) else 0
+		end
 		if spoken == nil or not spoken.enabled() then
 			return 0
 		end
@@ -177,9 +189,42 @@ return ui.component(function(props: Props): Node
 	local rows, max_rows = props.rows or 3, props.max_rows or 10
 	local font = if props.mono then "$font.mono" else nil
 
+	-- Measure a single row with both controls beside one another. Using
+	-- the current wrap width here would repeatedly stack and unstack the
+	-- buttons when the last few letters fit only in the wider layout.
+	local function measured(extra: number): number
+		value:get()
+		if media then media.atoms:get() end
+		local el, width = input_ref:peek(), math.max(0, (measure.width or 0) - extra)
+		if el and width > 0 then
+			local sample = el:text_metrics(width)
+			if sample then return sample.wrapped_height end
+		end
+		return measure.height or line
+	end
+	local function stacked(): boolean
+		if not media then return false end
+		if rows > 1 or value:get():find("\n",1,true) or value:get():find("\u{fffc}",1,true) then return true end
+		if #media.atoms:get() > 0 and (measure.height or line) > line + 2 then return true end
+		local width = if trailing then trailing.width or 0 else 0
+		return measured(math.max(0,42-width)) > line + 2
+	end
 	local height = ui.computed(function(): number
-		local h = measure.height or line
-		return math.clamp(h, line * rows, line * max_rows) + PAD_Y * 2 + 2
+		local h = if media then measured(0) else measure.height or line
+		if media then
+			-- The natural text metric sees one object character. Account for
+			-- the taller image line the rich editor actually paints.
+			h = math.max(h, measure.height or 0)
+			local _, pictures = value:get():gsub("\u{fffc}", "")
+			if pictures > 0 then
+				local across = math.max(1, math.floor((measure.width or 0) / 70))
+				h = h + math.ceil(pictures / across) * line
+			end
+			local min = if stacked() then math.max(line * rows, 44) else line
+			return math.clamp(h, min, math.max(min,line * max_rows)) + PAD_Y * 2 + 2
+		end
+		local text = math.clamp(h, line * rows, line * max_rows)
+		return (if props.voice_caret then math.max(text, line + 28) else text) + PAD_Y * 2 + 2
 	end)
 
 	local count: field.Count? = props.count
@@ -234,6 +279,11 @@ return ui.component(function(props: Props): Node
 	end
 
 	local input = field.input({
+		id = props.input_id,
+		atoms = if media then media.atoms else nil,
+		atom_style = if media then { bg = "$zeron.chip.bg", color = "$text.primary", padding = { 2, 6, 2 }, radius = 5 } else nil,
+		on_atom_press = if media then media.open else nil,
+		on_paste = if media then media.paste else nil,
 		ref = input_ref,
 		value = value,
 		label = props.label or props.name or props.placeholder or "",
@@ -248,14 +298,14 @@ return ui.component(function(props: Props): Node
 				el:focus()
 			end
 			else nil,
-		on_focus = if spoken then spoken.on_focus else nil,
-		on_blur = if spoken then spoken.on_blur else nil,
+		on_focus = if spoken then spoken.on_focus elseif props.on_focus_change then function() props.on_focus_change(true) end else nil,
+		on_blur = if spoken then spoken.on_blur elseif props.on_focus_change then function() props.on_focus_change(false) end else nil,
 		on_change = if spoken then spoken.on_change else nil,
 		on_caret = if spoken
 			then function()
 				spoken.on_caret()
 			end
-			else nil,
+			else props.voice_caret,
 		on_key_up = if spoken then spoken.on_key_up else nil,
 		on_key = function(e)
 			if spoken then
@@ -277,7 +327,7 @@ return ui.component(function(props: Props): Node
 			return false
 		end,
 	}, size, focused)
-	if spoken then
+	if spoken or trailing then
 		input.pe = function()
 			return ui.raw(room(), "clear of the microphone in the corner")
 		end
@@ -295,6 +345,7 @@ return ui.component(function(props: Props): Node
 		relative = true,
 		overflow = "hidden",
 		w_full = true,
+		on_file_drop = if media then media.drop else nil,
 		on_click = function()
 			local el = input_ref:peek()
 			if el then
@@ -318,11 +369,19 @@ return ui.component(function(props: Props): Node
 			text_size = control.TEXT[size],
 			line_height = line,
 			function()
-				return value:get() .. "\u{200B}"
+				local text = value:get()
+				if media then text = media.measure(text) end
+				return text .. "\u{200B}"
 			end,
 		},
-		if spoken
-			then ui.show(
+		if trailing then ui.div {
+			ref = trailing, absolute = true, items = "end", gap = if media then 2 else 0,
+			direction = function() return if stacked() then "column" else "row" end,
+			right = ui.raw(if media then PAD_Y else mic_room(size) - 1, "align with the field's right corner"),
+			bottom = ui.raw(if media then PAD_Y else mic_room(size) - 1, "align with the field's bottom corner"),
+			if media then media.button else nil,
+			props.trailing,
+		} elseif spoken then ui.show(
 				spoken.enabled,
 				Mic(spoken, size, function(): boolean
 					return focused:get() or hovered:get()

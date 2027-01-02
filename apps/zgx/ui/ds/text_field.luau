@@ -17,7 +17,9 @@ export type Props = {
 	trailing: Node?,
 	disabled: Props_disabled,
 	name: Label?,
+	input_id: string?,
 	input_ref: Ref?,
+	voice_caret: (() -> ())?,
 	inputmode: ("text" | "decimal" | "numeric" | "tel" | "search" | "email" | "url" | "none")?,
 	select_on_focus: boolean?,
 	autofocus: boolean?,
@@ -92,6 +94,7 @@ return ui.component(function(props: Props): Node
 
 	local function input(secure: boolean): Node
 		local node = ui.input(field.input({
+			id = props.input_id,
 			ref = input_ref,
 			value = value,
 			label = props.label or props.name or (if type(props.placeholder) == "string" or type(props.placeholder) == "function" or control.is_message(props.placeholder) then props.placeholder else nil) or "",
@@ -101,6 +104,7 @@ return ui.component(function(props: Props): Node
 			inputmode = props.inputmode,
 			select_on_focus = props.select_on_focus,
 			on_commit = props.on_commit,
+			on_caret = props.voice_caret,
 			role = props.role,
 			expanded = props.expanded,
 			active_descendant = props.active_descendant,

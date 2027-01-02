@@ -2,6 +2,12 @@ local ds = require("@ds")
 ds.setup()
 local palettes = require("@ds/palettes")
 
+if ui.shared("jcode", false):peek() then
+	require("@app/screens/themes/jcode")
+	ui.theme.follow_system(false)
+	ui.theme.current:set(palettes.scheme.dark)
+end
+
 local slots = ui.shared("theme_check.slots", nil :: any)
 local kind = ui.shared("theme_check.kind", "dark")
 local keys = ui.shared("theme_check.keys", {} :: { string })
@@ -23,7 +29,7 @@ ui.command {
 	id = "read",
 	title = "Read the tokens worn",
 	run = function()
-		local s = slots:peek()
+		local s = slots:peek() or palettes.slots(nil)
 		local p = s and s[kind:peek()]
 		local resolved: { [string]: any } = {}
 		local written: { [string]: any } = {}

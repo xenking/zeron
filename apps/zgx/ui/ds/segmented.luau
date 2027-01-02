@@ -130,7 +130,9 @@ return function(props: Props): Node
 				h = H - PAD * 2,
 				rounded = ui.raw(control.nest(TRACK_RADIUS, PAD), "the track's corner less the thumb's inset: concentric"),
 				bg = "$zeron.segmented.thumb",
-				w = motion.spring(ui.computed(function(): number
+				-- Equal-width tracks follow the layout immediately, including
+				-- the first measurement after a reload. Only selection slides.
+				w = if props.fill then function() return width(index:get() + 1) end else motion.spring(ui.computed(function(): number
 					return width(index:get() + 1)
 				end), SPRING),
 				x = motion.spring(ui.computed(function(): number

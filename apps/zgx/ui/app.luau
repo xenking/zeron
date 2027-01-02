@@ -9,7 +9,13 @@ ds.setup()
 require("@app/screens/language")
 
 if ui.shared("window", "onboarding"):peek() == "main" then
-	require("@app/screens/plugins")
+	if ui.shared("jcode", false):peek() then
+        local error = ui.shared("startup_error", ""):peek()
+        if error ~= "" then return ui.column { p=28, ds.Text {error,tone="danger"} } end
+        require("@app/screens/shell/jcode").install()
+    else
+        require("@app/screens/plugins")
+    end
 	local shell = require("@app/screens/shell")
 	return shell()
 end

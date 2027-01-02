@@ -6,7 +6,7 @@ local fit = require("@app/screens/shell/fit")
 local boundary = require("@app/screens/shell/boundary")
 local locale = require("@ds/locale")
 
-local actions_width = ui.state("shell_titlebar_actions_w", 0)
+local actions_width = ui.shared("shell_titlebar_actions_w", 0)
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -61,6 +61,7 @@ return function(props: Props): Node
 		id = "titlebar-actions",
 		items = "center",
 		gap = "$zeron.island.gap",
+        if ui.shared("jcode",false):peek() then require("@app/screens/shell/jcode").controls(size) else nil,
 		ui.show(
 			function(): boolean
 				local l = lanes()

@@ -12,3 +12,8 @@ pub mod visual;
 pub fn core_version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
+
+#[cfg(target_os = "android")]
+mod jcode;
+#[cfg(any(target_os = "android", test))]
+mod jcode_response;

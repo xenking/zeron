@@ -42,21 +42,11 @@ A plugin is a folder in `<data>/plugins/<id>/`:
 - **An update must be signed by the same key**, or by another of your account's live keys (a new machine; it asks people again), or it's refused. One that asks for something new waits for you again.
 - **Removing it** takes away its folder, its storage and everything it placed.
 
-## Templates: Zeron's whole interface, yours
+## Template hosts
 
-This needs no plugin. A template is a whole copy of Zeron's interface that you, or an agent, rewrite, like a WordPress theme. Any file a template leaves out is Zeron's own. Ask an agent, which uses Zeron's MCP tools:
-
-| Tool | What it does |
-|---|---|
-| `describe_app` | What each screen draws. |
-| `create_template { id, name, from? }` | A full copy of Zeron's interface (or of another template) to rewrite. It returns the folder, the files and a map of where things live. |
-| `use_template { id }` | Switches the window to it, live. `zeron` is Zeron's own. |
-| `template_status { id }` | Files with errors, and files out of date with Zeron's own. |
-| `list_templates`, `delete_template { id }` | What's installed and in use; deleting the one in use switches back to Zeron's. |
-
-- Each saved edit shows at once while that template is in use.
-- A file with an error falls back to Zeron's own for that file, and `template_status` says why. If the template's `app.luau` fails, Zeron's own shows whole.
-- Plugins work on top of any template through the elements it keeps (their ids and classes). One whose element a template dropped says "Not shown in this template".
+Zeron Jcode uses its native interface. If you maintain a host that supplies a base
+template, see [Template folders](../docs/templates.md) for the file layout and
+the CLI commands that inspect it.
 
 ## Writing one
 
@@ -72,7 +62,7 @@ zeron.place {
 
 `zeron.luau`'s header lists everything, and the permission each part needs. A control in the title bar looks right as an island control: 24 points tall (`$zeron.island.control`) and quiet, its ink `$text.secondary`, washed with `$hover` under the pointer. Over a new chat's wallpaper the title bar gathers its glass around it. Plugins can't reach Zeron's design system's modules, but they can use its theme tokens (`$text.primary`, `$hover`, `$zeron.island.control`, …).
 
-**Where it goes: selectors.** `zeron.place { at = <selector>, before | after | replace = <build> }` places a node at every element the selector matches: `#id`, `.class`, `#a >> .b` (a `.b` inside `#a`) or `role:button "Send"`. The build function runs once per match, as a component of its own. Agents get the full map from `describe_elements` (one of Zeron's MCP tools): each element's selector, where it is in words, what it gives to what's placed in it, and whether the window running now has it. The main ones:
+**Where it goes: selectors.** `zeron.place { at = <selector>, before | after | replace = <build> }` places a node at every element the selector matches: `#id`, `.class`, `#a >> .b` (a `.b` inside `#a`) or `role:button "Send"`. The build function runs once per match, as a component of its own. The main ones:
 
 | Where | Selectors | Gives |
 |---|---|---|
@@ -83,7 +73,7 @@ zeron.place {
 | Files | `#files-pane`, `#file-tree`, `#files-header`, `.file-row`, `.file-tab`, `#file-viewer` | a row, tab or the viewer its `file` |
 | Side panel | `#panel`, `#panel-strip`, `.panel-tab`, `#panel-empty` | a tab its `panel` |
 
-**Stable names.** These keep their names across Zeron's updates, and every template keeps them: `#sidebar`, `.session-row`, `#session-header`, `.message`, `#chat-composer`, `.file-row`, `.file-tab`, `.panel-tab`. Place by these where you can; others may move (`describe_elements` marks each).
+**Stable names.** These keep their names across Zeron's updates, and every template keeps them: `#sidebar`, `.session-row`, `#session-header`, `.message`, `#chat-composer`, `.file-row`, `.file-tab`, `.panel-tab`. Place by these where you can; others may move.
 
 Adding (`before`, `after`) needs `ui.add`. Anything marked `hook = false` (or private) is never reachable, whatever the selector: the account and sign-out, approvals, allowing plugins, deleting files, and the like.
 

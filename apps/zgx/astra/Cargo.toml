@@ -1,0 +1,64 @@
+[package]
+name = "astra"
+version = "0.9.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata.zeron]
+build = 39
+
+[features]
+beta = []
+
+[dependencies]
+jcode-applet-types = { git = "https://github.com/xenking/jcode", rev = "c86f7648d5489defaa0a780758e8a5c5bb29e242" }
+jcode-provider-core = { git = "https://github.com/xenking/jcode", rev = "c86f7648d5489defaa0a780758e8a5c5bb29e242" }
+jcode-logging = { git = "https://github.com/xenking/jcode", rev = "c86f7648d5489defaa0a780758e8a5c5bb29e242" }
+jcode-storage = { git = "https://github.com/xenking/jcode", rev = "c86f7648d5489defaa0a780758e8a5c5bb29e242" }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "io-util", "sync"] }
+pulldown-cmark = { version = "0.12", default-features = false }
+zgx = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa" }
+zgx-terminal = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa" }
+zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", features = ["mimalloc"] }
+zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", features = ["i18n", "scene3d"] }
+jcode-build-support = { git = "https://github.com/xenking/jcode", rev = "c86f7648d5489defaa0a780758e8a5c5bb29e242" }
+jcode-sdk = { git = "https://github.com/xenking/jcode", rev = "c86f7648d5489defaa0a780758e8a5c5bb29e242", default-features = false, features = ["iroh", "local-bridge"] }
+jcode-session-types = { git = "https://github.com/xenking/jcode", rev = "c86f7648d5489defaa0a780758e8a5c5bb29e242" }
+jcode-desktop-openrig = { git = "https://github.com/xenking/jcode-desktop", rev = "6dcf22724b661c0f876d854aff7df0a55c46f302" }
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false }
+cpal = "=0.17.3"
+hound = "3.5"
+ignore = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
+iroh-tickets = "=1.0.0"
+toml = "0.8"
+toml_edit = "0.22"
+libc = "0.2"
+mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
+resvg = { version = "0.46", default-features = false, features = ["text"] }
+rfd = { version = "0.15", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+ureq = { version = "2", features = ["json"] }
+url = "2"
+usvg = { version = "0.46", default-features = false, features = ["text", "system-fonts"] }
+uuid = { version = "1", features = ["v4"] }
+rustix = { version = "1", features = ["fs", "process"] }
+png = "0.18"
+zgx-gpu = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", default-features = false }
+# Native editor atoms rasterize a local, bounded PNG inside a generated SVG.
+zgx-resvg-raster = { package = "zgx-resvg", git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", default-features = false, features = ["raster-images"] }
+html5ever = "0.40.1"
+zatex = { path = "../../../crates/zatex", features = ["bundled"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+core-foundation = "0.10"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSString"] }

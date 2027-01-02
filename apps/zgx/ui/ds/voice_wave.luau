@@ -38,13 +38,13 @@ fn layer(input: LayerInput) -> vec4<f32> {
 
 local INK = "$zeron.composer.voice.ink"
 
-local function bar(levels: any, i: number): Node
+local function bar(levels: any, i: number, compact: boolean): Node
 	return ui.div {
 		id = `voice-bar-{i}`,
 		w = M.BAR,
 		shrink = 0,
 		rounded = "$radius.full",
-		bg = INK,
+		bg = if compact then "$accent" else INK,
 		h = function(): number
 			return M.height(levels:get()[i])
 		end,
@@ -54,10 +54,21 @@ local function bar(levels: any, i: number): Node
 	}
 end
 
-M.VoiceWave = ui.component(function(props: { levels: any, phase: any }): Node
+M.VoiceWave = ui.component(function(props: { levels: any, phase: any, count: number? }): Node
 	local levels, phase = props.levels, props.phase
+	local count = props.count or M.COUNT
 	local function waiting(): boolean
 		return phase:get() == "starting"
+	end
+	local function full(): boolean
+		return phase:get() == "limit"
+	end
+	local function track(wave: Node): Node
+		return ui.show(full, function()
+			return ui.text { if count <= 10 then "1m limit" else "1 min limit reached",
+				id = "voice-limit", grow = if count <= 10 then 0 else 1, color = "$warning",
+				text_size = "$font.size.xs", truncate = true }
+		end, wave)
 	end
 	local row: { [any]: any } = {
 		absolute = true,
@@ -67,8 +78,14 @@ M.VoiceWave = ui.component(function(props: { levels: any, phase: any }): Node
 		items = "center",
 		gap = M.GAP,
 	}
-	for i = M.COUNT, 1, -1 do
-		table.insert(row, bar(levels, i))
+	for i = count, 1, -1 do
+		table.insert(row, bar(levels, i, count <= 10))
+	end
+	if count <= 10 then
+		row.id = "voice-wave"
+		row.absolute, row.right, row.top, row.bottom = nil, nil, nil, nil
+		row.h, row.shrink = M.H, 0
+		return track(ui.row(row))
 	end
 	local ink = ui.theme.get("zeron.composer.voice.ink")
 	local function baseline(first: number, breathe: boolean): Node
@@ -83,7 +100,7 @@ M.VoiceWave = ui.component(function(props: { levels: any, phase: any }): Node
 			shader_params = { ink, { first, if breathe then 1 else 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
 		}
 	end
-	return ui.div {
+	return track(ui.div {
 		id = "voice-wave",
 		grow = 1,
 		h = M.H,
@@ -101,10 +118,10 @@ M.VoiceWave = ui.component(function(props: { levels: any, phase: any }): Node
 			right = 0,
 			top = 0,
 			bottom = 0,
-			baseline(M.COUNT, false),
+			baseline(count, false),
 			ui.row(row),
 		}),
-	}
+	})
 end)
 
 return M

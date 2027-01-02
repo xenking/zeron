@@ -24,6 +24,8 @@ local function open(before_open: ((app: any) -> ())?): any
 	end
 	app:command("shell.settings")
 	app:frames(20)
+	app:scroll(PAGE, 300)
+	app:frames(12)
 	return app
 end
 
@@ -35,7 +37,7 @@ test("error reporting defaults on, toggles off, and reverts if saving fails", fu
 	expect(shows(app, PAGE, "Automatically send scrubbed crash and error reports to Zeron")).to_be(true)
 	app:click(switch)
 	app:frames(10)
-	expect(asked(app, "errors.set")).to_be(true)
+	expect(asked(app, "errors.set:false")).to_be(true)
 	expect(app:tree(switch)).to_contain("unchecked")
 	app:command("settings_stub.refuse_next")
 	app:click(switch)
@@ -52,6 +54,6 @@ test("error reporting shows env override and locks switch off when disabled by e
 	expect(shows(app, PAGE, "Disabled by ZERON_DISABLE_ERROR_REPORTING.")).to_be(true)
 	app:click(switch)
 	app:frames(10)
-	expect(asked(app, "errors.set")).to_be(false)
+	expect(asked(app, "errors.set:true")).to_be(false)
 	expect(app:tree(switch)).to_contain("unchecked")
 end)

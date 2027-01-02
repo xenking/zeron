@@ -1,3 +1,6 @@
+#ifndef FileVersion
+  #error FileVersion must be defined (/DFileVersion=x.y.z.w)
+#endif
 #ifndef AppVersion
   #error AppVersion must be defined (/DAppVersion=x.y.z)
 #endif
@@ -9,9 +12,6 @@
 #endif
 #ifndef OutputDir
   #define OutputDir "."
-#endif
-#ifndef FileVersion
-  #define FileVersion AppVersion
 #endif
 
 #if Arch == "aarch64"
@@ -64,9 +64,6 @@ Source: "{#PackageDir}\zeron-update.json"; DestDir: "{app}"; Flags: ignoreversio
 Source: "{#PackageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
-#ifdef Zgx
-Source: "{#PackageDir}\beta\*"; DestDir: "{app}\beta"; Flags: ignoreversion recursesubdirs createallsubdirs
-#endif
 
 [Icons]
 Name: "{autoprograms}\Zeron"; Filename: "{app}\zeron.exe"

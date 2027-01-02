@@ -5,8 +5,9 @@ Zeron is a local-first, multi-device controller for coding agents (Claude Code, 
 **Core pillars:**
 - **Local-first with optional CRDT sync:** sessions and workspace metadata are Loro CRDT documents persisted locally in SQLite. When signed in, the same documents sync through Cloudflare Durable Objects; offline local profiles never open online transports.
 - **Rust on devices, TypeScript at the edge:** Durable Objects stay TypeScript (decision + evidence: `docs/research/durable-objects-language.md`). Engines, harnesses, sync, layout/math/visual runtimes, and desktop/mobile cores are Rust.
-- **ZGX desktop app (`apps/zgx`):** the desktop app for macOS (Apple silicon, macOS 13+), Linux, and Windows is built on `zgx` — a GPU-rendered Rust host running a hot-reloading Luau UI (`apps/zgx/ui/`) with first-class templates, signed plugins, and separated themes. (The earlier GPUI frontend in `crates/ui` has been retired.)
-- **Headed or headless:** the desktop app talks to a detached background `zeron-engine` process over localhost IPC; Linux servers and Cloud sandboxes run the same engine headless (`zeron headless`).
+- **Zeron Jcode for macOS** uses a GPU-rendered Rust host and Luau components.
+  It connects directly to Jcode Server. Android has a native Compose client
+  with direct Jcode connections and a separate Zeron mesh mode.
 
 ## 1. Topology
 
@@ -25,14 +26,12 @@ zgx UI (Rust + Luau) ─ localhost IPC ─ engine A ══ DeviceRoom DO relay �
 - **Edge (`edge/`):** TypeScript Cloudflare Worker + `ChatRoom` DO (per chat, `chat2` row protocol; legacy `SessionRoom` DO remains deployed only for pre-cutover clients) + `DeviceRoom` DO (per device) + per-user `RegistryRoom` DO + `PreviewRoom` DO + R2 attachments + WorkOS JWKS/OAuth auth (`/auth/*`). No Postgres, Hono server, or WebRTC signaling stack.
 - **Cloud (`docs/design/cloud-device.md`):** a checkout option — a session in any project whose GitHub repository the Zeron GitHub App reaches can run on its own hosted sandbox, with Cloud's own providers — an ordinary headless engine provisioned per session by the edge's `CloudAccount` DO + Workflows behind a provider-neutral sandbox interface, sleeping when idle, authenticated with its own device key (runner tokens scoped to that one session's device), and fed provider credentials by the separate service-binding-only `zeron-vault` Worker (`edge/vault/`, one Durable Object per account serializes refreshes, so parallel sessions never race a refresh token).
 
-### Headed / headless
-Packaged releases ship the ZGX app binary (`zeron`) alongside the engine helper (`zeron-engine`, built from `apps/zeron`):
+### Native apps and the standalone engine
 
-- **CLI dispatch (`crates/cli`):** `zeron` handles `--version`, `update`, `daemon`, and help directly, and delegates engine subcommands (`headless`, `login`, `logout`, `status`, `plugin`, `template`, etc.) to the bundled engine helper beside it (`zeron_cli::Engines::Helper`): `Zeron Engine` inside `Zeron.app/Contents/MacOS/` on macOS, `zeron-engine` beside `zeron` on Linux, and `beta/<version>/engine/zeron.exe` on Windows. The standalone `apps/zeron` `zeron` binary links the engine in-process (`Engines::InProcess`) for headless CLI usage and opens no window.
-- **Windowed launch (`apps/zgx/src/engine/manager.rs`, `crates/launch`):** if an engine is already listening on the IPC port (`27654` / `~/.zeron` in release builds; `27871` / `~/.zeron-staging` in dev builds by default), `zeron` connects to it. Otherwise it spawns the background engine detached (own session/process group, no inherited pipes) so on macOS privacy permissions stay attributed to the app and no background-item approval is needed. Closing or quitting the app leaves the engine and all running sessions alive. The app reconnects if the connection drops, stops the engine only to switch runtime mode (sign-out, local↔synced switch), and after an app update the engine restarts into the new bundle once no run or terminal is live (`SupersededRestart`). The engine exits once idle if its app is moved to the Trash or uninstalled, and rotates its log to `.old` past 64 MB.
-- **Updates from another device are transactions** (`crates/update/src/transaction.rs`, `crates/engine/src/update_trial.rs`). The installed version changes in one step, only once a new version has proved it's ready: `app/current` on Linux, an atomic bundle swap on macOS, a rename on Windows. Until then every start runs the old version, which is how a new binary that exits, hangs, or loses power gets undone. The old version copies the SQLite stores, leaves a watchdog, and hands over; the new one holds back what it can't take back (resuming chats, queued messages) until it has committed. A failed trial restores the stores, and `UpdateStatus.update` says which happened under the id `ApplyUpdate` answered with. Only the SQLite stores roll back. Provider CLIs update under running chats where their installer keeps old files (`UpdatePlan::while_chats_run`), and wait otherwise.
-- **Desktop notifications** are the engine's (`desktop_notify.rs`, advertised as `desktop-notifications-v1`): finished runs, questions, failures, connection loss, and agent updates keep arriving with the app closed. Preferences come from the app's settings; "only in the background" uses window focus the app reports (`SetViewportFocus`), and clicking a banner opens the chat via `zeron://notification/…` (`apps/zgx/src/links.rs`). The app plays chimes using the same baselines.
-- **`zeron headless`** — engine only. A clean installation immediately serves its local profile over localhost IPC; when a saved account selects the synced profile at startup and a bearer is available, it also hosts its `DeviceRoom` for remote control. A VPS can run this while a laptop's UI or phone drives it.
+The engine topology describes the standalone engine and mesh clients.
+Zeron Jcode stores its desktop profile separately. It uses the pinned Jcode SDK
+for local and remote sessions. The Android direct client shares that protocol
+and keeps session state separate from the mesh.
 
 ### Local-first workspace profiles
 
@@ -111,8 +110,8 @@ zeron/
   assets/                          # shared fonts, icons, file icons, sounds
   apps/
     zgx/                           # DESKTOP APP (standalone Cargo workspace)
-      Cargo.toml                   # zeron-zgx binary; links UI-free shared crates, no engine
-      src/                         # Rust host: windows, IPC, engine manager, bridges, plugins/templates
+      Cargo.toml                   # standalone desktop workspace
+      astra/                       # macOS Rust host, Jcode SDK and acceptance tests
       ui/                          # hot-reloading Luau UI: app.luau, gallery.luau, ds/, screens/, locales/
       plugins-builtin/             # built-in plugins: git, github, parallax-scenes
       plugins-dev/                 # example plugins and staging rig
@@ -163,21 +162,22 @@ zeron/
 
 ## 4. Desktop UI (`apps/zgx`)
 
-Detailed developer guide: [`apps/zgx/README.md`](apps/zgx/README.md).
+The [native host](apps/zgx/astra/README.md) runs the shared
+[Luau interface](apps/zgx/README.md). The host manages connections,
+workspace permissions and session state. The UI renders chat messages,
+tool results, timelines and inline controls. The
+[feature map](apps/zgx/astra/SURFACES.md) connects these views to their
+commands, protocol capabilities and tests.
 
-- **Host + Luau split:** the Rust host (`apps/zgx/src/`) creates windows, registers fonts, manages the engine (`src/engine/manager.rs`), speaks local WebSocket IPC (`src/engine/rpc.rs`), handles auth/files/git/terminals/previews/visuals/dictation/appshots/updates, and runs the plugin/template runtime. The UI (`apps/zgx/ui/`) is written in strict-mode Luau and hot-reloads in place on save while preserving state. Packaged builds ship `ui/` and `plugins-builtin/` alongside the binary (`Contents/Resources/` on macOS, beside `zeron` on Linux, `beta/<version>/` on Windows).
-- **Design system & reactivity (`apps/zgx/ui/ds/`):** token-driven components built with `ui.variants` (`themes/zeron-dark.json`, `themes/zeron-light.json`, `tokens.luau`) and enforced by `ui.theme.strict("warn")` (`ZGX_DESIGN_LINT=error`). Data updates in place through keyed `ui.each` and live functions/states rather than rebuilding subtrees, and the host publishes per-entry list updates so streaming touches only the active part. `cargo run --release -- gallery` runs the interactive component workbench in light and dark mode side by side.
-- **Templates (`apps/zgx/docs/templates.md`):** whole-interface overrides stored in `<data>/templates/<id>/`. The main window runs from `<data>/templates/.live/` — Zeron's own `ui/` with the active template overlaid — reloading changed files in place. Ships with **Zeron v3** (`zeron`, default: rounded inset cards and split chats up to 6 side by side) and **Zeron v2** (`zeron-v2`, built-in classic single-page layout). Per-file errors fall back to Zeron's copy; templates created or modified via agents run as restricted **previews** until explicitly kept in Zeron's own consent window; safe mode (`--zeron-template`, holding Option at launch, or View → Use Zeron v3) always restores Zeron's own UI.
-- **Plugins (`apps/zgx/docs/plugins.md`, `apps/zgx/plugins-dev/README.md`):** folders in `<data>/plugins/<id>/` with `zeron-plugin.json` and `init.luau` (plus optional headless `service.luau` run by the engine). The engine verifies Ed25519 signatures against account keys registered on the edge, tracks user consent, and publishes immutable snapshots (`WatchPlugins`). The app loads only those snapshots with explicit zgx capability grants (`src/plugins/grants.rs`), scoped read records (`src/plugins/records.rs`), an isolated consent window (`ui/consent.luau`), per-plugin SQLite (`zeron.db`), cross-device plugin messaging, and agent MCP tools. Ships with built-in plugins in `apps/zgx/plugins-builtin/` (`git`, `github`, `parallax-scenes`).
-- **Themes (`apps/zgx/docs/themes.md`):** color palettes separated from templates, backed by `zeron-theme::catalog`. Supports built-in families, template-provided `theme.luau`, imported VS Code color themes, independent light/dark choices (`theme-choice.json`), automatic contrast legibility checks, frosted/opaque surface preferences, and live restyling via agent MCP tools (`WatchThemes`).
-- **Transcript & rich content (`apps/zgx/src/chat.rs`, `ui/ds/transcript.luau`):** virtualized transcript with block-level incremental markdown streaming (`append` frames write only to `chat.draft`, while completed/structural changes reconcile `chat.messages` in place), syntax highlighting, LaTeX math (`zatex` with bundled OpenType math fonts), Mermaid diagrams (`mermaid-rs-renderer` + `usvg`/`resvg`), sandboxed Luau agent visuals and 3D scenes (`zeron-visual`, `zeron-visual-gpu`, `zgx-script`'s `scene3d`), and owner-targeted image attachments with lightbox.
-- **Composer (`apps/zgx/docs/composer.md`):** send/queue/steer/stop flow, per-chat drafts and image attachments, `@` file/workspace mentions, interactive question/approval panel, harness/model/effort/access pickers, optional on-device dictation (`zeron-voice` Parakeet v3), and macOS Appshots capture (`src/appshots/`).
-- **Terminals & embedded browser:**
-  - **Terminals (`apps/zgx/src/terminal.rs`):** `ui.terminal` backed by `zeron-zgx terminal-bridge`, which bridges zgx's local PTY to the engine's session-scoped PTY (local or remote over direct P2P `zeron-term-link` / device-room relay). On macOS, `zgx-desktop`'s `ghostty` feature renders terminals with Ghostty (built via Zig 0.16); Linux and Windows use zgx's built-in terminal renderer.
-  - **Browser (`ui.webview`):** native webviews in the companion panel — WKWebView on macOS, WebView2 on Windows (`zgx-desktop` `webview2` feature), and WebKitGTK 4.1 on Linux (`zgx-desktop` `webkitgtk` feature, loaded at runtime with `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`).
-- **Localization (`apps/zgx/docs/i18n.md`):** ICU MessageFormat via `zgx-script`'s `i18n` feature (`ui/locales/en.json`, `zh-Hans.json`).
+The [composer](apps/zgx/docs/composer.md) retains a single editor during
+layout changes. The [translation catalogs](apps/zgx/docs/i18n.md) live
+under `apps/zgx/ui/locales/`. Native acceptance tests drive a window
+against isolated local peers.
 
 ## 5. Mobile clients (`apps/ios`, `apps/android`, `crates/mobile`)
+
+On Android, direct Jcode sessions use the shared Rust SDK through UniFFI.
+The following mesh behavior applies when using a Zeron profile.
 
 See [`apps/ios/README.md`](apps/ios/README.md), [`apps/android/README.md`](apps/android/README.md), and [`docs/mobile-rewrite.md`](docs/mobile-rewrite.md).
 

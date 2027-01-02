@@ -10,6 +10,8 @@ export type Attachment = { kind: "image" | "file" | "chat", name: string, src: s
 export type Now = { attachments: { Attachment }?, here: boolean? }
 export type Props = {
 	text: string,
+	content: Node?,
+	full: boolean?,
 	attachments: { Attachment }?,
 	now: (() -> Now?)?,
 	id: string?,
@@ -179,10 +181,10 @@ return ui.component(function(props: Props): Node
 	local line = ui.theme.get("zeron.prose.line") :: number
 	local folded_h = LINES * line
 	local long = ui.computed(function(): boolean
-		return (body.height or 0) > folded_h + 0.5
+		return not props.full and (body.height or 0) > folded_h + 0.5
 	end)
 	local function folded(): boolean
-		if is_open() then
+		if props.full or is_open() then
 			return false
 		end
 		return (body.height or 0) <= 0 or long:get()
@@ -260,7 +262,7 @@ return ui.component(function(props: Props): Node
 		if #attachments > 0
 			then ui.row { selectable = false, max_w = "80%", flex_wrap = true, justify = "end", gap = "$space.2", attachments }
 			else nil,
-		if props.text == "" then nil else ui.column {
+		if props.text == "" and not props.content then nil else ui.column {
 			min_w = 0,
 			max_w = "80%",
 			px = "$space.4",
@@ -284,7 +286,7 @@ return ui.component(function(props: Props): Node
 					ref = body,
 					w_full = true,
 					shrink = 0,
-					Markdown { text = props.text, breaks = true, open = props.open, link_menu = props.link_menu, find = props.find, attached = attached_by_name(props.attachments) },
+					props.content or Markdown { text = props.text, breaks = true, open = props.open, link_menu = props.link_menu, find = props.find, attached = attached_by_name(props.attachments) },
 				},
 			},
 			ui.show(

@@ -21,6 +21,12 @@ local DropOverlay = require("@ds/drop_overlay")
 local Dock = require("@app/screens/chat/dock")
 local control = require("@ds/control")
 local Glass = require("@ds/glass")
+local jcode = ui.shared("jcode", false):peek()
+local rig_places = if jcode then require("@app/screens/rig") else nil
+local action_width = ui.shared("shell_titlebar_actions_w", 0)
+local function right_controls(): number
+	return math.max(24, action_width:get()) + 8 + ds.TitleBar.actions_right()
+end
 
 export type Props = {
 	files: State<boolean>,
@@ -38,10 +44,16 @@ local SIDEBAR_GAP = 5
 local EXPAND = 24
 local TITLE_RIGHT = 64
 local TITLE_ROW_PAD = 10
-local FILES_MIN, FILES_W = fit.RIGHT_PANE_MIN, 660
+local FILES_MIN, FILES_W = if jcode then 280 else fit.RIGHT_PANE_MIN, 660
 local INSET = (ui.theme.get("zeron.inset.gap") :: number?) or 4
 local CLOSE = 22
 local COMPOSER_ROOM = 130
+-- Keep these keys in the page module. The mirror needs the preference
+-- even when the panel is closed or temporarily narrower than requested.
+local files_w = ui.persist("shell_files_width", FILES_W)
+local chosen = ui.persist("shell_panel_width_chosen", false)
+shell_view.panel_width = files_w
+shell_view.panel_width_chosen = chosen
 fit.page_holds(function(): number
 	return fit.floor_of(splits.across:get(), splits.GAP)
 end)
@@ -63,6 +75,19 @@ return function(props: Props): Node
 		return route.current:get().name == "plugin"
 	end
 
+	-- The stock page and the focused split share one editor. Reserve header
+	-- space inside the pane, so model changes never move the transcript.
+	local function headed(body: Node, active: (() -> boolean)?): Node
+		if not jcode then return body end
+		return ui.column {
+			w_full = true, h_full = true, min_w = 0, min_h = 0,
+			require("@app/screens/chat/swarm").back(),
+			require("@app/screens/chat/project_header")(nil, active),
+			require("@app/screens/chat/trace/view").navigation(),
+			require("@app/screens/shell/agent_controls").offer(),
+			ui.column { w_full = true, grow = 1, basis = 0, min_h = 0, relative = true, body },
+		}
+	end
 	local view = ui.presence(function(): string
 		if route.chat:get().name == "plugin" then
 			return "none"
@@ -82,6 +107,7 @@ return function(props: Props): Node
 		end)
 	end, { w_full = true, h_full = true })
 
+	local page_row = ui.ref()
 	local members = ui.computed(function(): { string }
 		local list = splits.members:get()
 		if #list > 0 then
@@ -91,11 +117,27 @@ return function(props: Props): Node
 		return if f then { f } else {}
 	end)
 	local grouped_now = ui.computed(function(): boolean
+		-- Keep the focused chat usable at the native 760 pt minimum window width.
+		if jcode and (page_row.width or 0) < 780 then return false end
+		if jcode and props.files:get() and fit.current:get().right
+			and (page_row.width or 0) < fit.page_floor:get() + FILES_MIN + WINDOW_EDGE * 2 + INSET then
+			return false
+		end
 		return #members:get() >= 2
 	end)
 	local function grouped(): boolean
 		return grouped_now:get()
 	end
+    if jcode then
+        local last=""
+        ui.effect(function()
+            local ids = if grouped() then members:get() else {}
+            local key = table.concat(ids,"/")
+            if last==key then return end
+            last=key
+            ui.invoke("astra",{token=ui.shared("astra",{} :: any):peek().token,op="panes",arg={ids=ids}})
+        end)
+    end
 	local function box_of(id: string?): any
 		local b = if id then splits.shown_frames:get()[id] else nil
 		return b or splits.WHOLE
@@ -127,6 +169,11 @@ return function(props: Props): Node
 	splits.place(pane, function(): any
 		return if grouped() then box_of(splits.focused:get()) else splits.WHOLE
 	end)
+	local trace = if jcode then require("@app/screens/chat/trace/view") else nil
+	local function expanded_trace(): boolean
+		return trace ~= nil and trace.expanded()
+	end
+	if jcode then pane.opacity = function() return if expanded_trace() then 0 else 1 end end
 	pane.rounded = "$zeron.inset.radius"
 	pane.border = 1
 	pane.border_color = "#00000000"
@@ -148,7 +195,7 @@ return function(props: Props): Node
 		opacity = card_shown,
 	}
 	pane.pointer_events = function(): any
-		return if grouped() then "none" else "auto"
+		return if grouped() or expanded_trace() then "none" else "auto"
 	end
 	ui.effect(function()
 		local on = home() and not on_plugin() and appearance.showing:get() ~= "none"
@@ -206,17 +253,17 @@ return function(props: Props): Node
 		end,
 		ui.show(function(): boolean
 			return not grouped()
-		end, view),
+		end, headed(view, function() return not grouped() end)),
 	})
 	local chat_store = require("@app/screens/chat/store")
 	ui.effect(function()
-		local key = if grouped() then `lane.split-{splits.focused:get()}` else "page"
+		local key = if grouped() and not jcode then `lane.split-{splits.focused:get()}` else "page"
 		if chat_shared.at_foot:peek() ~= key then
 			chat_shared.at_foot:set(key)
 		end
 	end)
 	ui.effect(function()
-		if grouped() then
+		if not jcode and grouped() then
 			chat_store.open(splits.focused:get())
 		end
 	end)
@@ -301,7 +348,7 @@ return function(props: Props): Node
 			if splits.dragging:get() then
 				return held:get()
 			end
-			return near() and (#splits.members:get() >= 2 or #splits.tabs:get() > 1)
+			return near() and (#splits.members:get() >= 2 or (not jcode and #splits.tabs:get() > 1))
 		end
 		local face: { [any]: any } = {
 			class = "pane-grip",
@@ -484,11 +531,10 @@ return function(props: Props): Node
 	)
 
 	local TREE = fit.TREE
-	local files_w = ui.persist("shell_files_width", FILES_W)
-	local chosen = ui.persist("shell_panel_width_chosen", false)
 	local from_x, from_w, resizing = 0, 0, false
 	local drag_held = ui.use_state(nil :: { w: number }?)
 	local edge_over = ui.use_state(false)
+	local edge_focused = ui.use_state(false)
 	local edge_drag = seam.drag()
 	local stepping = ui.use_state(false)
 	local shown = ui.computed(function(): boolean
@@ -505,7 +551,14 @@ return function(props: Props): Node
 		local before = if sd > 0 then SIDEBAR_GAP + INSET else WINDOW_EDGE
 		return v - before - INSET - WINDOW_EDGE
 	end
-	local row_ref = ui.ref()
+	-- Keep the user's preferred width separate from the temporary limit
+	-- imposed by a smaller window, the sidebar or a split conversation.
+	local function limits(vw: number, side: number, floor: number): (number, number)
+		local room = less_gaps(vw, side) - side
+		local keep = if room >= floor + FILES_MIN then math.max(floor, 333) else 333
+		return math.max(FILES_MIN, room - keep), math.max(326, math.round(room * 0.44))
+	end
+	local row_ref = page_row
 	local function expanded(): boolean
 		return shown:get() and shell_view.expanded:get()
 	end
@@ -528,6 +581,12 @@ return function(props: Props): Node
 		local was = alloc
 		alloc = { vw = vw, side = side, tree = tree, pref = pref, floor = floor }
 		if vw <= 0 or not shown:get() then
+			return
+		end
+		if jcode then
+			local most, default = limits(vw, side, floor)
+			local width = math.clamp(if chosen:get() then pref else default, FILES_MIN, most)
+			if width ~= right_w:peek() then right_w:set(width) end
 			return
 		end
 		local allowed = fit.panel_room(vw, side, tree, floor)
@@ -580,6 +639,10 @@ return function(props: Props): Node
 		end
 	end)
 	local function resplit()
+		if jcode then
+			chosen:set(false)
+			return
+		end
 		local vw = fit.viewport:peek()
 		if vw <= 0 then
 			return
@@ -605,6 +668,7 @@ return function(props: Props): Node
 	end
 	local split = { on = shown:peek(), open = props.files:peek(), owner = owner(true) }
 	ui.effect(function()
+		if jcode then return end
 		local on = shown:get()
 		local open, who = props.files:get(), owner(false)
 		local changed = on ~= split.on
@@ -629,6 +693,7 @@ return function(props: Props): Node
 	end)
 	local resets = shell_view.seam_reset:peek()
 	ui.effect(function()
+		if jcode then return end
 		local n = shell_view.seam_reset:get()
 		if n == resets then
 			return
@@ -821,6 +886,7 @@ return function(props: Props): Node
 		return w
 	end
 	local function most_w(): number
+		if jcode then return (limits(fit.viewport:get(), sidebar_settled(), fit.page_floor:get())) end
 		return math.max(FILES_MIN, fit.viewport:peek() - sidebar_settled() - fit.page_floor:peek())
 	end
 	local function set_width(want: number)
@@ -840,6 +906,7 @@ return function(props: Props): Node
 		end
 		return math.min(INSET, if panel_seen:get() then open_w:get() else 0)
 	end)
+	local inspecting = shell_view.inspecting
 	local beside = ui.column {
 		id = "shell-files",
 		hook = "shell.files",
@@ -858,13 +925,13 @@ return function(props: Props): Node
 			w_full = true,
 			h_full = true,
 			hidden = function(): boolean
-				return not shown:get() and not panel_seen:get()
+				return inspecting() or (not shown:get() and not panel_seen:get())
 			end,
 			if boundary.load("@app/screens/panel")
 				then boundary.screen(boundary.named("shell.boundary.screen.panel"), "@app/screens/panel", function(panel): Node
 					return panel.Panel {
 						visible = function(): boolean
-							return shown:get()
+							return shown:get() and not inspecting()
 						end,
 						project = route.project,
 						session = route.session,
@@ -893,6 +960,7 @@ return function(props: Props): Node
 					end),
 				},
 		},
+		if jcode then require("@app/screens/shell/jcode").inspector(inner_w) else nil,
 	}
 	panel_open = function(): boolean
 		return shown:get()
@@ -901,7 +969,10 @@ return function(props: Props): Node
 		return open_w:get() + gap_before:get()
 	end
 	local panel_edge = ui.div {
+			id = "panel-resize",
 			absolute = true,
+			items = "center",
+			justify = "center",
 			right = function(): number
 				return ui.raw(WINDOW_EDGE + open_w:get() + gap_before:get() / 2 - seam.REACH, "the seam's reach past the gap's middle")
 			end,
@@ -920,26 +991,34 @@ return function(props: Props): Node
 			role = "slider",
 			min = FILES_MIN,
 			max = 8192,
-			step = 16,
+			step = if jcode then 12 else 16,
 			value = function(): number
 				return open_w:get()
 			end,
 			value_text = function(): string
+				if jcode then return `{math.floor(open_w:get())} of {math.floor(most_w())} points wide` end
 				return `{math.floor(open_w:get())} points wide`
 			end,
 			on_change = function(v: number)
 				set_width(v)
 			end,
 			focusable = true,
+			focus_on_press = if jcode then false else nil,
+			on_focus = function() edge_focused:set(true) end,
+			on_blur = function() edge_focused:set(false) end,
 			hidden = function(): boolean
 				return not shown:get() or expanded()
 			end,
-			focus = { outline = 0, bg = "$border.strong" },
+			focus = { outline = 0, bg = if jcode then nil else "$border.strong" },
 			on_key = function(e): boolean
+				if jcode and (e.key == "Home" or e.key == "Enter") then
+					resplit()
+					return true
+				end
 				if e.key ~= "ArrowLeft" and e.key ~= "ArrowRight" then
 					return false
 				end
-				local by = (if e.shift then 64 else 16) * (if e.key == "ArrowLeft" then 1 else -1)
+				local by = (if jcode then 12 else 16) * (if e.shift then 4 else 1) * (if e.key == "ArrowLeft" then 1 else -1)
 				set_width(open_w:peek() + by)
 				return true
 			end,
@@ -960,7 +1039,7 @@ return function(props: Props): Node
 			on_pointer_move = function(e)
 				if resizing then
 					local want = from_w - (e.x - from_x)
-					edge_drag.at(want, FILES_MIN, most_w())
+					if not jcode then edge_drag.at(want, FILES_MIN, most_w()) end
 					set_width(want)
 				end
 			end,
@@ -969,7 +1048,12 @@ return function(props: Props): Node
 				drag_held:set(nil)
 				edge_drag.release()
 			end,
-			ui.div {
+			if jcode then ui.show(function()
+				return edge_over:get() or edge_focused:get() or drag_held:get() ~= nil
+			end, function()
+				return ui.div { id = "panel-resize-grip", w = 3, h = 41, rounded = "$radius.full",
+					bg = "$text.tertiary", pointer_events = "none", aria_hidden = true }
+			end) else ui.div {
 				absolute = true,
 				left = function(): number
 					return ui.raw(seam.REACH - gap_before:get() / 2, "the gap, in the seam's reach")
@@ -994,6 +1078,7 @@ return function(props: Props): Node
 	end)
 	local watched: { [string]: boolean } = {}
 	ui.effect(function()
+		if jcode then return end
 		local want: { [string]: boolean } = {}
 		if grouped() then
 			for _, id in members:get() do
@@ -1064,7 +1149,7 @@ return function(props: Props): Node
 	}
 	local divider_ids = ui.computed(function(): { string }
 		local out: { string } = {}
-		if expanded() or splits.dragging:get() then
+		if (jcode and not grouped()) or expanded() or splits.dragging:get() then
 			return out
 		end
 		for _, d in splits.dividers:get() do
@@ -1077,6 +1162,27 @@ return function(props: Props): Node
 		local function focused(): boolean
 			return splits.focused:get() == id
 		end
+        local function attached(): boolean
+            local state = ui.shared("astra", {} :: any):get()
+            return focused() and state.j.online and state.pane==id
+        end
+        local function jcode_pane(): Node
+            return ui.show(focused, function(): Node
+                return ui.column { w_full=true, h_full=true, opacity=function()return if expanded_trace() then 0 else 1 end,
+                    headed(ui.show(function()
+                    local s=ui.shared("astra",{} :: any):get()
+                    return s.pane==id and s.j.online and s.j.session_id~=nil
+                end, function()
+                    return boundary.screen(boundary.named("shell.boundary.screen.session_page"), "@app/screens/chat", function(page): Node
+                        return page.Session()
+                    end)
+                end,function()
+                    return ui.div {w_full=true,h_full=true}
+                    end), function() return grouped() and focused() end) }
+            end,function()
+                return require("@app/screens/chat/peer")(id)
+            end)
+        end
 		local hovered = ui.use_state(false)
 		local near = ui.use_state(false)
 		local card_ref = ui.ref()
@@ -1115,6 +1221,7 @@ return function(props: Props): Node
 				hovered:set(inside)
 			end,
 			on_file_hover = function(inside: boolean)
+				if jcode and not attached() then return end
 				if focused() then
 					files_zone.on_file_hover(inside)
 				else
@@ -1122,6 +1229,7 @@ return function(props: Props): Node
 				end
 			end,
 			on_file_drop = function(files: { any })
+				if jcode and not attached() then return end
 				if focused() then
 					files_zone.on_file_drop(files)
 				else
@@ -1132,6 +1240,7 @@ return function(props: Props): Node
 			end,
 			drop_when = files_zone.drop_when,
 			on_drag_over = function(payload: any, e: any)
+				if jcode and not attached() then return end
 				if focused() then
 					files_zone.on_drag_over(payload, e)
 				else
@@ -1146,6 +1255,7 @@ return function(props: Props): Node
 				end
 			end,
 			on_drop = function(payload: any, e: any)
+				if jcode and not attached() then return end
 				if focused() then
 					files_zone.on_drop(payload, e)
 				else
@@ -1182,7 +1292,7 @@ return function(props: Props): Node
 					right = 0,
 					top = 0,
 					bottom = 0,
-					LaneTab.Tab {
+					if jcode then jcode_pane() else LaneTab.Tab {
 						tab = {
 							id = lane_slot,
 							kind = "side_chat",
@@ -1411,13 +1521,31 @@ return function(props: Props): Node
 	local landing_ids = ui.computed(function(): { string }
 		return if splits.dragging:get() and not expanded() then members:get() else {}
 	end)
+	local function trace_layer(): Node
+		-- A trace replaces its rows and sometimes its entire page. Keep a
+		-- stable focus ancestor, so the native successor search never walks
+		-- out into the sidebar. Let inner scroll views consume gestures first.
+		local layer: ContainerProps = {
+			id = "shell-trace-layer",
+			pointer_events = function() return if expanded_trace() then "auto" else "none" end,
+			focusable = true, focus = { outline = 0 },
+			disabled = function() return not expanded_trace() end,
+			on_wheel = function() return expanded_trace() end,
+			rounded = "$zeron.inset.radius", overflow = "hidden",
+			trace.overlay(),
+		}
+		splits.place(layer, function()
+			return if grouped() then box_of(splits.focused:get()) else splits.WHOLE
+		end)
+		return ui.column(layer)
+	end
 	local split_area = ui.row {
 		grow = 1,
 		min_w = 0,
 		h_full = true,
 		relative = true,
 		hidden = function(): boolean
-			return away()
+			return away() or (rig_places ~= nil and rig_places.active())
 		end,
 		on_mount = function(el: any)
 			splits.set_area(el)
@@ -1466,6 +1594,7 @@ return function(props: Props): Node
 			},
 			page_card,
 			ui.column(pane),
+			if jcode then trace_layer() else nil,
 			ui.div {
 				absolute = true,
 				left = 0,
@@ -1498,6 +1627,7 @@ return function(props: Props): Node
 					relative = true,
 				}),
 			},
+			if jcode then require("@app/screens/chat/media_preview").overlay() else nil,
 		},
 	}
 
@@ -1519,6 +1649,7 @@ return function(props: Props): Node
 		pointer_events = "none",
 		ui.div { id = "shell-drag", absolute = true, left = 0, right = 0, top = 0, h = TITLE_H, window_drag = true },
 		split_area,
+		if rig_places then rig_places.view() else nil,
 		if props.settings
 			then ui.column {
 				grow = 1,
@@ -1548,7 +1679,7 @@ return function(props: Props): Node
 				return past + button + 8
 			end,
 			right = function(): number
-				local toggle = 34 + 8 - 10 + ds.TitleBar.actions_right()
+				local toggle = right_controls()
 				local right = if shown:get() then toggle + EXPAND + 8 else toggle
 				local button = updates.width()
 				return if button > 0 then right + button + 8 else right
@@ -1557,7 +1688,7 @@ return function(props: Props): Node
 		ui.show(updates.shown, ui.div {
 			absolute = true,
 			right = function(): number
-				local toggle = 24 + 8 + ds.TitleBar.actions_right()
+				local toggle = right_controls()
 				return ui.raw(if shown:get() then toggle + EXPAND + 8 else toggle, "off the panel toggle")
 			end,
 			top = function(): number
@@ -1571,7 +1702,7 @@ return function(props: Props): Node
 		end, ui.div {
 			absolute = true,
 			right = function(): number
-				return ui.raw(24 + 8 + ds.TitleBar.actions_right(), "off the panel toggle")
+				return ui.raw(right_controls(), "off the panel toggle")
 			end,
 			top = function(): number
 				return ds.TitleBar.middle() - EXPAND / 2

@@ -292,7 +292,7 @@ return {
 	id = "files",
 	title = "Files",
 	fill = true,
-	about = "A project's files beside the one they show, one band across both: the tree hides and shows (its toggle, ⇧⌘E), and in a narrow pane comes over the file. This checkout as git lists it, its status and much of its text; or fifty thousand files, to feel the tree at size.",
+	about = "A project's files beside the one they show, one band across both: the tree hides and shows (its toggle, ⇧⌘E), and in a narrow pane comes over the file. Browse the sample project or try the tree with fifty thousand files.",
 	demo = function(): Node
 		return ui.column {
 			w_full = true,
@@ -304,7 +304,7 @@ return {
 				ds.Segmented {
 					value = source,
 					label = "Project",
-					options = { { value = "checkout", label = "This checkout" }, { value = "large", label = "50,000 files" } },
+					options = { { value = "checkout", label = "Sample project" }, { value = "large", label = "50,000 files" } },
 				},
 				ds.Segmented {
 					value = pane,

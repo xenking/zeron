@@ -271,8 +271,8 @@
   "env": {
     "staging": {
       "name": "zeron-edge-staging",
-      // Both ways in: the worker's own URL (scripts/staging-app.sh and
-      // CLOUD_EDGE_URL still use it) and staging.zeron.sh, a custom domain
+      // Keep the worker's own URL for CLOUD_EDGE_URL alongside
+      // staging.zeron.sh, a custom domain
       // on the zeron.sh zone (its record wins over the zone's *.zeron.sh
       // wildcard for this one name).
       "workers_dev": true,

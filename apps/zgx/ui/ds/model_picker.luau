@@ -14,7 +14,7 @@ local PrivateText = require("@self/private_text")
 local context_usage = require("@self/context_usage")
 local locale = require("@self/locale")
 
-export type Harness = { id: string, label: string, mark: Mark.Name, icon: string?, auto: boolean? }
+export type Harness = { id: string, label: string, mark: Mark.Name?, icon: string?, auto: boolean?, tab_label: string? }
 export type Choice = { id: string, label: string }
 export type Option = { id: string, label: string, default: string, choices: { Choice } }
 export type Provider = { id: string, name: string }
@@ -23,6 +23,10 @@ export type Model = {
 	label: string,
 	harness: string,
 	provider: Provider?,
+	sources: { string }?,
+	mark: Mark.Name?,
+	disabled: boolean?,
+	reason: string?,
 	efforts: { EffortSlider.Level }?,
 	effort: string?,
 	fast: boolean?,
@@ -37,9 +41,25 @@ export type Account = {
 	detail: string,
 	active: boolean,
 	can_switch: boolean,
+	disabled: boolean?,
 }
 export type AccountGroup = { name: string, add: string?, on_add: (() -> ())? }
+export type Browser = {
+	width: () -> number,
+	resize: Dropdown.ResizeSpec?,
+	frame: (list: Node, source: State<string?>, starred: string, close: () -> (), models: Ref, sources: Ref, limit: () -> number) -> Node,
+	starred: (model: string, source: string) -> boolean,
+	toggle_star: (model: string, source: string) -> (),
+	visibility_button: ((model: string, source: () -> string) -> Node)?,
+	visible: (model: string, source: string) -> boolean,
+	pick: (model: string, source: string) -> boolean,
+	enabled: (model: string, source: string) -> boolean,
+	selected: (source: string?) -> boolean,
+	controls: (() -> Node)?,
+	details: (() -> Node)?,
+}
 export type Props = {
+	browser: Browser?,
 	accounts: ((harness: string, model: string, provider: string?) -> { Account }?)?,
 	account_group: ((harness: string, provider: string?) -> AccountGroup?)?,
 	on_account: ((harness: string, id: string) -> ())?,
@@ -54,6 +74,9 @@ export type Props = {
 	harnesses: { Harness } | State<{ Harness }> | () -> { Harness },
 	models: { Model } | State<{ Model }> | () -> { Model },
 	tone: Dropdown.Tone?,
+	trigger: ((Dropdown.Menu) -> Node)?,
+	start_expanded: boolean?,
+	on_model: ((id: string) -> ())?,
 	label: string?,
 	placement: { side: string?, align: string?, offset: number? }?,
 	bottom_up: boolean?,
@@ -99,6 +122,7 @@ local function read(given: any): any
 end
 
 return ui.component(function(props: Props): Node
+	local browser = props.browser
 	local function harness_list(): { Harness }
 		local raw = read(props.harnesses) :: { Harness }
 		local n = #raw
@@ -204,6 +228,7 @@ return ui.component(function(props: Props): Node
 		end
 		return out
 	end)
+	local tab = ui.use_state(nil :: string?)
 	local function shown_id(): string?
 		local v = props.model:get()
 		if v == nil and props.default_model then
@@ -233,10 +258,13 @@ return ui.component(function(props: Props): Node
 		end
 		return e
 	end
-	local shown_model = ui.use_state(shown_id())
+	local function in_source(): string?
+		return if browser and not browser.selected(tab:get()) then nil else shown_id()
+	end
+	local shown_model = ui.use_state(in_source())
 	local shown_level = ui.use_state(shown_effort())
 	ui.effect(function()
-		local v = shown_id()
+		local v = in_source()
 		if shown_model:peek() ~= v then
 			shown_model:set(v)
 		end
@@ -273,16 +301,6 @@ return ui.component(function(props: Props): Node
 		now[opt.id] = if choice == opt.default then nil else choice
 		props.options:set(now)
 	end
-	local favorites: State<{ [string]: boolean }> = props.favorites or FAVORITES
-	local function starred(value: string): boolean
-		return favorites:get()[value] == true
-	end
-	local function toggle_star(value: string)
-		local now = table.clone(favorites:peek())
-		now[value] = if now[value] then nil else true
-		favorites:set(now)
-	end
-	local tab = ui.use_state(nil :: string?)
 	local expanded = ui.use_state(false)
 	local function viewed(): string
 		local t = tab:get()
@@ -296,6 +314,17 @@ return ui.component(function(props: Props): Node
 		local first = harness_list()[1]
 		return if first then first.id else STARRED
 	end
+	local favorites: State<{ [string]: boolean }> = props.favorites or FAVORITES
+	local function starred(value: string): boolean
+		if browser then return browser.starred(value, viewed()) end
+		return favorites:get()[value] == true
+	end
+	local function toggle_star(value: string)
+		if browser then return browser.toggle_star(value, viewed()) end
+		local now = table.clone(favorites:peek())
+		now[value] = if now[value] then nil else true
+		favorites:set(now)
+	end
 	local function levels(): { EffortSlider.Level }
 		local m = current()
 		return if m and m.efforts then m.efforts else {}
@@ -303,7 +332,7 @@ return ui.component(function(props: Props): Node
 
 	ui.effect(function()
 		local m = current()
-		if not m or not m.efforts or #m.efforts == 0 or props.model:get() == nil then
+		if browser or not m or not m.efforts or #m.efforts == 0 or props.model:get() == nil then
 			return
 		end
 		local e = props.effort:peek()
@@ -318,23 +347,31 @@ return ui.component(function(props: Props): Node
 	local items = ui.computed(function(): { Dropdown.Item }
 		local out: { Dropdown.Item } = {}
 		local by_agent = agents:get()
+		-- Shared model IDs have no single provider in All. A filtered source
+		-- supplies its own mark, with the same search hint as its other models.
+		local source = if browser then by_agent[viewed()] else nil
 		for _, m in model_list:get() do
 			local agent = by_agent[m.harness]
+			local mark = m.mark or (if source then source.mark else nil)
 			table.insert(out, {
 				value = m.value,
 				label = m.label,
-				mark = if agent then agent.mark else nil,
+				disabled = m.disabled or (browser ~= nil and not browser.enabled(m.value, viewed())),
+				description = m.reason,
+				details = browser ~= nil and browser.details ~= nil and not m.reason and in_source() == m.value,
+				mark = mark or (if agent then agent.mark else nil),
 				svg = if agent then agent.icon else nil,
 				svg_seed = m.harness,
-				hint = if m.provider then m.provider.name else nil,
-				hint_when_found = nil,
+				hint = if browser and m.label ~= m.value then m.value .. (if m.provider then " · " .. m.provider.name else "")
+					elseif m.provider then m.provider.name else nil,
+				hint_when_found = browser ~= nil and mark ~= nil,
 			})
 		end
 		return out
 	end)
 
 	local corner = control.nest("$radius.lg", 1, "$space.1")
-	local function tab_of(id: string, label: Label, glyph: Node): Node
+	local function tab_of(id: string, label: Label, glyph: Node, title: string?): Node
 		local shown = function(): boolean
 			return viewed() == id
 		end
@@ -342,7 +379,8 @@ return ui.component(function(props: Props): Node
 			label = label,
 			role = "tab",
 			shrink = 0,
-			w = 32,
+			w = if title then nil else 32,
+			px = if title then "$space.2" else nil,
 			h = 32,
 			relative = true,
 			items = "center",
@@ -357,7 +395,7 @@ return ui.component(function(props: Props): Node
 			on_click = function()
 				tab:set(id)
 			end,
-			glyph,
+			if title then ui.text { title, text_size = "$font.size.sm", max_w = 100, truncate = true } else glyph,
 			ui.show(
 				shown,
 				ui.div {
@@ -384,7 +422,7 @@ return ui.component(function(props: Props): Node
 		}
 	)
 	local agent_tabs = ui.each(ui.computed(harness_list), function(h: Harness): Node
-		return tab_of(h.id, h.label, AgentMark { label = h.label, seed = h.id, mark = if h.icon then nil else h.mark, icon = h.icon, size = 16, bare = true })
+		return tab_of(h.id, h.label, AgentMark { label = h.label, seed = h.id, mark = if h.icon then nil else h.mark, icon = h.icon, size = 16, bare = true }, h.tab_label)
 	end, {
 		key = function(h: Harness): string
 			return h.id
@@ -392,12 +430,13 @@ return ui.component(function(props: Props): Node
 	})
 
 	local function star(item: Dropdown.Item, lit: () -> boolean): Node
+		local function label(): string
+			return locale.s(if starred(item.value) then "ds.model_picker.unstar" else "ds.model_picker.star")
+		end
 		local button: icon_button.Props = {
-			label = function(): string
-				return locale.s(if starred(item.value) then "ds.model_picker.unstar" else "ds.model_picker.star")
-			end,
-			tooltip = false,
-			size = "sm",
+			label = label,
+			tooltip = if browser then label else false,
+			size = if browser then "md" else "sm",
 			tone = "quiet",
 			self = "center",
 			color = function()
@@ -411,7 +450,7 @@ return ui.component(function(props: Props): Node
 			end,
 		}
 		return ui.show(function(): boolean
-			return lit() or starred(item.value)
+			return browser ~= nil or lit() or starred(item.value)
 		end, IconButton(button))
 	end
 
@@ -561,7 +600,7 @@ return ui.component(function(props: Props): Node
 							value = a.id,
 							label = a.email,
 							private = true,
-							disabled = not a.active and not a.can_switch,
+							disabled = a.disabled or (not a.active and not a.can_switch),
 							description = if words[1] ~= "" and words[2] ~= ""
 								then `{words[1]} · {words[2]}`
 								else words[1] .. words[2],
@@ -775,8 +814,13 @@ return ui.component(function(props: Props): Node
 		)
 	end
 
+	local model_ref = if browser then ui.ref() else nil
+	local source_ref = if browser then ui.ref() else nil
 	return Dropdown {
+		search_ref = model_ref,
+		tab_target = source_ref,
 		fold = props.fold,
+		trigger = props.trigger,
 		loading = if props.loading
 			then function(): boolean
 				return (props.loading :: () -> boolean)() and current() == nil and named() == nil
@@ -804,6 +848,7 @@ return ui.component(function(props: Props): Node
 		roll_in_panel = true,
 		label = props.label or locale.t("ds.model_picker.model") :: any,
 		search = function(): string
+			if browser then return locale.s("ds.model_picker.search_all") end
 			if viewed() == STARRED then
 				return locale.s("ds.model_picker.search_starred")
 			end
@@ -811,13 +856,25 @@ return ui.component(function(props: Props): Node
 			return if agent then locale.s("ds.model_picker.search_agent", { agent = agent.label }) else locale.s("ds.model_picker.search_all")
 		end,
 		filter = function(item: Dropdown.Item): boolean
+			if browser and not browser.visible(item.value, viewed()) then return false end
 			if viewed() == STARRED then
 				return starred(item.value)
 			end
 			local m = by_id:get()[item.value]
-			return m ~= nil and m.harness == viewed()
+			return m ~= nil and (m.harness == viewed() or (m.sources ~= nil and table.find(m.sources, viewed()) ~= nil))
 		end,
-		trailing_item = star,
+		wrap_item = if browser then function(item, row)
+			if not item.details or not browser.details then return row end
+			return ui.column { w_full = true, rounded = Menu.row_radius(), bg = "$zeron.menu.selected",
+				row, browser.details() }
+		end else nil,
+		trailing_item = if browser then function(item, lit)
+			return ui.row { items = "center", shrink = 0, gap = "$space.2",
+				if item.details and browser.controls then browser.controls()
+				elseif browser.visibility_button then browser.visibility_button(item.value, viewed) else nil,
+				star(item, lit),
+			}
+		end else star,
 		empty = function(q: string): Dropdown.Empty
 			local agent = agents:get()[viewed()]
 			if q == "" then
@@ -843,14 +900,20 @@ return ui.component(function(props: Props): Node
 			end
 		end,
 		expanded = function(): boolean
-			return expanded:get() or current() == nil
+			return props.start_expanded == true or expanded:get() or current() == nil
 		end,
 		on_expand = function()
 			expanded:set(true)
 		end,
 		keep_open = true,
 		on_choose = function(v: string)
-			props.model:set(v)
+			if browser then
+				if not browser.pick(v, viewed()) and props.on_model then props.on_model(v) end
+				-- The host owns selection, including deferred or rejected changes.
+				shown_model:set(in_source())
+				return
+			end
+			if props.on_model then props.on_model(v) else props.model:set(v) end
 			expanded:set(false)
 			tab:set(nil)
 		end,
@@ -864,10 +927,14 @@ return ui.component(function(props: Props): Node
 			end
 			return false
 		end,
-		width = 300,
+		width = if browser then browser.width else 300,
+		resize = if browser then browser.resize else nil,
+		frame = if browser then function(list, close, limit)
+			return browser.frame(list, tab, STARRED, close, model_ref :: Ref, source_ref :: Ref, limit)
+		end else nil,
 		open_with = props.open_with,
 		showing = props.showing,
-		head = ui.scroll_x {
+		head = if browser then nil else ui.scroll_x {
 			theme = { zeron = { icon_button = { radius = corner } } },
 			w_full = true,
 			h = 36,
@@ -884,7 +951,7 @@ return ui.component(function(props: Props): Node
 				agent_tabs,
 			},
 		},
-		extra = ui.column {
+		extra = if browser then nil else ui.column {
 			w_full = true,
 			gap = "$zeron.list.gap",
 			theme = { radius = { md = corner, sm = control.nest(corner, "$zeron.space.hair") } },

@@ -1,6 +1,8 @@
 -- The window's one composer, wired: it travels between a new chat (lifted to a little over the page's middle, opened out, its menus below) and a session (docked a
 
 local ds = require("@ds")
+local jcode = if ui.shared("jcode", false):peek() then require("@app/screens/chat/jcode") else nil
+local ask = if jcode then require("@app/screens/chat/ask_details") else nil
 local Draft = require("@ds/draft_text")
 local Dictation = require("@app/screens/chat/dictation")
 local motion = require("@ds/motion")
@@ -106,8 +108,12 @@ local function Composer(): Node
 		return session_id:get() == nil
 	end
 	local slide_to: string? = nil
-	local form_new = ui.state("chat_composer_form_new", session_id:peek() == nil)
-	form_new:set(session_id:peek() == nil)
+	-- Jcode drafts share the bottom dock and upward menus with live chats.
+	local function floating(): boolean
+		return not jcode and new_chat()
+	end
+	local form_new = ui.state("chat_composer_form_new", not jcode and session_id:peek() == nil)
+	form_new:set(not jcode and session_id:peek() == nil)
 	local snap = ui.state("chat_composer_snap", 0)
 	local place_snap = ui.state("chat_composer_place_snap", true)
 	local model_open = ui.state("chat_model_open", false)
@@ -123,6 +129,13 @@ local function Composer(): Node
 		return nil
 	end
 
+	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
+	local function controls(): any
+		if jcode then
+			return jcode.controls(session_id, model_open, function()
+				slide_to = ""
+			end)
+		end
 	local model = ui.state("chat_model", nil :: string?)
 	local effort = ui.state("chat_effort", nil :: string?)
 	local fast = ui.state("chat_fast", false)
@@ -1085,37 +1098,8 @@ local function Composer(): Node
 		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
 	end, "main")
 
-	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
-	local function composer(): Node
-		return ds.Composer {
+		return {
 			dictation = dictation,
-			on_sizes = function(sizes: ds.ComposerSizes)
-				composer_sizes:set(sizes)
-				if sizes.context == snap:peek() and sizes.ready and not sizes.settling then
-					place_snap:set(false)
-				end
-				if math.abs(shared.dock_h:peek() - sizes.presented) > 0.01 then
-					shared.dock_h:set(sizes.presented)
-				end
-				if math.abs(shared.dock_target:peek() - sizes.target) > 0.01 then
-					shared.dock_target:set(sizes.target)
-				end
-			end,
-			keep = "chat",
-			toolbar_id = "composer-toolbar",
-			open_model = shared.open_model,
-			model_open = model_open,
-			tray = TRAY,
-			aside = function(): number?
-				return shared.pill_width_of("jump", shared.at_foot:get()):get()
-			end,
-			on_pill_width = shared.pill_teller("waiting", "window"),
-			value = shared.text,
-			atoms = shared.atoms,
-			placeholder = ui.t("chat.composer.placeholder"),
-			expanded = shown_new,
-			snap = snap,
-			menus_below = shown_new,
 			running = running,
 			access = access,
 			access_auto = function(): boolean
@@ -1355,6 +1339,67 @@ local function Composer(): Node
 		}
 	end
 
+	local function composer(): Node
+		local props: any = {
+			on_sizes = function(sizes: ds.ComposerSizes)
+				composer_sizes:set(sizes)
+				if sizes.context == snap:peek() and sizes.ready and not sizes.settling then
+					place_snap:set(false)
+				end
+				if math.abs(shared.dock_h:peek() - sizes.presented) > 0.01 then
+					shared.dock_h:set(sizes.presented)
+				end
+				if math.abs(shared.dock_target:peek() - sizes.target) > 0.01 then
+					shared.dock_target:set(sizes.target)
+				end
+			end,
+			keep = "chat",
+			toolbar_id = "composer-toolbar",
+			open_model = shared.open_model,
+			model_open = model_open,
+			tray = TRAY,
+			aside = function(): number?
+				return shared.pill_width_of("jump", shared.at_foot:get()):get()
+			end,
+			on_pill_width = shared.pill_teller("waiting", "window"),
+			value = shared.text,
+			atoms = shared.atoms,
+			placeholder = ui.t("chat.composer.placeholder"),
+			expanded = shown_new,
+			snap = snap,
+			menus_below = shown_new,
+			on_escape = store.escape,
+			send_with = function(): string
+				return prefs.send_with:get()
+			end,
+			over_art = function(): boolean
+				return shown_new() and art.showing:get()
+			end,
+			drop_overlay = false,
+			focus = shared.focus,
+		}
+		for key, value in controls() do props[key] = value end
+		if jcode then
+			local state = ui.shared("astra", {} :: any)
+			local function action()
+				return require("@app/screens/shell/jcode").in_chat(session_id)
+			end
+			return ui.show(function()
+				return state:get().managed == true
+			end, function()
+				return require("@app/screens/chat/managed")(state, action())
+			end, function()
+				return ui.presence(props.composer_key, function(key)
+					local dock = if key == "draft" then table.clone(props) else props.edit_props()
+					dock.on_sizes, dock.snap, dock.send_with = props.on_sizes, props.snap, props.send_with
+					dock.draft_preview = ui.column { w_full = true, action(), dock.draft_preview }
+					return ds.Composer(dock)
+				end)
+			end)
+		end
+		return ds.Composer(props)
+	end
+
 	local page = ui.ref()
 	local page_h = ui.state("chat_page_h", 0)
 	local composer_zone = shared.drop_zone("composer")
@@ -1380,7 +1425,7 @@ local function Composer(): Node
 		return if sizes then sizes.presented else shared.dock_h:get()
 	end
 	local function target_y(): number
-		if not new_chat() then
+		if not floating() then
 			return 0
 		end
 		local h = page.height or 0
@@ -1425,7 +1470,7 @@ local function Composer(): Node
 	end)
 	ui.effect(function()
 		local y = target_y()
-		local nc = new_chat()
+		local nc = floating()
 		local switched = was_new ~= nil and nc ~= was_new
 		was_new = nc
 		local sent = switched and not nc and slide_to ~= nil
@@ -1472,7 +1517,7 @@ local function Composer(): Node
 		local now = route.chat:get().session
 		if now ~= chat_was then
 			chat_was = now
-			if slide_to ~= nil and now == slide_to then
+			if slide_to ~= nil and (now == slide_to or (jcode and now ~= nil)) then
 				place_snap:set(false)
 				return
 			end
@@ -1505,16 +1550,16 @@ local function Composer(): Node
 			left = 0,
 			right = 0,
 			top = function(): any
-				return if new_chat() then "50%" else nil
+				return if floating() then "50%" else nil
 			end,
 			bottom = function(): any
-				return if new_chat() then nil else FOOT
+				return if floating() then nil else FOOT
 			end,
 			px = require("@app/screens/chat/dock").SIDES,
 			justify = "center",
 			id = "chat-composer-dock",
 			y = function(): number
-				if not new_chat() then
+				if not floating() then
 					return place:get()
 				end
 				local tall = presented_height()
@@ -1533,7 +1578,8 @@ local function Composer(): Node
 				pointer_events = "auto",
 				max_w = ui.spring(
 					ui.computed(function(): number
-						return prefs.conversation_width:get()
+						local width = prefs.conversation_width:get()
+						return if ask and ask.expanded:get() then math.max(width, 904) else width
 					end),
 					DOCK
 				),

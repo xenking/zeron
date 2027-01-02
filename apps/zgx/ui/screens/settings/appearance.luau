@@ -15,6 +15,7 @@ local themes = require("@app/screens/themes/state")
 local route = require("@app/screens/shell/route")
 
 local M = {}
+local jcode = ui.shared("jcode", false):peek()
 
 M.ID = "appearance"
 M.TITLE = "Appearance"
@@ -260,7 +261,7 @@ local function theme_row(kind: string): Node
 		end
 	end)
 	local function label(): string
-		local key = if appearance.scheme:get() == "system" then kind else "one"
+		local key = if jcode or appearance.scheme:get() == "system" then kind else "one"
 		return ui.t(`settings.appearance.theme.{key}`):get()
 	end
 	return row(`theme_{kind}`, {
@@ -274,6 +275,9 @@ local function theme_row(kind: string): Node
 			end,
 			options = function(): { any }
 				local out = {}
+				if jcode then
+					table.insert(out, { value = "zeron-dark", label = "Zeron", group = ui.t(GROUPS.builtin):get() })
+				end
 				for _, e in themes.entries:get() do
 					for _, id in e.variants do
 						local p = themes.palette(id)
@@ -290,6 +294,10 @@ local function theme_row(kind: string): Node
 end
 
 local function theme_rows(): Node
+	if jcode then
+		-- Light always uses Zeron. The dark slot also follows system changes.
+		return theme_row("dark")
+	end
 	local scheme = appearance.scheme
 	return ui.column {
 		w_full = true,
@@ -389,7 +397,7 @@ function M.view(): Node
 					control = ds.Select {
 						value = ds.look.text_size,
 						name = ui.t("settings.appearance.text_size.label"),
-						w = 132,
+						w = 162,
 						options = function(): { any }
 							local out = {}
 							for _, n in ds.look.TEXT_SIZES do

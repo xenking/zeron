@@ -2,8 +2,8 @@
 
 The compact and expanded composers use the same `ds.Composer` component and
 retain the same textarea while changing mode. The component owns text sizing
-and internal geometry; the chat screen owns placement on the page. Main-chat,
-side-chat and v2 consumers share the sizing contract.
+and internal geometry; the chat screen owns placement on the page. Main chat and
+side chat share the sizing contract.
 
 ## Structure and ownership
 
@@ -216,37 +216,17 @@ layout. The rest height and context settlement use no fixed waiting window.
 
 ## Verification and visual diagnostics
 
-Run from the repository root:
+From the repository root, run the shared Luau tests and the native window
+tests. The latter render synthetic conversations through the macOS host.
 
 ```sh
-cargo test --locked --manifest-path apps/zgx/Cargo.toml --bin zeron-zgx composer
-cargo test --locked --manifest-path apps/zgx/Cargo.toml --bin zeron-zgx zeron_v2
+scripts/ci/test-zgx.sh tests
+export ASTRA_TEST_RENDER="$(mktemp -d)"
+scripts/ci/test-zgx.sh ui
+open "$ASTRA_TEST_RENDER"
 ```
 
-The tests cover mode boundaries, headers, metrics/IME, interruption, context
-revisions, cleanup, editor identity/focus/selection, max-height scrolling,
-dictation layout, theme/transparency and logical resize/zoom reflow. Route-motion
-checks compare against a second, reduced-motion shell. Set
-`ZERON_ZGX_COMPOSER_TRACE=1` and use `-- --nocapture` to retain per-frame traces.
-
-For a local visual check, build the development binary (beta omits the fixture
-CLI) and run the isolated composer preview:
-
-```sh
-cargo build --locked --manifest-path apps/zgx/Cargo.toml --bin zeron-zgx
-python3 apps/zgx/scripts/composer_frames.py --binary apps/zgx/target/debug/zeron-zgx --output .personal/composer/normal
-python3 apps/zgx/scripts/composer_frames.py --binary apps/zgx/target/debug/zeron-zgx --output .personal/composer/damage --damage-check
-```
-
-The Linux runner needs Python, Xvfb, xdotool and ffmpeg. It records real frames,
-input timing, text-region ink counts and partial/full repaint diagnostics.
-The region check can detect whole-region disappearance but can miss local
-clipping or missing glyphs. Diagnostic repaints alter timing, so always retain
-a separate normal run. On macOS, compare native caret behavior separately with
-`ZGX_NATIVE_CARET=0`; record build/platform, window size, zoom, theme,
-transparency, display scale/refresh rate and the exact input sequence.
-
-The reported intermittent glitch has not been established as reproduced or
-fixed. Headless geometry and Linux captures do not verify macOS/Windows
-presentation, native IME or device-scale rendering. Existing broader-suite
-failures should be assessed separately from these composer checks.
+Check wrapping and keyboard focus across queue edits, multiline input,
+attachments and compact questions. Verify that choosing a delivery mode
+keeps the draft intact. Queue waits for completion. Steer delivers at the
+next safe point. Interrupt stops the current turn and sends the new message.

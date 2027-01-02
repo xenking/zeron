@@ -179,6 +179,11 @@ function M.panel_opened(was_open: boolean)
 		return
 	end
 	sidebar_kept:set(nil)
+	if view.inspecting() then
+		-- Keep a just-opened inspector visible if the window narrows later.
+		M.record("right")
+		return
+	end
 	promote("right")
 end
 

@@ -13,6 +13,7 @@ local cargo = require("@self/composer_cargo")
 local locale = require("@self/locale")
 local Grid = require("@self/grid")
 local SelectionMenu = require("@self/selection_menu")
+local Resize = require("@self/resize_edge")
 
 local M = {}
 
@@ -129,16 +130,46 @@ local function edge_fades(offset: State<number>, over: () -> number, depth: numb
 	end
 end
 
-local function folding(open: () -> boolean, cap: number, body: Node, key: string): Node
+local function folding(open: () -> boolean, cap: number, body: Node, key: string): (Node, Node)
 	local inner = ui.ref()
 	local offset = ui.use_state(0)
+	local edge = Resize.new {
+		id = "dock-resize",
+		label = "Resize tray",
+		min = 84,
+		initial = function() return cap end,
+		max = function() return Resize.maxHeight(92) end,
+		content = function() return inner.height or 0 end,
+		enabled = open,
+	}
 	local function want(): number
 		local h = inner.height or 0
 		if h <= 0 then
 			h = SEEN:get()[key] or 0
 		end
-		return math.min(h, cap)
+		return math.min(h, edge.limit())
 	end
+	-- Fold normally, but track a drag directly without remounting the scroll view.
+	local target = ui.computed(function(): number
+		return if open() then want() else 1
+	end)
+	local height = ui.use_state(target:peek())
+	local moving: any = nil
+	ui.effect(function()
+		local h = target:get()
+		if moving then
+			moving:cancel()
+			moving = nil
+		end
+		if edge.dragging() then
+			height:set(h)
+		elseif h ~= height:peek() then
+			moving = anime.animate(height, motion.params({ value = h, duration = FOLD_MS, ease = FOLD.ease }))
+		end
+	end)
+	ui.on_cleanup(function()
+		if moving then moving:cancel() end
+	end)
 	local laid = ui.use_state(open())
 	local leaving: (() -> ())? = nil
 	ui.effect(function()
@@ -159,13 +190,12 @@ local function folding(open: () -> boolean, cap: number, body: Node, key: string
 		w_full = true,
 		shrink = 0,
 		overflow = "hidden",
-		h = ui.tween(ui.computed(function(): number
-			return if open() then want() else 1
-		end), FOLD),
+		h = function() return height:get() end,
 		opacity = ui.tween(ui.computed(function(): number
 			return if open() then 1 else 0
 		end), { duration = 180 }),
 		ui.scroll {
+			id = "dock-scroll",
 			w_full = true,
 			grow = 1,
 			min_h = 1,
@@ -189,7 +219,7 @@ local function folding(open: () -> boolean, cap: number, body: Node, key: string
 				body,
 			},
 		},
-	}
+	}, edge.handle
 end
 
 type Tab = {
@@ -462,11 +492,12 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 		}
 	end
 	bodies.none = ui.div {}
-	local body = folding(is_open, geometry.body, ui.switch(function(): string
+	local body, handle = folding(is_open, geometry.body, ui.switch(function(): string
 		return current() or "none"
 	end, bodies), "deck")
 
 	local top = ui.column {
+		relative = true,
 		w_full = true,
 		shrink = 0,
 		hidden = function(): boolean
@@ -500,6 +531,7 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 				return if is_open() then 1 else 0
 			end), { duration = 180 }),
 		},
+		handle,
 	}
 
 	local pill_w = ui.use_state(0)

@@ -3,6 +3,8 @@ package sh.zeron.android.ui
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -46,7 +48,7 @@ fun SignInScreen(model: AppModel) {
     val error by model.signInError.collectAsState()
     val orgs by model.orgChoice.collectAsState()
     Column(
-        Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 28.dp),
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 28.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -66,8 +68,16 @@ fun SignInScreen(model: AppModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(48.dp))
+        Spacer(Modifier.height(32.dp))
         Button(
+            onClick = { model.jcodeOpen.value = true },
+            modifier = Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight),
+            shapes = ButtonDefaults.shapes(),
+        ) {
+            Text("Connect to Jcode", style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
+        }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
             onClick = {
                 val url = model.beginSignIn()
                 CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, Uri.parse(url))
@@ -76,7 +86,7 @@ fun SignInScreen(model: AppModel) {
             shapes = ButtonDefaults.shapes(),
             contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
         ) {
-            Text("Sign in", style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
+            Text("Sign in to Zeron", style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
         }
         Spacer(Modifier.height(12.dp))
         OutlinedButton(

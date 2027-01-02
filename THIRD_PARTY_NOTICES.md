@@ -1,5 +1,16 @@
 # Third-party notices
 
+The macOS Jcode fork incorporates the OpenRig client and citation display
+logic from [Jcode Desktop](https://github.com/xenking/jcode-desktop/tree/740849bcf3bc28f37e697d22ee303854e0c0de29)
+under its MIT license. The license text is included in
+`apps/zgx/astra/JCODE-DESKTOP-LICENSE`. Both apps use the same
+OpenRig client, pinned by Git revision in the package manifest.
+
+The macOS fork uses the MIT-licensed ZGX terminal renderer. Its
+`zgx-alacritty-terminal` and `zgx-vte` dependencies are distributed under
+the Apache License, Version 2.0, reproduced below. The ZGX license is
+included in `apps/zgx/astra/ZGX-LICENSE`.
+
 Zeron bundles the following syntax-highlighting components. Unless noted otherwise, their parsers and queries are consumed from the pinned Rust crates listed in `Cargo.lock`. The Kotlin highlight query is maintained as Zeron source code and is not attributed to the grammar crate.
 
 | Component | Version | License | Source |

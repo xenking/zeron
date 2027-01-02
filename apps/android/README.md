@@ -10,15 +10,65 @@ The UI is Material 3 Expressive (`MaterialExpressiveTheme`, expressive motion,
 flexible app bars, shape-morphing loading indicators, connected button groups,
 segmented lists) themed with Zeron's own palette and Geist type.
 
+## Direct Jcode sessions
+
+The fork installs as `sh.zeron.android.jcode` alongside the stock app.
+**Connect to Jcode** on the sign-in screen or in Settings opens a native client.
+The project, model providers and tool execution stay on your Jcode host.
+Mesh sign-in and demo mode remain separate.
+
+### Iroh
+
+1. Open **Connect to Jcode → Iroh** and copy the phone's public endpoint ID.
+2. On the intended host, use the same Jcode home as the server. Authorize
+   only your own trusted device with `jcode iroh allow PHONE_ENDPOINT_ID android --role owner-device`.
+   This grants owner access. Revoke it with `jcode iroh revoke PHONE_ENDPOINT_ID`.
+3. If needed, enable `[iroh]` with `enabled = true` in the host's Jcode
+   config.toml and restart the daemon when no turns are running.
+4. Paste the host ID from `jcode iroh identity` or the daemon's Iroh ticket
+   into the Android client and connect. The startup ticket includes addresses
+   and is useful when ID lookup is unavailable. Keep the ticket private.
+
+### SSH
+
+Choose **SSH**, register the phone's public key for the intended SSH account,
+and supply the server IP, port, login and the full OpenSSH public host key
+from a trusted source. The client requires a matching host key. The remote
+account needs `jcode` on its non-interactive PATH for `jcode api --stdio`.
+Remove the corresponding public key from authorized_keys to revoke access.
+Each transport has a separate device key in the app's no-backup directory.
+Uninstalling the app or clearing its data requires pairing again.
+
+### Acceptance checks
+
+Use a disposable host with two chats. Confirm an unapproved Iroh identity
+and a wrong SSH host key are rejected. Create a chat in a project, send text
+and a picture, open the image, then disconnect. Reopen the same chat through
+the other transport and compare the history. Switch between the two chats
+and verify that drafts and messages remain separate. Open a file from the
+project. Exercise the queue and decisions against a host that supports them.
+Try a diff, stage and unstage a file, edit a text file and attempt to save after a
+concurrent change. Verify the phone preserves both versions. Check provider limits,
+model choices and skills against the same host in Desktop. Only a verified owner
+connection can use workspace features enabled by the host.
+
+The phone runs a native client. Commands, Git and model calls execute on the host.
+Use Desktop for the terminal, branch switching, OpenRig, applets and owner-only
+approvals. A debug install and a distribution APK have different signing keys.
+Keep any unsent drafts before replacing a debug install. Pair the device again
+after uninstalling.
+
 ## Build & run
 
 Requires JDK 21, the Android SDK (platform 37, NDK 29.0.14206865), and Rust
-with `cargo install cargo-ndk` and
+with `justrust`, `cargo-ndk`, `rsvg-convert` and
 `rustup target add aarch64-linux-android x86_64-linux-android`.
 
 ```sh
 cd apps/android
-./gradlew :app:installDebug
+ZERON_ANDROID_ABIS=arm64-v8a ./gradlew :app:assembleDebug :app:testDebugUnitTest
+# Optional install on a connected test device
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 The `buildCore` task runs `scripts/android/build-core.sh`, which builds
@@ -29,58 +79,24 @@ iterating on Kotlin; `ZERON_ANDROID_ABIS=arm64-v8a` builds one ABI.
 (needs `rsvg-convert`). The Geist fonts are read straight from the iOS app's
 `Fonts/` folder, so both platforms measure and draw the same bytes.
 
-## Releases
+Set `ANDROID_NDK_HOME` to use an installed NDK instead of the default.
+The arm64 build was also tested with JDK 17 and NDK 27.2.12479018.
+The native build uses the pinned Jcode SDK and UniFFI generator. An existing
+matching workspace generator may be supplied via `ZERON_BINDGEN`.
 
-`.github/workflows/android.yml` (run by `ci.yml`) builds a release APK and
-Google Play App Bundle (`.aab`, arm64, the core at the `mobile-dist` profile)
-whenever the app or the Rust core changes: pull requests that touch the app or
-the mobile core (or carry the `ci:full` label) get it as workflow artifacts,
-and pushes to `main` publish the APK to
-`zeron.sh/releases/zeron-android-arm64.apk` — the website's Android download —
-with a copy per build (`zeron-<version>-<build>-android-arm64.apk`) and `.sha256`s.
+## Release signing
 
-The version is the workspace's (`Cargo.toml`); the build number grows with each
-run. Publishing needs the upload key in repository secrets
-(`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
-`ANDROID_KEY_PASSWORD`) so each build installs over the last; without them the
-APK is debug-signed and not published. Locally, `ZERON_ANDROID_KEYSTORE` (and
-the three variables beside it) signs `assembleRelease` the same way.
+The Android build uses the version and build number in
+`apps/zgx/astra/Cargo.toml`. Keep the same signing identity across releases.
+Only a debug build uses the debug key. A release without signing credentials
+produces an unsigned APK for a separate signing step.
 
-### Google Play testing
-
-Every Android workflow run also saves an `android-aab` artifact (bundle and
-SHA-256 checksum, retained for 90 days). Builds from `main` or a manual run use
-the release key; pull requests use a debug key and cannot upload to Play.
-The APK and bundle share the same version code, `1000 + GITHUB_RUN_NUMBER`.
-Start a **new run**, rather than rerunning an uploaded build, to get a new code.
-
-For the first release, download `android-aab` from Actions and upload the `.aab`
-in Play Console → Test and release → Testing → Open testing. Complete the app's
-required declarations, signing setup, and review before opening the test.
-
-To enable subsequent automatic uploads:
-
-1. Enable the Google Play Android Developer API in a Google Cloud project.
-2. Create a service account and grant it access to **Zeron only** in Play Console
-   → Users and permissions, with app read access and permission to release to
-   testing tracks. It does not need production, financial, or account admin access.
-3. Store its JSON key in the repository secret `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`.
-4. Set repository variable `PLAY_UPLOAD_ENABLED=true`. Pushes to `main` that
-   trigger the Android workflow will then upload the signed bundle to open testing
-   (`beta`). `PLAY_TRACK=internal` selects internal testing instead.
-5. The default `PLAY_RELEASE_STATUS=draft` leaves the uploaded release ready in
-   Console. Once the app's initial setup/review is complete, set it to `completed`
-   to roll future uploads out to testers, subject to Google's review.
-
-For a manual build/upload, run **Android** on `main`, check `upload_play`, and
-choose `beta` (open testing) or `internal`, plus `draft` or `completed`.
-Manual runs leave the website download unchanged. Only testing tracks are
-accepted; this workflow does not release to production.
-
-The Play upload job is serialized. Avoid editing a release in Console during
-an upload. If Play rejects a release, the signed artifact remains downloadable
-and the workflow reports the error. Missing credentials never fall back to a
-debug-signed Play upload.
+Run `ZERON_ANDROID_ABIS=arm64-v8a ZERON_ANDROID_PROFILE=mobile-dist ./gradlew :app:assembleRelease`
+from this directory. For Gradle signing provide `ZERON_ANDROID_KEYSTORE`,
+`ZERON_ANDROID_KEYSTORE_PASSWORD`, `ZERON_ANDROID_KEY_ALIAS` and
+`ZERON_ANDROID_KEY_PASSWORD` through your secret store. Verify the release
+certificate with `apksigner verify --verbose --print-certs` before publishing
+the APK and SHA-256 checksum to the Zeron Jcode GitHub release.
 
 ## Layout
 

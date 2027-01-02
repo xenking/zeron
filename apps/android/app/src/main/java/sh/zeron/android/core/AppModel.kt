@@ -91,6 +91,7 @@ class AppModel(private val app: Application) {
         sh.zeron.android.voice.VoiceController(app, client, workspace)
     }
 
+    val jcodeOpen = MutableStateFlow(false)
     private val _client = MutableStateFlow<CoreClient?>(null)
     val client: StateFlow<CoreClient?> = _client.asStateFlow()
 

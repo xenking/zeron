@@ -77,7 +77,11 @@ fun ZeronRoot(model: AppModel) {
     ZeronTheme(appearance) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             val client by model.client.collectAsState()
-            Box(Modifier.fillMaxSize()) {
+            val direct by model.jcodeOpen.collectAsState()
+            if (direct) {
+                RequestLocalNetworkOnce(model, true)
+                JcodeWorkspace { model.jcodeOpen.value = false }
+            } else Box(Modifier.fillMaxSize()) {
                 AnimatedContent(client != null, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "root") { signedIn ->
                     if (signedIn) MainNav(model) else SignInScreen(model)
                 }

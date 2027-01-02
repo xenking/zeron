@@ -1,0 +1,7 @@
+Choose when to send a message. Steer guides the next step, Queue waits for the turn to finish, and Interrupt stops the turn and sends immediately. Edit pending messages in the composer without losing your draft.
+
+Start a chat in a project, review local changes before sending and open files from replies. Full chat keeps intermediate replies visible. Clean chat shows one live activity indicator, folds the work and keeps the result.
+
+See skill suggestions above the composer, check account limits in the model picker and follow the active event during timeline replay at up to 25×.
+
+Connect from the native Android ARM64 app over SSH or Iroh. Review changes, edit files and manage conversations on your Jcode host.

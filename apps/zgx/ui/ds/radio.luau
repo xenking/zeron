@@ -1,6 +1,6 @@
 local control = require("@self/control")
 
-export type Option = { value: any, label: string | Message, description: (string | Message)?, disabled: boolean? }
+export type Option = { id: string?, value: any, label: string | Message, description: (string | Message)?, disabled: boolean? }
 export type Props = {
 	value: State<any>,
 	options: { Option },
@@ -19,6 +19,7 @@ local Radio = ui.component(function(props: { option: Option, value: State<any>, 
 		return props.value:get() == option.value
 	end
 	return ui.row {
+		id = option.id,
 		role = "radio",
 		checked = chosen,
 		label = option.label,

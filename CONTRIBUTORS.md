@@ -30,30 +30,16 @@ sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
 
 (Add `mesa-vulkan-drivers` if you run GPU visual tests without a hardware GPU.)
 
-**macOS** needs Xcode and **Zig 0.16** (`brew install zig@0.16`, used to build
-Ghostty for the panel's terminals in `apps/zgx`; cached in
-`~/Library/Caches/zgx-ghostty` after the first build). **Windows** is covered in
-[docs/reference/windows-development.md](docs/reference/windows-development.md).
+**macOS** requires an Apple silicon Mac and Xcode, including actool.
+The [Windows notes](docs/reference/windows-development.md) cover the standalone CLI.
 
-### Running the desktop app (`apps/zgx`)
+### Running Zeron Jcode
 
-The shipping desktop app lives in [`apps/zgx`](apps/zgx/README.md) (its own
-Cargo workspace) and talks to `zeron-engine` built from the root workspace:
-
-```sh
-cargo build -p zeron --bin zeron-engine
-cd apps/zgx
-cargo run --release              # intro / onboarding / main window
-cargo run --release -- main      # straight to the main window
-cargo run --release -- gallery   # design-system workbench (light + dark)
-```
-
-Edits under `apps/zgx/ui/` hot-reload in place without rebuilding Rust.
-Dev builds default to the staging engine (`~/.zeron-staging`, port `27871`) and
-refuse the production data dir and port so they never touch your installed
-Zeron. Override with `ZERON_ZGX_ENGINE_PORT`, `ZERON_ZGX_ENGINE_DATA`, and
-`ZERON_ZGX_ENGINE_HOME` for a throwaway engine (see
-[`apps/zgx/README.md`](apps/zgx/README.md)).
+Use the [desktop guide](apps/zgx/astra/README.md) to build the app, connect
+to a Jcode server and choose an isolated profile. Run
+`scripts/package-zgx-macos.sh` from the root to produce a local app.
+The [Android guide](apps/android/README.md) covers native ARM64 builds,
+pairing and the scope of direct sessions.
 
 ### Running the engine or headless CLI (`apps/zeron`)
 
@@ -61,16 +47,15 @@ An installed daemon holds the default data directory and IPC port. Give a
 standalone engine or headless CLI run its own so the two never share state:
 
 ```sh
-ZERON_DATA_DIR=~/.zeron-dev ZERON_IPC_PORT=27700 cargo run -p zeron --bin zeron-engine
+ZERON_DATA_DIR=~/.zeron-dev ZERON_IPC_PORT=27700 justrust run -p zeron --bin zeron-engine
 # Or via the CLI binary (`apps/zeron` opens no window; use `apps/zgx` for desktop):
-ZERON_DATA_DIR=~/.zeron-dev ZERON_IPC_PORT=27700 cargo run -p zeron -- headless
+ZERON_DATA_DIR=~/.zeron-dev ZERON_IPC_PORT=27700 justrust run -p zeron -- headless
 ```
 
 Useful knobs for exercising the UI without a real agent or account:
 
 | Variable | Effect |
 | --- | --- |
-| `ZERON_ZGX_MOCK=1` | Offers the engine's mock agent in `apps/zgx`'s model picker |
 | `ZERON_HARNESS=mock` | Offers the mock harness on the engine, streaming canned turns |
 | `ZERON_MOCK_SUBAGENT=1` | Mock turns spawn subagents |
 | `ZERON_MOCK_THINKING=1` | Mock turns include markdown-heavy thinking |
@@ -79,36 +64,28 @@ Useful knobs for exercising the UI without a real agent or account:
 
 ## Tests
 
-Run the suites for the areas you touched before opening a PR. These mirror CI:
+From the repository root, run the suites for the clients you touched.
 
 ```sh
-# ZGX desktop app (Rust host unit tests, integration tests, and Luau UI tests):
+python3 scripts/ci/check-astra.py
 scripts/ci/test-zgx.sh rust
 scripts/ci/test-zgx.sh tests
-scripts/ci/test-zgx.sh ui        # requires `zgx` CLI; see apps/zgx/README.md
-
-# Root workspace crates:
-cargo test --locked -p zeron-engine --lib
-cargo test --locked -p zeron-harness            # includes tests/ fixtures, not just --lib
-cargo test --locked -p zeron-sync --lib
-cargo test --locked -p zeron-preview
+scripts/ci/test-zgx.sh ui
+justrust test --locked -p zeron-engine --lib
+justrust test --locked -p zeron-mcp --lib
+justrust test --locked -p zeron-harness
+justrust test --locked -p zeron-sync --lib
+justrust test --locked -p zeron-preview
 ```
 
-- CI does not cover every crate on every platform. For engine, harness, and sync
-  changes, the local suite is the gate, so say in the PR what you ran.
-- Every bug fix comes with a test that fails without the fix. Every behavior
-  change updates or adds the tests that pin it.
-- Tests must be deterministic and offline: no real network, no real agent
-  CLIs, no reliance on your home directory. Use the in-memory RPC client,
-  fixtures under `tests/`, and temp dirs.
-- A catalog or protocol change often touches both `--lib` tests and
-  integration fixtures under `crates/*/tests/`. Run the whole crate.
+Use isolated temporary directories and synthetic conversations. A protocol
+change may also affect integration fixtures under `crates/*/tests/`.
 
 ## Code
 
 - Match the surrounding code: its naming, its idioms, and its comment density.
   Comments explain *why*, not what.
-- `cargo clippy --all-targets` should introduce no new warnings in code you
+- `justrust clippy --all-targets` should introduce no new warnings in code you
   touched.
 - Format only your own changes. Parts of the tree are not rustfmt-clean, and
   whole-file reformatting buries the real diff. Drop formatting-only hunks in
@@ -144,24 +121,13 @@ running an older engine. So:
 
 ## UI changes
 
-- Desktop UI work lives in `apps/zgx/ui/` (Luau) and `apps/zgx/src/` (Rust
-  host). Follow the design system rules and patterns in
-  [`apps/zgx/README.md`](apps/zgx/README.md): theme tokens only (no hard-coded
-  colors/spacing/radii), concentric corners, even container insets, and
-  in-place state updates (`ui.each`, live functions/states — never rebuild
-  subtrees on data change).
-- Reuse the app's existing `@ds` components and idioms exactly: rows, menus,
-  seams, hover treatments, empty states. Prototype new shared components in
-  `gallery` first. Run `zgx lint ui` and `zgx check ui` on Luau changes.
-- Do what the change calls for and nothing more. Unrequested restyling of
-  nearby UI gets reverted in review.
-- Check light and dark mode, frosted and opaque surfaces. Hover and selection
-  on glass lift toward white, never a dark wash.
-- Menus mark the selected row with a wash, not a check glyph. Dropdowns open
-  below their trigger.
-- The bundled Geist font lacks most exotic whitespace (em space, thin space,
-  and so on). Reserve space with characters it actually has.
-- Keep user-visible strings localized via `ui.t(...)` (`apps/zgx/docs/i18n.md`).
+Use [the shared design system](apps/zgx/README.md) for Luau components.
+Keep actions near their source. Check keyboard and pointer interactions,
+wrapping, focus and scroll position in both chat modes. Use an isolated
+profile and synthetic messages for visual tests. Attach captures from
+`ASTRA_TEST_RENDER` for changes that affect placement or rendering.
+The [native host](apps/zgx/astra/src/) owns platform commands and event
+routing. Android uses Compose with the shared Rust mobile core.
 
 ## Pull requests
 

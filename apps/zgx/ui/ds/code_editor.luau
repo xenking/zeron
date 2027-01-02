@@ -29,7 +29,10 @@ export type Props = {
 	line_numbers: boolean?,
 	wrap: (boolean | State<boolean>)?,
 	on_save: ((text: string) -> ())?,
+	defer_save: boolean?,
 	reveal: State<any>?,
+	guide: (() -> any?)?,
+	on_dismiss_guide: ((id: string) -> ())?,
 	find_open: State<boolean>?,
 	status: boolean?,
 	folding: boolean?,
@@ -81,7 +84,10 @@ local OWN = {
 	line_numbers = true,
 	wrap = true,
 	on_save = true,
+	defer_save = true,
 	reveal = true,
+	guide = true,
+	on_dismiss_guide = true,
 	find_open = true,
 	status = true,
 	folding = true,
@@ -522,6 +528,81 @@ end
 local function glyph_button(key: string, icon: Icon.Name | () -> Icon.Name, run: () -> (), disabled: (() -> boolean)?): Node
 	local button: IconButtonModule.Props = { icon = icon, label = locale.t(key), tooltip = locale.s(key), size = "sm", tooltip_side = "bottom", disabled = disabled, on_click = run }
 	return IconButton(button)
+end
+
+-- A guided range uses the same virtualized rows as the gutter. In
+-- particular, wraps have the same line number and comments are spacers.
+local function guide_rows(props: Props, view: View.CodeView, built: State<number>,
+	placed: State<any>, height: number): Node
+	return ui.canvas {
+		absolute = true, left = 0, right = 0, pointer_events = "none",
+		top = function() return placed:get().row * height end,
+		h = function() return math.max(1, placed:get().count) * height end,
+		draw = function(c, width)
+			built:get()
+			local h = (props.guide :: any)()
+			local win = view.win
+			if not h or not win or (props.dirty and props.dirty:get()) then return end
+			for k, row in win.rows do
+				if not row.spacer and row.line >= h.start and row.line <= h["end"] then
+					c:rect(0, (k - 1) * height, width, height, "$zeron.editor.reveal")
+					c:rect(0, (k - 1) * height, 2, height, "$accent")
+				end
+			end
+		end,
+	}
+end
+
+local function guide_bar(props: Props, room: State<any>, built: State<number>, view: View.CodeView, jump: (any) -> ()): Node
+	local guide = props.guide :: () -> any?
+	local seen: string? = nil
+	local function edited(): boolean
+		return props.dirty ~= nil and props.dirty:get()
+	end
+	ui.effect(function()
+		local h = guide()
+		if not h or h.id == seen or room:get().h <= 0 then return end
+		built:get()
+		if not view.win or h.start < 1 or h["end"] > view.n or edited() then return end
+		ui.after(0, function()
+			local active = guide()
+			if active and active.id == h.id and seen ~= h.id and not edited() then
+				seen = h.id
+				jump(active)
+			end
+		end)
+	end)
+	return ui.show(function() return guide() ~= nil end, function()
+		return ui.row {
+			id = "code-guide", w_full = true, shrink = 0, gap = "$space.1", items = "center",
+			pl = "$space.3", pr = "$space.1", py = "$space.1",
+			border_sides = { 0, 0, 1, 0 }, border_color = "$border.subtle",
+			ui.text { function()
+				local h = guide()
+				if not h then return "" end
+				local range = if h.start == h["end"] then "Line " .. h.start else "Lines " .. h.start .. "–" .. h["end"]
+				return range .. (if edited() then " · Unsaved edits" else " · Jcode")
+			end, literal = true, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm", color = "$text.secondary" },
+			Button { "Jump", id = "code-guide-jump", tone = "ghost", size = "sm",
+				disabled = edited, on_click = function()
+					local h = guide()
+					if h and not edited() then jump(h) end
+				end },
+			if props.on_add_block then IconButton {
+				id = "code-guide-comment", icon = "chat-add", label = "Comment on this line",
+				tooltip = "Comment on this line", size = "sm", tone = "quiet", disabled = edited,
+				on_click = function()
+					local h = guide()
+					if h and not edited() and props.on_add_block then props.on_add_block(h.start) end
+				end,
+			} else nil,
+			IconButton { id = "code-guide-dismiss", icon = "close", label = "Dismiss highlight",
+				tooltip = "Dismiss highlight", size = "sm", tone = "quiet", on_click = function()
+					local h = guide()
+					if h and props.on_dismiss_guide then props.on_dismiss_guide(h.id) end
+				end },
+		}
+	end)
 end
 
 return ui.component(function(props: Props): Node
@@ -1139,7 +1220,7 @@ return ui.component(function(props: Props): Node
 			saved = saved_state:get()
 		end
 		ui.batch(function()
-			if not readonly then
+			if not readonly or props.defer_save then
 				dirty:set(t ~= saved)
 			end
 			revision:set(revision:peek() + 1)
@@ -1386,6 +1467,9 @@ return ui.component(function(props: Props): Node
 		if props.on_save then
 			props.on_save(t)
 		end
+		-- A remote or asynchronous save remains dirty until the owner
+		-- confirms the exact stored text through the saved state.
+		if props.defer_save then return end
 		saved = t
 		if saved_state then
 			saved_state:set(t)
@@ -2707,6 +2791,7 @@ return ui.component(function(props: Props): Node
 					end
 				end,
 				theme_watch(),
+				if props.guide then guide_rows(props, view, built, placed, LINE) else nil,
 				gutter(),
 				ui.div {
 					absolute = true,
@@ -3133,6 +3218,14 @@ return ui.component(function(props: Props): Node
 			h_full = true,
 			ui.show(find_open, find_bar),
 			ui.show(goto_open, goto_bar),
+			if props.guide then guide_bar(props, room, built, view, function(h)
+				if h.start < 1 or h["end"] > view.n then return end
+				holding = nil
+				hx:set(0)
+				-- Backwards selection keeps the first line centered, including
+				-- when the end of a long range is outside the visible window.
+				place(view:line_end(h["end"]), view:line_start(h.start), true)
+			end) else nil,
 			ContextMenu {
 				items = menu,
 				grow = 1,

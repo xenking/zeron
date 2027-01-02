@@ -2,7 +2,7 @@
 
 local M = {}
 
-export type Target = { chat: string?, space: string?, device: string?, root: string? }
+export type Target = { chat: string?, space: string?, device: string?, root: string?, owner: boolean? }
 
 export type Entry = {
 	name: string,
@@ -57,7 +57,7 @@ function M.read(target: Target, path: string): any
 	return ui.call("files.read", { target = target, path = path })
 end
 
-export type Write = { path: string, text: string, hash: string, checkout: string, encoding: string?, line_ending: string? }
+export type Write = { path: string, text: string, hash: string, checkout: string, encoding: string?, line_ending: string?, base: string? }
 function M.write(target: Target, request: Write): any
 	local arg: { [string]: any } = table.clone(request :: any)
 	arg.target = target

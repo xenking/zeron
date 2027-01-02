@@ -75,15 +75,18 @@ end
 local TITLE_H = 38
 local EXTRAS_BEFORE = "Zeron"
 
-M.add {
-	id = "archived",
-	title = "Archived",
-	icon = "archive-minimalistic",
-	group = "Workspace",
-	view = function(): Node
-		return require("@app/screens/settings/archived").view()
-	end,
-}
+-- Jcode lists archived sessions in the sidebar and has no local restore or delete.
+if not ui.shared("jcode", false):peek() then
+	M.add {
+		id = "archived",
+		title = "Archived",
+		icon = "archive-minimalistic",
+		group = "Workspace",
+		view = function(): Node
+			return require("@app/screens/settings/archived").view()
+		end,
+	}
+end
 
 local BACK = "::back"
 

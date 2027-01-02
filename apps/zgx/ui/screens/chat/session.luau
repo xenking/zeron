@@ -1,6 +1,7 @@
 -- A session's page: its conversation, virtualized (ds/transcript), a reply streaming into it in place, and room at its foot for the composer, which docks there (s
 
 local ds = require("@ds")
+local jcode = if ui.shared("jcode", false):peek() then require("@app/screens/chat/jcode") else nil
 local T = require("@ds/transcript")
 local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
@@ -17,6 +18,10 @@ local boundary = require("@app/screens/shell/boundary")
 
 local pictures = ReplyImages.for_session(function(): any
 	local s = store.session:get()
+	if s and jcode and s.state ~= "missing" then
+		if s.can_preview == false then return nil end
+		return { id = s.id, device = s.picture_owner, cwd = s.cwd }
+	end
 	return if s and s.state ~= "missing" then s else nil
 end)
 local sessions = require("@account/sessions")
@@ -25,8 +30,11 @@ local sent_pictures = ReplyImages.for_attachments(function(): any
 	if not s or s.state == "missing" then
 		return nil
 	end
+	if jcode then return { id = s.id, device = s.picture_owner } end
 	return { id = s.id, device = s.device, cwd = s.cwd, here = sessions.here:get() }
-end)
+end, if jcode then function(target, src)
+	return ui.call("astra.history_image", { token = target.device, session = target.chat, src = src })
+end else nil)
 
 export type Id = string | () -> string? | State<string?> | nil
 
@@ -79,7 +87,9 @@ end
 
 local function Session(id: Id?): Node
 	local which = resolve(id :: any)
-	local function open_link(target: string)
+	local list = if jcode then ui.ref() else nil
+	local first = if jcode then ui.use_state(nil :: string?) else nil
+	local function open_link(target: string, edit: boolean?)
 		local chat = string.match(target, "^zeron%-chat:([%w%-_]+)$")
 		if chat then
 			route.open_session(chat)
@@ -87,10 +97,32 @@ local function Session(id: Id?): Node
 		end
 		local s = store.session:peek()
 		local r = FileLinks.resolve(target, if s then s.cwd else nil)
-		local panel: any = boundary.load("@app/screens/panel")
 		local id = which()
+		if jcode and r and s and s.id == id then
+			local document = FileLinks.document(s, r)
+			if document then document("open") return end
+			if r.outside then
+				ds.toast.show { title = "File unavailable outside this session’s workspace", tone = "danger" }
+				return
+			end
+		end
+		local panel: any = boundary.load("@app/screens/panel")
 		if r and not r.outside and panel and panel.open_file and id then
-			(panel.open_file :: any)(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
+			local function editor()
+				(panel.open_file :: any)(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
+			end
+			if jcode then
+				local active = ui.shared("astra", {}):peek()
+				if not s or s.id ~= id or active.token ~= s.picture_owner or not active.j
+					or active.j.session_id ~= id or not active.j.online or active.managed then return end
+				local preview = require("@app/screens/chat/media_preview")
+				if not edit then
+					preview.project(s, r, editor)
+					return
+				end
+				preview.close()
+			end
+			editor()
 		end
 	end
 	ui.effect(function()
@@ -112,6 +144,7 @@ local function Session(id: Id?): Node
 	local entering: { id: string, at_end: boolean }? = nil
 	ui.effect(function()
 		local s = which()
+		if jcode and s then s = jcode.scroll_key(s) end
 		local left = shared.shown:peek()
 		if s and s ~= left then
 			ui.batch(function()
@@ -120,6 +153,7 @@ local function Session(id: Id?): Node
 					places[left] = shared.anchor:peek()
 				end
 				local back = places[s]
+				if jcode and back then back = jcode.restore_anchor(back) end
 				shared.places:set(places)
 				entering = { id = s, at_end = back == nil }
 				offset:set(T.PAST_END)
@@ -220,14 +254,20 @@ local function Session(id: Id?): Node
 					min_h = 0,
 					relative = true,
 					T.Transcript {
+						reply_action = if jcode then require("@app/screens/chat/swarm").actions else nil,
+						on_wheel = if jcode then require("@app/screens/chat/markers").wheel else nil,
+						ref = list,
 						measure = function(): number
 							return prefs.conversation_width:get() + 24
 						end,
-						side = 20,
+						side = if jcode then 32 else 20,
 						fade_lead = 12,
 						messages = store.messages,
 						offset = offset,
 						keep = shared.anchor,
+						first_visible = first,
+						visible_rows = if jcode then shared.visible else nil,
+						visible_refresh = if jcode then require("@app/screens/chat/markers").viewport else nil,
 						session = shared.shown,
 						was_at_end = function(id: string): boolean?
 							return if entering and entering.id == id then entering.at_end else nil
@@ -259,7 +299,7 @@ local function Session(id: Id?): Node
 								store.retry(s, message)
 							end
 						end,
-						on_attach = shared.attach_quote,
+						on_attach = if jcode then shared.mention else shared.attach_quote,
 						pictures = pictures,
 						sent_pictures = sent_pictures,
 						on_open_subagent = function(sub: any)
@@ -272,11 +312,13 @@ local function Session(id: Id?): Node
 						link_chip = LinkChips(function(): any
 							return store.session:peek()
 						end),
-						link_menu = LinkMenu(open_link, function(): any
+						link_menu = LinkMenu(function(target) open_link(target, true) end, function(): any
 							return store.session:peek()
 						end),
 						find = Find.marks(),
 					},
+					if first then require("@app/screens/chat/pinned_dictation")(first, list, room.foot) else nil,
+					if jcode then require("@app/screens/chat/markers").rail(which, list, room.foot) else nil,
 					Find.Bar(),
 				},
 			}

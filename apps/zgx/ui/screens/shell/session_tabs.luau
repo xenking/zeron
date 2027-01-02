@@ -6,16 +6,27 @@ local control = require("@ds/control")
 local SessionRow = require("@ds/session_row")
 local motion = require("@ds/motion")
 local TabStrip = require("@ds/tab_strip")
+local Tooltip = require("@ds/tooltip")
 local look = require("@app/screens/shell/project_look")
 local route = require("@app/screens/shell/route")
 local sessions = require("@account/sessions")
 local splits = require("@app/screens/shell/split")
 
 local M = {}
+local jcode = ui.shared("jcode",false):peek()
+local roles = if jcode then require("@app/screens/shell/roles") else nil
+local routes = if jcode then require("@app/screens/chat/routes") else nil
+local by_session = if jcode then ui.computed(function()
+	local rows = {}
+	for _, c in sessions.now:get().chats do rows[c.id] = c end
+	return rows
+end) else nil
 
 local TAB_H, SLOT, LABEL_MAX, TILE = 28, 20, 160, 20
+local TAB_INSET, STATUS_W = 4, 16
+local LABEL_FADE = if jcode then 9 else nil
 local SLIDE = { duration = 150, ease = "out(3)" }
-local FADE, FADE_RATE = 36, 12
+local FADE, FADE_RATE = if jcode then 12 else 36, 12
 local STACK = 3
 local FAN = { { x = 0, turn = -3 }, { x = 6, turn = 3 }, { x = 10, turn = 7 } }
 
@@ -27,6 +38,16 @@ local function tab_ref(id: string): any
 end
 
 local function chat_of(id: string): any
+    if jcode then
+        local t=splits.tab(id)
+        if t then
+            local session = t.session or t.catalog_session
+            local row = t.here and session and by_session:get()[session]
+            local status = roles.tab_status(t, row and row.status)
+            return {id=id,title=t.title,status=status}
+        end
+        return nil
+    end
 	for _, c in sessions.now:get().chats do
 		if c.id == id then
 			return c
@@ -67,6 +88,9 @@ end)
 
 local function stack_of(key: string): { string }
 	local peers = splits.panes(key)
+    if jcode and #peers == 1 then
+        return if chat_of(peers[1]) then peers else {}
+    end
 	local out: { string } = {}
 	for _, r in recent:get() do
 		if #out < STACK and table.find(peers, r) and chat_of(r) then
@@ -98,6 +122,19 @@ local function face(key: string): string
 	return stack_of(key)[1] or splits.panes(key)[1] or key
 end
 
+-- The sidebar shows a subset of a project's sessions. Keyboard navigation
+-- follows the actual tab strip, including unsent drafts and cold Iroh tabs.
+function M.step(by: number): boolean
+	if not jcode then return false end
+	local tabs = shown:peek()
+	if #tabs < 2 then return false end
+	local at = table.find(tabs, splits.current_key() or "")
+	local i = if at then (at - 1 + by) % #tabs + 1 elseif by > 0 then 1 else #tabs
+	require("@app/screens/rig").close()
+	splits.focus(face(tabs[i]))
+	return true
+end
+
 local function carried(payload: any): string?
 	if type(payload) ~= "table" or payload.session_tab then
 		return nil
@@ -106,7 +143,7 @@ local function carried(payload: any): string?
 end
 
 ui.effect(function()
-	local s = route.session:get()
+	local s = if jcode then chat_of(splits.focused:get()) else route.session:get()
 	if not s then
 		return
 	end
@@ -128,11 +165,12 @@ local function close(key: string)
 	local alone = #splits.panes(key) == 1
 	local was_showing = splits.current_key() == key
 	splits.close_tabs({ key })
+    if jcode then return end
 	if was_showing then
 		local after = shown:peek()
 		local next_key = if at and not alone then after[math.min(at, #after)] else nil
 		if next_key then
-			route.open_session(face(next_key))
+			splits.focus(face(next_key))
 		else
 			route.new_chat()
 		end
@@ -154,8 +192,9 @@ local function close_many(list: { string }, keep: string)
 	end
 	local was_showing = table.find(list, splits.current_key() or "") ~= nil
 	splits.close_tabs(list)
+    if jcode then return end
 	if was_showing then
-		route.open_session(face(keep))
+		splits.focus(face(keep))
 	end
 end
 
@@ -174,7 +213,39 @@ end
 local tile_enter = { opacity = { 0, 1 }, scale = { 0.6, 1 }, duration = 220, ease = "outBack(1.6)" }
 local tile_exit = { opacity = 0, scale = 0.6, duration = 120, ease = "inQuad" }
 
+local function tab_tile(id: string, place: number): Node
+	return ui.presence(function(): string
+		local pane = stack_of(id)[place]
+		local tab = pane and splits.tab(pane)
+		if not tab then return "" end
+		local session = tab.session or tab.catalog_session
+		local c = tab.here and session and by_session:get()[session]
+		local role = roles.tab_role(tab)
+		local icon = (role and role.icon) or (c and c.role_icon)
+		local emoji = (c and c.role_emoji) or roles.tab_emoji(session)
+		if icon and (icon ~= "bot" or not emoji) then
+			return "icon:" .. icon .. ":" .. (if role then role.color else c.role_color)
+		end
+		if emoji then return "emoji:" .. emoji end
+		local mark = routes.mark(tab.provider, tab.model) or (c and c.provider_mark)
+		if mark then return "mark:" .. mark end
+		return if session then "icon:chat-round-line:$text.secondary" else "icon:pen-new-square:$text.secondary"
+	end, function(key: string): Node
+		local kind, name, color = string.match(key, "^([^:]+):([^:]+):?(.*)$")
+		if kind == "emoji" then
+			return ui.text { name, literal = true, text_size = "$font.size.lg", h = TILE,
+				line_height = TILE, align = "center", aria_hidden = true }
+		elseif kind == "mark" then
+			return ds.Mark { name = name, bare = true, size = 16 }
+		elseif kind == "icon" then
+			return ds.Icon { name = name, size = 16, color = color }
+		end
+		return ui.div {}
+	end, { w = TILE, h = TILE, items = "center", justify = "center", shrink = 0, enter = tile_enter, exit = tile_exit })
+end
+
 local function pane_tile(id: string, place: number): Node
+	if jcode then return tab_tile(id, place) end
 	return ui.presence(function(): string
 		local chat = stack_of(id)[place]
 		if not chat then
@@ -215,7 +286,7 @@ local function pane_tile(id: string, place: number): Node
 	end, { w = TILE, h = TILE, shrink = 0, enter = tile_enter, exit = tile_exit })
 end
 
-local function tile(id: string): Node
+local function tile(id: string, ref: any): Node
 	local function count(): number
 		return #stack_of(id)
 	end
@@ -245,6 +316,7 @@ local function tile(id: string): Node
 		}
 	end
 	local shown_places: { any } = {
+		ref = ref,
 		relative = true,
 		shrink = 0,
 		h = TILE,
@@ -262,6 +334,10 @@ local function tile(id: string): Node
 end
 
 local function title(id: string): string
+	if jcode then
+		local tab = splits.tab(face(id))
+		return if tab then roles.tab_title(tab) else ""
+	end
 	local c = chat_of(face(id))
 	return if c then c.title else ""
 end
@@ -290,10 +366,10 @@ local function still_face(key: string): Node
 		h_full = true,
 		pl = ui.raw(4, "as far in as the tile is from its top"),
 		pr = ui.raw(4, "the tab's inset"),
-		gap = "$zeron.space.tight",
+		gap = if jcode then "$zeron.space.hair" else "$zeron.space.tight",
 		items = "center",
 		ui.div(places),
-		ds.FadeText { title(key), max_w = LABEL_MAX, min_w = 0, grow = 1, text_size = "$font.size.sm", weight = "$font.weight.medium" },
+		ds.FadeText { title(key), fade = LABEL_FADE, max_w = LABEL_MAX, min_w = 0, grow = 1, text_size = "$font.size.sm", weight = "$font.weight.medium" },
 	}
 end
 
@@ -303,6 +379,8 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 	local hovered = ui.use_state(false)
 	local held = ui.use_state(false)
 	local own = ui.ref()
+	local leading = if jcode then ui.ref() else nil
+	local caption = if jcode then ui.ref() else nil
 	tab_refs[id] = own
 	ui.on_cleanup(function()
 		if tab_refs[id] == own then
@@ -310,15 +388,24 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 		end
 	end)
 	local function active(): boolean
-		local s = route.session:get()
+		if jcode and require("@app/screens/rig").active() then return false end
+		local s = if jcode then chat_of(splits.focused:get()) else route.session:get()
 		return s ~= nil and splits.current_key() == id
+	end
+	local function close_button(): Node
+		return ds.IconButton {
+			label = "Close tab", tooltip = false, size = "sm", tone = "quiet",
+			w = SLOT, h = SLOT, rounded = "$radius.sm",
+			on_click = function() close(id) end,
+			ds.Icon { name = "close", size = 12 },
+		}
 	end
 	return ContextMenu {
 		label = ui.t("panel.tab.actions"),
 		ring = "$radius.lg",
 		shrink = 0,
 		items = function(): { any }
-			return {
+            local items = {
 				{ label = ui.t("panel.tab.close"):get(), icon = "close-thin", on_select = function()
 					close(id)
 				end },
@@ -331,24 +418,44 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				{ label = ui.t("panel.tab.close_right"):get(), on_select = function()
 					close_many(others(id, "right"), id)
 				end },
-			}
+            }
+            if jcode and splits.focused:peek() and not active() then
+                table.insert(items,1,{label="Open to the left",on_select=function()
+                    splits.drop(face(id),splits.focused:peek(),"left",false)
+                end})
+            end
+            return items
 		end,
 		ui.row {
-			id = `session-tab-{id}`,
+			id = if jcode and splits.tab(id) then "jcode-tab-"..tostring(splits.tab(id).id) else `session-tab-{id}`,
 			ref = own,
 			on_mount = function()
 				tabs_mounted:set(tabs_mounted:peek() + 1)
 			end,
 			role = "tab",
+			tooltip = if jcode then Tooltip.of(function() return title(id) end) else nil,
 			label = function(): string
 				return title(id)
 			end,
 			selected = active,
 			h = TAB_H,
 			shrink = 0,
-			pl = ui.raw(4, "as far in as the tile is from its top"),
-			pr = ui.raw(4, "the tab's inset"),
-			gap = "$zeron.space.tight",
+			-- The button borrows caption space. Measure the current unshrunk
+			-- text so a rename or a new question under the pointer still
+			-- occupies exactly the width the tab would have at rest.
+			w = if jcode then function(): any
+				if not hovered:get() then return "auto" end
+				local gap = (ui.theme.get("zeron.space.hair") :: number?) or 2
+				local label = math.min(LABEL_MAX, caption.width or 0)
+				local status = if tab_state(id) then gap + STATUS_W else 0
+				return ui.raw(TAB_INSET * 2 + (leading.width or TILE) + gap + label + status, "tab without close button")
+			end else nil,
+			min_w = if jcode then function(): number
+				return ui.raw(if tab_state(id) then 88 else 70, "room for one glyph beside the close button")
+			end else nil,
+			pl = ui.raw(TAB_INSET, "as far in as the tile is from its top"),
+			pr = ui.raw(TAB_INSET, "the tab's inset"),
+			gap = if jcode then "$zeron.space.hair" else "$zeron.space.tight",
 			items = "center",
 			rounded = "$radius.lg",
 			cursor = "pointer",
@@ -361,7 +468,8 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				hovered:set(inside)
 			end,
 			on_click = function()
-				route.open_session(face(id))
+				if jcode then require("@app/screens/rig").close() end
+				splits.focus(face(id))
 			end,
 			on_aux_click = function(e: any)
 				if e.button == "middle" then
@@ -375,7 +483,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				return shown:peek()
 			end, function(other: string)
 				route.keep_keys()
-				route.open_session(face(other))
+				splits.focus(face(other))
 			end, function(other: string): any
 				return tab_refs[other]
 			end),
@@ -425,52 +533,50 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				if not chat or payload.split_pane or not held:peek() or active() then
 					return false
 				end
-				route.open_session(face(id))
+				splits.focus(face(id))
 				return true
 			end,
 			TabStrip.Wash(function(): boolean
 				return (hovered:get() or held:get()) and not active()
 			end),
-			tile(id),
+			tile(id, leading),
 			ds.FadeText {
 				function(): string
 					return title(id)
 				end,
+				scroll_hover = if jcode then hovered else nil,
+				text_ref = caption,
+				fade = LABEL_FADE,
+				fade_start = if jcode then 0 else nil,
+				shrink = if jcode then 1 else nil,
 				max_w = LABEL_MAX,
 				min_w = 0,
 				text_size = "$font.size.sm",
 				weight = "$font.weight.medium",
 			},
-			ui.row {
-				w = SLOT,
-				h = SLOT,
-				shrink = 0,
-				items = "center",
-				justify = "center",
-				ui.presence(function(): string
-					return if hovered:get() then "close" else tab_state(id) or ""
-				end, function(which: string): Node
-					if which == "" then
-						return ui.div {}
-					end
-					if which ~= "close" then
-						return ui.div { id = `session-tab-{id}-state`, SessionRow.state(which :: any) }
-					end
-					return ds.IconButton {
-						label = "Close tab",
-						tooltip = false,
-						size = "sm",
-						tone = "quiet",
-						w = SLOT,
-						h = SLOT,
-						rounded = "$radius.sm",
-						on_click = function()
-							close(id)
-						end,
-						ds.Icon { name = "close", size = 12 },
-					}
-				end, { shrink = 0 }),
-			},
+			ui.show(function() return not jcode or tab_state(id) ~= nil end, function()
+				return ui.row {
+					w = if jcode then STATUS_W else SLOT,
+					h = SLOT,
+					shrink = 0,
+					items = "center",
+					justify = "center",
+					ui.presence(function(): string
+						return if not jcode and hovered:get() then "close" else tab_state(id) or ""
+					end, function(which: string): Node
+						if which == "" then
+							return ui.div {}
+						end
+						if which ~= "close" then
+							return ui.div { id = `session-tab-{id}-state`, SessionRow.state(which :: any) }
+						end
+						return close_button()
+					end, { shrink = 0 }),
+				}
+			end),
+			if jcode then ui.show(function() return hovered:get() end, function()
+				return ui.row { shrink = 0, close_button() }
+			end) else nil,
 		},
 	}
 end)
@@ -510,7 +616,8 @@ function M.Strip(props: { window_x: (() -> number)?, width: (() -> number)?, sta
 		content = content,
 		offset = offset,
 		selected = function(): string?
-			return if route.session:get() then splits.current_key() else nil
+			if jcode and require("@app/screens/rig").active() then return nil end
+			return if jcode or route.session:get() then splits.current_key() else nil
 		end,
 		face = still_face,
 		commit = function(id: string, index: number)
@@ -532,7 +639,7 @@ function M.Strip(props: { window_x: (() -> number)?, width: (() -> number)?, sta
 		return { math.clamp(at * FADE_RATE, 0, FADE), math.clamp(past * FADE_RATE, 0, FADE) }
 	end
 	ui.effect(function()
-		local s = route.session:get()
+		local s = if jcode then chat_of(splits.focused:get()) else route.session:get()
 		local list = shown:get()
 		local total = content.width or 0
 		local room = rest_room:get() or 0
@@ -625,6 +732,7 @@ function M.Strip(props: { window_x: (() -> number)?, width: (() -> number)?, sta
 						gap = "$zeron.space.hair",
 						animate = motion.tab_slide(),
 					}),
+					if jcode then require("@app/screens/rig").tab() else nil,
 				},
 			}),
 		}),

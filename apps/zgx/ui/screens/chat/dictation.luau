@@ -252,11 +252,16 @@ ui.effect(function()
 		or (string.find(combo, "alt+", 1, true) and not alt)
 		or (string.find(combo, "shift+", 1, true) and not shift) then finish() end
 end)
+if ui.shared("jcode",false):peek() then
+    ui.command {id="shell.dictate",title="Dictate with Jcode",menu="Edit",key=keys.key("shell.dictate"),
+        run=function() require("@app/screens/chat/voice_capture").shortcut() end}
+else
 local command = keys.get("shell.dictate") :: any
 ui.command {
 	id = command.id, title = keys.title(command), menu = command.menu, key = keys.key(command.id),
 	run = function() start(keys.combo(command.id)) end,
 }
+end
 local function press(target: string): DsDictation.Press
 	local released = -1000
 	return {

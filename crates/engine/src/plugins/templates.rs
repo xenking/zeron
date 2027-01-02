@@ -17,7 +17,7 @@ pub const PREVIEW: &str = "preview.png";
 pub const REMOVED: &str = ".removed";
 const LUAURC: &str = ".luaurc";
 
-const NOT_SET_UP: &str = "Zeron hasn't set up its templates yet. Open Zeron once, then try again.";
+const NOT_SET_UP: &str = "This host has no base template. Connect to a Zeron host with template support.";
 
 pub const MAP: &str = "\
 app.luau is the root: it builds the window from the rest.
@@ -26,10 +26,9 @@ screens/chat is a chat and the composer.
 screens/files is the files pane.
 ds/ is the design system: tokens.luau, themes/*.json, and the components.
 assets/ holds icons and art.
-Elements are named by id and class (id = \"…\", class = \"…\"): plugins place their nodes by those (describe_elements lists them), so keep the names to keep plugins working.
+Elements are named by id and class (id = \"…\", class = \"…\"): plugins place their nodes by those, so keep the names to keep plugins working.
 screens/plugins and account/ always load Zeron's own, whatever the template has.
-Each saved edit shows live while Zeron is open and this template is in use.
-A file with an error falls back to Zeron's own for that file; template_status gives the error.";
+Use `zeron template status <id>` to inspect inherited files and any errors reported by the host.";
 
 #[derive(Debug, Default, Deserialize)]
 struct Manifest {
@@ -396,7 +395,7 @@ pub fn create(dir: &Path, id: &str, name: &str, from: Option<&str>, guide: &Path
     } else {
         Some(
             template_dir(dir, from)
-                .ok_or_else(|| format!("There's no template {from}. list_templates names them."))?,
+                .ok_or_else(|| format!("There's no template {from}. Run `zeron template list` to see available templates."))?,
         )
     };
 
@@ -428,7 +427,7 @@ pub fn use_template(dir: &Path, id: &str, by: Option<&Value>) -> Result<Value, S
     let id = id.trim();
     if id != ZERON && template_dir(dir, id).is_none() {
         return Err(format!(
-            "There's no template {id}. list_templates names them."
+            "There's no template {id}. Run `zeron template list` to see available templates."
         ));
     }
     match by {
@@ -456,7 +455,7 @@ pub fn status(dir: &Path, id: &str) -> Result<Value, String> {
         zeron.clone()
     } else {
         template_dir(dir, id)
-            .ok_or_else(|| format!("There's no template {id}. list_templates names them."))?
+            .ok_or_else(|| format!("There's no template {id}. Run `zeron template list` to see available templates."))?
     };
     let health = health(dir, id);
     let theirs = zeron_files(&zeron);
@@ -490,7 +489,7 @@ pub fn delete(dir: &Path, id: &str) -> Result<Value, String> {
         return Err("The default template can't be deleted.".into());
     }
     let folder = template_dir(dir, id)
-        .ok_or_else(|| format!("There's no template {id}. list_templates names them."))?;
+        .ok_or_else(|| format!("There's no template {id}. Run `zeron template list` to see available templates."))?;
     let manifest: Manifest = read_json(&folder.join(MANIFEST));
     if official(id, &folder, &manifest) {
         let name = manifest.name.unwrap_or_else(|| id.to_owned());
@@ -607,7 +606,7 @@ mod tests {
         assert!(
             super::list(&dir("list-empty"))
                 .unwrap_err()
-                .contains("Open Zeron once")
+                .contains("no base template")
         );
     }
 

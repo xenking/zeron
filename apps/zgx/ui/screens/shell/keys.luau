@@ -49,6 +49,15 @@ do
 	table.insert(M.LIST, k)
 end
 
+if ui and ui.shared("jcode",false):peek() then
+    local omit={["shell.check_updates"]=ui.shared("jcode.desktop_build", ""):peek()=="",["shell.reload"]=true,["shell.reload_interface"]=true,
+        ["shell.archive"]=true}
+    for i=#M.LIST,1,-1 do
+        local id=M.LIST[i].id
+        if id=="shell.dictate" then M.LIST[i].title="Dictate with Jcode" end
+        if omit[id] or string.match(id,"^panel%.") then table.remove(M.LIST,i) end
+    end
+end
 local by_id: { [string]: Key } = {}
 for _, k in M.LIST do
 	by_id[k.id] = k

@@ -37,6 +37,11 @@ for _, module in {
 	boundary.load(module)
 end
 
+-- Wait for the modules that own the sidebar, editor and pane sizes.
+if ui.shared("jcode", false):peek() then
+	require("@app/screens/shell/agent_controls").mirror()
+end
+
 local seen_told: string? = nil
 
 return function(): Node
@@ -105,6 +110,10 @@ return function(): Node
 		route.settings()
 	end
 	runs["shell.check_updates"] = function()
+		if ui.shared("jcode", false):peek() then
+			require("@app/screens/settings/jcode_about").check()
+			return
+		end
 		route.settings("about")
 		local about: any = boundary.load("@app/screens/settings/about")
 		if about and about.check then
@@ -121,6 +130,16 @@ return function(): Node
 		end
 	end
 	runs["shell.close"] = function()
+        if ui.shared("jcode",false):peek() then
+            if require("@app/screens/chat/media_preview").close() then return end
+            local inspector=ui.shared("astra.panel","")
+            if inspector:peek()~="" then inspector:set("") return end
+            local active=ui.shared("astra",{}):peek()
+            if active.j.session_id or #active.tabs>1 then
+                ui.invoke("astra",{op="close",token=active.token})
+                return
+            end
+        end
 		local panel: any = boundary.load("@app/screens/panel")
 		if panel and panel.close_active_tab and (panel.close_active_tab :: any)() then
 			return
@@ -145,6 +164,10 @@ return function(): Node
 			return
 		end
 		local sidebar: any = boundary.load("@app/screens/shell/sidebar")
+		if ui.shared("jcode", false):peek() then
+			local tabs: any = boundary.load("@app/screens/shell/session_tabs")
+			if tabs and tabs.step(by) then return end
+		end
 		local ids: { string } = if sidebar then sidebar.order:peek() else {}
 		if #ids == 0 then
 			return
@@ -320,7 +343,7 @@ return function(): Node
 	local was_settings = in_settings()
 	ui.effect(function()
 		local now = in_settings()
-		if was_settings and not now then
+		if was_settings and not now and not ui.shared("jcode", false):peek() then
 			ui.after(0, function()
 				local el = root:peek()
 				if el then
@@ -387,6 +410,15 @@ return function(): Node
 			if sidebar and sidebar.key_pressed then
 				sidebar.key_pressed(string.match(e.key, "^[1-9]$") ~= nil and not (e.shift or e.alt or (e.ctrl and e.meta)))
 			end
+			if ui.shared("jcode", false):peek() and route.current:peek().name ~= "settings" then
+				local places = require("@app/screens/rig")
+				if places.active() then
+					if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) then return places.back() end
+					return false
+				end
+				if require("@app/screens/chat/media_preview").key(e) then return true end
+				if require("@app/screens/chat/trace/view").key(e) then return true end
+			end
 			if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) then
 				local store: any = boundary.load("@app/screens/chat/store")
 				return store ~= nil and store.escape ~= nil and (store.escape :: any)() == true
@@ -433,7 +465,7 @@ return function(): Node
 				},
 				boundary.screen(boundary.named("shell.boundary.screen.page"), "@app/screens/shell/page", function(Page): Node
 					return Page { files = files, width = window_w, away = in_settings, settings = settings_view }
-				end, { pass = true }),
+                end, { pass = true }),
 			},
 			if view.rail
 				then ui.div {

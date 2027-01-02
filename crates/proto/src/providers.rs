@@ -381,13 +381,6 @@ pub fn cloud_key_providers(harness: HarnessId) -> Vec<crate::VaultProvider> {
         .collect()
 }
 
-pub fn cloud_note(harness: HarnessId) -> Option<&'static str> {
-    match harness {
-        HarnessId::Fx => Some("On Cloud, fx uses your Vercel AI Gateway, OpenAI or Anthropic key."),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

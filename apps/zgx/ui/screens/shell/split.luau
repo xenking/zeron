@@ -14,7 +14,9 @@ export type Node = { kind: string, id: string?, children: { Node }?, shares: { n
 export type Edge = { p: number, q: number }
 export type Box = { left: Edge, right: Edge, top: Edge, bottom: Edge }
 
-local trees = ui.persist("inset_split_trees", {} :: { Node })
+local jcode = ui.shared("jcode", false):peek()
+local desktop = ui.shared("astra", {} :: any)
+local trees = ui.persist(if jcode then "jcode_split_trees" else "inset_split_trees", {} :: { Node })
 do
 	local open_tabs: { Node } = {}
 	for _, t in trees:peek() do
@@ -26,7 +28,7 @@ do
 		trees:set(open_tabs)
 	end
 end
-local old_order = ui.persist("shell_session_tabs", {} :: { string })
+local old_order = ui.persist(if jcode then "jcode_old_order" else "shell_session_tabs", {} :: { string })
 
 M.dragging = ui.shared("split.dragging", false)
 
@@ -266,6 +268,13 @@ end
 M.tree = { leaf = leaf, leaves = leaves, normalize = normalize, without = without, insert = insert, frames = frames_of, steady = steady }
 
 local known = steady(function(): { [string]: boolean }?
+    if jcode then
+        local out = {}
+        for _, tab in desktop:get().tabs or {} do
+            if tab.here then out[tab.pane] = true end
+        end
+        return out
+    end
 	local now = sessions.now:get()
 	if now.state ~= "ready" then
 		return nil
@@ -312,7 +321,8 @@ local function keyed(tree: Node, key: string): Node
 	return out
 end
 
-M.focused = ui.computed(function(): string?
+M.focused = steady(function(): string?
+    if jcode then return desktop:get().pane end
 	local c = route.chat:get()
 	return if c.name == "session" then c.session else nil
 end)
@@ -403,7 +413,119 @@ ui.effect(function()
 		trees:set(out)
 	end
 end)
+
+-- The server has mapped these leaves to local panes. Replace only their
+-- slots, keeping other hosts, local drafts and the focused pane in place.
+local function arranged(list: { Node }, incoming: { Node }): { Node }
+    local wanted, previous, slots, kept = {}, {}, {}, {}
+    for _, tree in incoming do
+        for _, id in leaves(tree) do wanted[id] = true end
+    end
+    for _, tree in list do
+        local rest: Node? = tree
+        for _, id in leaves(tree) do
+            if wanted[id] then
+                previous[id] = key_of(tree)
+                rest = without(rest, id)
+            end
+        end
+        if rest then
+            local key = key_of(tree)
+            -- The old key may belong to a pane that just left this split.
+            local first = leaves(rest)[1]
+            table.insert(kept, keyed(rest, fresh_key(if wanted[key] then first else key, kept)))
+        else
+            table.insert(slots, #kept)
+        end
+    end
+    local tail = slots[#slots] or #kept
+    for i, tree in incoming do
+        local first = leaves(tree)[1]
+        local prior = previous[first]
+        local key = fresh_key(if prior and holds(tree, prior) then prior else first, kept)
+        table.insert(kept, (slots[i] or tail) + i, keyed(tree, key))
+    end
+    return kept
+end
+
+-- Strip UI keys recursively. A split without explicit widths uses equal shares.
+local function geometry(tree: Node): Node
+    if tree.kind == "leaf" then return leaf(tree.id :: string) end
+    local kids = {}
+    for _, child in tree.children or {} do table.insert(kids, geometry(child)) end
+    local shares = tree.shares
+    if not shares or #shares ~= #kids then shares = table.create(#kids, 1 / #kids) end
+    return {kind=tree.kind, children=kids, shares=shares}
+end
+
+local applied: string? = nil
+local sent: any = nil
+-- Only the acknowledgement of a peer layout carries its version. Rust
+-- consumes it immediately, before desktop:peek() necessarily refreshes.
+local function publish(list: { Node }, state: any, ack: string?)
+    local version = ack or ""
+    local nodes = {}
+    for _, tree in list do table.insert(nodes, geometry(tree)) end
+    if sent and (not ack or sent.version == version) and same(sent.trees, nodes) then return end
+    sent = {trees=nodes, version=version}
+    ui.invoke("astra", {op="tab_layout", token=state.token, arg=sent})
+end
+
 ui.effect(function()
+    if jcode then
+        local state = desktop:get()
+        local tabs = state.tabs
+        if not tabs then return end
+        local alive, found, list = {}, {}, {}
+        for _, tab in tabs do alive[tab.pane] = true end
+        for _, t in trees:peek() do
+            local kept: Node? = t
+            for _, pane in leaves(t) do
+                if not alive[pane] then kept = without(kept,pane) else found[pane]=true end
+            end
+            if kept then table.insert(list, keyed(kept,key_of(t))) end
+        end
+        -- A Desktop row seeds one native split. Never regroup leaves already
+        -- placed by the user, even when the same snapshot is read again.
+        for _, row in state.imported_rows or {} do
+            local children, shares, total = {}, {}, 0
+            local function flush()
+                if #children == 0 then return end
+                for i, w in shares do shares[i] = w / total end
+                local node = if #children == 1 then children[1] else {kind="row", children=children, shares=shares}
+                table.insert(list, keyed(node, fresh_key(children[1].id, list)))
+                children, shares, total = {}, {}, 0
+            end
+            for _, slot in row do
+                local pane, w = slot[1], slot[2]
+                if alive[pane] and not found[pane] then
+                    found[pane] = true
+                    table.insert(children, leaf(pane))
+                    table.insert(shares, w)
+                    total += w
+                    if #children == M.MAX then flush() end
+                end
+            end
+            flush()
+        end
+        for _, tab in tabs do
+            if not found[tab.pane] then table.insert(list,leaf(tab.pane)) end
+        end
+        local incoming = state.shared_layout
+        local accept = incoming and incoming.version ~= applied
+        if accept then
+            list = arranged(list, incoming.trees)
+            applied = incoming.version
+        end
+        if not same(trees:peek(),list) then trees:set(list) end
+        -- A new revision may match the current geometry. Acknowledge it once.
+        if accept then
+            publish(list, state, incoming.version)
+        elseif not sent then
+            publish(list, state, nil)
+        end
+        return
+    end
 	local id = M.focused:get()
 	if not id then
 		return
@@ -430,6 +552,7 @@ ui.effect(function()
 	end
 end)
 ui.effect(function()
+	if jcode then return end
 	local list = trees:get()
 	local focused = M.focused:peek()
 	local keep: Node? = nil
@@ -454,6 +577,15 @@ ui.effect(function()
 	trees:set(out)
 end)
 
+if jcode then
+    -- Local drag, split and divider edits change trees. Streaming text does not.
+    ui.effect(function()
+        local list = trees:get()
+        local state = desktop:peek()
+        if state.tabs then publish(list, state, nil) end
+    end)
+end
+
 M.tabs = steady(function(): { string }
 	local out: { string } = {}
 	local seen: { [string]: boolean } = {}
@@ -467,7 +599,20 @@ M.tabs = steady(function(): { string }
 	return out
 end)
 
+local by_key = if jcode then ui.computed(function(): { [string]: { string } }
+    local index = {}
+    for _, t in trees:get() do
+        local key = key_of(t)
+        if not index[key] then index[key] = leaves(t) end
+    end
+    return index
+end) else nil
+
 function M.panes(key: string): { string }
+    if by_key then
+        local panes = by_key:get()[key]
+        return if panes then table.clone(panes) else {}
+    end
 	local t = tab_with_key(trees:get(), key)
 	return if t then leaves(t) else {}
 end
@@ -478,6 +623,15 @@ function M.current_key(): string?
 end
 
 function M.close_tabs(keys: { string })
+    if jcode then
+        local s=desktop:peek()
+        local panes={}
+        for _, key in keys do
+            for _,id in M.panes(key) do table.insert(panes,id) end
+        end
+        ui.invoke("astra",{op="close_panes",token=s.token,arg={ids=panes}})
+        return
+    end
 	local list: { Node } = {}
 	for _, t in trees:peek() do
 		if not table.find(keys, key_of(t)) then
@@ -812,7 +966,7 @@ function M.drop(id: string, target: string, side: string, focus: boolean)
 	end
 	trees:set(list)
 	if focus then
-		route.open_session(id)
+		M.focus(id)
 	end
 end
 
@@ -837,7 +991,7 @@ function M.join_tab(id: string, key: string)
 		end
 	end
 	trees:set(out)
-	route.open_session(id)
+	M.focus(id)
 end
 
 function M.close(id: string)
@@ -866,17 +1020,44 @@ function M.close(id: string)
 	if focused == id then
 		local next_id = order[at + 1] or order[at - 1]
 		if next_id then
-			route.open_session(next_id)
+			M.focus(next_id)
 		end
 	end
 end
 
 function M.focus(id: string)
+    if jcode then
+        local s = desktop:peek()
+        for _, t in s.tabs do
+            if t.pane==id and t.here then
+                if t.id~=s.id then ui.invoke("astra",{op="tab",token=s.token,arg={id=t.id}}) end
+                return
+            end
+        end
+        return
+    end
 	route.open_session(id)
+end
+
+-- Keep only this host's panes, preserving the first match for each ID.
+local by_pane = if jcode then steady(function(): { [string]: any }
+    local index = {}
+    for _, t in desktop:get().tabs or {} do
+        if t.here and not index[t.pane] then index[t.pane] = t end
+    end
+    return index
+end) else nil
+
+function M.tab(id: string): any
+    return if by_pane then by_pane:get()[id] else nil
 end
 
 function M.chat(id: string): any
 	return steady(function(): { title: string, agent: string? }
+        if jcode then
+            local t = M.tab(id)
+            return {title=if t then t.title else ""}
+        end
 		local now = sessions.now:get()
 		for _, list in { now.chats, now.archived or {} } do
 			for _, c in list do
@@ -897,6 +1078,12 @@ function M.dragged(payload: any): string?
 		return payload.split_pane
 	end
 	if type(payload.session) == "string" then
+        if jcode then
+            for _,t in desktop:peek().tabs do
+                if t.here and (t.pane==payload.session or t.session==payload.session) then return t.pane end
+            end
+            return nil
+        end
 		return payload.session
 	end
 	return nil

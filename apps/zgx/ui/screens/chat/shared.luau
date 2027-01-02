@@ -15,6 +15,7 @@ local ComposerAtoms = require("@ds/composer_atoms")
 local AttachmentMentions = require("@ds/attachment_mentions")
 local Carried = require("@app/screens/chat/carried")
 local M = {}
+local jcode = ui.shared("jcode", false):peek()
 
 M.text = ui.shared("chat.composer.text", "")
 M.atoms = ui.shared("chat.composer.atoms", {} :: { ComposerAtoms.AtomEntry })
@@ -25,6 +26,7 @@ M.picks = ui.shared("chat.composer.picks", {} :: { [string]: { [string]: any } }
 M.offset = ui.shared("chat.transcript.offset", 1e9)
 M.shown = ui.shared("chat.transcript.session", nil :: string?)
 M.anchor = ui.shared("chat.transcript.anchor", nil :: any)
+M.visible = ui.shared("chat.transcript.visible", {} :: { string })
 local pill_widths: { [string]: State<number?> } = {}
 function M.pill_width_of(kind: "jump" | "waiting", key: string): State<number?>
 	local k = `{kind}|{key}`
@@ -114,7 +116,7 @@ local function chip_id(kind: string): string
 	return `{kind}{n}`
 end
 
-local saved_new = ui.persist("chat_new_draft", nil :: any)
+local saved_new = if jcode then ui.shared("jcode.new_draft", nil :: any) else ui.persist("chat_new_draft", nil :: any)
 do
 	local all = kept:peek()
 	local was = saved_new:peek()
@@ -140,6 +142,7 @@ end
 local SAVE_EVERY = 250
 local saved_at = -math.huge
 local function save_new()
+	if jcode then return end
 	saved_at = ui.now()
 	local now: any = nil
 	if here:peek() == "" then
@@ -190,6 +193,7 @@ local function is_image(name: string): boolean
 	local ext = string.match(string.lower(name), "%.(%a+)$")
 	return ext == "png" or ext == "jpg" or ext == "jpeg" or ext == "webp"
 end
+M.is_image = is_image
 
 local function previewable_image(path: string?, size: number?): boolean
 	if type(size) == "number" and size > MAX_IMAGE_PREVIEW_BYTES then
@@ -477,6 +481,10 @@ function M.attach_files(files: { any }, key: string?): { any }
 end
 
 function M.drop_files(files: { any }, key: string?, target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?)
+	if jcode then
+		if key == nil then require("@app/screens/chat/jcode").attach_files(files) end
+		return
+	end
 	local added = M.attach_files(files, key)
 	if target or key == nil then
 		M.insert_cargo_chips(added, target)
@@ -554,7 +562,7 @@ function M.composer_gone()
 	M.composer_shown:set(math.max(0, composers() - 1))
 end
 function M.open_model_picker(): boolean
-	if composers() <= 0 then
+	if composers() <= 0 or (jcode and require("@app/screens/shell/view").inline_answer()) then
 		return false
 	end
 	M.open_model:set(M.open_model:peek() + 1)

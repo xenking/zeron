@@ -79,6 +79,8 @@ export type Props = {
 	access_auto: (() -> boolean)?,
 	plan: State<boolean>?,
 	model: State<string?>,
+	on_model: ((id: string) -> ())?,
+	toolbar: ((side: string, width: () -> number, picker: (((Dropdown.Menu) -> Node)?, ModelPicker.Browser?) -> Node) -> Node)?,
 	effort: State<string?>,
 	fast: State<boolean>?,
 	options: State<{ [string]: string }>?,
@@ -101,13 +103,19 @@ export type Props = {
 	branches: ({ Dropdown.Item } | State<{ Dropdown.Item }> | () -> { Dropdown.Item })?,
 	branches_empty: ((query: string) -> Dropdown.Empty)?,
 	branch_fixed: (() -> Fixed?)?,
+	project_id: string?,
+	project_actions: { Dropdown.Action }?,
+	on_project_open: (() -> ())?,
 	on_reach: ((reach: string) -> ())?,
 	reach: State<string?>?,
 	reach_default: (() -> string?)?,
 	on_send: ((text: string) -> ())?,
+	can_send: (() -> boolean)?,
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
+	on_editor_key: ((event: any) -> boolean)?,
 	on_attach: (() -> ())?,
+	context_trigger: ((disabled: () -> boolean, side: string) -> Node)?,
 	menus_below: (boolean | () -> boolean)?,
 	project: State<string?>?,
 	projects: ({ Project } | State<{ Project }> | () -> { Project })?,
@@ -118,8 +126,9 @@ export type Props = {
 	on_retry_cargo: ((id: string) -> ())?,
 	on_open_cargo: ((id: string) -> ())?,
 	atoms: State<{ ComposerAtoms.AtomEntry }>?,
+	on_atom_press: ((atom: any) -> ())?,
 	cargo_chip: ((item: cargo.Item) -> ComposerAtoms.ChipSpec?)?,
-	on_paste_text: ((text: string) -> boolean)?,
+	on_paste_text: ((text: string, editor: any) -> boolean)?,
 	on_paste_image: (() -> boolean)?,
 	on_files: ((files: { any }) -> ())?,
 	dropping: State<boolean>?,
@@ -128,6 +137,9 @@ export type Props = {
 	can_steer: (boolean | () -> boolean)?,
 	turn_running: (() -> boolean)?,
 	on_queue_send: ((id: string) -> ())?,
+	busy_label: (() -> string)?,
+	busy_icon: (() -> Icon.Name)?,
+	edit: { save: () -> (), media: any, button: Node }?,
 	on_queue_edit: ((id: string) -> ())?,
 	on_queue_remove: ((id: string) -> ())?,
 	on_queue_reorder: ((from: number, to: number) -> ())?,
@@ -158,6 +170,9 @@ export type Props = {
 	on_deny: (() -> ())?,
 	can_always: (boolean | () -> boolean)?,
 
+	above_draft: Node?,
+	draft_preview: Node?,
+	replying: State<boolean>?,
 	notice: State<Notice?>?,
 	on_notice_action: (() -> ())?,
 	on_dismiss_notice: (() -> ())?,
@@ -169,7 +184,10 @@ export type Props = {
 	mentions: any?,
 	narrow: (() -> boolean)?,
 	focus: State<number>?,
+	focus_caret: (() -> number?)?,
 	toolbar_id: string?,
+	editor_id: string?,
+	send_id: string?,
 	drop_overlay: boolean?,
 	open_model: State<number>?,
 	model_open: State<boolean>?,
@@ -835,9 +853,12 @@ return ui.component(function(props: Props): Node
 	local function tray_h(): number
 		return CHIP_H + tray_gap() * 2 + TRAY_TUCK
 	end
+	local edit = props.edit
 	local value = props.value
+	local replying = props.replying
 	local running = props.running
 	local spoken = props.dictation
+	local inline_wave = spoken and spoken.wave
 	if spoken then
 		props.dictating, props.on_cancel_dictation = spoken.dictating, spoken.cancel
 	end
@@ -848,12 +869,21 @@ return ui.component(function(props: Props): Node
 		return if props.keep then ui.state(`composer:{props.keep}:{key}`, initial) else ui.use_state(initial)
 	end
 	local pill_w = kept("pill_w", 0)
+	local trailing_seen = kept("trailing_w", 0)
+	local function inline_controls(width: number): Layout.Inline?
+		if not inline_wave then return nil end
+		return Layout.inline(width, trailing_seen:get())
+	end
+	local function control_corner(): number
+		return control.nest("$zeron.composer.radius", Layout.BORDER)
+	end
 	local metrics = TextMetrics.use {
 		value = value,
 		keep = props.keep,
 		editor = field,
 		width = function(peek: boolean?): number
-			return Layout.measurement(if peek then pill_w:peek() else pill_w:get()).width
+			local width = if peek then pill_w:peek() else pill_w:get()
+			return Layout.measurement(width).width
 		end,
 		estimate = function(line_height: number): Layout.Sample?
 			local line = ui.theme.get("zeron.composer.line")
@@ -865,7 +895,6 @@ return ui.component(function(props: Props): Node
 		end,
 	}
 	local head_h_seen = kept("head_h", 0)
-	local trailing_seen = kept("trailing_w", 0)
 	local footer_w = kept("footer_w", 0)
 	local right_w = kept("right_w", 0)
 	local model_w = kept("model_w", 0)
@@ -960,7 +989,10 @@ return ui.component(function(props: Props): Node
 		value:set("")
 	end
 	local function send()
-		if spoken and spoken.before_send() then
+		if edit then edit.save() return end
+		if replying and replying:peek() then return end
+		if props.can_send and not props.can_send() then return end
+		if spoken and spoken.before_send and spoken.before_send() then
 			return
 		end
 		local text = value:peek()
@@ -997,7 +1029,7 @@ return ui.component(function(props: Props): Node
 		key = props.draft_key,
 		sections = props.mention_sections,
 		in_view = function(): boolean
-			return (pill_w:get() or 0) > 0
+			return not (replying and replying:get()) and (pill_w:get() or 0) > 0
 		end,
 	}
 	if props.atoms then
@@ -1014,13 +1046,13 @@ return ui.component(function(props: Props): Node
 	if props.focus then
 		local focus = props.focus
 		ui.effect(function()
-			if focus:get() <= 0 then
+			if focus:get() <= 0 or (replying and replying:peek()) then
 				return
 			end
 			local el = field:peek()
 			if el then
 				el:focus()
-				local n = #value:peek()
+				local n = (props.focus_caret and props.focus_caret()) or #value:peek()
 				el:set_selection_bytes(n, n)
 			end
 		end)
@@ -1034,17 +1066,29 @@ return ui.component(function(props: Props): Node
 	local previous_text_expanded = ui.use_state(read(props.expanded) == true)
 	local function layout_input(): Layout.Input
 		local _ = ui.theme.current:get()
+		local with_chip, with_image = false, false
+		if props.atoms then
+			for _, a in ipairs(props.atoms:get()) do
+				if a.data and a.data.media then
+					with_chip = true
+					if a.data.kind == "image" then with_image = true break end
+				end
+			end
+		end
 		return {
 			width = pill_w:get(),
 			sample = metrics.sample:get(),
 			trailing_width = trailing_seen:get(),
-			control_corner = control.nest("$zeron.composer.radius", Layout.BORDER),
+			inline = inline_controls(pill_w:get()),
+			image = with_image,
+			control_corner = control_corner(),
 			header_height = head_h_seen:get(),
 			header_gap = head_gap(),
-			expanded = read(props.expanded) == true,
+			expanded = with_chip or read(props.expanded) == true,
 			cargo = has_cargo(),
 			asking = asking(),
-			dictating = dictating(),
+			-- Only the full-width recording track needs an extra row.
+			dictating = dictating() and not inline_wave,
 			multiline = Draft.multiline(value),
 		}
 	end
@@ -1092,7 +1136,7 @@ return ui.component(function(props: Props): Node
 	end)
 	local view_geometry = ui.computed(function(): ViewGeometry
 		local g = frame_geometry:get()
-		local clip_h = ComposerMotion.clip_height(g, transition.destination:get())
+		local clip_h = if inline_wave then g.text.height else ComposerMotion.clip_height(g, transition.destination:get())
 		return { height = g.height, header_height = g.header_height,
 			text = { left = g.text.left, right = g.text.right, top = g.text.top, height = clip_h },
 			controls = g.controls, tray_inset = g.tray_inset }
@@ -1103,29 +1147,40 @@ return ui.component(function(props: Props): Node
 		end
 	end
 
-	local attach = ui.show(dictating, Button {
-		tone = "secondary",
-		shape = "pill",
-		size = "sm",
-		icon = true,
-		label = locale.t("ds.composer.cancel_dictation"),
-		on_click = props.on_cancel_dictation,
-		Icon { name = "close", size = 16 },
-	}, Button {
-		tone = "secondary",
-		shape = "pill",
-		size = "sm",
-		icon = true,
-		label = locale.t("ds.composer.attach"),
-		disabled = disabled,
-		on_click = props.on_attach,
-		Icon { name = "plus", size = 18 },
-	})
 	local function side(): string
 		local below = props.menus_below
 		local on = if type(below) == "function" then below() else below == true
 		return if on then "bottom" else "top"
 	end
+	local context_trigger = props.context_trigger
+	local cancel_dictation = Button {
+		id = if inline_wave then "voice-cancel" else nil,
+		tone = "secondary",
+		shape = "pill",
+		size = "sm",
+		icon = true,
+		label = locale.t("ds.composer.cancel_dictation"),
+		focus_on_press = false,
+		on_click = props.on_cancel_dictation,
+		Icon { name = "close", size = 16 },
+	}
+	local function attach_disabled()
+		return disabled() or dictating()
+	end
+	local attach_button = if edit then edit.media.button elseif context_trigger then ui.presence(side, function(at: string): Node
+		return context_trigger(attach_disabled, at)
+	end) else Button {
+		id = if inline_wave then "composer-attach" else nil,
+		tone = "secondary",
+		shape = "pill",
+		size = "sm",
+		icon = true,
+		label = locale.t("ds.composer.attach"),
+		disabled = attach_disabled,
+		on_click = props.on_attach,
+		Icon { name = "plus", size = 18 },
+	}
+	local attach = if inline_wave then attach_button else ui.show(dictating, cancel_dictation, attach_button)
 	local function left_fold(lv: number): number
 		return math.clamp(lv - 1, 0, 3)
 	end
@@ -1282,28 +1337,38 @@ return ui.component(function(props: Props): Node
 		folded:set { level = now, access_at = at, where_icon = where_icon, model_at = chip_at }
 	end)
 
-	local model = ui.presence(side, function(at: string): Node
-		return ModelPicker {
-			model = props.model,
-			effort = props.effort,
-			fast = props.fast,
-			options = props.options,
-			harnesses = props.harnesses :: any,
-			models = props.models :: any,
-			loading = props.models_loading,
-			model_label = props.model_label,
-			default_model = props.default_model,
-			accounts = props.accounts,
-			account_group = props.account_group,
-			on_account = props.on_account,
-			on_accounts_open = props.on_accounts_open,
-			placement = { side = at, align = "end", offset = 6 },
-			open_with = props.open_model,
-			showing = props.model_open,
-			fold = function(): number
-				return model_fold(fold:get())
-			end,
-		}
+	local model = if edit then nil else ui.presence(side, function(at: string): Node
+		local function picker(trigger: ((Dropdown.Menu) -> Node)?, browser: ModelPicker.Browser?): Node
+			return ModelPicker {
+				browser = browser,
+				trigger = trigger,
+				start_expanded = props.toolbar ~= nil,
+				model = props.model,
+				on_model = props.on_model,
+				effort = props.effort,
+				fast = props.fast,
+				options = props.options,
+				harnesses = props.harnesses :: any,
+				models = props.models :: any,
+				loading = props.models_loading,
+				model_label = props.model_label,
+				default_model = props.default_model,
+				accounts = props.accounts,
+				account_group = props.account_group,
+				on_account = props.on_account,
+				on_accounts_open = props.on_accounts_open,
+				placement = { side = at, align = "end", offset = 6 },
+				open_with = props.open_model,
+				showing = props.model_open,
+				fold = function(): number
+					return model_fold(fold:get())
+				end,
+			}
+		end
+		if props.toolbar then
+			return props.toolbar(at, function(): number return footer_w:get() end, picker)
+		end
+		return picker(nil)
 	end)
 
 	local access: Node? = nil
@@ -1337,6 +1402,8 @@ return ui.component(function(props: Props): Node
 		}
 	end
 	local mic = ui.show(dictating, Button {
+		id = if spoken and spoken.waiting then "voice-finish" else nil,
+		focus_on_press = false,
 		tone = "accent",
 		shape = "pill",
 		size = "sm",
@@ -1345,6 +1412,9 @@ return ui.component(function(props: Props): Node
 		on_click = props.on_dictate,
 		ui.div { w = 10, h = 10, rounded = ui.raw(3, "the stop glyph's corner"), bg = "$accent.text" },
 	}, Button {
+		id = if spoken and spoken.waiting then "voice-start" else nil,
+		focus_on_press = false,
+		tooltip = if spoken then spoken.tooltip else nil,
 		tone = "ghost",
 		shape = "pill",
 		size = "sm",
@@ -1354,20 +1424,25 @@ return ui.component(function(props: Props): Node
 		on_click = props.on_dictate,
 		Icon { name = "microphone", size = 18 },
 	})
+	if spoken and spoken.waiting then mic = ui.show(spoken.waiting, spoken.spinner, mic) end
 	local function send_control(): Node
 		return Button {
+			id = props.send_id,
 			shape = "pill",
 			size = "sm",
 			icon = true,
 			label = function()
+				if running and running:get() and props.busy_label then return props.busy_label() .. " message" end
 				return locale.s(if running and running:get() then "ds.composer.queue_message" else "ds.composer.send_message")
 			end,
 			disabled = function()
-				return disabled() or access_blocked() or not (has_text() or has_cargo() or dictating())
+				return disabled() or (props.can_send ~= nil and not props.can_send()) or access_blocked() or not (has_text() or has_cargo() or dictating())
 			end,
 			on_press = if spoken then spoken.on_send_press else nil,
 			on_click = send,
-			Icon { name = "arrow-up", size = 14 },
+			Icon { name = function(): Icon.Name
+				return if running and running:get() and props.busy_icon then props.busy_icon() else "arrow-up"
+			end, size = 14 },
 		}
 	end
 	local send_button = ui.show(
@@ -1462,11 +1537,14 @@ return ui.component(function(props: Props): Node
 	end
 
 	local voice_seconds = ui.use_state(0)
-	if props.dictating then
+	local function voice_limit(): boolean
+		return spoken ~= nil and spoken.phase ~= nil and spoken.phase:get() == "limit"
+	end
+	if props.dictating and not inline_wave then
 		local since = 0
 		local stop: (() -> ())? = nil
 		ui.effect(function()
-			if props.dictating:get() then
+			if props.dictating:get() and not voice_limit() then
 				since = os.time()
 				voice_seconds:set(0)
 				if stop then
@@ -1482,6 +1560,7 @@ return ui.component(function(props: Props): Node
 		end)
 	end
 	local function clock(): string
+		if voice_limit() then return "" end
 		local s = voice_seconds:get()
 		return `{s // 60}:{string.format("%02d", s % 60)}`
 	end
@@ -1515,6 +1594,7 @@ return ui.component(function(props: Props): Node
 					rounded = "$radius.full",
 					bg = "$zeron.composer.voice.bg",
 					ui.div {
+						hidden = voice_limit,
 						w = 8,
 						h = 8,
 						shrink = 0,
@@ -1653,6 +1733,7 @@ return ui.component(function(props: Props): Node
 	}
 
 	local function placeholder(): string
+		if inline_wave and dictating() then return "" end
 		if question() then
 			return locale.s(if picked() > 0 then "ds.composer.placeholder.answer_picked" else "ds.composer.placeholder.answer")
 		elseif approval() then
@@ -1736,6 +1817,7 @@ return ui.component(function(props: Props): Node
 
 	local surface = ui.div {
 		ref = pill,
+		hidden = replying,
 		on_resize = measure(pill_w, "w"),
 		relative = true,
 		w_full = true,
@@ -1785,10 +1867,16 @@ return ui.component(function(props: Props): Node
 			h = presented(function(g) return g.text.height end),
 			overflow = "hidden",
 			ui.textarea(EditorMenu.on({
+				id = props.editor_id,
+				on_mount = if edit then function(el)
+					el:focus()
+					local last = #value:peek()
+					el:set_selection_bytes(last, last)
+				end else nil,
 				ref = field,
 				value = value,
-				atoms = props.atoms,
-				atom_style = if props.atoms
+				atoms = if edit then edit.media.atoms else props.atoms,
+				atom_style = if edit or props.atoms
 					then { bg = "$zeron.chip.bg", color = "$text.primary", padding = { 2, 7, 2.4 }, radius = 5 }
 					else nil,
 				on_atom_hover = if props.atoms
@@ -1796,10 +1884,11 @@ return ui.component(function(props: Props): Node
 						hovered_atom = atom
 					end
 					else nil,
-				on_atom_press = if props.atoms
+				on_atom_press = if edit then edit.media.open elseif props.atoms
 					then function(atom: any)
 						if atom then
 							hovered_atom = atom
+							if props.on_atom_press then props.on_atom_press(atom) end
 						end
 						return true
 					end
@@ -1849,7 +1938,7 @@ return ui.component(function(props: Props): Node
 				on_drop = if props.atoms then on_chip_drop else nil,
 				label = locale.t("ds.composer.message"),
 				placeholder = placeholder,
-				placeholder_color = "$text.tertiary",
+				placeholder_color = function() return if disabled() then "$text.primary" else "$text.tertiary" end,
 				read_only = disabled,
 				absolute = true,
 				left = 0,
@@ -1874,7 +1963,7 @@ return ui.component(function(props: Props): Node
 				caret_width = ui.theme.get("zeron.composer.caret_width"),
 				highlight = mentions.highlight,
 				active_descendant = m.descendant,
-				on_caret = if spoken
+				on_caret = if spoken and spoken.on_caret
 					then function(line, column, anchor, focus)
 						m.on_caret(line, column, anchor, focus)
 						spoken.on_caret()
@@ -1894,13 +1983,13 @@ return ui.component(function(props: Props): Node
 					end
 				end,
 				on_key_up = if spoken then spoken.on_key_up else nil,
-				on_paste = function(e)
+				on_paste = if edit then edit.media.paste else function(e)
 					if e.files and #e.files > 0 and props.on_files then
 						props.on_files(e.files)
 						return true
 					end
 					if e.text and props.on_paste_text then
-						return props.on_paste_text(e.text)
+						return props.on_paste_text(e.text, field:peek())
 					end
 					if e.text == nil and props.on_paste_image then
 						return props.on_paste_image()
@@ -1908,6 +1997,7 @@ return ui.component(function(props: Props): Node
 					return false
 				end,
 				on_key = function(e)
+					if replying and replying:peek() then return false end
 					if spoken and spoken.on_key and spoken.on_key(e) then
 						return true
 					end
@@ -1917,6 +2007,7 @@ return ui.component(function(props: Props): Node
 						end
 						return true
 					end
+					if props.on_editor_key and props.on_editor_key(e) then return true end
 					if m.keys(e) then
 						return true
 					end
@@ -1956,6 +2047,7 @@ return ui.component(function(props: Props): Node
 							local list = props.queue:peek()
 							local newest = list[#list]
 							if newest then
+								if props.can_send and not props.can_send() then return true end
 								props.on_queue_send(newest.id)
 								return true
 							end
@@ -1987,13 +2079,16 @@ return ui.component(function(props: Props): Node
 		},
 		ui.div {
 			absolute = true,
-			left = presented(function(g) return g.controls.leading.left end),
+			left = presented(function(g)
+				return if inline_wave then Layout.attach_left(pill_w:get(), g.controls) else g.controls.leading.left
+			end),
 			bottom = presented(function(g) return g.controls.leading.bottom end),
 			ui.show(function()
+				if inline_wave and (dictating() or (spoken.waiting and spoken.waiting())) then return false end
 				return not asking()
 			end, attach),
 		},
-		voice_track(),
+		if inline_wave then nil else voice_track(),
 		ui.row {
 			on_resize = measure(trailing_seen, "w"),
 			absolute = true,
@@ -2008,11 +2103,13 @@ return ui.component(function(props: Props): Node
 			end, ui.row {
 				items = "center",
 				gap = "$space.2",
-				if spoken then spoken.mic() else mic,
+				if inline_wave then ui.show(dictating, inline_wave) else nil,
+				if inline_wave then ui.show(dictating, cancel_dictation) else nil,
+				if spoken and spoken.mic then spoken.mic() else mic,
 				ui.show(stopping, stop_button),
 				ui.show(function()
 					return not stopping()
-				end, send_button),
+				end, if edit then edit.button else send_button),
 			}),
 		},
 		if props.drop_overlay ~= false
@@ -2026,7 +2123,7 @@ return ui.component(function(props: Props): Node
 
 	local footer: Node? = nil
 	local footer_on_tray: (() -> boolean)? = nil
-	do
+	if not edit then
 		local left: { Child } = {}
 		local over_art = props.over_art
 		local function on_tray(): boolean
@@ -2116,6 +2213,7 @@ return ui.component(function(props: Props): Node
 			end
 			local function chip(menu: Dropdown.Menu, label: Message | () -> string, place: Place): Node
 				return ui.button {
+					id = props.project_id,
 					label = label :: any,
 					h = CHIP_H,
 					px = "$zeron.space.tight",
@@ -2176,6 +2274,8 @@ return ui.component(function(props: Props): Node
 					end,
 					width = 280,
 					corridor = static_corridor,
+					on_open = props.on_project_open,
+					actions = props.project_actions,
 					head = fixed_work_in(static_corridor, fixed, props.on_reach),
 					trigger = function(menu: Dropdown.Menu): Node
 						return chip(menu, function(): string
@@ -2228,6 +2328,7 @@ return ui.component(function(props: Props): Node
 		end
 		footer = ui.row {
 			id = props.toolbar_id,
+			hidden = replying,
 			on_resize = measure(footer_w, "w"),
 			relative = true,
 			h = 24,
@@ -2355,15 +2456,15 @@ return ui.component(function(props: Props): Node
 		}
 	end
 
-	local footer_size, deck_size, outer_size = ui.ref(), ui.ref(), ui.ref()
+	local footer_size, deck_size, outer_size, hint_size = ui.ref(), ui.ref(), ui.ref(), ui.ref()
 	local body = ui.column {
 		w_full = true,
 		relative = true,
 		opacity = function(): number
-			return if disabled() then (ui.theme.get("zeron.disabled") :: number?) or 0.4 else 1
+			return if disabled() then math.max(0.65, (ui.theme.get("zeron.disabled") :: number?) or 0.4) else 1
 		end,
 		ui.presence(function(): string?
-			return if footer_on_tray and footer_on_tray() then "tray" else nil
+			return if not (replying and replying:get()) and footer_on_tray and footer_on_tray() then "tray" else nil
 		end, function(): Node
 			return ui.div {
 				class = "composer-tray",
@@ -2393,6 +2494,7 @@ return ui.component(function(props: Props): Node
 			enter = { opacity = { 0, 1 }, duration = 220, ease = "out(3)" },
 			exit = { opacity = 0, duration = 160 },
 		}),
+		if props.above_draft then ui.column { ref = hint_size, w_full = true, shrink = 0, props.above_draft } else nil,
 		ui.column {
 			w_full = true,
 			shrink = 0,
@@ -2417,7 +2519,7 @@ return ui.component(function(props: Props): Node
 					return if material.see_through() then "$zeron.composer.rest" else "$zeron.composer.shadow"
 				end,
 			},
-			ui.column { ref = deck_size, w_full = true, shrink = 0, trays },
+			ui.column { ref = deck_size, w_full = true, shrink = 0, trays, props.draft_preview },
 			ui.popover(m.popover(surface)),
 		},
 		ui.column { ref = footer_size, w_full = true, shrink = 0, footer },
@@ -2441,7 +2543,7 @@ return ui.component(function(props: Props): Node
 			local _ = ui.theme.current:get()
 			return Layout.calculate({
 				width = pill_w:peek(), sample = nil, trailing_width = trailing_seen:get(),
-				control_corner = control.nest("$zeron.composer.radius", Layout.BORDER),
+				control_corner = control_corner(),
 				header_height = 0, header_gap = 0, expanded = read(props.expanded) == true,
 				cargo = false, asking = false, dictating = false, multiline = false,
 			}, false).height
@@ -2459,7 +2561,10 @@ return ui.component(function(props: Props): Node
 			if footer_h == nil or deck_h == nil or not actual or actual <= 0 then
 				return
 			end
-			local sizes: Sizes = { rest = rest:get() + footer_h + deck_h, target = target_h:get() + footer_h + deck_h,
+			deck_h += hint_size.height or 0
+			local sizes: Sizes = if replying and replying:get() then
+				{ rest = actual, target = actual, presented = actual, active = false, ready = true, settling = false, context = context }
+			else { rest = rest:get() + footer_h + deck_h, target = target_h:get() + footer_h + deck_h,
 				presented = actual, active = transition.active:get(), ready = ready:get(),
 				settling = transition.settling:get(), context = context }
 			local was = last

@@ -112,7 +112,7 @@ end }
 - What fails in your node draws nothing there. It's reported once, as your plugin's, and the rest goes on.
 - **A replacement sees what's provided above the replaced element, not the element's own `provide`.** Zeron puts each element's context on its parent for this reason (see the table). To place inside an element that provides something, place by a part inside it (`.session-title`, not `.session-row`).
 
-`describe_elements` (MCP) lists every named element in the window running now: its selector, where it is, what it provides, whether it's present, and whether it's **stable**. Stable names are kept across Zeron's updates and by every template. Place by stable names where you can.
+Window selectors require a host that implements plugin placement. Zeron Jcode uses a separate native interface.
 
 | stable selector | where | provides |
 |---|---|---|
@@ -638,14 +638,8 @@ zeron.toast(zeron.s("timer.done"))
 
 1. **`create_plugin { id, name, description, permissions }`** makes the folder and signs it as yours. Its reply gives the folder, its files and a link to this guide.
 2. **Edit `init.luau`** (and the manifest, for permissions). Zeron re-signs and reloads it on every save. If the manifest asks for something new, the person allows it in Zeron.
-3. **`plugin_status { id, snapshot = true }`** answers without a person:
-   - its status (on, off, pending review, tampered, broken, and why) and what it was allowed;
-   - each place it made: its selector, how many elements it matched and their boxes;
-   - what its Settings row says (a need its place doesn't give, places this template lacks, an error);
-   - with `snapshot`, a PNG of the window around its nodes. Read the file at `snapshot`.
-4. **Fix and save**, then ask again. Matched 0? Check the selector against `describe_elements`. A need? Place it inside something that provides it.
-
-`list_plugins` lists them all. Selectors that aren't stable may move; templates may rename elements. `plugin_status` and Settings show "Not shown in this template" when yours aren't there.
+3. **`plugin_status { id }`** shows permissions, errors, service health and agent activity.
+4. **Fix and save** the plugin, then check its status again. Use `list_plugins` for the device inventory.
 
 ## Sharing and installing
 

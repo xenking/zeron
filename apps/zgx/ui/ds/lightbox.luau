@@ -15,6 +15,7 @@ export type Item = {
 	w: number?,
 	h: number?,
 	svg: string?,
+	diagram_source: string?,
 	key: string?,
 }
 
@@ -102,6 +103,11 @@ function M.is_open(): boolean
 end
 
 local function copy_image(item: Item)
+	if item.diagram_source then
+		ui.clipboard.write(item.diagram_source)
+		toast.show { title = locale.s("ds.markdown.copied"), tone = "success" }
+		return
+	end
 	local path = item.path or item.src
 	local ok, promise = pcall(ui.call, "image.copy", { path = path })
 	if ok and promise then
@@ -159,6 +165,9 @@ local StageView = ui.component(function(st: Stage): Node
 		local it = item()
 		if not it then
 			return nil
+		end
+		if it.diagram_source and it.w and it.h then
+			return { w = it.w, h = it.h }
 		end
 		local s = sizes[it.src]
 		if s then
@@ -834,7 +843,9 @@ local StageView = ui.component(function(st: Stage): Node
 		step(1)
 	end))
 	table.insert(island_props, divider())
-	table.insert(island_props, button("copy", "ds.lightbox.copy_image", "cmd+c", function()
+	local initial = item()
+	local copy_label = if initial and initial.diagram_source then "ds.markdown.copy_code" else "ds.lightbox.copy_image"
+	table.insert(island_props, button("copy", copy_label, "cmd+c", function()
 		local it = item()
 		if it then
 			copy_image(it)
@@ -879,6 +890,10 @@ local StageView = ui.component(function(st: Stage): Node
 			local it = item()
 			if not it then
 				return nil
+			end
+			if it.diagram_source then
+				return { ui.menu_item { label = locale.t("ds.markdown.copy_code"), shortcut = "cmd+c",
+					on_click = function() copy_image(it) end } }
 			end
 			local items: { Node } = {
 				ui.menu_item {
@@ -1159,7 +1174,7 @@ local StageView = ui.component(function(st: Stage): Node
 				on_load = loaded,
 				on_error = function()
 					local it = item()
-					if it and not broken:peek()[it.src] then
+					if it and not it.diagram_source and not broken:peek()[it.src] then
 						broken:set_key(it.src, true)
 					end
 				end,

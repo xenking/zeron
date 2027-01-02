@@ -250,7 +250,7 @@ function M.input(props: InputProps, size: control.Size, focused: State<boolean>)
 			on_blur(...)
 		end
 	end
-	return EditorMenu.on(p)
+	return EditorMenu.on(p, { takes_paste = props.on_paste ~= nil })
 end
 
 return M

@@ -10,15 +10,6 @@ use super::{ToolDef, Tools, parse};
 
 pub(super) const CREATE_PLUGIN: &str = "create_plugin";
 pub(super) const LIST_PLUGINS: &str = "list_plugins";
-pub(super) const LIST_TEMPLATES: &str = "list_templates";
-pub(super) const CREATE_TEMPLATE: &str = "create_template";
-pub(super) const USE_TEMPLATE: &str = "use_template";
-pub(super) const TEMPLATE_STATUS: &str = "template_status";
-pub(super) const DELETE_TEMPLATE: &str = "delete_template";
-pub(super) const DESCRIBE_APP: &str = "describe_app";
-pub(super) const EXPORT_TEMPLATE: &str = "export_template";
-pub(super) const IMPORT_TEMPLATE: &str = "import_template";
-pub(super) const DESCRIBE_ELEMENTS: &str = "describe_elements";
 pub(super) const PLUGIN_STATUS: &str = "plugin_status";
 pub(super) const INSTALL_PLUGIN: &str = "install_plugin";
 pub(super) const UPDATE_PLUGIN: &str = "update_plugin";
@@ -162,12 +153,11 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: PLUGIN_STATUS,
-            description: "Where a Zeron plugin's UI landed, to check your work without a person: its status (on, off, pending review, tampered, broken, and why), what it was allowed, and, from Zeron's window on this device, each zeron.place it made (its selector, how, how many elements it matched and their boxes in the window), what its row in Settings says (a node that needs what its place doesn't give, places this template doesn't have, an error that stopped it) and its pages. With snapshot: true, also a PNG of the window cut to around its nodes (the whole window when none shows): read the file at `snapshot` to look. Edit the plugin, save, and ask again.",
+            description: "Status of a Zeron plugin, its permissions, errors, services and agents on this device.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "The plugin's id, from list_plugins." },
-                    "snapshot": { "type": "boolean", "description": "Also save a picture of where it shows." }
+                    "id": { "type": "string", "description": "The plugin's id, from list_plugins." }
                 },
                 "required": ["id"]
             }),
@@ -207,105 +197,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
                 "required": ["id"]
             }),
         },
-        ToolDef {
-            name: DESCRIBE_ELEMENTS,
-            description: "Where a Zeron plugin can place its nodes: Zeron's named elements, each with its selector (#id or .class), where it is in words, what it is, what it provides to what's placed in it (session, message, file, project, panel; everything has profile, appearance and route), whether the window running now has it (a template may rename or leave out elements), and whether it's stable (kept across Zeron's updates and by every template: place by those where you can). Place with zeron.place { at = \"<selector>\", before | after | replace = function() return <node> end }; selectors also take `#a >> .b` (inside) and role:button \"Name\". In the built node read what's provided with zeron.context(name) (nil where absent) or zeron.need(name) (it draws nothing there, and Settings says why). Records hold only what the plugin was allowed: sessions.read, messages.read, profile.read, account.email, files.read (without it a file is an id of the plugin's own, never its path). The reply links the plugin authoring guide (`guide`).",
-            input_schema: json!({ "type": "object", "properties": {} }),
-        },
-        ToolDef {
-            name: LIST_TEMPLATES,
-            description: "Zeron's templates on this device. A template is a whole copy of Zeron's interface (its Luau app: app.luau, screens/, ds/, assets/) that you can rewrite; it inherits Zeron's own for any file it lacks. Each one's id, name, folder, whether it's the one in use, and its status: ok, errors (some files fall back to Zeron's own; template_status says why), out_of_date (made for another version of Zeron: Zeron has updated since; template_status names the files whose Zeron original changed) or broken. Zeron's own comes first. One installed from someone's package (import_template) has `imported` (who signed it); packages waiting for the person to allow them are under `pending`.",
-            input_schema: json!({ "type": "object", "properties": {} }),
-        },
-        ToolDef {
-            name: CREATE_TEMPLATE,
-            description: "Make a new template on this device: a whole copy of Zeron's interface (or of another template, with `from`) in its own folder, to rewrite. Returns its folder, its files and a short map of the app. Delete any file to inherit Zeron's own. While Zeron is open and the template is in use (use_template), each edit shows live as you save it. A file with an error falls back to Zeron's own for that file, and template_status says why. `id` is lowercase letters, digits and dashes (2-40). The reply links the authoring guide (`guide`): read it before writing.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,39}$", "description": "The template's id and folder name, e.g. midnight." },
-                    "name": { "type": "string", "description": "Its display name, e.g. Midnight." },
-                    "from": { "type": "string", "description": "A template to start from, from list_templates (default zeron, Zeron's own)." }
-                },
-                "required": ["id", "name"]
-            }),
-        },
-        ToolDef {
-            name: USE_TEMPLATE,
-            description: "Run Zeron's window with a template: it switches live while Zeron is open. `zeron` is Zeron's own interface. Only templates installed on this device can be used. Unless the person has kept this template in Zeron, it runs as a preview (`preview`): Zeron shows them a bar to Keep or Revert it, and holds back what only a kept template may do until they keep it. You can't keep it for them; ask them to look.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string", "description": "A template's id, from list_templates, or zeron." }
-                },
-                "required": ["id"]
-            }),
-        },
-        ToolDef {
-            name: TEMPLATE_STATUS,
-            description: "How a template is doing: whether it's in use, the error that broke it (root_error), the files with errors (each falls back to Zeron's own, with the error), the files out of date (Zeron's own has changed since they were copied), how many files it has, and how many it inherits from Zeron.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string", "description": "A template's id, from list_templates." }
-                },
-                "required": ["id"]
-            }),
-        },
-        ToolDef {
-            name: DELETE_TEMPLATE,
-            description: "Delete a template: its folder is set aside in the templates folder's .removed. Deleting the one in use switches the window back to Zeron's own. Zeron's own can't be deleted.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string", "description": "A template's id, from list_templates." }
-                },
-                "required": ["id"]
-            }),
-        },
-        ToolDef {
-            name: DESCRIBE_APP,
-            description: "What Zeron's interface is made of, to find your way in a template: its screens (each one's module, file, what it draws, and the elements it names: #ids and .classes, which plugins place by; keep them to keep plugins working) and a short map of the app's folders. For where plugins can place in the window running now, use describe_elements. The reply links the template authoring guide (`guide`).",
-            input_schema: json!({ "type": "object", "properties": {} }),
-        },
-        ToolDef {
-            name: EXPORT_TEMPLATE,
-            description: "Share a template: save it as one signed .zeron-template file, signed with this device's key (the person's Zeron account vouches for it, as for their plugins). It holds the template's own files and its preview; the files no template may replace (screens/plugins, screens/templates, account/, .luaurc) are left out. Zeron's own can't be exported. It's saved in Zeron's exports folder (an earlier export of it there is replaced). Returns the file's path, how many files it holds and the key that signed it.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string", "description": "A template's id, from list_templates." }
-                },
-                "required": ["id"]
-            }),
-        },
-        ToolDef {
-            name: IMPORT_TEMPLATE,
-            description: "Install a template from a .zeron-template file (`path`) or a link (`url`: to a .zeron-template file, or a GitHub repository or release with one; a template from a link is checked there for updates). Zeron checks its signature over every file first: an unsigned or changed package is refused. One signed on this device installs at once (using it still runs as a preview until the person keeps it). Anyone else's waits for the person: a template runs as Zeron's own code with all its powers, so they must allow it in Zeron's window (Templates shows it waiting, with who signed it); you can't allow it for them. The reply says which: `installed` (its id), or `pending` with `needs_consent`. Files no template may replace are never installed (`ignored` names them). list_templates shows it once installed.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "The .zeron-template file's full path." },
-                    "url": { "type": "string", "description": "Or a link: a .zeron-template file's, or a GitHub repository or release (e.g. owner/repo) with one." }
-                }
-            }),
-        },
     ]
-}
-
-#[derive(Deserialize)]
-struct PackageArgs {
-    id: Option<String>,
-    path: Option<String>,
-    #[serde(default)]
-    url: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct TemplateArgs {
-    id: Option<String>,
-    name: Option<String>,
-    from: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -441,67 +333,8 @@ impl Tools {
             reply["guide"] = json!(guide);
             reply["guide_summary"] = item.get("guide_summary").cloned().unwrap_or(Value::Null);
             reply["hint"] = json!(format!(
-                "Read {guide} first (how to write a plugin, with examples). Then edit {dir}/init.luau; Zeron re-signs and reloads it as you save. Check it with plugin_status (snapshot: true)."
+                "Read {guide} first (how to write a plugin, with examples). Then edit {dir}/init.luau; Zeron re-signs and reloads it as you save. Check its permissions and services with plugin_status."
             ));
-        }
-        Ok(reply)
-    }
-
-    pub(super) async fn templates(&self, tool: &str, args: Value) -> Result<Value, String> {
-        let args: TemplateArgs = parse(args)?;
-        let (method, needs_id) = match tool {
-            LIST_TEMPLATES => (methods::LIST_TEMPLATES, false),
-            DESCRIBE_APP => (methods::DESCRIBE_APP, false),
-            CREATE_TEMPLATE => (methods::CREATE_TEMPLATE, true),
-            USE_TEMPLATE => (methods::USE_TEMPLATE, true),
-            TEMPLATE_STATUS => (methods::TEMPLATE_STATUS, true),
-            _ => (methods::DELETE_TEMPLATE, true),
-        };
-        let mut params = json!({});
-        if needs_id {
-            let Some(id) = args.id.filter(|id| !id.trim().is_empty()) else {
-                return Err("Say which template: `id`, from list_templates.".into());
-            };
-            params["id"] = json!(id);
-        }
-        if method == methods::CREATE_TEMPLATE {
-            let Some(name) = args.name.filter(|name| !name.trim().is_empty()) else {
-                return Err("Give the template a `name`.".into());
-            };
-            params["name"] = json!(name);
-            if let Some(from) = args.from.filter(|from| !from.trim().is_empty()) {
-                params["from"] = json!(from);
-            }
-        }
-        let mut reply = self.zeron.call_rpc(method, params).await.map_err(plain)?;
-        if method == methods::USE_TEMPLATE && reply["preview"] == json!(true) {
-            reply["next"] = json!(
-                "Unless the person has kept this template, Zeron runs it as a preview with a bar to Keep or Revert it. Ask them to look; you can't keep it for them."
-            );
-        }
-        Ok(reply)
-    }
-
-    pub(super) async fn template_packages(&self, tool: &str, args: Value) -> Result<Value, String> {
-        let args: PackageArgs = parse(args)?;
-        let (method, params) = if tool == EXPORT_TEMPLATE {
-            let Some(id) = args.id.filter(|id| !id.trim().is_empty()) else {
-                return Err("Say which template: `id`, from list_templates.".into());
-            };
-            (methods::EXPORT_TEMPLATE, json!({ "id": id }))
-        } else {
-            let path = args.path.filter(|p| !p.trim().is_empty());
-            match (path, args.url.filter(|u| !u.trim().is_empty())) {
-                (Some(path), None) => (methods::IMPORT_TEMPLATE, json!({ "path": path })),
-                (None, Some(url)) => (methods::IMPORT_TEMPLATE, json!({ "url": url })),
-                _ => return Err("Say what to import: `path`, a .zeron-template file, or `url`, a link to one.".into()),
-            }
-        };
-        let mut reply = self.zeron.call_rpc(method, params).await.map_err(plain)?;
-        if reply["needs_consent"] == json!(true) {
-            reply["next"] = json!(
-                "It's waiting for the person to allow it in Zeron (Templates shows it, with who signed it). Ask them to look; you can't allow it for them."
-            );
         }
         Ok(reply)
     }
@@ -541,12 +374,10 @@ impl Tools {
         #[derive(Deserialize)]
         struct Args {
             id: String,
-            #[serde(default)]
-            snapshot: bool,
         }
         let args: Args = parse(args)?;
         self.zeron
-            .call_rpc(methods::PLUGIN_STATUS, json!({ "id": args.id, "snapshot": args.snapshot }))
+            .call_rpc(methods::PLUGIN_STATUS, json!({ "id": args.id }))
             .await
             .map_err(plain)
     }
@@ -616,12 +447,6 @@ impl Tools {
         Ok(reply)
     }
 
-    pub(super) async fn describe_elements(&self) -> Result<Value, String> {
-        self.zeron
-            .call_rpc(methods::DESCRIBE_ELEMENTS, json!({}))
-            .await
-            .map_err(plain)
-    }
 }
 
 fn installed(reply: Value) -> Value {
@@ -735,49 +560,6 @@ mod tests {
                         "hash": "abc", "permissions": ["ui.add"],
                     }],
                 })),
-                methods::LIST_TEMPLATES => RpcReply::Value(json!({
-                    "dir": "/d/templates", "active": "zeron",
-                    "templates": [
-                        { "id": "zeron", "name": "Zeron", "builtin": true, "active": true, "status": "ok", "dir": "/d/templates/.zeron" },
-                        { "id": "midnight", "name": "Midnight", "builtin": false, "active": false, "status": "errors",
-                          "error": "ds/tokens.luau: boom", "dir": "/d/templates/midnight" },
-                    ],
-                })),
-                methods::CREATE_TEMPLATE => RpcReply::Value(json!({
-                    "id": params["id"], "dir": "/d/templates/midnight", "files": ["app.luau"], "map": "app.luau is the root",
-                })),
-                methods::USE_TEMPLATE => match params["id"].as_str() {
-                    Some("nope") => {
-                        return Err(RpcError::Failed(
-                            "There's no template nope. list_templates names them.".into(),
-                        ));
-                    }
-                    _ => RpcReply::Value(json!({ "active": params["id"], "preview": params["id"] != "zeron" })),
-                },
-                methods::TEMPLATE_STATUS => RpcReply::Value(json!({
-                    "id": params["id"], "active": false, "file_errors": { "ds/tokens.luau": "boom" },
-                    "out_of_date": [], "files": 40, "inherits": 2,
-                })),
-                methods::DELETE_TEMPLATE => {
-                    RpcReply::Value(json!({ "deleted": params["id"], "active": "zeron" }))
-                }
-                methods::EXPORT_TEMPLATE => RpcReply::Value(json!({
-                    "id": params["id"], "path": params["path"], "files": 12, "key": "k1",
-                })),
-                methods::IMPORT_TEMPLATE => match params["path"].as_str() {
-                    Some("/x/mine.zeron-template") => RpcReply::Value(json!({
-                        "installed": "midnight", "name": "Midnight", "author": { "kind": "you" }, "ignored": [],
-                    })),
-                    Some("/x/bad.zeron-template") => {
-                        return Err(RpcError::Failed(
-                            "This template was changed after it was signed, so Zeron won't install it.".into(),
-                        ));
-                    }
-                    _ => RpcReply::Value(json!({
-                        "pending": "midnight-1", "id": "midnight", "name": "Midnight", "key": "k2",
-                        "author": { "kind": "verified", "username": "ada" }, "needs_consent": true,
-                    })),
-                },
                 methods::INSTALL_PLUGIN => RpcReply::Value(json!({
                     "plugin": { "id": "focus", "name": "Focus", "version": "1.0.0", "status": "pending",
                                 "author": { "kind": "verified", "username": "ada" } },
@@ -799,14 +581,7 @@ mod tests {
                     })),
                 },
                 methods::PLUGIN_STATUS => RpcReply::Value(json!({
-                    "id": params["id"], "status": "on", "open": true,
-                    "placements": [{ "at": ".session-row", "how": "after", "count": 3 }],
-                })),
-                methods::DESCRIBE_ELEMENTS => RpcReply::Value(json!({
-                    "elements": [{ "selector": ".session-row", "place": "a sidebar row", "provides": ["session"], "present": true }],
-                })),
-                methods::DESCRIBE_APP => RpcReply::Value(json!({
-                    "screens": [{ "module": "@app/screens/shell/sidebar", "elements": ["#sidebar"] }], "map": "app.luau is the root",
+                    "id": params["id"], "status": "on", "service": {"running": true}
                 })),
                 other => return Err(RpcError::UnknownMethod(other.into())),
             })
@@ -818,200 +593,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn template_tools_forward_and_report_errors() {
+    async fn no_tools_or_snapshots_for_the_retired_window_host() {
         let engine = Arc::new(Engine::default());
         let tools = tools_for(engine.clone(), None);
-
-        let listed = tools.call(LIST_TEMPLATES, json!({})).await.unwrap();
-        assert_eq!(listed["templates"][1]["error"], "ds/tokens.luau: boom");
-        assert_eq!(
-            last_call(&engine),
-            (methods::LIST_TEMPLATES.to_owned(), json!({}))
-        );
-
-        let made = tools
-            .call(
-                CREATE_TEMPLATE,
-                json!({ "id": "midnight", "name": "Midnight", "from": "dusk" }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(made["dir"], "/d/templates/midnight");
-        assert_eq!(
-            last_call(&engine),
-            (
-                methods::CREATE_TEMPLATE.to_owned(),
-                json!({ "id": "midnight", "name": "Midnight", "from": "dusk" })
-            )
-        );
-        tools
-            .call(
-                CREATE_TEMPLATE,
-                json!({ "id": "midnight", "name": "Midnight" }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            last_call(&engine).1,
-            json!({ "id": "midnight", "name": "Midnight" })
-        );
-
-        let used = tools
-            .call(USE_TEMPLATE, json!({ "id": "midnight" }))
-            .await
-            .unwrap();
-        assert_eq!((used["active"].as_str(), used["preview"].as_bool()), (Some("midnight"), Some(true)));
-        assert!(used["next"].as_str().unwrap().contains("can't keep it for them"));
-        assert_eq!(
-            last_call(&engine),
-            (
-                methods::USE_TEMPLATE.to_owned(),
-                json!({ "id": "midnight" })
-            )
-        );
-        assert_eq!(
-            tools
-                .call(USE_TEMPLATE, json!({ "id": "nope" }))
-                .await
-                .unwrap_err(),
-            "There's no template nope. list_templates names them."
-        );
-
-        let status = tools
-            .call(TEMPLATE_STATUS, json!({ "id": "midnight" }))
-            .await
-            .unwrap();
-        assert_eq!(status["file_errors"]["ds/tokens.luau"], "boom");
-        assert_eq!(last_call(&engine).0, methods::TEMPLATE_STATUS);
-
-        let deleted = tools
-            .call(DELETE_TEMPLATE, json!({ "id": "midnight" }))
-            .await
-            .unwrap();
-        assert_eq!(deleted, json!({ "deleted": "midnight", "active": "zeron" }));
-        assert_eq!(
-            last_call(&engine),
-            (
-                methods::DELETE_TEMPLATE.to_owned(),
-                json!({ "id": "midnight" })
-            )
-        );
-
-        let described = tools.call(DESCRIBE_APP, json!({})).await.unwrap();
-        assert_eq!(described["screens"][0]["elements"], json!(["#sidebar"]));
-        assert_eq!(
-            last_call(&engine),
-            (methods::DESCRIBE_APP.to_owned(), json!({}))
-        );
-    }
-
-    #[tokio::test]
-    async fn template_package_tools_forward_and_never_allow() {
-        let engine = Arc::new(Engine::default());
-        let tools = tools_for(engine.clone(), None);
-
-        let exported = tools
-            .call(EXPORT_TEMPLATE, json!({ "id": "midnight", "path": "/Users/x/.ssh/x.zeron-template" }))
-            .await
-            .unwrap();
-        assert_eq!(exported["files"], 12);
-        assert_eq!(last_call(&engine), (methods::EXPORT_TEMPLATE.to_owned(), json!({ "id": "midnight" })));
-
-        let mine = tools
-            .call(IMPORT_TEMPLATE, json!({ "path": "/x/mine.zeron-template" }))
-            .await
-            .unwrap();
-        assert_eq!(mine["installed"], "midnight");
-        assert!(mine.get("next").is_none());
-        assert_eq!(
-            last_call(&engine),
-            (methods::IMPORT_TEMPLATE.to_owned(), json!({ "path": "/x/mine.zeron-template" }))
-        );
-        let theirs = tools
-            .call(IMPORT_TEMPLATE, json!({ "path": "/x/theirs.zeron-template" }))
-            .await
-            .unwrap();
-        assert_eq!(theirs["needs_consent"], true);
-        assert!(theirs["next"].as_str().unwrap().contains("can't allow it for them"));
-        assert!(
-            tools
-                .call(IMPORT_TEMPLATE, json!({ "path": "/x/bad.zeron-template" }))
-                .await
-                .unwrap_err()
-                .contains("changed after it was signed")
-        );
-
-        let before = engine.calls.lock().unwrap().len();
-        assert!(tools.call(EXPORT_TEMPLATE, json!({ "path": "/x/a.zeron-template" })).await.unwrap_err().contains("`id`"));
-        assert!(tools.call(IMPORT_TEMPLATE, json!({ "path": " " })).await.unwrap_err().contains("`path`"));
-        assert_eq!(engine.calls.lock().unwrap().len(), before);
-
         let catalog = super::super::catalog();
-        assert!(catalog.iter().all(|d| !d.name.contains("decide") && !d.name.contains("allow")));
-        let export = catalog.iter().find(|d| d.name == EXPORT_TEMPLATE).unwrap();
-        assert!(export.input_schema["properties"].get("path").is_none());
-        let import = catalog.iter().find(|d| d.name == IMPORT_TEMPLATE).unwrap();
-        for field in ["path", "url"] {
-            assert!(import.input_schema["properties"].get(field).is_some(), "{field}");
-        }
-        assert!(tools.call(IMPORT_TEMPLATE, json!({ "path": "/x/a.zeron-template", "url": "ada/midnight" })).await.is_err());
-        let before = engine.calls.lock().unwrap().len();
-        let _ = tools.call(IMPORT_TEMPLATE, json!({ "url": "ada/midnight" })).await;
-        let calls = engine.calls.lock().unwrap();
-        assert_eq!(calls.len(), before + 1);
-        assert!(format!("{:?}", calls.last().unwrap()).contains("ada/midnight"));
-    }
-
-    #[tokio::test]
-    async fn template_tools_need_an_id() {
-        let engine = Arc::new(Engine::default());
-        let tools = tools_for(engine.clone(), None);
-        for tool in [
-            CREATE_TEMPLATE,
-            USE_TEMPLATE,
-            TEMPLATE_STATUS,
-            DELETE_TEMPLATE,
+        for name in [
+            "list_templates", "create_template", "use_template", "template_status",
+            "delete_template", "export_template", "import_template", "describe_app", "describe_elements",
         ] {
-            let error = tools
-                .call(tool, json!({ "name": "Midnight" }))
-                .await
-                .unwrap_err();
-            assert!(error.contains("`id`"), "{tool}: {error}");
-            assert!(
-                tools
-                    .call(tool, json!({ "id": " ", "name": "Midnight" }))
-                    .await
-                    .is_err(),
-                "{tool}"
-            );
+            assert!(!catalog.iter().any(|d| d.name == name), "{name}");
+            assert!(tools.call(name, json!({})).await.is_err(), "{name}");
         }
-        assert!(
-            tools
-                .call(CREATE_TEMPLATE, json!({ "id": "midnight" }))
-                .await
-                .unwrap_err()
-                .contains("`name`")
-        );
-        assert!(engine.calls.lock().unwrap().is_empty());
-        let catalog = super::super::catalog();
-        for tool in [
-            CREATE_TEMPLATE,
-            USE_TEMPLATE,
-            TEMPLATE_STATUS,
-            DELETE_TEMPLATE,
-        ] {
-            let def = catalog.iter().find(|d| d.name == tool).unwrap();
-            assert!(
-                def.input_schema["required"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!("id")),
-                "{tool}"
-            );
-        }
-        for tool in [LIST_TEMPLATES, DESCRIBE_APP] {
-            assert!(catalog.iter().any(|d| d.name == tool), "{tool}");
-        }
+        let status = catalog.iter().find(|d| d.name == PLUGIN_STATUS).unwrap();
+        assert!(status.input_schema["properties"].get("snapshot").is_none());
+        assert!(engine.calls.lock().unwrap().iter().all(|(method, _)| method == methods::LIST_PLUGIN_TOOLS));
     }
 
     fn tools_for(engine: Arc<Engine>, chat: Option<&str>) -> Tools {
@@ -1133,7 +728,7 @@ mod tests {
         );
         assert_eq!(
             created["hint"],
-            "Read /nowhere/docs/plugins.md first (how to write a plugin, with examples). Then edit /nowhere/plugins/focus/init.luau; Zeron re-signs and reloads it as you save. Check it with plugin_status (snapshot: true)."
+            "Read /nowhere/docs/plugins.md first (how to write a plugin, with examples). Then edit /nowhere/plugins/focus/init.luau; Zeron re-signs and reloads it as you save. Check its permissions and services with plugin_status."
         );
         assert_eq!(created["guide"], "/nowhere/docs/plugins.md");
         {
@@ -1157,18 +752,9 @@ mod tests {
             engine.calls.lock().unwrap().last().unwrap().0,
             methods::LIST_PLUGINS
         );
-        let status = tools.call(PLUGIN_STATUS, json!({ "id": "focus", "snapshot": true })).await.unwrap();
-        assert_eq!(status["placements"][0]["count"], 3);
-        assert_eq!(
-            last_call(&engine),
-            (methods::PLUGIN_STATUS.to_owned(), json!({ "id": "focus", "snapshot": true }))
-        );
-        let map = tools.call(DESCRIBE_ELEMENTS, json!({})).await.unwrap();
-        assert_eq!(map["elements"][0]["selector"], ".session-row");
-        assert_eq!(
-            engine.calls.lock().unwrap().last().unwrap().0,
-            methods::DESCRIBE_ELEMENTS
-        );
+        let status = tools.call(PLUGIN_STATUS, json!({ "id": "focus" })).await.unwrap();
+        assert_eq!(status["service"]["running"], true);
+        assert_eq!(last_call(&engine), (methods::PLUGIN_STATUS.to_owned(), json!({ "id": "focus" })));
     }
 
     #[tokio::test]

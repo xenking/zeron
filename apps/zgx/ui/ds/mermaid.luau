@@ -6,7 +6,8 @@ local locale = require("@self/locale")
 
 local M = {}
 
-export type Drawn = { svg: string, plate_svg: string, plate: string, w: number, h: number }
+type Part = { label: string, edge: boolean, x: number, y: number, w: number, h: number }
+export type Drawn = { svg: string, plate_svg: string, plate: string, w: number, h: number, parts: { Part }? }
 type Result = Drawn | { error: string }
 
 M.render = function(arg: { [string]: any }): any
@@ -111,6 +112,7 @@ M.Diagram = ui.component(function(props: Props): Node
 	local result = ui.use_state(nil :: Result?)
 	local source = ui.use_state(false)
 	local copied = ui.use_state(false)
+	local selected = ui.use_state(nil :: number?)
 	local asks: { [string]: { [string]: any } } = {}
 	local closed = props.writing == nil
 	local want = ui.computed(function(): string
@@ -166,8 +168,14 @@ M.Diagram = ui.component(function(props: Props): Node
 	end)
 
 	local stop: (() -> ())? = nil
+	local function selection(): Part?
+		local i = selected:get()
+		local diagram = result:get() :: Drawn?
+		return if i and diagram and diagram.parts then diagram.parts[i] else nil
+	end
 	local function copy()
-		ui.clipboard.write(text)
+		local part = selection()
+		ui.clipboard.write(if part then part.label else text)
 		copied:set(true)
 		if stop then
 			stop()
@@ -183,7 +191,11 @@ M.Diagram = ui.component(function(props: Props): Node
 	local function open()
 		local d = drawn()
 		if d then
-			Lightbox.open({ { src = d.plate, path = d.plate, svg = d.plate_svg, name = locale.s("ds.mermaid.name") } }, 1, group)
+			Lightbox.open({ {
+				src = d.plate, path = if d.plate ~= "" then d.plate else nil,
+				w = d.w, h = d.h, svg = d.plate_svg, name = locale.s("ds.mermaid.name"),
+				diagram_source = if d.plate == "" then text else nil,
+			} }, 1, group)
 		end
 	end
 	local function thumb(p: { [any]: any }): { [any]: any }
@@ -194,6 +206,27 @@ M.Diagram = ui.component(function(props: Props): Node
 	end
 
 	local function frame(showing_source: boolean): Node
+		local targets = {}
+		local diagram = drawn()
+		if diagram and diagram.parts and not showing_source then
+			for index, part in ipairs(diagram.parts) do
+				-- Keep the hit area aligned with the SVG at every thumbnail width.
+				table.insert(targets, ui.button {
+					class = if part.edge then "mermaid-edge" else "mermaid-node",
+					label = (if part.edge then "Connection · " else "Node · ") .. part.label,
+					absolute = true, p = 0, cursor = "pointer", rounded = "$radius.sm",
+					left = (100 * part.x / diagram.w) .. "%", top = (100 * part.y / diagram.h) .. "%",
+					w = (100 * part.w / diagram.w) .. "%", h = (100 * part.h / diagram.h) .. "%",
+					bg = "#00000000", border = 1,
+					border_color = function() return if selected:get() == index then "$accent" else "#00000000" end,
+					hover = { bg = "$hover" }, focus = control.ring,
+					on_click = function()
+						selected:set(if selected:peek() == index then nil else index)
+						copied:set(false)
+					end,
+				})
+			end
+		end
 		return ui.column {
 			class = `md-code lang-mermaid md-mermaid`,
 			w_full = true,
@@ -219,16 +252,25 @@ M.Diagram = ui.component(function(props: Props): Node
 					grow = 1,
 					min_w = 0,
 				},
+				if #targets > 0 then strip_button {
+					icon = "expand-arrows", label = locale.t("ds.mermaid.view"), on_click = open,
+				} else nil,
 				strip_button {
 					class = "mermaid-toggle",
 					label = locale.t(if showing_source then "ds.mermaid.show_diagram" else "ds.mermaid.show_source"),
 					icon = if showing_source then "eye" else "file-code",
 					on_click = function()
+						selected:set(nil)
+						copied:set(false)
 						source:set(not source:peek())
 					end,
 				},
 				ui.button {
-					label = locale.t("ds.markdown.copy_code"),
+					label = function()
+						local part = selection()
+						if part then return if part.edge then "Copy connection" else "Copy node" end
+						return locale.s("ds.markdown.copy_code")
+					end,
 					h = 24,
 					px = "$space.2",
 					gap = "$space.1",
@@ -248,7 +290,10 @@ M.Diagram = ui.component(function(props: Props): Node
 						size = 12,
 					},
 					ui.text(function()
-						return if copied:get() then locale.s("ds.markdown.copied") else locale.s("common.copy")
+						if copied:get() then return locale.s("ds.markdown.copied") end
+						local part = selection()
+						if part then return if part.edge then "Copy connection" else "Copy node" end
+						return locale.s("common.copy")
 					end),
 				},
 			},
@@ -277,6 +322,7 @@ M.Diagram = ui.component(function(props: Props): Node
 					pb = "$space.4",
 					ui.div(thumb({
 						class = "mermaid-diagram",
+						relative = true,
 						w_full = true,
 						max_w = function(): number
 							local d = drawn()
@@ -287,10 +333,10 @@ M.Diagram = ui.component(function(props: Props): Node
 							return if d and d.h > 0 then d.w / d.h else 1
 						end,
 						cursor = "zoom_in",
-						role = "button",
+						role = if #targets == 0 then "button" else "group",
 						label = locale.t("ds.mermaid.view"),
 						focusable = true,
-						on_click = open,
+						on_click = if #targets == 0 then open else nil,
 						on_key = function(e: KeyEvent): boolean?
 							if (e.key == "Enter" or e.key == " " or e.key == "Space") and not (e.cmd or e.ctrl or e.alt) then
 								open()
@@ -306,7 +352,9 @@ M.Diagram = ui.component(function(props: Props): Node
 							aria_hidden = true,
 							w_full = true,
 							h_full = true,
+							on_click = if #targets > 0 then open else nil,
 						},
+						table.unpack(targets),
 					})),
 				},
 		}

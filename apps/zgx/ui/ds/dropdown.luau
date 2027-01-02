@@ -13,7 +13,8 @@ local Menu = require("@self/menu")
 local Skeleton = require("@self/skeleton")
 local control = require("@self/control")
 local locale = require("@self/locale")
-local EditorMenu = require("@self/editor_menu")
+local MenuSearch = require("@self/menu_search")
+local Resize = require("@self/resize_edge")
 
 export type Item = {
 	value: string,
@@ -22,13 +23,20 @@ export type Item = {
 	svg: string?,
 	svg_seed: string?,
 	icon: Icon.Name?,
+	icon_color: string?,
 	hue: string?,
 	project: string?,
 	src: string?,
 	emoji: string?,
 	description: string?,
+	-- A wrapped row can contain controls below the button. Measure the
+	-- wrapper so scrolling and keyboard navigation use the same bounds.
+	details: boolean?,
 	hint: string?,
 	hint_when_found: boolean?,
+	keywords: string?,
+	badge: string?,
+	badge_tip: string?,
 	private: boolean?,
 	tag: string?,
 	warn: boolean?,
@@ -45,6 +53,8 @@ export type Menu = {
 export type Action = { label: string | Message | () -> string, icon: Icon.Name, on_click: (() -> ())?, shown: (() -> boolean)? }
 export type Empty = { title: string | Message, hint: (string | Message)? }
 export type Tone = "filled" | "ghost" | "chip"
+export type ResizeSpec = { id: string, label: string, chrome: number?, initial: number?, side_height: (() -> number)?,
+	enabled: (() -> boolean)?, fill: boolean?, footer_height: (() -> number)? }
 export type Props = {
 	value: State<string?>,
 	items: { Item } | State<{ Item }> | () -> { Item },
@@ -57,6 +67,13 @@ export type Props = {
 	trail: Node?,
 	roll_in_panel: boolean?,
 	search: (string | Message | boolean | () -> string)?,
+	search_ref: Ref?,
+	search_leading: Node?,
+	search_trailing: Node?,
+	search_id: string?,
+	list_id: string?,
+	keep_search_position: boolean?,
+	tab_target: Ref?,
 	filter: ((item: Item) -> boolean)?,
 	on_open: (() -> ())?,
 	open_with: State<number>?,
@@ -73,12 +90,18 @@ export type Props = {
 	on_expand: (() -> ())?,
 	keep_open: boolean?,
 	on_choose: ((value: string) -> ())?,
+	on_alt_choose: ((value: string) -> ())?,
 	on_escape: (() -> boolean)?,
 	head: Node?,
 	extra: Node?,
-	width: number?,
+	width: (number | () -> number)?,
+	resize: ResizeSpec?,
+	frame: ((list: Node, close: () -> (), limit: () -> number) -> Node)?,
+	description_item: ((item: Item) -> Node?)?,
 	trigger: ((menu: Menu) -> Node)?,
 	submenu: boolean?,
+	-- Reuse the searchable list inside an existing Zeron popover.
+	embedded: boolean?,
 	corridor: Menu.Corridor?,
 	fold: (() -> number)?,
 	accent: (() -> boolean)?,
@@ -136,7 +159,7 @@ local function tile(item: Item): Node
 		return Tile { label = item.label, hue = item.hue, src = item.src, emoji = item.emoji, size = 18, project = item.project }
 	end
 	if item.icon then
-		return Menu.glyph(item.icon)
+		return Menu.glyph(item.icon, item.icon_color)
 	end
 	if item.svg then
 		return ui.div {
@@ -254,7 +277,7 @@ return ui.component(function(props: Props): Node
 		end
 		return if type(out) == "table" then out else {}
 	end
-	local open = ui.use_state(false)
+	local open = ui.use_state(props.embedded == true)
 	local query = ui.use_state("")
 	local value = props.value
 	local up = props.placement ~= nil and props.placement.side == "top"
@@ -311,7 +334,7 @@ return ui.component(function(props: Props): Node
 		return q == "" or string.find(string.lower(item.label or ""), q, 1, true) ~= nil
 	end
 	local function found(item: Item, q: string): boolean
-		if by_name(item, q) then
+		if by_name(item, q) or (item.keywords and string.find(string.lower(item.keywords), q, 1, true)) then
 			return true
 		end
 		local hint = item.hint
@@ -417,6 +440,8 @@ return ui.component(function(props: Props): Node
 			return ""
 		end
 		local v = if item.value ~= nil then tostring(item.value) else ""
+		if item.badge then v ..= "\0" .. item.badge .. "\0" .. (item.badge_tip or "") end
+		if item.details then v ..= "\0details" end
 		return if item.hint
 			then `{v}\0{item.hint}\0{if item.hint_when_found then "found" else "always"}`
 			else v
@@ -455,12 +480,12 @@ return ui.component(function(props: Props): Node
 	local tall_h: { [string]: number } = {}
 	local remeasured = ui.use_state(0)
 	local function height_of(item: Item): number
-		return if item.description then tall_h[key_of(item)] or tall_row() else ROW
+		return if item.description or item.details then tall_h[key_of(item)] or tall_row() else ROW
 	end
 	local function row_at(list: { Item }, i: number): (number, number)
 		local top = INSET + (i - 1) * step()
 		for j = 1, i - 1 do
-			if list[j].description then
+			if list[j].description or list[j].details then
 				top += height_of(list[j]) - ROW
 			end
 		end
@@ -469,7 +494,7 @@ return ui.component(function(props: Props): Node
 	local function extent(list: { Item }): number
 		local h = list_h(#list)
 		for _, item in list do
-			if item.description then
+			if item.description or item.details then
 				h += height_of(item) - ROW
 			end
 		end
@@ -479,21 +504,69 @@ return ui.component(function(props: Props): Node
 		remeasured:get()
 		return extent(shown:get())
 	end)
+	local resize = props.resize
+	-- A centered new chat requests "bottom", but ZGX can flip it above the button.
+	local anchor = if resize and not up and not props.embedded then ui.ref() else nil
+	local panel_ref = if anchor then ui.ref() else nil
+	local below = if anchor then ui.use_state(true) else nil
+	if anchor and panel_ref and below then
+		ui.effect(function()
+			if not open:get() or not panel_ref.height then return end
+			ui.window.size:get()
+			ui.after(0, function()
+				local a, p = anchor:peek(), panel_ref:peek()
+				if a and p and a.y and p.y then below:set(p.y > a.y) end
+			end)
+		end)
+	end
+	local function lower(): boolean
+		return if below then below:get() else props.embedded == true and not up
+	end
+	-- Account refresh controls can appear after the popup opens. Resize
+	-- the list within the current panel rather than moving the panel.
+	local function footer_height(): number
+		return if resize and resize.footer_height then resize.footer_height() else 0
+	end
+	local edge = if resize then Resize.new {
+		id = resize.id, label = resize.label, min = 94,
+		initial = function() return resize.initial or (if props.search == false then 260 else VIEW) end,
+		max = function() return Resize.maxHeight(resize.chrome or (if props.search == false then 24 else 60)) end,
+		content = function()
+			return math.max(whole:get(), if resize.side_height then resize.side_height() else 0) + footer_height()
+		end,
+		enabled = function()
+			return open:get() and (not resize.enabled or resize.enabled())
+				and (not props.expanded or props.expanded()) and (not props.list_when or props.list_when())
+		end,
+		lower = lower,
+	} else nil
+	local viewport = if edge then ui.computed(function()
+		return math.max(94, edge.limit() - footer_height())
+	end) else nil
+	local function limit(): number
+		return if viewport then viewport:get() else VIEW
+	end
 	local function list_height(): number
+		if resize and resize.fill then return limit() end
+		if edge and (props.keep_search_position or (props.expanded and props.expanded())) then
+			-- Keep the search field in place when the filtered list shrinks.
+			return math.min(limit(), math.max(EMPTY_H, list_h(#items()), whole:get()))
+		end
 		if #shown:get() == 0 then
 			return EMPTY_H
 		end
-		return math.min(VIEW, whole:get())
+		return math.min(limit(), whole:get())
 	end
 	local function reveal(i: number)
 		local list = shown:peek()
 		local top, h = row_at(list, i)
 		local o = offset:peek()
-		local most = math.max(0, extent(list) - VIEW)
+		local height = if viewport then viewport:peek() or VIEW else VIEW
+		local most = math.max(0, extent(list) - height)
 		if top - GUTTER < o then
 			offset:set(math.max(0, top - GUTTER))
-		elseif top + h + GUTTER > o + VIEW then
-			offset:set(math.min(most, top + h + GUTTER - VIEW))
+		elseif top + h + GUTTER > o + height then
+			offset:set(math.min(most, top + h + GUTTER - height))
 		end
 	end
 	local actions: { Action } = props.actions or {}
@@ -528,7 +601,8 @@ return ui.component(function(props: Props): Node
 		local i = (at + by - 1) % #list + 1
 		hi:set(list[i])
 		local n = #shown:peek()
-		reveal(math.min(i, math.max(n, 1)))
+		-- Disabled accounts still occupy space between keyboard stops.
+		reveal(index_of(list[i]) or math.min(i, math.max(n, 1)))
 	end
 	local function run(n: number)
 		open:set(false)
@@ -537,7 +611,7 @@ return ui.component(function(props: Props): Node
 			action.on_click()
 		end
 	end
-	local function choose(v: string)
+	local function choose(v: string, alt: boolean?)
 		local n = string.match(v, "^action:(%d+)$")
 		if n then
 			run(tonumber(n) :: number)
@@ -550,7 +624,9 @@ return ui.component(function(props: Props): Node
 		end
 		ui.batch(function()
 			value:set(v)
-			if props.on_choose then
+			if alt and props.on_alt_choose then
+				props.on_alt_choose(v)
+			elseif props.on_choose then
 				props.on_choose(v)
 			end
 			if not props.keep_open then
@@ -982,7 +1058,7 @@ return ui.component(function(props: Props): Node
 	local panel = Menu.panel {
 		class = "dropdown-panel",
 		open = open,
-		anchor = trigger,
+		anchor = if anchor then ui.div { ref = anchor, trigger } else trigger,
 		placement = props.placement or { side = "bottom", align = "start", offset = 6 },
 		w = props.width or "$zeron.menu.width",
 		build = function()
@@ -1007,12 +1083,17 @@ return ui.component(function(props: Props): Node
 				elseif e.key == "Enter" then
 					local v = hi:peek()
 					if v then
-						choose(v)
+						choose(v, e.alt)
 					end
 					return true
 				elseif e.key == "Escape" and props.on_escape and props.on_escape() then
 					return true
 				elseif e.key == "Tab" then
+					local target = props.tab_target and props.tab_target:peek()
+					if target then
+						target:focus()
+						return true
+					end
 					open:set(false)
 					local el = trigger_ref:peek()
 					if el then
@@ -1051,33 +1132,11 @@ return ui.component(function(props: Props): Node
 					local search = if named or type(given) == "function"
 						then given
 						else locale.t("ds.dropdown.search_placeholder")
-					local field = ui.row {
-						h = 36,
-						px = "$space.3",
-						gap = "$space.2",
-						items = "center",
-						color = "$text.tertiary",
-						Icon { name = "search", size = 14 },
-						ui.input(EditorMenu.on({
-							value = query,
-							label = if named or type(given) ~= "function" then search else locale.t("common.search"),
-							placeholder = search,
-							grow = 1,
-							h = 24,
-							px = 0,
-							border = 0,
-							bg = "#00000000",
-							focus = { border = 0, outline = 0 },
-							text_size = "$font.size.md",
-							on_key = keys,
-							on_mount = function(el)
-								search_el = el
-								ui.after(0, function()
-									el:focus()
-								end)
-							end,
-						})),
-					}
+					local field = MenuSearch(props.search_leading, {
+						id = props.search_id, ref = props.search_ref, value = query, placeholder = search, trailing = props.search_trailing,
+						label = if named or type(given) ~= "function" then search else locale.t("common.search"),
+						on_key = keys, on_mount = function(el) search_el = el end,
+					})
 					section(field)
 				end
 				if head and bottom_up then
@@ -1113,8 +1172,16 @@ return ui.component(function(props: Props): Node
 						return ui.div {}
 					end
 					local item_label = item.label or ""
+					local function measure_row(size: { w: number, h: number })
+						local key = key_of(item)
+						if math.abs((tall_h[key] or 0) - size.h) >= 0.5 then
+							tall_h[key] = size.h
+							remeasured:set(remeasured:peek() + 1)
+						end
+					end
 					local r = row({
 						role = "option",
+						focus_on_press = if props.keep_open and props.search ~= false then false else nil,
 						label = if item.hint
 							then function(): string
 								return if hint_shown(item) then `{item_label} {item.hint}` else item_label
@@ -1150,15 +1217,7 @@ return ui.component(function(props: Props): Node
 							choose(item.value)
 						end,
 						tall = item.description ~= nil,
-						on_resize = if measure and item.description
-							then function(size: { w: number, h: number })
-								local key = key_of(item)
-								if math.abs((tall_h[key] or 0) - size.h) >= 0.5 then
-									tall_h[key] = size.h
-									remeasured:set(remeasured:peek() + 1)
-								end
-							end
-							else nil,
+						on_resize = if measure and item.description and not item.details then measure_row else nil,
 						opacity = if item.disabled then ui.raw(0.45, "a choice out of reach, dimmed") else nil,
 						cursor = if item.disabled then "default" else nil,
 						tile(item),
@@ -1185,7 +1244,7 @@ return ui.component(function(props: Props): Node
 										weight = "$font.weight.medium",
 										color = "$text.primary",
 									},
-								ui.text {
+								(if props.description_item then props.description_item(item) else nil) or ui.text {
 									item.description,
 									literal = true,
 									text_size = "$font.size.sm",
@@ -1224,6 +1283,9 @@ return ui.component(function(props: Props): Node
 					}, false)
 					if props.wrap_item then
 						r = props.wrap_item(item, r)
+					end
+					if measure and item.details then
+						r = ui.column { w_full = true, on_resize = measure_row, r }
 					end
 					if not props.expanded then
 						return r
@@ -1269,6 +1331,7 @@ return ui.component(function(props: Props): Node
 								then function(): number
 									return math.max(EMPTY_H, view_h:get()) - INSET * 2
 								end
+								elseif props.keep_search_position then function() return list_height() - INSET * 2 end
 								else EMPTY_H - INSET * 2,
 							relative = true,
 							overflow = "hidden",
@@ -1318,7 +1381,7 @@ return ui.component(function(props: Props): Node
 					}
 				end
 				if listless then
-				elseif props.search == false then
+				elseif props.search == false and not edge then
 					local items: { Node } = {
 						ui.show(
 							function(): boolean
@@ -1334,13 +1397,13 @@ return ui.component(function(props: Props): Node
 					end
 					table.insert(rows, gated(ui.column { w_full = true, p = "$space.1", gap = "$zeron.list.gap", table.unpack(items) }))
 				else
-					local h = if props.expanded then view_h else list_height
+					local h = if props.expanded and not edge then view_h else list_height
 					local list = ui.show(
 						function(): boolean
 							return #shown:get() > 0
 						end,
 						ui.list {
-							w_full = true,
+							id = props.list_id, w_full = true,
 							h = h,
 							px = "$space.1",
 							py = ui.raw(INSET - gap() / 2, "the list's inset, less a row's half gap"),
@@ -1494,7 +1557,13 @@ return ui.component(function(props: Props): Node
 						end
 					end
 				end
-				return ui.column(col)
+				local list = ui.column(col)
+				local body = if props.frame then props.frame(list, function() open:set(false) end, limit) else list
+				if edge then
+					return ui.column { ref = panel_ref, relative = true, w_full = true, body,
+						if anchor then ui.presence(lower, function() return edge.handle end) else edge.handle }
+				end
+				return body
 			end
 			if props.search == false then
 				return finish {
@@ -1555,6 +1624,7 @@ return ui.component(function(props: Props): Node
 			}
 		end,
 	}
+	if props.embedded then return panel.build() end
 	if props.submenu then
 		local build = panel.build
 		panel.build = nil

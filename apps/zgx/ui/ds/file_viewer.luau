@@ -32,6 +32,10 @@ export type Doc = {
 	error: string?,
 	absolute: string?,
 	conflict: boolean?,
+	readonly: boolean?,
+	edit_offer: string?,
+	edit_host: string?,
+	confirmed: boolean?,
 	deleted: boolean?,
 }
 export type Props = {
@@ -46,12 +50,16 @@ export type Props = {
 	more_menu: ((path: string, kind: "file" | "folder") -> { any })?,
 	on_retry: ((path: string) -> ())?,
 	on_save: ((path: string, text: string) -> ())?,
+	defer_save: boolean?,
+	on_allow_edit: ((path: string, offer: string) -> ())?,
 	on_discard: ((path: string) -> ())?,
 	on_dirty: ((path: string, dirty: boolean) -> ())?,
 	wrap_default: (() -> boolean)?,
 	autosave: (() -> number?)?,
 	code_size: (() -> number?)?,
 	reveal_line: State<any>?,
+	guide: ((path: string) -> any?)?,
+	on_dismiss_guide: ((id: string) -> ())?,
 	escape_hint: string?,
 	picture: ((path: string, src: string) -> string?)?,
 	on_link: ((path: string, target: string) -> ())?,
@@ -541,6 +549,18 @@ local function component(props: Props): Node
 		end)
 	end
 	local rendered: State<boolean> = ui.use_state(true)
+	if props.guide then
+		local guide = props.guide
+		local shown: string? = nil
+		ui.effect(function()
+			local d = doc()
+			local h = if d and d.state == "ready" then guide(d.path) else nil
+			if h and h.id ~= shown then
+				shown = h.id
+				rendered:set(false)
+			end
+		end)
+	end
 	local zoom_label = ui.use_state("100%")
 	local copied = ui.use_state(false)
 	local copied_v = 0
@@ -550,6 +570,9 @@ local function component(props: Props): Node
 	local dirty = ui.use_state(false)
 	local stale = ui.use_state(false)
 	local readonly = props.readonly == true or props.on_save == nil
+	local function locked(d: Doc?): boolean
+		return readonly or (d ~= nil and d.readonly == true)
+	end
 	local editor_commands: { [string]: () -> () } = {}
 	type Draft = { text: string, base: string }
 	local own_drafts: { [string]: Draft } = {}
@@ -606,6 +629,7 @@ local function component(props: Props): Node
 			ui.batch(function()
 				base:set(if draft then draft.base else t)
 				text:set(if draft then draft.text else t)
+				if props.defer_save then dirty:set(draft ~= nil and draft.text ~= draft.base) end
 				stale:set(draft ~= nil and d ~= nil and d.state == "ready" and not d.deleted and draft.base ~= t)
 			end)
 		elseif d and d.deleted then
@@ -613,7 +637,10 @@ local function component(props: Props): Node
 				base:set("")
 			end
 		elseif d and d.state == "ready" and t ~= base:peek() then
-			if dirty:peek() or d.conflict then
+			if props.defer_save and d.confirmed then
+				base:set(t)
+				stale:set(false)
+			elseif dirty:peek() or d.conflict then
 				stale:set(true)
 			else
 				ui.batch(function()
@@ -1236,10 +1263,31 @@ local function component(props: Props): Node
 			gap = "$zeron.space.hair",
 			items = "center",
 			ui.show(function(): boolean
-				return dirty:get() and not readonly
+				local d = doc()
+				return props.on_allow_edit ~= nil and d ~= nil and d.edit_offer ~= nil and d.state == "ready" and not stale:get()
+			end, Button {
+				"Edit on host",
+				id = "remote-file-edit",
+				tone = "secondary",
+				size = "sm",
+				tooltip = function()
+					local d = doc()
+					local host = if d and d.edit_host then d.edit_host else "the session host"
+					return `Allow edits to this file for this session. Press ⌘S to save on {host}.`
+				end,
+				on_click = function()
+					local d = doc_peek()
+					if props.on_allow_edit and d and d.edit_offer then
+						props.on_allow_edit(d.path, d.edit_offer)
+					end
+				end,
+			}),
+			ui.show(function(): boolean
+				return dirty:get() and not locked(doc()) and not (props.defer_save and stale:get())
 			end, ui.div {
 				mr = "$space.1",
-				Button { locale.t("common.save"), tone = "secondary", size = "sm", on_click = save, tooltip = tip("common.save", "cmd+s") },
+				Button { locale.t("common.save"), id = if props.defer_save then "session-file-save" else nil,
+					tone = "secondary", size = "sm", on_click = save, tooltip = tip("common.save", "cmd+s") },
 			}),
 			ui.show(editing, ui.row {
 				gap = "$zeron.space.hair",
@@ -1355,7 +1403,8 @@ local function component(props: Props): Node
 			dirty = dirty,
 			commands = editor_commands,
 			language = language,
-			readonly = readonly,
+			readonly = locked(doc_peek()),
+			defer_save = props.defer_save,
 			wrap = wrap,
 			find_open = find_open,
 			status = true,
@@ -1364,6 +1413,7 @@ local function component(props: Props): Node
 			on_add_block = props.on_add_block,
 			on_block_moved = props.on_block_moved,
 			on_save = function(t: string)
+				if props.defer_save and stale:peek() then return end
 				if props.on_save then
 					props.on_save(path, t)
 				end
@@ -1381,6 +1431,8 @@ local function component(props: Props): Node
 			label = base_name(path),
 			text_size = if props.code_size then props.code_size() else nil,
 			reveal = props.reveal_line,
+			guide = if props.guide then function() return (props.guide :: any)(path) end else nil,
+			on_dismiss_guide = props.on_dismiss_guide,
 			escape_hint = props.escape_hint,
 			w_full = true,
 			h_full = true,
@@ -1389,7 +1441,7 @@ local function component(props: Props): Node
 	local body = ui.presence(function(): string
 		local d = doc()
 		local size = if props.code_size then props.code_size() else nil
-		return if d then `{kind()}\0{d.path}\0{size or ""}` else "none"
+		return if d then `{kind()}\0{d.path}\0{size or ""}\0{locked(d)}` else "none"
 	end, function(key: string): Node
 		local d = doc_peek()
 		local k = kind()
@@ -1479,7 +1531,7 @@ local function component(props: Props): Node
 			return image_view(doc_, zoom_label, image_commands)
 		end
 		local language = Syntax.language(doc_.path)
-		if readonly and (doc_.text or "") == "" then
+		if locked(doc_) and (doc_.text or "") == "" and not (props.defer_save and dirty:peek()) then
 			return notice("document", function(): string
 				return locale.s("ds.file_viewer.empty.title", { name = name })
 			end, function(): string
@@ -1513,7 +1565,7 @@ local function component(props: Props): Node
 										(props.on_link :: any)(doc_.path, target)
 									end
 									else nil,
-								task = if readonly
+								task = if locked(doc_)
 									then nil
 									else function(k: number, done: boolean)
 										text:set(tick_task(text:peek(), k, done))
@@ -1590,7 +1642,7 @@ local function component(props: Props): Node
 
 	local box: { [any]: any } = {}
 	for k, v in props do
-		if k ~= "doc" and k ~= "root" and k ~= "limit" and k ~= "readonly" and k ~= "blocks" and k ~= "block_view" and k ~= "head" and k ~= "lead" and k ~= "hooks" and k ~= "drafts" and k ~= "places" and k ~= "openable" and k ~= "more_menu" and k ~= "wrap_default" and k ~= "autosave" and k ~= "code_size" and k ~= "picture" and k ~= "reveal_line" and k ~= "escape_hint" and string.sub(tostring(k), 1, 3) ~= "on_" and k ~= "children" then
+		if k ~= "doc" and k ~= "root" and k ~= "limit" and k ~= "readonly" and k ~= "defer_save" and k ~= "blocks" and k ~= "block_view" and k ~= "head" and k ~= "lead" and k ~= "hooks" and k ~= "drafts" and k ~= "places" and k ~= "openable" and k ~= "more_menu" and k ~= "wrap_default" and k ~= "autosave" and k ~= "code_size" and k ~= "picture" and k ~= "reveal_line" and k ~= "guide" and k ~= "escape_hint" and string.sub(tostring(k), 1, 3) ~= "on_" and k ~= "children" then
 			box[k] = v
 		end
 	end

@@ -52,6 +52,7 @@ local add_to_chat = add_to_chat_fn()
 local LIMIT = 8 * 1024 * 1024
 
 local tree_shown = ui.persist("files_tree", true)
+M.tree_shown = tree_shown
 
 type Where = { key: string, target: api.Target, name: string }
 
@@ -145,7 +146,7 @@ local function notice(w: Workspace): Node
 			on_dismiss = dismiss,
 			actions = {
 				{
-					label = ui.t("common.try_again"),
+					label = if (api :: any).jcode and not (w.target :: any).owner then "Reopen" else ui.t("common.try_again"),
 					primary = true,
 					on_click = function()
 						local retry = w.retry
@@ -165,9 +166,26 @@ local function notice(w: Workspace): Node
 end
 
 local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): Node
-	local draft = ui.state(`files_comment:{v.id}`, nil :: { path: string, line: number, editing: string? }?)
-	local draft_text = ui.state(`files_comment_text:{v.id}`, "")
+	local comment_key = if (api :: any).jcode then `{w.key}:{w.target.chat}:{v.id}` else v.id
+	local draft = ui.state(`files_comment:{comment_key}`, nil :: { path: string, line: number, editing: string? }?)
+	local draft_text = ui.state(`files_comment_text:{comment_key}`, "")
 	local reveal_line = ui.state(`files_reveal:{v.id}`, nil :: any)
+	local jcode = (api :: any).jcode
+	if jcode then
+		-- Revalidate an already-open buffer only when it has no pending edits.
+		-- Changes in an unsaved buffer always belong to the user.
+		local checked: string? = nil
+		ui.effect(function()
+			local d = v.doc:get()
+			if not d or d.state ~= "ready" then return end
+			local h, body = (api :: any).guide(w.target, d.path)
+			if not h or h.id == checked then return end
+			checked = h.id
+			if not v.dirty:peek() and not w.saving[d.path] and d.text ~= body then
+				Workspace.open(v, d.path)
+			end
+		end)
+	end
 	ui.effect(function()
 		local want = Workspace.lines:get()[v.id]
 		local d = v.doc:get()
@@ -184,7 +202,7 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 			w.target = now.target
 		end
 	end)
-	ui.on_cleanup(Workspace.watch(w))
+	ui.on_cleanup(Workspace.watch(w, v))
 	ui.after(0, function()
 		if not w.listed then
 			Workspace.load(w, "")
@@ -222,11 +240,20 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 	local query = ui.debounced(w.filter, 160)
 	local found = ui.resource(function(): any
 		local q = query:get()
-		if #q < 2 or string.find(q, "/", 1, true) then
+		if (api :: any).jcode or #q < 2 or string.find(q, "/", 1, true) then
 			return nil
 		end
 		return api.search(w.target, q):await()
 	end)
+	if (api :: any).jcode then
+		ui.effect(function()
+			local q = query:get()
+			if #q < 2 then return end
+			api.search(w.target, q):after(function(rows: any)
+				if query:peek() == q then Workspace.place_found(w, rows) end
+			end)
+		end)
+	end
 	ui.effect(function()
 		local list = found.data:get()
 		if list then
@@ -282,23 +309,23 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 			on_expand = function(path: string)
 				Workspace.load(w, path)
 			end,
-			on_rename = function(from: string, to: string): string?
+			on_rename = if (api :: any).jcode then nil else function(from: string, to: string): string?
 				return Workspace.rename(w, from, to)
 			end,
-			on_move = function(paths: { string }, into: string): string?
+			on_move = if (api :: any).jcode then nil else function(paths: { string }, into: string): string?
 				return Workspace.move(w, paths, into)
 			end,
-			on_create = function(path: string, dir: boolean): string?
+			on_create = if (api :: any).jcode then nil else function(path: string, dir: boolean): string?
 				return Workspace.create(w, path, dir)
 			end,
-			on_delete = function(paths: { string }, confirmed: boolean): string?
+			on_delete = if (api :: any).jcode then nil else function(paths: { string }, confirmed: boolean): string?
 				return Workspace.delete(w, paths, confirmed)
 			end,
 			on_reveal = reveal,
 			openable = here,
 			more_menu = more_menu :: any,
 			on_open_new = props.on_open_in_new_tab,
-			on_add_to_chat = props.on_add_to_chat or add_to_chat,
+			on_add_to_chat = if (api :: any).jcode then nil else props.on_add_to_chat or add_to_chat,
 		},
 		viewer = {
 			id = "file-viewer",
@@ -309,6 +336,19 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 				end),
 			},
 			doc = v.doc,
+			guide = if jcode then function(path: string)
+				return (api :: any).guide(w.target, path)
+			end else nil,
+			on_dismiss_guide = if jcode then function(id: string)
+				(api :: any).dismiss_guide(w.target, id)
+			end else nil,
+			defer_save = jcode,
+			on_allow_edit = if jcode then function(path: string, offer: string)
+				local d = v.doc:peek()
+				if d and d.path == path and d.edit_offer == offer then
+					Workspace.allow_edit(v, path, offer)
+				end
+			end else nil,
 			drafts = w.drafts,
 			places = w.places,
 			root = w.name,
@@ -321,6 +361,7 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 				return prefs.word_wrap:get()
 			end,
 			autosave = function(): number?
+				if (api :: any).jcode then return nil end
 				return if prefs.autosave:get() then prefs.autosave_delay:get() else nil
 			end,
 			blocks = function(): { any }
@@ -344,6 +385,9 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 				local d = v.doc:peek()
 				local path = if d then d.path else ""
 				if b.kind == "draft" then
+					if jcode then
+						return (api :: any).comment(w.target, v, draft, draft_text, c)
+					end
 					return ds.InlineComposer {
 						inset = c.inset,
 						joined = c.joined,
@@ -390,9 +434,11 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 					},
 				}
 			end,
-			on_add_block = if comments.available()
+			on_add_block = if (jcode and (api :: any).may_comment(w.target)) or (not jcode and comments.available())
 				then function(line: number)
 					local d = v.doc:peek()
+					if jcode and (not (api :: any).may_comment(w.target) or draft:peek()
+						or (d and string.find(d.path, "%c"))) then return end
 					if d then
 						draft_text:set("")
 						draft:set({ path = d.path, line = line })
@@ -447,8 +493,8 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 				Workspace.discard(v, path)
 			end,
 			on_reveal = reveal,
-			on_open_default = open_external,
-			on_open_editor = open_external,
+			on_open_default = if (api :: any).jcode then nil else open_external,
+			on_open_editor = if (api :: any).jcode then nil else open_external,
 			openable = here,
 			more_menu = more_menu :: any,
 		},
@@ -552,7 +598,7 @@ M.show_in_tab = Workspace.show_in_view
 M.show_line = Workspace.show_line
 
 function M.close_tab(id: string)
-	Workspace.release(id)
+	Workspace.release(id, true)
 end
 
 return M
