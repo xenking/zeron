@@ -44,7 +44,14 @@ fn local_clean_keeps_live_text_answers_and_expanded_results_in_their_chat() {
     assert!(app.find("#tool-result-bad").is_none());
     assert!(app.find("#tool-result-question").is_none());
     assert!(app.shown("#decision-history-question"));
-    assert!(app.shown("#tool-result-pending"));
+    assert!(app.find("#tool-result-pending").is_none());
+    assert!(app.tree().contains("Running tools"));
+    let reply = state["j"]["rows"].as_array_mut().unwrap().pop().unwrap();
+    publish(&mut app, &state);
+    assert!(app.find("#tool-result-pending").is_none());
+    assert!(app.tree().contains("Running tools"));
+    capture(&mut app, "clean-active-status", 1320, HEIGHT as u32);
+    state["j"]["rows"].as_array_mut().unwrap().push(reply);
     state["j"]["rows"][5]["text"] = json!("A live answer with the next chunk");
     publish(&mut app, &state);
     assert!(app.tree().contains("next chunk"));

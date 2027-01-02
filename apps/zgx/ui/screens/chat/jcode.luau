@@ -267,7 +267,7 @@ function M.messages(j, owner, scope, passive)
 	local tool, images
 	j = require("@app/screens/chat/markers").view(j, owner, scope)
 	local display = require("@app/screens/chat/display_mode")
-	local rows, clean = display.rows(j, scope)
+	local rows, clean, activity = display.rows(j, scope)
 	for i, row in ipairs(rows) do
 		local role = string.lower(row.role)
 		local report = row.html_report
@@ -334,6 +334,15 @@ function M.messages(j, owner, scope, passive)
 	end
 	if j.surfaces and #j.surfaces > 0 then
 		require("@app/screens/chat/surfaces").attach(messages, rows, j, owner, passive)
+	end
+	if activity then
+		local tail = messages[#messages]
+		if tail and tail.streaming then
+			tail.activity = activity
+		else
+			table.insert(messages, { id = "activity:" .. tostring(j.session_id), role = "wake",
+				text = "", waiting = "working", tight = true, activity = activity })
+		end
 	end
 	return messages, live, reply
 end
@@ -772,6 +781,15 @@ function M.controls(session_id, model_open, slide)
 		on_files = M.attach_files,
 		on_paste_image = paste_image,
 		dictation = voice,
+        above_draft = require("@app/screens/chat/skill_hint")(skillAdapter, function()
+                local s = desktop:get()
+                local _, current = require("@app/screens/chat/agent_menu").snapshot()
+                return current ~= "Skills" and current ~= "Modes" and s.j and s.draft
+                    and not submitting and s.j.session_id == session_id:get()
+                    and not replying:get() and not modes.visible()
+                    and not s.recording and not s.j.transcribing and not s.j.transcript
+                    and not s.draft.shared_conflict and not alerts:get()
+            end, function() M.show("Skills") end, allowed),
         draft_preview = ui.column {w_full=true,
 			Delivery.strip {
 				state = desktop, cmd = command, allowed = allowed, interrupt = interrupt,
@@ -788,15 +806,6 @@ function M.controls(session_id, model_open, slide)
 				end,
 			},
             modes.picker,
-            require("@app/screens/chat/skill_hint")(skillAdapter, function()
-                local s = desktop:get()
-                local _, current = require("@app/screens/chat/agent_menu").snapshot()
-                return current ~= "Skills" and current ~= "Modes" and s.j and s.draft
-                    and not submitting and s.j.session_id == session_id:get()
-                    and not replying:get() and not modes.visible()
-                    and not s.recording and not s.j.transcribing and not s.j.transcript
-                    and not s.draft.shared_conflict and not alerts:get()
-            end, function() M.show("Skills") end, allowed),
             ui.show(function()
                 local s = desktop:get()
                 return s.draft and s.draft.shared_conflict ~= nil and not s.recording and not s.draft.uncertain

@@ -170,6 +170,7 @@ export type Props = {
 	on_deny: (() -> ())?,
 	can_always: (boolean | () -> boolean)?,
 
+	above_draft: Node?,
 	draft_preview: Node?,
 	replying: State<boolean>?,
 	notice: State<Notice?>?,
@@ -2455,7 +2456,7 @@ return ui.component(function(props: Props): Node
 		}
 	end
 
-	local footer_size, deck_size, outer_size = ui.ref(), ui.ref(), ui.ref()
+	local footer_size, deck_size, outer_size, hint_size = ui.ref(), ui.ref(), ui.ref(), ui.ref()
 	local body = ui.column {
 		w_full = true,
 		relative = true,
@@ -2493,6 +2494,7 @@ return ui.component(function(props: Props): Node
 			enter = { opacity = { 0, 1 }, duration = 220, ease = "out(3)" },
 			exit = { opacity = 0, duration = 160 },
 		}),
+		if props.above_draft then ui.column { ref = hint_size, w_full = true, shrink = 0, props.above_draft } else nil,
 		ui.column {
 			w_full = true,
 			shrink = 0,
@@ -2559,6 +2561,7 @@ return ui.component(function(props: Props): Node
 			if footer_h == nil or deck_h == nil or not actual or actual <= 0 then
 				return
 			end
+			deck_h += hint_size.height or 0
 			local sizes: Sizes = if replying and replying:get() then
 				{ rest = actual, target = actual, presented = actual, active = false, ready = true, settling = false, context = context }
 			else { rest = rest:get() + footer_h + deck_h, target = target_h:get() + footer_h + deck_h,

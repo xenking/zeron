@@ -55,7 +55,7 @@ local function toolState(detail)
 		if call.status == "running" then running = true end
 		if call.status == "error" or call.status == "interrupted" or call.status == "failed" then failed = true end
 	end
-	return if failed then "failed" elseif running or name == "ask" then "visible" else "ok"
+	return if failed then "failed" elseif name == "ask" then "visible" elseif running then "running" else "ok"
 end
 
 function M.visible(row)
@@ -90,7 +90,7 @@ end
 -- Skip private runtime records before either view measures its rows. Never
 -- match arbitrary prose: a user may be explaining a system or XML example.
 local function publicRows(j, clean)
-	local result = {}
+	local result, tools = {}, false
 	for _, row in ipairs(j.rows or {}) do
 		local role, d = string.lower(row.role), row.detail or {}
 		-- A wait receipt can be on another page than its settled opener.
@@ -100,7 +100,10 @@ local function publicRows(j, clean)
 			and not (d.ask or (d.tool or {}).ask) and d.complete == false then continue end
 		-- Remove failed receipts before folding so unfolding a clean turn cannot
 		-- reveal one. Retain independent artifacts and the original Full record.
-		if clean and role == "tool" and toolState(d) == "failed" and not row.html_report then
+		local state = if clean and role == "tool" then toolState(d) else nil
+		if prompt(role) then tools = false end
+		if state == "running" then tools = true end
+		if (state == "failed" or state == "running") and not row.html_report then
 			if not ((row.images and #row.images > 0) or (d.files and #d.files > 0)) then continue end
 			row = {id=row.id, role="media", text="", images=row.images, detail={files=d.files}}
 			role, d = row.role, row.detail
@@ -127,7 +130,7 @@ local function publicRows(j, clean)
 		end
 		table.insert(result, row)
 	end
-	return events.project(result, clean)
+	return events.project(result, clean), tools
 end
 
 -- The journal follows the latest assistant packet while work is in flight.
@@ -181,7 +184,7 @@ end
 
 function M.rows(j, scope, reveal)
 	local clean = M.enabled(j, scope)
-	local rows = publicRows(j, clean)
+	local rows, tools = publicRows(j, clean)
 	local final = finalReplies(rows, j.running)
 	-- Full has no work disclosures. Keep the per-turn timeline on its answer.
 	if not clean then
@@ -240,7 +243,8 @@ function M.rows(j, scope, reveal)
 	end
 	if reveal then return false end
 	emit(#rows)
-	return result, true
+	local active = j.online and j.running and #(j.decisions or {}) == 0
+	return result, true, if active then (if tools then "Running tools" else "Working") else nil
 end
 
 local function set(enabled, peer)

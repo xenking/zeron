@@ -63,12 +63,10 @@ return function(c, visible, open, allowed)
 			return Skills.owner(s) ~= hint.owner or not s.draft or s.draft.uncertain == true or not s.j
 				or not s.j.online or s.j.read_only == true or s.managed == true
 		end
-		return ui.column { w_full = true, px = "$space.2", pt = "$space.2",
+		return ui.column { w_full = true, px = "$space.1", pb = "$space.1",
 			ui.row {
 				id = "skill-hint", w_full = true, min_w = 0, items = "center",
-				gap = "$space.1", pl = "$space.2", pr = "$space.1", h = 34,
-				rounded = "$radius.xl", border = 1, border_color = "$zeron.composer.edge",
-				bg = "$zeron.secondary.bg",
+				gap = "$space.1", h = 28,
 				-- Reserve the actions before measuring the tooltip host.
 				ui.column { grow = 1, basis = 0, min_w = 0,
 					ui.button {

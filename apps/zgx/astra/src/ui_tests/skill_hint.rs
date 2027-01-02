@@ -31,6 +31,7 @@ fn skill_hint_offers_one_click_actions_without_an_alert_or_draft_edit() {
             "{tree}"
         );
         let hint = app.bounds("#skill-hint");
+        assert!(hint.height <= 28.);
         let mute = app.bounds("#skill-hint-mute");
         if width == 1320 {
             assert!(app.bounds("#skill-hint-reason").width > 100.);

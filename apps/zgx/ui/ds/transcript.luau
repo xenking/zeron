@@ -43,6 +43,7 @@ export type Message = {
 	started: number?,
 	worked: number?,
 	turn_from: number?,
+	activity: string?,
 	waiting: ("sending" | "working" | "failed")?,
 	since: number?,
 	compact: { Block }?,
@@ -502,6 +503,7 @@ end
 local function waiting_line(row: State<Message>, on_retry: ((id: string) -> ())?, turn_state: ((m: Message, sending: boolean) -> TurnLine?)?): Node
 	local function said(): TurnLine?
 		local m = row:get()
+		if m.activity then return { text = m.activity, spinner = true } end
 		return if turn_state and m.waiting and m.waiting ~= "failed" then turn_state(m, m.waiting == "sending") else nil
 	end
 	return ui.presence(function(): string?
@@ -1258,9 +1260,13 @@ local function reply(
 				if not now().streaming then
 					return nil
 				end
+				if now().activity then return "activity" end
 				local said = view and view.turn_state and view.turn_state(now(), false)
 				return if said then "said" else "working"
 			end, function(kind: string)
+				if kind == "activity" then
+					return turn_line(function() return { text = now().activity or "", spinner = true } end)
+				end
 				if kind == "said" then
 					return ui.column {
 						mt = ui.raw(8, "the block gap less the indicator's own line spacing"),
@@ -1363,6 +1369,10 @@ local function Transcript(props: Props): Node
 	local placing = ui.use_state(restoring)
 	local here: { id: string, dy: number, index: number }? = nil
 	local waiting: Anchor? = nil
+	local activity = ui.computed(function(): string?
+		local n = messages:len()
+		return if n > 0 then messages:at(n).activity else nil
+	end)
 	local writing = ui.computed(function(): boolean
 		local n = messages:len()
 		local last = if n > 0 then messages:at(n) else nil
@@ -2695,9 +2705,9 @@ local function Transcript(props: Props): Node
 					end
 					show_end()
 				end
-				pill[1] = ui.show(writing, status.StatusDot { kind = "working" })
+				pill[1] = ui.show(function() return writing:get() or activity:get() ~= nil end, status.StatusIcon { kind = "working", size = 14 })
 				pill[2] = ui.text(function()
-					return if writing:get() then locale.s("ds.transcript.new_reply") else locale.s("ds.transcript.jump_to_latest")
+					return activity:get() or (if writing:get() then locale.s("ds.transcript.new_reply") else locale.s("ds.transcript.jump_to_latest"))
 				end)
 				pill[3] = Icon { name = "arrow-down", size = 14 }
 				return ui.button(pill)
