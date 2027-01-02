@@ -6,6 +6,8 @@ local HoverCard = require("@ds/hover_card")
 local detail = require("@app/screens/chat/trace/detail")
 local clear = "#00000000"
 
+local timeWidth = 78
+
 local function percent(f)
 	return string.format("%.5f%%", math.clamp(f, 0, 1) * 100)
 end
@@ -65,12 +67,12 @@ local function header(c, nameWidth, resultWidth)
 		ui.show(function() return resultWidth()>0 end,function()
 			return ui.row {w=resultWidth, pl="$space.2",S.caption("Result")}
 		end),
-		ui.row {w=63, justify="end", pr="$space.2",S.caption("Time")},
+		ui.row {w=timeWidth, justify="end", pr="$space.2",S.caption("Time")},
 	}
 end
 
 local function lanes(c)
-	local box, cursor = ui.ref(), ui.use_state(nil)
+	local box = ui.ref()
 	local scroll = ui.use_state(0)
 	local pointer, showing = ui.use_state(nil), ui.use_state(false)
 	local request, mounted = 0, true
@@ -79,7 +81,6 @@ local function lanes(c)
 		request += 1
 		pointer:set(nil)
 		showing:set(false)
-		cursor:set(nil)
 	end
 	local function hover(e)
 		if not e.local_y or not e.local_x then return end
@@ -95,7 +96,7 @@ local function lanes(c)
 	local function width() return box.width or 0 end
 	local function resultWidth() return if width()>=530 then 93 else 0 end
 	local function names()
-		return math.clamp(math.floor((width()-63-resultWidth())*0.47),135,480)
+		return math.clamp(math.floor((width()-timeWidth-resultWidth())*0.47),135,480)
 	end
 	local expanded = ui.use_state({id="",height=0})
 	local function split()
@@ -134,8 +135,9 @@ local function lanes(c)
 		end
 		local function name()
 			local s = r()
-			if s.label and s.label~="" then return s.label end
-			return s.title or ""
+			local label=if s.label and s.label~="" then s.label else s.title or ""
+			if c.page().mode=="workflow" and s.actor then return label.."  ·  "..s.actor end
+			return label
 		end
 		local function tooltip()
 			return name() .. "\n" .. S.status(r()) .. " · " .. S.elapsed(r()) .. "\n" .. S.timing(r())
@@ -174,13 +176,9 @@ local function lanes(c)
 				},
 			},
 			ui.button {
-				id = "trace-bar-" .. id, ref = bar, label = tooltip, h = S.rowHeight, w = function() return math.max(0,width()-names()-63-resultWidth()) end, min_w = 0,
+				id = "trace-bar-" .. id, ref = bar, label = tooltip, h = S.rowHeight, w = function() return math.max(0,width()-names()-timeWidth-resultWidth()) end, min_w = 0,
 				relative = true, px = 0, py = 0, bg = clear, cursor = "pointer",
 				on_click = function() select(id) end, on_key = c.key,
-				on_pointer_move = function(e)
-					if e.local_x then cursor:set(math.clamp(e.local_x / math.max(1, bar.width or 1), 0, 1)) end
-				end,
-				on_hover = function(inside) if not inside then cursor:set(nil) end end,
 				tick(0), tick(1), tick(2),
 				ui.show(function() return ticks() > 2 end, function() return tick(3) end),
 				ui.show(function() return ticks() == 4 end, function() return tick(4) end),
@@ -197,10 +195,6 @@ local function lanes(c)
 						rounded = "$radius.sm", bg = tint,
 						opacity = function() return if r().kind == "gap" then 0.28 elseif r().status == "queued" then 0.6 else 1 end }
 				end),
-				ui.show(function() return cursor:get() ~= nil end, function()
-					return ui.div { absolute = true, top = 0, bottom = 0, w = 1, pointer_events = "none", bg = "$text.tertiary",
-						left = function() return percent(cursor:get() or 0) end }
-				end),
 				ui.show(function() return (c.data().axis or {}).playhead_x ~= nil end, function()
 					return ui.div { id = "trace-playhead-" .. id, absolute = true, top = 0, bottom = 0, w = 2,
 						pointer_events = "none", bg = "$accent",
@@ -213,7 +207,7 @@ local function lanes(c)
 						return if r().status=="succeeded" then "$text.secondary" else tint()
 					end,true)}
 			end),
-			ui.row { w = 63, justify = "end", pr = "$space.2",
+			ui.row { w = timeWidth, justify = "end", pr = "$space.2",
 				S.caption(function() return S.elapsed(r()) end,
 					function() return if r().status=="failed" then "$danger" else "$text.secondary" end) },
 		}
@@ -233,7 +227,14 @@ local function lanes(c)
 	local function page(delta)
 		local m = c.data()
 		local n = math.max(0, (m.total or 0) + (m.padding or 0) - (m.limit or 1))
-		c.send("window", nil, math.clamp((m.offset or 0) + delta, 0, n))
+		local first=m.offset or 0
+		local nextPage=math.clamp(first+delta,0,n)
+		if nextPage==first then
+			-- An open result can extend past the final logical page.
+			scroll:set(if delta>0 then top(m.total or 0) else 0)
+		else
+			c.send("window",nil,nextPage)
+		end
 	end
 	local function more()
 		local m = c.data()
@@ -291,13 +292,14 @@ local function lanes(c)
 				local y = ((pointer:get() or {}).y or 0) + S.axisHeight
 				return math.max(0, if y + 82 < (box.height or 0) then y + 16 else y - 76)
 			end,
-			ui.text { id = "trace-hover-name", function() return item().label or item().title or "" end, literal=true, w_full=true, truncate=true,
+			ui.text { id = "trace-hover-name", function() return item().label or item().title or "" end, literal=true, w_full=true, wrap=true,
 				text_size="$font.size.sm", weight="$font.weight.medium", color="$text.primary" },
 			S.caption(function() return S.status(item()) .. " · " .. S.elapsed(item()) end),
 			S.caption(function() return S.timing(item()) end),
 		}
 	end
-	local applied, requested, lastY, restoring, previous, followed
+	local applied, requested, restoring, previous, followed, lastPosition
+	local chosen,chosenLimit
 	local function listKey(m)
 		return table.concat({m.query or "",m.filter or "",m.status_filter or "",m.host or "",m.actor or "",tostring(m.ranked)},"\0")
 	end
@@ -305,40 +307,31 @@ local function lanes(c)
 		local m = c.data()
 		local first = m.offset or 0
 		local y = scroll:get()
-		if y ~= lastY then
-			cursor:set(nil)
-			lastY = y
-		end
 		local key=listKey(m)
 		if key~=previous then
 			previous,applied,requested=key,nil,nil
 			leave()
 		end
-		-- Keep the playhead in view if a tall result splits the visible rows.
-		-- Defer until layout, and only follow changes in playback or geometry.
-		local target
-		if (m.replay or {}).playing and m.playhead_row then
-			for i,row in ipairs(rows:get()) do
-				if row.id==m.playhead_row then
-					target=math.max(0,top(start()+i-1)-(viewportHeight()-height)/2)
-					break
-				end
-			end
-		end
-		if target~=followed then
-			followed,restoring=target,nil
-			if target then applied,requested=nil,nil end
-		end
-		if first ~= applied then
+		-- A paused seek or a single Step moves the cursor without playing.
+		-- Only follow the cut that moved it. Wheel input stays independent.
+		local replay=m.replay or {}
+		local position=if replay.active then replay.position_ms else nil
+		local playhead=m.playhead_index
+		local target=if playhead then math.max(0,top(playhead)-(viewportHeight()-height)/2) else nil
+		local follow=target and (if replay.playing then target~=followed else position~=lastPosition)
+		lastPosition,followed=position,target
+		if follow or replay.playing then chosen,chosenLimit=m.selected,m.limit end
+		if first ~= applied or follow then
 			applied = first
-			if requested ~= first then
+			if requested ~= first or follow then
 				-- On resize the previous viewport may not yet be scrollable.
 				-- Reposition after the new spacers and bounds are laid out.
 				requested = nil
-				restoring = first
+				local to = if follow then target else top(first)
+				restoring = to
 				ui.after(0, function()
-					if not mounted or restoring ~= first or followed ~= target then return end
-					scroll:set(target or top(first))
+					if not mounted or restoring ~= to then return end
+					scroll:set(if follow then target else top(first))
 					restoring = nil
 				end)
 				return
@@ -355,15 +348,15 @@ local function lanes(c)
 	end)
 	-- Bring the newly selected row and the start of its result into view.
 	-- Keep wheel input independent once that one adjustment has settled.
-	local chosen
 	ui.effect(function()
 		local m=c.data()
 		local at,extra=split()
-		if not m.selected then chosen=nil end
-		if (m.replay or {}).playing or extra<=0 or chosen==m.selected or at==math.huge then return end
-		chosen=m.selected
+		if not m.selected then chosen=nil return end
+		if extra<=0 or at==math.huge or (m.replay or {}).playing then return end
+		if chosen==m.selected and chosenLimit==m.limit then return end
+		chosen,chosenLimit=m.selected,m.limit
 		ui.after(0,function()
-			if not mounted or m.selected~=c.data().selected then return end
+			if not mounted or m.selected~=c.data().selected or (c.data().replay or {}).playing then return end
 			local y=scroll:peek()
 			local startRow=(at-1)*height
 			local bottom=top(at)-viewportHeight()

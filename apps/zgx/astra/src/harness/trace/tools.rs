@@ -72,7 +72,7 @@ fn input(value: &Value, detail: &mut Detail, codemode: bool) {
                 }
             })
             .and_then(Value::as_str)
-            .map(|s| safe(s, 1024));
+            .map(|s| safe(s, 16 * 1024));
         if let Some(file) = args
             .get("file_path")
             .or_else(|| args.get("path"))
@@ -198,7 +198,10 @@ pub(super) fn receipts(tracker: &mut Tracker, j: &mut Journal, row: &Row, parent
             Detail::default()
         } else {
             Detail {
-                description: call["intent"].as_str().map(str::to_owned),
+                description: call["intent"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| safe(s, 192)),
                 error: call["diagnostic"].as_str().map(str::to_owned),
                 ..Default::default()
             }

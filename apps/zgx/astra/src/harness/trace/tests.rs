@@ -678,6 +678,32 @@ fn r1_private_memory_never_enters_a_tool_preview_or_search() {
 }
 
 #[test]
+fn nested_intent_and_complete_codemode_command_survive_projection() {
+    let script = "read();\n".repeat(250);
+    let row = Row::from(crate::harness::RowData {
+        id: "message".into(),
+        role: "tool".into(),
+        detail: json!({"tool":{"name":"codemode","input":{"code":script},
+            "codemode_calls":[{"tool":"read","status":"success","intent":"Read the project manifest","duration_ms":3}]}}),
+        ..Default::default()
+    });
+    let mut span = Span {
+        id: "wrapper".into(),
+        kind: Kind::Tool,
+        ..Default::default()
+    };
+    tools::enrich(&mut span, &row, false);
+    let mut journal = Journal::new("host".into(), 1, Coverage::Complete);
+    journal.upsert(span);
+    tools::receipts(&mut Tracker::default(), &mut journal, &row, "wrapper");
+    let mut view = TraceState::default();
+    assert!(view.action(&journal, &json!({"action":"select","id":"wrapper"})));
+    let cut = view.project(&journal);
+    assert_eq!(cut["detail"]["command"], script);
+    assert_eq!(cut["rows"][1]["label"], "Read the project manifest");
+}
+
+#[test]
 fn s1_dictation_preview_uses_only_the_visible_first_line() {
     let mut row = Row::from(crate::harness::RowData {
         role: "user".into(),

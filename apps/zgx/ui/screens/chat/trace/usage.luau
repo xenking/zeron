@@ -164,7 +164,7 @@ function U.summary(c)
 	end
 	local function timing()
 		local t, v = m(), {}
-		if t.observed_elapsed_ms or t.observed_active_ms then table.insert(v,"≥ is a lower bound from independent clocks.") end
+		if (not t.duration_ms and t.observed_elapsed_ms) or t.observed_active_ms then table.insert(v,"≥ is a lower bound from independent clocks.") end
 		if t.active_ms then table.insert(v,S.time(t.active_ms,true) .. (if t.partial then " observed" else " active"))
 		elseif t.observed_active_ms then table.insert(v,"≥"..S.time(t.observed_active_ms,true).." active") end
 		if t.tool_ms then table.insert(v,S.time(t.tool_ms,true) .. " in tools") end
@@ -177,7 +177,7 @@ function U.summary(c)
 		return math.max(1,(c.width()-18-columns+1)/columns)
 	end
 	local function tile(id,label,value,tooltip,action,selected,danger)
-		local last = id == "errors" or id == "turns" or id == "models" or id == "steps" or id == "agents" or id == "tools"
+		local last = id == "errors" or id == "turns" or id == "models" or id == "steps" or id == "tools"
 		local function lit() return selected and selected() end
 		return (if action then ui.button else ui.column) {
 			id = "trace-" .. id, label = if action then tooltip else nil, tooltip = tip(tooltip),
@@ -256,7 +256,7 @@ function U.summary(c)
 	if c.page().mode=="workflow" then
 		return ui.row {w_full=true,gap="$space.3",items="center",flex_wrap=true,py="$space.1",
 			S.caption(function() return "Elapsed  "..(if m().duration_ms then S.time(m().duration_ms) else "Partial") end,"$text.primary"),
-			S.caption(function() return "Active  "..(if m().active_ms then S.time(m().active_ms) else "Partial") end,"$text.primary"),
+			S.caption(function() return "Active  "..(if m().active_ms then (if m().partial then "≥" else "")..S.time(m().active_ms) else "Partial") end,"$text.primary"),
 			S.caption(function()return S.count(m().attempts or 0,"attempt") end),
 			S.caption(function()return S.count(m().participants or 0,"participant") end),
 			S.chip("errors",function()return S.count(m().failures or 0,"error") end,toggleFailed,failed,

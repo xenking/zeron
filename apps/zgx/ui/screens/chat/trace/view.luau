@@ -210,7 +210,6 @@ local function content(inline, viewport)
 		if s.status == "loading" then return "Loading session history…" end
 		if s.status == "offline" then return "Offline. Reconnect to the original host to load this history." end
 		if d.coverage == "unavailable" then return "Trace is not supported by this source." end
-		if (d.replay or {}).active then return "No recorded event yet at this position." end
 		if d.turn then return "No recorded steps for this turn in the loaded range." end
 		return "No recorded steps in the loaded history."
 	end
@@ -363,6 +362,7 @@ function M.row(state)
 				ui.show(function() return not inline() and (t().failures or 0) > 0 end, function()
 					return S.chip("failed-" .. first, function() return t().failures .. " failed" end, function()
 						if not inline() then open() end
+						fire(state:peek().trace_owner, "reset")
 						fire(state:peek().trace_owner, "status", nil, "failed")
 					end, nil, "$danger")
 				end),

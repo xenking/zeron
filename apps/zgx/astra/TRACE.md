@@ -22,8 +22,8 @@ the timeline. A retry link opens the recorded attempt. Viewing or replaying
 a trace never runs work. Load older messages in the chat to extend coverage.
 
 Combine a step type, a status and a search term in the same toolbar.
-**Slowest** ranks measured steps by duration, excluding turn headers and
-gaps. Bars in this view compare elapsed times with the longest matching
+**Slowest** ranks steps with a positive duration. It excludes turn headers,
+gaps, and notices. Bars in this view compare elapsed times with the longest matching
 step. Switch it off for chronological order. **Reset** clears all filters.
 
 ## Where the numbers come from

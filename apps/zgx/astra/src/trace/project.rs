@@ -432,7 +432,7 @@ impl Layout {
             // Recorded output says nothing about whether the turn succeeded.
             "response": f.final_data && s.kind == Kind::Model &&
                 s.usage.as_ref().and_then(|u| u.output_tokens).is_some_and(|n| n > 0),
-            "label":s.detail.description.as_ref().filter(|_| f.final_data && s.detail.input.is_some() && matches!(s.kind,Kind::Tool|Kind::Background)),
+            "label":s.detail.description.as_ref().filter(|_| f.final_data && s.kind==Kind::Tool && !matches!(s.title.as_str(),"ask"|"Memory activity")),
         })
     }
 
@@ -561,7 +561,7 @@ impl Layout {
             "groups":groups,"group_count":self.groups.len(),
             "turns_collapsed":self.expandable_turns(j).map(|(_, collapsed)| collapsed).reduce(|a,b| a || b),
             "total":self.len(), "offset":offset,"limit":p.limit,"matches":self.matches.len(),
-            "padding":padding, "playhead_row":playhead_row.map(|i| &j.0.spans[self.rows[i]].id),
+            "padding":padding, "playhead_index":playhead_row, "playhead_row":playhead_row.map(|i| &j.0.spans[self.rows[i]].id),
             "before":slice(offset-before, before),"after":slice(offset+p.limit, margin),
             "query":p.filter.query,"selected_index":selected_index,"ranked":p.filter.ranked,
             "status_filter": if p.filter.status.is_empty() {"all"} else {p.filter.status.as_str()},

@@ -105,7 +105,7 @@ local function controls(c)
 			ds.Select { value=status, name="Filter status", size="sm", w=function() return if c.width()<385 then 88 else 112 end,
 				options={{value="all",label="Status"},{value="failed",label="Failed"},{value="running",label="Running"},
 					{value="waiting",label="Waiting"},{value="queued",label="Queued"},{value="succeeded",label="Success"},
-					{value="interrupted",label="Stopped"},{value="cancelled",label="Cancelled"},{value="unknown",label="Unconfirmed"}},
+					{value="interrupted",label="Stopped"},{value="cancelled",label="Cancelled"},{value="unknown",label="Partial"}},
 				on_change=function(value) c.send("status",nil,value) end },
 			ui.show(function() return totals().slowest ~= nil or model().ranked end, function()
 				local function ranked() return model().ranked end
@@ -122,25 +122,27 @@ local function controls(c)
 		local groups = ui.computed(function() return model().groups or {} end)
 		return ui.show(function() return #groups:get()>1 and not c.filtering() and not model().ranked end,function()
 			return ui.scroll_x {wheel_across=true,w_full=true,h=30,shrink=0,
-				ui.show(function() return (model().group_count or 0)>#groups:get() end,function()
-					return S.caption(function()return tostring((model().group_count or 0)-#groups:get()).." earlier" end)
-				end),
-				ui.each(groups,function(e,_,source)
-					local function group() return source:get() or e end
-					local function label()
-						local t=group()
-						local time=if t.duration_ms then S.time(t.duration_ms) else S.status(t)
-						return if t.gap then time else (string.match(t.title or "","^%d+%.") or "").." "..time
-					end
-					return ui.button { id="trace-group-"..e.id,label=label,tooltip=require("@ds/tooltip").of(function() return group().title end),
-						h=26, px="$space.2", py=0, items="center", justify="center", cursor="pointer", rounded="$radius.sm",
-						bg=function() return if model().selected==e.id then "$zeron.tone.accent.wash" else "$zeron.secondary.bg" end,
-						hover={bg="$hover"},on_click=function()
-							if group().collapsed then c.send("toggle",e.id) end
-							c.send("select",e.id)
-						end,
-						S.caption(label,function() return if group().gap then "$text.tertiary" else S.color({kind="turn",status=group().status}) end) }
-				end,{direction="row",gap="$space.1",key=function(t) return t.id end}) }
+				ui.row { items="center", shrink=0, h=30, gap="$space.1",
+					ui.show(function() return (model().group_count or 0)>#groups:get() end,function()
+						return ui.row { shrink=0, S.caption(function()return tostring((model().group_count or 0)-#groups:get()).." earlier" end) }
+					end),
+					ui.each(groups,function(e,_,source)
+						local function group() return source:get() or e end
+						local function label()
+							local t=group()
+							local time=if t.duration_ms then S.time(t.duration_ms) else S.status(t)
+							return if t.gap then time else (string.match(t.title or "","^%d+%.") or "").." "..time
+						end
+						return ui.button { id="trace-group-"..e.id,label=label,tooltip=require("@ds/tooltip").of(function() return group().title end),
+							h=26, px="$space.2", py=0, items="center", justify="center", cursor="pointer", rounded="$radius.sm",
+							bg=function() return if model().selected==e.id then "$zeron.tone.accent.wash" else "$zeron.secondary.bg" end,
+							hover={bg="$hover"},on_click=function()
+								if group().collapsed then c.send("toggle",e.id) end
+								c.send("select",e.id)
+							end,
+							S.caption(label,function() return if group().gap then "$text.tertiary" else S.color({kind="turn",status=group().status}) end) }
+					end,{direction="row",gap="$space.1",key=function(t) return t.id end})
+				} }
 		end)
 	end
 	local top = ui.column { w_full=true, gap="$space.1", px="$space.2", py="$space.1",

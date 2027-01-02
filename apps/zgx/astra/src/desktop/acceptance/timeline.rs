@@ -328,6 +328,10 @@ fn native_usage_keeps_partial_totals_and_mixed_currency_receipts_distinct() {
 }
 
 fn long_timeline(root: &std::path::Path) -> Window {
+    timeline_with_clocks(root, false)
+}
+
+fn timeline_with_clocks(root: &std::path::Path, mixed: bool) -> Window {
     use crate::trace::{Coverage, Journal, Kind, Quality, Span, Status};
     let mut w = fixture_window(root, false);
     let mut journal = Journal::new("test/host/session".into(), 1, Coverage::Complete);
@@ -336,10 +340,14 @@ fn long_timeline(root: &std::path::Path) -> Window {
             id: format!("op-{i}"),
             kind: Kind::Tool,
             title: format!("Read source {i}"),
+            detail: crate::trace::Detail {
+                output: (i == 85).then(|| "Sample result\n".repeat(30)),
+                ..Default::default()
+            },
             start_ms: Some(i * 60_000),
             end_ms: Some((i + 1) * 60_000),
             status: Status::Succeeded,
-            clock: "test".into(),
+            clock: if mixed && i == 179 { "remote" } else { "test" }.into(),
             quality: Quality::Server,
             ..Default::default()
         });
@@ -373,6 +381,43 @@ fn timeline_scroll_keeps_pixel_position_across_delayed_window_updates() {
     let page = frame(&mut w);
     assert_eq!(page["data"]["offset"], 2);
     assert!((y(&mut w) - latest).abs() < 1.);
+}
+
+#[test]
+fn paused_seek_accounts_for_the_inline_result_then_allows_manual_scrolling() {
+    for mixed in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = timeline_with_clocks(tmp.path(), mixed);
+        let seek = |w: &mut Window, ms: u64| {
+            w.desk
+                .borrow_mut()
+                .trace_action(&json!({"action":"seek","value":ms}))
+                .unwrap();
+            let cut = frame(w);
+            assert_eq!(cut["data"]["replay"]["playing"], false);
+        };
+        seek(&mut w, if mixed { 90 } else { 5_220_000 });
+        click(&mut w, "#trace-row-op-85");
+        click(&mut w, "#trace-output");
+        let chart = w.app.bounds("#trace-rows-scroll");
+        assert!(w.app.bounds("#trace-detail").height > chart.height / 2.);
+        if mixed {
+            let step = click(&mut w, "#trace-play");
+            assert_eq!(step["data"]["playhead_row"], "op-90");
+            assert_eq!(step["data"]["replay"]["playing"], false);
+        } else {
+            seek(&mut w, 5_430_000);
+        }
+        let bar = w.app.bounds("#trace-bar-op-90");
+        assert!(
+            (bar.y + bar.height / 2. - chart.y - chart.height / 2.).abs() < 17.,
+            "{bar:?} vs {chart:?}"
+        );
+        w.app.scroll("#trace-row-op-90", -62.);
+        frame(&mut w);
+        let shifted = w.app.bounds("#trace-bar-op-90").y;
+        assert!((shifted - bar.y - 62.).abs() < 2., "{shifted} vs {bar:?}");
+    }
 }
 
 #[test]

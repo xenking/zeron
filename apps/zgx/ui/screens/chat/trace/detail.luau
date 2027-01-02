@@ -139,7 +139,7 @@ return function(c,id)
 			end,function()
 				return S.action("turn-jump","arrow-right","Open turn",function() c.send("turn",d().turn or id) end)
 			end),
-			jump("open_session","chat-round-line",if workflow() then links().session_label or "Open executing session" else "Open agent chat",function()return links().session==true or allowed("session")end),
+			jump("open_session","chat-round-line",function() return if workflow() then links().session_label or "Open executing session" else "Open agent chat" end,function()return links().session==true or allowed("session")end),
 			jump("fleet","user-rounded","Locate in Fleet",function()return links().fleet==true end),
 		},
 	}
