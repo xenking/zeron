@@ -417,6 +417,33 @@ fn paused_seek_accounts_for_the_inline_result_then_allows_manual_scrolling() {
         frame(&mut w);
         let shifted = w.app.bounds("#trace-bar-op-90").y;
         assert!((shifted - bar.y - 62.).abs() < 2., "{shifted} vs {bar:?}");
+        // Changing the row budget must keep the cut visible even with an
+        // expanded result between the first logical row and the playhead.
+        let viewport = w.app.ui.runtime.signal((1320., 846.));
+        w.app.host.window_size(viewport.clone());
+        viewport.set((1320., 735.));
+        w.app.ui.scene.borrow_mut().resize(1320., 735.);
+        w.app.frames(26);
+        frame(&mut w);
+        let chart = w.app.bounds("#trace-rows-scroll");
+        let bar = w.app.bounds("#trace-bar-op-90");
+        assert!(
+            (bar.y + bar.height / 2. - chart.y - chart.height / 2.).abs() < 17.,
+            "paused resize: {bar:?} vs {chart:?}"
+        );
+        if !mixed {
+            // Fit can be invoked even at 1x. A real gesture, not a change
+            // in zoom or replay time, distinguishes it from manual scrolling.
+            for action in ["#trace-fit", "#trace-more", "#trace-fit", "#trace-play"] {
+                w.app.scroll("#trace-row-op-90", -62.);
+                frame(&mut w);
+                assert!(w.app.bounds("#trace-bar-op-90").y > bar.y + 60.);
+                let step = click(&mut w, action);
+                assert_eq!(step["data"]["playhead_row"], "op-90");
+                let y = w.app.bounds("#trace-bar-op-90").y;
+                assert!((y - bar.y).abs() < 2., "{action} moved the cut to {y}");
+            }
+        }
     }
 }
 

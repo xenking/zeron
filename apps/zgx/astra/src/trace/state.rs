@@ -86,6 +86,8 @@ pub(super) struct Replay {
     pub limit: u64,
     pub speed: u64,
     pub playing: Option<Instant>,
+    // Explicit navigation can recenter a paused replay without changing its time.
+    pub focus: u64,
 }
 
 #[derive(Clone, Default)]
@@ -191,7 +193,7 @@ impl TraceState {
             }
             r.position = r.position.saturating_add(advance).min(r.limit);
             r.playing = (r.position < r.limit).then(Instant::now);
-            self.follow(j);
+            self.center_playhead(j);
             return true;
         }
         let mut changed = false;
@@ -210,6 +212,13 @@ impl TraceState {
     // Move the viewport only in response to transport and scale changes.
     // A paused inspection stays exactly where the user scrolled it.
     fn follow(&mut self, j: &Journal) {
+        if let Some(r) = &mut self.replay {
+            r.focus += 1;
+            self.center_playhead(j);
+        }
+    }
+
+    fn center_playhead(&mut self, j: &Journal) {
         let Some(r) = &self.replay else {
             return;
         };
@@ -240,6 +249,7 @@ impl TraceState {
             position: 0,
             speed: self.speed(),
             playing: None,
+            focus: 0,
         });
         self.pos.offset = 0;
         true

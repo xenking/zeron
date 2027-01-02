@@ -116,6 +116,11 @@ local function lanes(c)
 	local function select(id)
 		if c.data().selected==id then c.send("dismiss_detail") else c.send("select", id) end
 	end
+	local function nameOf(s)
+		local label=if s.label and s.label~="" then s.label else s.title or ""
+		if c.page().mode=="workflow" and s.actor then return label.."  ·  "..s.actor end
+		return label
+	end
 	local function row(entry, _, source)
 		local id = entry.id
 		local bar = ui.ref()
@@ -133,12 +138,7 @@ local function lanes(c)
 			end
 			return clear
 		end
-		local function name()
-			local s = r()
-			local label=if s.label and s.label~="" then s.label else s.title or ""
-			if c.page().mode=="workflow" and s.actor then return label.."  ·  "..s.actor end
-			return label
-		end
+		local function name() return nameOf(r()) end
 		local function tooltip()
 			return name() .. "\n" .. S.status(r()) .. " · " .. S.elapsed(r()) .. "\n" .. S.timing(r())
 		end
@@ -224,18 +224,6 @@ local function lanes(c)
 				return ui.column {w_full=true,min_w=0,shrink=0,ref=ref,detail(c,id)}
 			end)}
 	end
-	local function page(delta)
-		local m = c.data()
-		local n = math.max(0, (m.total or 0) + (m.padding or 0) - (m.limit or 1))
-		local first=m.offset or 0
-		local nextPage=math.clamp(first+delta,0,n)
-		if nextPage==first then
-			-- An open result can extend past the final logical page.
-			scroll:set(if delta>0 then top(m.total or 0) else 0)
-		else
-			c.send("window",nil,nextPage)
-		end
-	end
 	local function more()
 		local m = c.data()
 		return (m.offset or 0) > 0 or (m.total or 0) > (m.limit or 1)
@@ -269,6 +257,18 @@ local function lanes(c)
 		local maximum=(m.limit or 1)*height
 		return if (m.replay or {}).active then maximum else math.min(maximum,top(m.total or 0))
 	end
+	local function page(delta)
+		local m = c.data()
+		local n = math.max(0, (m.total or 0) + (m.padding or 0) - (m.limit or 1))
+		local first=m.offset or 0
+		local nextPage=math.clamp(first+delta,0,n)
+		if nextPage==first then
+			-- An open result can extend past the final logical page.
+			scroll:set(if delta>0 then math.max(0,top(m.total or 0)-viewportHeight()) else 0)
+		else
+			c.send("window",nil,nextPage)
+		end
+	end
 	-- ZGX dismisses its transient tooltip on wheel input. A single passive
 	-- card follows the viewport instead, including fractional row scrolling.
 	local function underPointer()
@@ -281,24 +281,27 @@ local function lanes(c)
 		return rows:get()[index]
 	end
 	local function tip()
+		local card=ui.ref()
 		local function size() return math.min(292, math.max(1, width() - 12)) end
 		local function item() return underPointer() or {} end
-		return HoverCard.Tip { id = "trace-hover", absolute = true, pointer_events = "none", w = size,
+		return HoverCard.Tip { id = "trace-hover", ref=card, absolute = true, pointer_events = "none", w = size,
 			px = "$space.2", py = "$space.1", gap = "$zeron.space.hair",
 			left = function()
 				return math.clamp(((pointer:get() or {}).x or 0) + 10, 4, math.max(4,width()-size()-4))
 			end,
 			top = function()
 				local y = ((pointer:get() or {}).y or 0) + S.axisHeight
-				return math.max(0, if y + 82 < (box.height or 0) then y + 16 else y - 76)
+				local h=card.height or 0
+				local bottom=math.max(0,(box.height or 0)-h-4)
+				return math.clamp(if y+16<=bottom then y+16 else y-h-8,0,bottom)
 			end,
-			ui.text { id = "trace-hover-name", function() return item().label or item().title or "" end, literal=true, w_full=true, wrap=true,
+			ui.text { id = "trace-hover-name", function() return nameOf(item()) end, literal=true, w_full=true, wrap=true,
 				text_size="$font.size.sm", weight="$font.weight.medium", color="$text.primary" },
 			S.caption(function() return S.status(item()) .. " · " .. S.elapsed(item()) end),
 			S.caption(function() return S.timing(item()) end),
 		}
 	end
-	local applied, requested, restoring, previous, followed, lastPosition
+	local applied, requested, restoring, previous, followed, lastFocus
 	local chosen,chosenLimit
 	local function listKey(m)
 		return table.concat({m.query or "",m.filter or "",m.status_filter or "",m.host or "",m.actor or "",tostring(m.ranked)},"\0")
@@ -312,14 +315,14 @@ local function lanes(c)
 			previous,applied,requested=key,nil,nil
 			leave()
 		end
-		-- A paused seek or a single Step moves the cursor without playing.
-		-- Only follow the cut that moved it. Wheel input stays independent.
+		-- A seek, resize, zoom or resume can target the same step again.
+		-- A wheel request only changes the slice and keeps its pixel offset.
 		local replay=m.replay or {}
-		local position=if replay.active then replay.position_ms else nil
 		local playhead=m.playhead_index
 		local target=if playhead then math.max(0,top(playhead)-(viewportHeight()-height)/2) else nil
-		local follow=target and (if replay.playing then target~=followed else position~=lastPosition)
-		lastPosition,followed=position,target
+		local centered=followed and (y==followed or restoring==followed) and chosen==m.selected
+		local follow=target and (replay.focus~=lastFocus or (target~=followed and (replay.playing or centered)))
+		lastFocus,followed=replay.focus,target
 		if follow or replay.playing then chosen,chosenLimit=m.selected,m.limit end
 		if first ~= applied or follow then
 			applied = first
@@ -331,7 +334,7 @@ local function lanes(c)
 				restoring = to
 				ui.after(0, function()
 					if not mounted or restoring ~= to then return end
-					scroll:set(if follow then target else top(first))
+					scroll:set(to)
 					restoring = nil
 				end)
 				return
@@ -353,7 +356,7 @@ local function lanes(c)
 		local at,extra=split()
 		if not m.selected then chosen=nil return end
 		if extra<=0 or at==math.huge or (m.replay or {}).playing then return end
-		if chosen==m.selected and chosenLimit==m.limit then return end
+		if chosen==m.selected and ((m.replay or {}).active or chosenLimit==m.limit) then return end
 		chosen,chosenLimit=m.selected,m.limit
 		ui.after(0,function()
 			if not mounted or m.selected~=c.data().selected or (c.data().replay or {}).playing then return end

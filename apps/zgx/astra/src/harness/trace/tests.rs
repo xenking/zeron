@@ -678,6 +678,34 @@ fn r1_private_memory_never_enters_a_tool_preview_or_search() {
 }
 
 #[test]
+fn private_tool_placeholders_do_not_replace_action_names() {
+    for detail in [
+        json!({"ask": {}, "tool": {}}),
+        json!({"hidden": true, "tool": {}}),
+    ] {
+        let row = Row::from(crate::harness::RowData {
+            id: "message".into(),
+            role: "tool".into(),
+            detail,
+            ..Default::default()
+        });
+        let mut span = Span {
+            id: "call".into(),
+            title: "write".into(),
+            kind: Kind::Tool,
+            ..Default::default()
+        };
+        tools::enrich(&mut span, &row, false);
+        assert!(span.detail.description.is_some());
+        let mut journal = Journal::new("host".into(), 1, Coverage::Complete);
+        assert!(journal.upsert(span));
+        let cut = TraceState::default().project(&journal);
+        assert_eq!(cut["rows"][0]["id"], "call");
+        assert!(cut["rows"][0]["label"].is_null());
+    }
+}
+
+#[test]
 fn nested_intent_and_complete_codemode_command_survive_projection() {
     let script = "read();\n".repeat(250);
     let row = Row::from(crate::harness::RowData {

@@ -432,7 +432,7 @@ impl Layout {
             // Recorded output says nothing about whether the turn succeeded.
             "response": f.final_data && s.kind == Kind::Model &&
                 s.usage.as_ref().and_then(|u| u.output_tokens).is_some_and(|n| n > 0),
-            "label":s.detail.description.as_ref().filter(|_| f.final_data && s.kind==Kind::Tool && !matches!(s.title.as_str(),"ask"|"Memory activity")),
+            "label":s.detail.description.as_deref().filter(|label| f.final_data && s.kind==Kind::Tool && !matches!(*label,"Decision recorded in chat"|"Content hidden")),
         })
     }
 
@@ -579,7 +579,7 @@ impl Layout {
                 "local_observation":self.axis.local_observation,
                 "quality":self.axis.quality, "playhead_x":playhead},
             "replay":{"active":replay.is_some(),"playing":state.playing(),
-                "speed":state.speed(),"stepwise":stepwise,
+                "speed":state.speed(),"stepwise":stepwise,"focus":replay.map(|r| r.focus),
                 "position_ms":position,"limit_ms":limit,"skip_ms":self.skip_ms}
         })
     }
