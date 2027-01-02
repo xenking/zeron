@@ -12,20 +12,20 @@ build = 39
 beta = []
 
 [dependencies]
-jcode-applet-types = { git = "https://github.com/xenking/jcode", rev = "287b431a6a4ba669a3f748a906ee59e8dc503180" }
-jcode-provider-core = { git = "https://github.com/xenking/jcode", rev = "287b431a6a4ba669a3f748a906ee59e8dc503180" }
-jcode-logging = { git = "https://github.com/xenking/jcode", rev = "287b431a6a4ba669a3f748a906ee59e8dc503180" }
-jcode-storage = { git = "https://github.com/xenking/jcode", rev = "287b431a6a4ba669a3f748a906ee59e8dc503180" }
+jcode-applet-types = { git = "https://github.com/xenking/jcode", rev = "27192d5c863ca25a2ef90b2156752b40b71f14f2" }
+jcode-provider-core = { git = "https://github.com/xenking/jcode", rev = "27192d5c863ca25a2ef90b2156752b40b71f14f2" }
+jcode-logging = { git = "https://github.com/xenking/jcode", rev = "27192d5c863ca25a2ef90b2156752b40b71f14f2" }
+jcode-storage = { git = "https://github.com/xenking/jcode", rev = "27192d5c863ca25a2ef90b2156752b40b71f14f2" }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "io-util", "sync"] }
 pulldown-cmark = { version = "0.12", default-features = false }
 zgx = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa" }
 zgx-terminal = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa" }
 zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", features = ["mimalloc"] }
 zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa", features = ["i18n", "scene3d"] }
-jcode-build-support = { git = "https://github.com/xenking/jcode", rev = "287b431a6a4ba669a3f748a906ee59e8dc503180" }
-jcode-sdk = { git = "https://github.com/xenking/jcode", rev = "287b431a6a4ba669a3f748a906ee59e8dc503180", default-features = false, features = ["iroh", "local-bridge"] }
-jcode-session-types = { git = "https://github.com/xenking/jcode", rev = "287b431a6a4ba669a3f748a906ee59e8dc503180" }
-jcode-desktop-openrig = { git = "https://github.com/xenking/jcode-desktop", rev = "cf457e1288c1dec71f1d9f0c9d4ebf92892808f2" }
+jcode-build-support = { git = "https://github.com/xenking/jcode", rev = "27192d5c863ca25a2ef90b2156752b40b71f14f2" }
+jcode-sdk = { git = "https://github.com/xenking/jcode", rev = "27192d5c863ca25a2ef90b2156752b40b71f14f2", default-features = false, features = ["iroh", "local-bridge"] }
+jcode-session-types = { git = "https://github.com/xenking/jcode", rev = "27192d5c863ca25a2ef90b2156752b40b71f14f2" }
+jcode-desktop-openrig = { git = "https://github.com/xenking/jcode-desktop", rev = "99dd5a7d218a796dd9b90b1f5882f6536f88af86" }
 anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false }

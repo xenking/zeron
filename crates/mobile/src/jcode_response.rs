@@ -38,7 +38,7 @@ pub(super) fn project(m: &mut api::HistoryMessage) -> Option<bool> {
             }
             Some(true)
         }
-        "assistant" | "tool" => Some(false),
+        "assistant" | "tool" | "error" | "interruption_notice" => Some(false),
         _ => None,
     }
 }
@@ -194,8 +194,11 @@ fn only_public_chat_and_decisions_survive_reload() {
     });
     assert_eq!(project(&mut m), Some(false));
     assert!(m.content.contains("worker"));
-    m.role = "assistant".into();
-    assert_eq!(project(&mut m), Some(false));
+    for role in ["assistant", "error", "interruption_notice"] {
+        let mut row = from_value(json!({"role":role, "content":"Public notice"})).unwrap();
+        assert_eq!(project(&mut row), Some(false));
+        assert_eq!(row.content, "Public notice");
+    }
     m.role = "system".into();
     m.ask = Some(from_value(json!({"questions":[],"response":{}})).unwrap());
     assert_eq!(project(&mut m), Some(false));

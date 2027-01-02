@@ -908,6 +908,10 @@ impl Feed {
                 {
                     self.retire(ids);
                 }
+            }
+            // Agent and automation prompts also carry attachments, but
+            // they must never acknowledge a human's pending message.
+            if matches!(m.role.as_str(), "user" | "jarvis_user") && m.ask.is_none() {
                 jcode_session_types::expand_stored_pastes(&mut m.content, &m.attachments);
                 if let Some(photos) = photos {
                     let refs = photos
