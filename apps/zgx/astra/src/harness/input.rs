@@ -593,7 +593,7 @@ impl Worker {
         let session_id = self.id()?.to_owned();
         self.session.sending = Some(Sending {
             started: Instant::now(),
-            text: pastes::expand(&prompt.content, &pastes::extract(&prompt.attachments)),
+            text: pastes::expand(&prompt.content, &prompt.attachments),
             images: history_images::Pending::new(&prompt),
             files: history_files::Files::pending(&prompt.attachments),
             queued: None,

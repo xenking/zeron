@@ -201,8 +201,8 @@ impl Worker {
                 let mut other = vec![];
                 input::attach_files(&mut images, &mut other, files)?;
                 input::check_documents(&other)?;
-                let _ = pastes::to_wire(&question, pastes.clone())?;
-                let text = pastes::expand(&question, &pastes);
+                let valid = pastes::to_wire(&question, pastes)?;
+                let text = pastes::expand(&question, &valid);
                 self.ask(profile, None, text, images, other)?;
             }
             Action::Follow {

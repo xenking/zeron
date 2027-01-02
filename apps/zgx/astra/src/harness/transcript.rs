@@ -387,9 +387,13 @@ impl Worker {
                         before = self.session.before.clone();
                         break;
                     }
-                    // Never publish a gap, or follow an invalid cursor forever.
-                    if seen.len() >= 32 || !seen.insert(next.clone()) {
-                        return Err("Could not join the latest messages to earlier history".into());
+                    if !seen.insert(next.clone()) {
+                        return Err("Invalid repeated history cursor".into());
+                    }
+                    // Compaction may have removed every overlap. Publish the
+                    // contiguous tail with its own Earlier cursor in that case.
+                    if seen.len() > 32 {
+                        break;
                     }
                     let (mut older, cursor) = self.history_page(before, &mut preceding)?;
                     older.retain(|r| unique.insert(r.id.clone()));

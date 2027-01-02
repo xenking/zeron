@@ -7,11 +7,14 @@ pub struct Paste {
     pub text: String,
 }
 
-pub(super) fn expand(source: &str, pastes: &[Paste]) -> String {
+pub(super) fn expand(source: &str, attachments: &[api::Attachment]) -> String {
     let mut text = source.to_owned();
     jcode_session_types::expand_pastes(
         &mut text,
-        pastes.iter().map(|p| (Some(p.anchor), p.text.as_str())),
+        attachments.iter().filter_map(|item| match item {
+            api::Attachment::PastedText { text, anchor } => Some((*anchor, text.as_str())),
+            _ => None,
+        }),
     );
     text
 }
@@ -109,16 +112,19 @@ mod tests {
         let draft = Store::open(path).unwrap().load("one").unwrap();
         let wire = to_wire(&draft.text, draft.pastes.clone()).unwrap();
         assert_eq!(
-            expand(&draft.text, &extract(&wire)),
+            expand(&draft.text, &wire),
             "before Пример [#paste 9] between 🦀\nsecond end"
         );
         let reordered = "[#paste 9] / [#paste 4]";
         assert_eq!(
-            expand(reordered, &extract(&edited(reordered, &wire).unwrap())),
+            expand(reordered, &edited(reordered, &wire).unwrap()),
             "🦀\nsecond / Пример [#paste 9]"
         );
         assert_eq!(edited("only [#paste 9]", &wire).unwrap().len(), 1);
         assert!(edited("[#paste 9][#paste 9]", &wire).is_err());
         assert!(edited("removed", &wire).unwrap().is_empty());
+        let question = "only [#paste 9]";
+        let valid = to_wire(question, draft.pastes).unwrap();
+        assert_eq!(expand(question, &valid), "only 🦀\nsecond");
     }
 }

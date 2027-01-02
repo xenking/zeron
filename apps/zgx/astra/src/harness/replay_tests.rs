@@ -197,7 +197,7 @@ fn long_clean_full_history_overlaps_unicode_and_authors_survive_stream_replay() 
 #[test]
 fn refreshing_a_later_turn_keeps_the_readers_page_and_next_cursor() {
     for clean in [false, true] {
-        for appended in [4, 145] {
+        for (appended, resets_cursor) in [(4, false), (145, false), (4_000, true)] {
             let mut tail = 402;
             let latest = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(tail));
             let incoming = latest.clone();
@@ -219,15 +219,23 @@ fn refreshing_a_later_turn_keeps_the_readers_page_and_next_cursor() {
                     tail += appended;
                     latest.store(tail, Ordering::SeqCst);
                     w.history(false).unwrap();
-                    assert_eq!(w.view.rows[0].id, oldest);
-                    assert_eq!(w.session.before, cursor);
-                    while w.view.earlier {
-                        w.history(true).unwrap();
-                    }
                     let expected = (0..tail)
                         .filter(|i| !clean || i % 3 != 0)
                         .map(|i| format!("s:{i}"))
                         .collect::<Vec<_>>();
+                    if resets_cursor {
+                        // The budget was exhausted before we found an overlap.
+                        // No permanent refresh error or gap is allowed.
+                        assert!(w.view.earlier);
+                        assert_ne!(w.session.before, cursor);
+                        assert_eq!(w.view.rows.last().map(|r| &r.id), expected.last());
+                    } else {
+                        assert_eq!(w.view.rows[0].id, oldest);
+                        assert_eq!(w.session.before, cursor);
+                    }
+                    while w.view.earlier {
+                        w.history(true).unwrap();
+                    }
                     assert!(w.view.rows.iter().map(|r| &r.id).eq(expected.iter()));
                 },
             );
