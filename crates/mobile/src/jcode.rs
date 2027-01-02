@@ -870,7 +870,7 @@ impl Feed {
             } else {
                 None
             };
-            let Some(user) = project(&mut m) else {
+            let Some(user) = project(&mut m, photos.as_ref().map_or(0, Vec::len)) else {
                 continue;
             };
             if user {

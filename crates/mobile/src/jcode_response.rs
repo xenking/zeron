@@ -17,7 +17,7 @@ fn hidden(m: &api::HistoryMessage) -> bool {
 
 // Only a human delivery may retire a queued prompt. A typed answer can be
 // shown without exposing the system envelope it was stored in.
-pub(super) fn project(m: &mut api::HistoryMessage) -> Option<bool> {
+pub(super) fn project(m: &mut api::HistoryMessage, image_count: usize) -> Option<bool> {
     if hidden(m) {
         return None;
     }
@@ -30,7 +30,11 @@ pub(super) fn project(m: &mut api::HistoryMessage) -> Option<bool> {
         "user" | "jarvis_user" => {
             let text = api::transcript::user_prompt_text(&m.content)?;
             if let Some(label) = m.author.as_ref().and_then(|a| a.label()) {
-                m.content = format!("{label} · {text}");
+                m.content = if image_count > 0 && caption(text, image_count).is_empty() {
+                    label
+                } else {
+                    format!("{label} · {text}")
+                };
                 return Some(false);
             }
             if text != m.content {
@@ -232,27 +236,35 @@ fn only_public_chat_and_decisions_survive_reload() {
         "file_activity",
     ] {
         let mut row = from_value(json!({"role":role,"content":"internal"})).unwrap();
-        assert_eq!(project(&mut row), None);
+        assert_eq!(project(&mut row, 0), None);
     }
     let mut m: api::HistoryMessage =
         from_value(json!({"role":"user","content":"<system-reminder>internal"})).unwrap();
-    assert_eq!(project(&mut m), None);
+    assert_eq!(project(&mut m, 0), None);
     m.content = "hello<system-reminder>internal".into();
-    assert_eq!(project(&mut m), Some(true));
+    assert_eq!(project(&mut m, 0), Some(true));
     assert_eq!(m.content, "hello");
     m.author = Some(jcode_session_types::MessageAuthor::Agent {
         session: "worker".into(),
     });
-    assert_eq!(project(&mut m), Some(false));
-    assert!(m.content.contains("worker"));
+    assert_eq!(project(&mut m, 0), Some(false));
+    assert_eq!(m.content, "Agent worker · hello");
+    m.content = "Attached session images: [#img_0123456789abcdef0123456789abcdef]".into();
+    assert_eq!(project(&mut m, 1), Some(false));
+    assert_eq!(m.content, "Agent worker");
+    let mut row = entry("agent".into(), false);
+    restored_text(&mut row, m.content.clone(), vec!["one.jpg".into()]);
+    assert!(matches!(row.parts.as_slice(), [
+        MessagePart::Text { text, .. }, MessagePart::Image { .. },
+    ] if text == "Agent worker"));
     for role in ["assistant", "error", "interruption_notice"] {
         let mut row = from_value(json!({"role":role, "content":"Public notice"})).unwrap();
-        assert_eq!(project(&mut row), Some(false));
+        assert_eq!(project(&mut row, 0), Some(false));
         assert_eq!(row.content, "Public notice");
     }
     m.role = "system".into();
     m.ask = Some(from_value(json!({"questions":[],"response":{}})).unwrap());
-    assert_eq!(project(&mut m), Some(false));
+    assert_eq!(project(&mut m, 0), Some(false));
     assert!(!m.content.contains("hello"));
 }
 
@@ -284,14 +296,14 @@ fn memory_text_and_images_stay_out_of_the_transcript() {
     image.source = api::RenderedImageSource::ToolResult {
         tool_name: "read".into(),
     };
-    assert_eq!(project(&mut row), None);
+    assert_eq!(project(&mut row, 0), None);
     assert!(!visible_image(&image, std::slice::from_ref(&row)));
     row.tool.as_mut().unwrap().name = "read".into();
     row.memory = Some(from_value(json!({"action":"auto_recalled"})).unwrap());
-    assert_eq!(project(&mut row), None);
+    assert_eq!(project(&mut row, 0), None);
     assert!(!visible_image(&image, std::slice::from_ref(&row)));
     row.memory = None;
-    assert_eq!(project(&mut row), Some(false));
+    assert_eq!(project(&mut row, 0), Some(false));
     assert!(visible_image(&image, &[row]));
     image.anchor = None;
     image.source = api::RenderedImageSource::Other {
