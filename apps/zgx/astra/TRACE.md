@@ -1,7 +1,8 @@
 # Reading a trace in Zeron
 
-Start in the chat or in OpenRig Work. Trace uses the selected pane. Details
-sit beside the timeline in a wide window and below it in a narrow one.
+Start in the chat or in OpenRig Work. Trace uses the selected pane. Select a step
+to show its details directly below the row. Input and output share a row
+when space allows. The action icons stay together on the right.
 
 | Start | Inspect | Return |
 | --- | --- | --- |
@@ -16,9 +17,14 @@ The speed button cycles through 1×, 4×, 10× and 25×. Pause to scroll
 through the rows. The square stop button returns to the current timeline.
 If timestamps are incomplete, **Step** advances one event at a time.
 
-Use the × on a detail to return to the full chart, or **Close** to leave
+Select the row again to collapse its details, or **Close** to leave
 the timeline. A retry link opens the recorded attempt. Viewing or replaying
 a trace never runs work. Load older messages in the chat to extend coverage.
+
+Combine a step type, a status and a search term in the same toolbar.
+**Slowest** ranks measured steps by duration, excluding turn headers and
+gaps. Bars in this view compare elapsed times with the longest matching
+step. Switch it off for chronological order. **Reset** clears all filters.
 
 ## Where the numbers come from
 

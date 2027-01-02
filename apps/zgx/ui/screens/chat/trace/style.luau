@@ -1,7 +1,7 @@
 -- The same legends, labels and clock format apply to all three projections.
 local ds = require("@ds")
 local Tip = require("@ds/tooltip")
-local S = { rowHeight = 31, axisHeight = 27, pagerHeight = 24, inspectorWidth = 642 }
+local S = { rowHeight = 31, axisHeight = 28, pagerHeight = 24 }
 local colors = {
 	model = "$zeron.visual.series.violet", agent = "$zeron.tone.success.ink",
 	tool = "$zeron.visual.series.sky", step = "$zeron.visual.series.teal",
@@ -10,11 +10,23 @@ local colors = {
 }
 local icons = { model = "magic-stick", agent = "user-rounded", tool = "terminal", gap = "minus",
 	step = "routing", turn = "chat-round-line", background = "remote-server", wait = "clock-circle" }
-local statuses = { running = "Working", succeeded = "Completed", cancelled = "Cancelled",
-	interrupted = "Stopped", failed = "Failed", waiting = "Waiting", queued = "Queued", unknown = "Status unknown" }
+local statuses = { running = "Running", succeeded = "Done", cancelled = "Cancelled",
+	interrupted = "Stopped", failed = "Failed", waiting = "Waiting", queued = "Queued", unknown = "Partial" }
 
 function S.status(r)
-	return statuses[r.status] or r.status or "Status unknown"
+	if r.kind == "gap" then return "Idle" end
+	if r.exit~=nil and (r.status=="failed" or r.status=="succeeded") then return "Exit "..tostring(r.exit) end
+	if r.kind=="model" then
+		if r.status=="succeeded" then return "Answered" end
+		if r.status=="unknown" then return if r.response then "Response" else "Recorded" end
+	end
+	if r.kind=="event" then return "Notice" end
+	return statuses[r.status] or "Partial"
+end
+function S.elapsed(r)
+	if r.duration_ms~=nil then return S.time(r.duration_ms) end
+	if r.start_ms or r.end_ms then return S.time(r.start_ms or r.end_ms) end
+	return if r.status=="running" then "Live" else "No time"
 end
 function S.color(r)
 	if r.status == "failed" then return colors.error end
@@ -27,7 +39,7 @@ function S.icon(r)
 	return icons[r.kind] or "clock-circle"
 end
 function S.time(ms, precise)
-	if not ms then return "—" end
+	if not ms then return "No time" end
 	if ms == 0 then return "0s" end
 	if ms < 1000 then return tostring(math.floor(ms)) .. "ms" end
 	if ms < 60000 then

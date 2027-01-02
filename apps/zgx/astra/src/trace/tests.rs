@@ -847,3 +847,37 @@ fn replay_follows_large_ranges_on_both_axes_without_opening_details() {
     assert_eq!(end["rows"][5]["id"], "step-299");
     assert_eq!(end["axis"]["playhead_x"], 1.0);
 }
+
+#[test]
+fn slowest_ranks_only_real_steps_and_keeps_the_filter_at_the_top() {
+    let mut state = TraceState::default();
+    let j = fixture::s1();
+    command(
+        &mut state,
+        &j,
+        json!({"action":"window","value":3,"limit":2}),
+    );
+    let sorted = command(&mut state, &j, json!({"action":"slowest"}));
+    assert_eq!(sorted["offset"], 0);
+    assert_eq!(sorted["rows"][0]["w"], 1.0);
+    assert_eq!(sorted["rows"][0]["kind"], "background");
+    assert_eq!(sorted["rows"][1]["duration_ms"], 11_000);
+    assert_eq!(sorted["rows"][1]["x"], 0.0);
+    let tools = command(&mut state, &j, json!({"action":"filter","value":"tool"}));
+    assert_eq!(tools["rows"][0]["id"], "retry");
+    let failed = command(&mut state, &j, json!({"action":"status","value":"failed"}));
+    assert_eq!(failed["total"], 1);
+    assert_eq!(failed["rows"][0]["id"], "test");
+    let none = command(&mut state, &j, json!({"action":"search","value":"absent"}));
+    assert_eq!(none["total"], 0);
+    let reset = command(&mut state, &j, json!({"action":"reset"}));
+    assert_eq!(reset["ranked"], false);
+    assert_eq!(reset["groups"].as_array().unwrap().len(), 4);
+    assert_eq!(reset["rows"][0]["id"], "t1");
+    let expanded = command(&mut state, &j, json!({"action":"expand_all"}));
+    assert_eq!(expanded["rows"][1]["id"], "plan");
+    assert_eq!(
+        command(&mut state, &j, json!({"action":"expand_all"}))["total"],
+        reset["total"]
+    );
+}

@@ -170,15 +170,18 @@ fn r1_large_session_and_turn_page_without_dropping_the_selected_call() {
     click(&mut w, &selector);
     w.app.ui.scene.borrow_mut().resize(790., 846.);
     w.app.frames(16);
-    w.settle(|d| {
-        d.trace_page()["data"]["limit"]
-            .as_u64()
-            .is_some_and(|n| n <= 8)
-    });
+    w.settle(|d| d.trace_page()["data"]["limit"] != p["data"]["limit"]);
     let compact = frame(&mut w);
     assert_eq!(compact["data"]["selected"], id);
     let row = w.app.bounds(&selector);
-    assert!(row.y + row.height < 846., "{row:?}");
+    let details = w.app.bounds("#trace-detail");
+    let chart = w.app.bounds("#trace-rows-scroll");
+    assert!(
+        row.y >= chart.y - 1.
+            && details.y >= row.y + row.height - 1.
+            && details.y + details.height <= chart.y + chart.height + 1.,
+        "{row:?} {details:?} {chart:?}"
+    );
     let search_us = search(&mut w, "Read file 500");
     assert_eq!(frame(&mut w)["data"]["rows"][0]["id"], "read-500");
     click(&mut w, "#trace-row-read-500");
@@ -249,7 +252,8 @@ fn r1_fifty_owners_use_one_live_feed_across_reopens() {
     assert_eq!(data["data"]["totals"]["participants"], 50);
     assert_eq!(data["workflow"]["active"].as_array().unwrap().len(), 50);
     let rows = data["data"]["rows"].as_array().unwrap();
-    assert!((8..=14).contains(&rows.len()), "Window size {}", rows.len());
+    assert_eq!(rows.len() as u64, data["data"]["limit"].as_u64().unwrap());
+    assert!(rows.len() >= 14, "Viewport should use available height");
     let first = format!("#trace-row-{}", rows[0]["id"].as_str().unwrap());
     let top = w.app.bounds(&first);
     let read_get = stats()["get"].as_u64().unwrap();
@@ -301,15 +305,17 @@ fn r1_fifty_owners_use_one_live_feed_across_reopens() {
     w.capture("workflow-fifty-live");
     w.app.ui.scene.borrow_mut().resize(790., 846.);
     w.app.frames(18);
-    w.settle(|d| {
-        d.trace_page()["data"]["limit"]
-            .as_u64()
-            .is_some_and(|n| n <= 8)
-    });
     let frame = frame(&mut w);
     assert_eq!(frame["data"]["selected"], "packet:q-31");
     let row = w.app.bounds("#trace-row-packet:q-31");
-    assert!(row.y + row.height < 846., "{row:?}");
+    let details = w.app.bounds("#trace-detail");
+    let chart = w.app.bounds("#trace-rows-scroll");
+    assert!(
+        row.y >= chart.y - 1.
+            && details.y >= row.y + row.height - 1.
+            && details.y + details.height <= chart.y + chart.height + 1.,
+        "{row:?} {details:?} {chart:?}"
+    );
     assert!(w.app.find("#trace-branches").is_some());
     assert!(w.app.find("#trace-branch-blockers-packet:q-31").is_some());
     crate::ui_tests::capture(&mut w.app, "workflow-fifty-narrow", 790, 846);

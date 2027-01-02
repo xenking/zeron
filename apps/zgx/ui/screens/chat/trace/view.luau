@@ -104,7 +104,7 @@ local function workflowInfo(c, summary)
 		add(w.rig)
 		if w.host ~= w.rig then add(w.host) end
 		if w.version then add("Version " .. w.version) end
-		add(w.status)
+		if w.status~="completed" and w.status~="succeeded" then add(w.status) end
 		if w.creator then add("Started by " .. w.creator) end
 		add(coverage(p))
 		return table.concat(marks, "  ·  ")
@@ -172,12 +172,13 @@ local function content(inline, viewport)
 	end
 	local function filtering()
 		local m = data()
-		return (m.query or "") ~= "" or (m.filter or "all") ~= "all" or m.actor ~= nil or m.host ~= nil
+		return (m.status_filter or "all")~="all" or (m.query or "") ~= "" or (m.filter or "all") ~= "all" or m.actor ~= nil or m.host ~= nil
 	end
 	local c = { page = bound, data = data, send = event, key = M.key, filtering = filtering, showUsage = ui.use_state(false),
 		width = function() return ref.width or 0 end }
 	-- Measure the pane, never the row list whose height we are changing.
-	-- A narrow inspector sits below the lanes and needs room for its actions.
+	-- Expanded details are measured inside the scroll node.
+	local transportBox = ui.ref()
 	local requested
 	ui.effect(function()
 		local page, width = bound(), c.width()
@@ -193,10 +194,9 @@ local function content(inline, viewport)
 			local controlsHeight = toolbar.height or 0
 			if controlsHeight <= 0 then return end
 			-- 16px vertical padding, two panel borders and the footer gap.
-			local room = h - controlsHeight - (footer.height or 0) - 26 - S.axisHeight - S.pagerHeight
+			local room = h - (transportBox.height or 0) - controlsHeight - (footer.height or 0) - 26 - S.axisHeight - S.pagerHeight
 			if page.mode == "workflow" then room -= (summary.height or 0) + 8 end
-			if width < S.inspectorWidth and m.detail then room -= 200 end
-			limit = math.clamp(math.floor(room / S.rowHeight), 4, 40)
+			limit = math.clamp(math.floor(room / S.rowHeight), 4, 100)
 		end
 		if m.limit == limit then
 			requested = nil
@@ -226,11 +226,12 @@ local function content(inline, viewport)
 		ui.show(function() return bound().status == nil end, function()
 			return ui.column { w_full = true, min_w = 0, rounded = "$radius.lg", overflow = "hidden",
 				border = 1, border_color = "$border",
-				ui.column { ref = toolbar, w_full = true, min_w = 0, shrink = 0, top, S.rule(), transport, S.rule() },
-				ui.show(function() return (data().total or 0)>0 or (data().replay or {}).active end, function() return chart(c) end),
+				ui.column { ref = toolbar, w_full = true, min_w = 0, shrink = 0, top, S.rule() },
+				ui.show(function() return (data().total or 0)>0 or filtering() or data().ranked or (data().replay or {}).active end, function() return chart(c) end),
+				ui.column { ref=transportBox, w_full=true, S.rule(),transport },
 			}
 		end),
-		ui.show(function() return not filtering() and (data().total or 0) == 0 end, function()
+		ui.show(function() return not filtering() and not data().ranked and (data().total or 0) == 0 end, function()
 			return ui.column { w_full = true, p = "$space.3", gap = "$space.2",
 				S.text(empty, "$text.secondary"),
 				ui.show(function() return bound().status == "offline" end, function()
@@ -270,7 +271,7 @@ function M.overlay()
 			id = "trace-page", absolute = true, left = 0, right = 0, bottom = 0, top = 0,
 			pointer_events = "auto", focusable = true, bg = "$zeron.inset.bg", ref = ref,
 			on_mount = function(el) el:focus() end,
-			ui.row { w_full = true, items = "center", gap = "$space.2", px = "$space.3", h = 42, shrink = 0,
+			ui.row { w_full = true, items = "center", gap = "$space.2", px = "$space.3", h = 35, shrink = 0,
 				S.action("back", "arrow-left", "Back  Esc", back),
 				heading(),
 				ui.show(function() return current().mode=="workflow" end, function()
@@ -279,12 +280,11 @@ function M.overlay()
 				ui.show(function() return current().mode=="turn" and (ref.width or 0) >= 630 end, function()
 					return S.action("inline","collapse-arrows","Show above reply",function()send("inline")end)
 				end),
-				ds.Button { id = "trace-close", size = "sm", tone = "secondary", label = "Close timeline",
-					on_click = function() send("close") end, ds.Icon { name = "close", size = 14 }, "Close" },
+				S.action("close", "close", "Close timeline", function() send("close") end),
 			},
 			S.rule(),
 			ui.scroll { id = "trace-page-scroll", ref = viewport, w_full = true, grow = 1, basis = 0, min_h = 0,
-				ui.column { w_full = true, min_w = 0, px = "$space.3", py = "$space.2",
+				ui.column { w_full = true, min_w = 0, px = "$space.2", py = "$space.2",
 					ui.presence(visible, function() return content(false, viewport) end, { w_full = true }),
 				},
 			},
@@ -329,7 +329,7 @@ function M.row(state)
 	local function open()
 		if not active() or not t().turn then return end
 		if inline() then send("close") return end
-		fire(state:peek().trace_owner, "open_turn", t().turn, ((ref:peek() or {}).width or 0) >= S.inspectorWidth)
+		fire(state:peek().trace_owner, "open_turn", t().turn, ((ref:peek() or {}).width or 0) >= 642)
 	end
 	return ui.show(active, function()
 		local work = state:peek().work

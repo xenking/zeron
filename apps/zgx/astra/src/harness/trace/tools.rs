@@ -56,6 +56,11 @@ fn input(value: &Value, detail: &mut Detail) {
     };
     detail.truncated |= raw.len() > 16 * 1024;
     if text != WITHHELD {
+        detail.description = args
+            .get("description")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|v| safe(v, 192));
         detail.command = args
             .get("command")
             .or_else(|| args.get("cmd"))
@@ -85,16 +90,14 @@ pub(super) fn enrich(span: &mut Span, row: &Row, allow_diff: bool) {
     }
     let d = &mut span.detail;
     let closed = !row.live || row.detail["complete"] == true;
+    // Each authorized snapshot replaces the preview. A later row may
+    // withhold a command, file path or the entire payload.
+    *d = Detail {
+        argument_tokens: d.argument_tokens,
+        result_tokens: d.result_tokens,
+        ..Detail::default()
+    };
     if closed {
-        // A newer authorized page can withdraw a command, path or error.
-        // Never retain those from a previous live preview.
-        if !row.live {
-            *d = Detail {
-                argument_tokens: d.argument_tokens,
-                result_tokens: d.result_tokens,
-                ..Detail::default()
-            };
-        }
         span.row_id = Some(row.id.clone());
         let failed = source["is_error"] == true || source["failed"] == true;
         span.status = if failed {
@@ -132,7 +135,10 @@ pub(super) fn enrich(span: &mut Span, row: &Row, allow_diff: bool) {
         .as_u64()
         .or(d.argument_tokens);
     d.result_tokens = row.detail["tokens"]["result"].as_u64().or(d.result_tokens);
-    if !closed && row.live && span.row_id.is_none() {
+    if !closed && !hidden(row) && !row.detail["ask"].is_object() && span.title != "ask" {
+        input(&source["input"], d);
+    }
+    if !closed && span.row_id.is_none() {
         span.row_id = Some(row.id.clone());
     }
 }

@@ -34,11 +34,12 @@ pub(super) struct Layout {
     errors: Vec<usize>,
     errors_omitted: usize,
     totals: Totals,
-    pub slowest: Option<String>,
+    longest: u64,
     pub blocker: Option<String>,
     pub skip_ms: Option<u64>,
     count: usize,
     gaps: Vec<String>,
+    groups: Vec<usize>,
 }
 
 impl Layout {
@@ -214,6 +215,7 @@ impl Layout {
         let mut totals = Totals::collect(j, &order, &frames, &axis, cursor, turn);
         if axis.stepwise && cut.is_some_and(|n| n < count as u64) {
             totals.duration_ms = None;
+            totals.observed_elapsed_ms = None;
         }
         let mut layout = Self {
             revision: j.revision(),
@@ -224,18 +226,29 @@ impl Layout {
             cut,
             count,
             axis,
-            frames,
             skip_ms,
             blocker,
             errors,
             errors_omitted,
-            slowest: totals.slowest.clone(),
+            longest: 0,
             totals,
             tree: (0..j.len()).map(|_| Tree::default()).collect(),
             positions: HashMap::new(),
             matches: Vec::new(),
             rows: Vec::new(),
             gaps: j.0.gaps.clone(),
+            groups: if turn.is_none() {
+                order
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        frames[i].present && matches!(j.0.spans[i].kind, Kind::Turn | Kind::Gap)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            frames,
         };
         order.retain(|&i| layout.frames[i].present && turn != Some(&j.0.spans[i].id));
         layout.organize(state, j, &order);
@@ -248,6 +261,34 @@ impl Layout {
     }
 
     fn organize(&mut self, state: &TraceState, j: &Journal, order: &[usize]) {
+        if self.filter.ranked {
+            let query = self.filter.query.trim().to_lowercase();
+            self.rows = order
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    let span = &j.0.spans[i];
+                    let f = self.frames[i];
+                    !matches!(span.kind, Kind::Turn | Kind::Gap | Kind::Event)
+                        && f.duration.is_some_and(|d| d > 0)
+                        && matches(span, f, &self.filter, &query)
+                })
+                .collect();
+            self.rows
+                .sort_by_key(|&i| std::cmp::Reverse(self.frames[i].duration));
+            self.longest = self
+                .rows
+                .first()
+                .and_then(|&i| self.frames[i].duration)
+                .unwrap_or(0);
+            for (index, &i) in self.rows.iter().enumerate() {
+                self.tree[i].matched = true;
+                self.matches.push(index);
+                self.positions
+                    .insert(Arc::from(j.0.spans[i].id.as_str()), index);
+            }
+            return;
+        }
         let mut roots = Vec::new();
         let mut children = vec![Vec::new(); j.len()];
         let query = self.filter.query.trim().to_lowercase();
@@ -337,7 +378,30 @@ impl Layout {
         let s = &j.0.spans[i];
         let n = &self.tree[i];
         let f = self.frames[i];
-        let (x, w) = f.coordinates(&self.axis, &state.pos);
+        let (x, w) = if self.longest > 0 {
+            (
+                Some(0.0),
+                f.duration.map(|ms| ms as f64 / self.longest as f64),
+            )
+        } else if state.turn.is_none()
+            && state.replay.is_none()
+            && state.pos.zoom == 1.0
+            && let Some(&parent) = s.turn.as_deref().and_then(|id| j.0.index.get(id))
+            && s.clock == j.0.spans[parent].clock
+            && let Some((start, end)) = self.frames[parent].start.zip(self.frames[parent].end)
+            && let Some(at) = f.start
+            && at >= start
+            && at <= end
+            && end > start
+        {
+            let span = (end - start) as f64;
+            (
+                Some((at - start) as f64 / span),
+                f.duration.map(|ms| ms.min(end - at) as f64 / span),
+            )
+        } else {
+            f.coordinates(&self.axis, &state.pos)
+        };
         let parent = n.parent.map(|p| &j.0.spans[p].id);
         json!({
             "id":s.id,"title":s.title,"kind":s.kind,"status":f.status,
@@ -346,6 +410,11 @@ impl Layout {
             "start_ms":f.start,"exec_ms":f.exec,"end_ms":f.end,"duration_ms":f.duration,
             "x":x,"w":w,"marker":f.start.is_none() || f.end.is_none() || f.start == f.end,
             "turn":s.turn,"row_id":s.row_id,
+            "exit":s.detail.exit.filter(|_| f.final_data),
+            // Recorded output says nothing about whether the turn succeeded.
+            "response": f.final_data && s.kind == Kind::Model &&
+                s.usage.as_ref().and_then(|u| u.output_tokens).is_some_and(|n| n > 0),
+            "label":s.detail.description.as_ref().filter(|_| f.final_data && matches!(s.kind,Kind::Tool|Kind::Background)),
         })
     }
 
@@ -446,7 +515,8 @@ impl Layout {
         };
         let margin = p.limit.min(8).min((state::MAX_ROWS - p.limit) / 2);
         let before = offset.min(margin);
-        let selection = self.selection(state).map(|i| self.rows[i]);
+        let selected_index = self.selection(state);
+        let selection = selected_index.map(|i| self.rows[i]);
         let (a, b) = self.axis.viewport(p);
         let replay = state.replay.as_ref();
         let (stepwise, limit) = self.replay_range();
@@ -460,13 +530,20 @@ impl Layout {
         } else {
             j.0.coverage
         };
+        let groups:Vec<_>=self.groups.iter().take(64).map(|&i|{
+            let s=&j.0.spans[i];
+            json!({"id":s.id,"title":s.title,"duration_ms":self.frames[i].duration,
+                "gap":s.kind==Kind::Gap,"status":self.frames[i].status,"collapsed":self.tree[i].collapsed})
+        }).collect();
         let errors: Vec<_> = self.errors.iter().map(|&i| &j.0.spans[i].id).collect();
         json!({
             "turn":self.turn, "coverage":coverage, "gaps":self.gaps,
+            "groups":groups,"group_count":self.groups.len(),
             "total":self.len(), "offset":offset,"limit":p.limit,"matches":self.matches.len(),
             "padding":padding, "playhead_row":playhead_row.map(|i| &j.0.spans[self.rows[i]].id),
             "before":slice(offset-before, before),"after":slice(offset+p.limit, margin),
-            "query":p.filter.query,
+            "query":p.filter.query,"selected_index":selected_index,"ranked":p.filter.ranked,
+            "status_filter": if p.filter.status.is_empty() {"all"} else {p.filter.status.as_str()},
             "filter":if p.filter.kind.is_empty() {"all"} else {p.filter.kind.as_str()},
             "actor":(!p.filter.actor.is_empty()).then_some(&p.filter.actor),
             "host":(!p.filter.host.is_empty()).then_some(&p.filter.host),
@@ -493,7 +570,7 @@ fn matches(s: &Span, frame: Frame, filter: &state::Filter, text: &str) -> bool {
         return false;
     }
     let status = frame.status;
-    let kind = match filter.kind.as_str() {
+    let by_status = |name: &str| match name {
         "" => true,
         "error" | "failed" => status == Status::Failed,
         "running" => status == Status::Running,
@@ -503,6 +580,12 @@ fn matches(s: &Span, frame: Frame, filter: &state::Filter, text: &str) -> bool {
         "succeeded" => status == Status::Succeeded,
         "cancelled" => status == Status::Cancelled,
         "unknown" => status == Status::Unknown,
+        _ => false,
+    };
+    if !by_status(&filter.status) {
+        return false;
+    }
+    let kind = match filter.kind.as_str() {
         "model" => s.kind == Kind::Model,
         "tool" => s.kind == Kind::Tool,
         "turn" => s.kind == Kind::Turn,
@@ -512,7 +595,7 @@ fn matches(s: &Span, frame: Frame, filter: &state::Filter, text: &str) -> bool {
         "background" => s.kind == Kind::Background,
         "event" => s.kind == Kind::Event,
         "gap" => s.kind == Kind::Gap,
-        _ => false,
+        other => by_status(other),
     };
     kind && (filter.actor.is_empty() || s.actor.as_ref() == Some(&filter.actor))
         && (filter.host.is_empty() || s.host.as_ref() == Some(&filter.host))

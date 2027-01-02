@@ -97,7 +97,7 @@ local function spans(text, lang)
     return parts, colors
 end
 
-local function block(value, id, language)
+function M.block(value, id, language)
     return ui.presence(function()
         local text = value()
         local lang = language and language()
@@ -129,9 +129,9 @@ end
 function M.input(fields, id)
     local function options() return fields:get().options or "" end
     return ui.column {w_full=true, min_w=0, shrink=0, gap="$space.1",
-        block(function() return fields:get().text end, "tool-input-" .. id, function() return fields:get().language end),
+        M.block(function() return fields:get().text end, "tool-input-" .. id, function() return fields:get().language end),
         ui.show(function() return options() ~= "" end, function()
-            return block(options, "tool-options-" .. id)
+            return M.block(options, "tool-options-" .. id)
         end),
     }
 end
@@ -194,7 +194,7 @@ local function additionalDetails(tasks, showJson, id)
                 ui.text {"Additional details", text_size="$font.size.xs", color="$text.secondary"},
                 ds.Icon {name=function() return if open:get() then "alt-arrow-down" else "alt-arrow-right" end,
                     size=12, color="$text.secondary"}},
-            ui.show(open, function() return block(extra, "tool-extra-" .. id) end),
+            ui.show(open, function() return M.block(extra, "tool-extra-" .. id) end),
         }
     end)
 end
@@ -207,7 +207,7 @@ function M.output(value, id, name)
             ui.show(function() return tasks:get() ~= nil end, function() return checklist(tasks, showJson, id) end),
             additionalDetails(tasks, showJson, id),
             ui.show(function() return not tasks:get() or showJson:get() end, function()
-                return block(value, "tool-text-" .. id)
+                return M.block(value, "tool-text-" .. id)
             end),
         }
     end)

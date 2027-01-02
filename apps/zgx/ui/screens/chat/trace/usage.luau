@@ -77,22 +77,19 @@ end
 
 function U.detail(c, detail)
 	return ui.show(function() return detail().usage ~= nil end, function()
-		return ui.column { w_full = true, gap = "$space.1",
-			S.text(function()
-				local u = detail().usage or {}
-				if c.showUsage:get() and u.model then
-					for _, g in ipairs((c.data().totals or {}).by_model or {}) do
-						if g.model == u.model and g.provider == u.provider and g.calls == 1 then return name(u) end
-					end
-				end
-				local lines = {}
-				if u.model or u.provider then table.insert(lines,name(u)) end
-				if u.input or u.output or u.cached_input or u.prompt_tokens or u.raw_input then table.insert(lines,values(u))
-				elseif u.tokens then table.insert(lines,count(u.tokens) .. " tokens") end
-				table.insert(lines,costLabel(u) .. "  " .. cost(u,true))
-				return table.concat(lines,"\n")
-			end,"$text.secondary"),
-		}
+		return S.text(function()
+			local u, bits = detail().usage or {}, {}
+			if u.model and u.model~=detail().title then table.insert(bits,u.model) end
+			if u.provider and u.provider~=u.model then table.insert(bits,u.provider) end
+			local function add(n,label) if n then table.insert(bits,count(n).." "..label) end end
+			add(u.input or u.prompt_tokens or u.raw_input,if u.input then "in" else "prompt")
+			add(u.output,"out")
+			add(u.cached_input,"cached")
+			if not u.input and not u.output then add(u.tokens,"tokens") end
+			if u.cost or #(u.amounts or {})>0 then table.insert(bits,costLabel(u).." "..cost(u,true)) end
+			if #bits==0 then return "Usage was not recorded for this request." end
+			return table.concat(bits,"  ·  ")
+		end,"$text.primary")
 	end)
 end
 
@@ -167,6 +164,7 @@ function U.summary(c)
 	end
 	local function timing()
 		local t, v = m(), {}
+		if t.observed_elapsed_ms or t.observed_active_ms then table.insert(v,"≥ is a lower bound from independent clocks.") end
 		if t.active_ms then table.insert(v,S.time(t.active_ms,true) .. (if t.partial then " observed" else " active")) end
 		if t.tool_ms then table.insert(v,S.time(t.tool_ms,true) .. " in tools") end
 		if t.waiting_ms then table.insert(v,S.time(t.waiting_ms,true) .. " waiting") end
@@ -174,7 +172,7 @@ function U.summary(c)
 		return table.concat(v,"  ·  ")
 	end
 	local function width(last)
-		local columns = if c.width() >= 647 then 7 elseif last then 3 else 4
+		local columns = if c.width() >= 780 then 9 elseif c.width() >= 647 then 7 elseif last then 3 else 4
 		return math.max(1,(c.width()-18-columns+1)/columns)
 	end
 	local function tile(id,label,value,tooltip,action,selected,danger)
@@ -183,7 +181,7 @@ function U.summary(c)
 		return (if action then ui.button else ui.column) {
 			id = "trace-" .. id, label = if action then tooltip else nil, tooltip = tip(tooltip),
 			min_w = 0, w = function() return width(last) end, rounded = 0,
-			px = "$space.2", py = "$space.1", h = 50,
+			px = "$space.1", py = 0, h = 40,
 			direction = "column", gap = ui.raw(1, "Fit the label and value in the fixed metric row"), items = "start", justify = "center",
 			bg = function() return if lit() then "$zeron.tone.accent.wash" else "#00000000" end,
 			hover = if action then { bg = "$hover" } else nil, cursor = if action then "pointer" else nil, on_click = action,
@@ -201,9 +199,24 @@ function U.summary(c)
 	local function filter(key)
 		return function() c.send("filter", nil, if c.data().filter == key then "all" else key) end
 	end
+	local function failed() return c.data().status_filter=="failed" or c.data().filter=="error" end
+	local function toggleFailed() c.send("status",nil,if failed() then "all" else "failed") end
 	local function amountRow()
-		return ui.row { w = function() return width(false)*4+3 end, min_w = 0,
-			tile("duration", "Duration", function() return S.time(m().duration_ms) end,timing),
+		return ui.row { w = function() return (width(false)+1)*(if c.width()>=780 then 5 else 4)-1 end, min_w = 0,
+			tile("duration", "Elapsed", function()
+				local t = m()
+				if t.duration_ms then return S.time(t.duration_ms) end
+				if t.observed_elapsed_ms then return "≥"..S.time(t.observed_elapsed_ms) end
+				return "Partial"
+			end,timing),
+			ui.show(function() return c.width()>=780 end,function()
+				return ui.row {sep(),tile("active","Active",function()
+					local t=m()
+					if t.active_ms then return S.time(t.active_ms) end
+					if t.observed_active_ms then return "≥"..S.time(t.observed_active_ms) end
+					return "Partial"
+				end,timing)}
+			end),
 			sep(), tile("cost",function() return costLabel(m()) end,function() return cost(m(),false) end,
 				function() return costLabel(m()) .. "  " .. cost(m(),true) .. "  ·  Usage by model" end,toggle,details),
 			sep(), tile("tokens",function()
@@ -224,7 +237,14 @@ function U.summary(c)
 	end
 	local function counters()
 		local flow, session = c.page().mode == "workflow", c.page().mode == "session"
-		return ui.row { w = function() return width(true)*3+2 end, min_w = 0,
+		return ui.row { w = function() return (width(true)+1)*(if c.width()>=780 then 4 else 3)-1 end, min_w = 0,
+			ui.show(function() return c.width()>=780 end,function()
+				return ui.row {
+					if session then tile("tools","Tools",function() return count(m().tools) end,"Filter tool calls",filter("tool"))
+					elseif flow then tile("waits","Waits",function() return count(m().waits) end,"Filter waits",filter("wait"))
+					else tile("steps","Steps",function() return count(m().steps) end,"Recorded steps"),
+					sep()}
+			end),
 			if flow then tile("steps","Attempts",function() return count(m().attempts) end,"Recorded attempts for workflow steps")
 			else tile("models",function() return if width(true)<90 then "LLM calls" else "Model calls" end,function() return count(m().models) end,"Usage by model", toggle) ,
 			sep(),
@@ -232,10 +252,22 @@ function U.summary(c)
 			elseif session then tile("turns","Turns",function() return count(m().turns) end,"Turns in the loaded history")
 			else tile("tools","Tool calls",function() return count(m().tools) end,"Filter tool calls", filter("tool"),
 				function() return c.data().filter == "tool" end),
-			sep(), tile("errors","Errors",function() return count(m().failures) end,"Filter failed calls",filter("error"),
-				function() return c.data().filter=="error" end,function() return (m().failures or 0)>0 end),
+			sep(), tile("errors","Errors",function() return count(m().failures) end,"Filter failed calls",toggleFailed,failed,function() return (m().failures or 0)>0 end),
 		}
 	end
+	local function noWorkflowReceipts()
+		local t=m()
+		return c.page().mode=="workflow" and t.cost==nil and t.tokens==nil and #(t.amounts or {})==0
+	end
+	local function brief()
+			return ui.row {w_full=true,gap="$space.3",items="center",flex_wrap=true,py="$space.1",
+				S.caption(function() return "Elapsed  "..S.time(m().duration_ms or m().observed_elapsed_ms) end,"$text.primary"),
+				S.caption(function() return "Active  "..S.time(m().active_ms or m().observed_active_ms) end,"$text.primary"),
+				S.caption(function()return S.count(m().attempts or 0,"attempt") end),
+				S.caption(function()return S.count(m().participants or 0,"participant") end),
+				S.chip("errors",function()return S.count(m().failures or 0,"error") end,toggleFailed,failed,"$danger")}
+	end
+	local function measured()
 	return ui.column { w_full = true, min_w = 0,
 		S.rule(),
 		ui.presence(function() return if c.width() >= 647 then "wide" else "small" end,function(layout)
@@ -249,6 +281,9 @@ function U.summary(c)
 		ui.show(details, function() return ui.column { w_full = true, S.rule(), list(c) } end),
 		S.rule(),
 	}
+	end
+	return ui.presence(function() return if noWorkflowReceipts() then "brief" else "usage" end,
+		function(mode) return if mode=="brief" then brief() else measured() end,{w_full=true})
 end
 
 return U

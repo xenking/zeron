@@ -95,6 +95,18 @@ fn t1_turn_action_to_retry_and_replay() {
     assert_eq!(p["inline"], true, "column {col:?}");
     let p = click(&mut w, "#trace-row-test");
     assert_eq!(p["data"]["detail"]["exit"], 101);
+    let detail = w.app.bounds("#trace-detail");
+    let step = w.app.bounds("#trace-row-test");
+    let input = w.app.bounds("#trace-cell-input");
+    let output = w.app.bounds("#trace-cell-output");
+    let actions = w.app.bounds("#trace-actions");
+    assert!(detail.y >= step.y + step.height - 1. && detail.width > step.width * 2.);
+    assert!((input.y - output.y).abs() <= 1. && output.x >= input.x + input.width);
+    assert!(
+        actions.x >= output.x + output.width && actions.height <= 50.,
+        "{actions:?}"
+    );
+    assert!(w.app.find("#trace-detail-close").is_none());
     w.capture("trace-inline");
     let expanded = click(&mut w, "#trace-expand");
     assert_eq!(
@@ -112,7 +124,12 @@ fn t1_turn_action_to_retry_and_replay() {
     assert!(w.app.texts().iter().any(|text| text.contains("Atlas Mini")));
     assert!(w.app.texts().iter().any(|text| text.contains("Atlas Pro")));
     let width = w.app.bounds("#trace-cost").width;
-    assert!(width > 110., "{width}");
+    // All nine measures must fit together without clipping the cost.
+    assert!(width > 100., "{width}");
+    assert_eq!(
+        w.app.bounds("#trace-active").y,
+        w.app.bounds("#trace-errors").y
+    );
     assert!((w.app.bounds("#trace-tools").width - width).abs() < 1.1);
     w.capture("trace-models");
     click(&mut w, "#trace-tokens");
@@ -124,7 +141,7 @@ fn t1_turn_action_to_retry_and_replay() {
     assert_eq!(p["data"]["filter"], "all");
     w.capture("trace-retry");
     let p = click(&mut w, "#trace-back");
-    assert_eq!(p["data"]["filter"], "error");
+    assert_eq!(p["data"]["status_filter"], "failed");
     click(&mut w, "#trace-reset");
     let p = click(&mut w, "#trace-play");
     assert_eq!(p["data"]["replay"]["playing"], true);
@@ -150,6 +167,18 @@ fn s1_session_expands_the_exact_turn_then_restores_from_a_fresh_journal() {
         let p = click(&mut w, "#trace-row-read");
         assert_eq!(p["data"]["selected"], "read");
         w.capture("trace-session-detail");
+        click(&mut w, "#trace-row-test");
+        let retry = w.app.bounds("#trace-retry");
+        let message = w.app.bounds("#trace-message-jump");
+        let result = w.app.bounds("#trace-result-jump");
+        let turn = w.app.bounds("#trace-turn-jump");
+        let output = w.app.bounds("#trace-cell-output");
+        assert!(retry.x >= output.x + output.width && message.x >= retry.x + retry.width);
+        assert_eq!((retry.x, message.x), (result.x, turn.x));
+        assert_eq!((retry.y, result.y), (message.y, turn.y));
+        assert!(result.y >= retry.y + retry.height);
+        w.capture("trace-retry-grid");
+        click(&mut w, "#trace-row-read");
         let bar = w.app.bounds("#trace-bar-read");
         assert!(bar.width > 200., "{bar:?}");
         click(&mut w, "#trace-more");
@@ -379,7 +408,7 @@ fn timeline_transport_keeps_playhead_centered_and_details_can_close() {
     w.capture("trace-hover-scroll");
     click(&mut w, "#trace-row-op-2");
     assert_eq!(
-        click(&mut w, "#trace-detail-close")["data"]["detail"],
+        click(&mut w, "#trace-row-op-2")["data"]["detail"],
         Value::Null
     );
     for expected in [4, 10, 25] {
@@ -424,15 +453,46 @@ fn timeline_transport_keeps_playhead_centered_and_details_can_close() {
         click(&mut w, "#trace-live")["data"]["replay"]["active"],
         false
     );
-    click(&mut w, r#"role:button "Filter events""#);
+    // A wide pane presents type chips and one independent status picker.
+    assert!(w.app.find(r#"role:button "Filter events""#).is_none());
+    click(&mut w, r#"role:button "Filter status""#);
     w.app.frames(16);
-    assert!(w.app.bounds("#select-option-6").width >= 140.);
     w.capture("trace-filter-options");
     assert_eq!(
-        click(&mut w, "#select-option-6")["data"]["filter"],
-        "background"
+        click(&mut w, "#select-option-2")["data"]["status_filter"],
+        "failed"
     );
+    assert!(w.app.find("#trace-clear").is_some());
     click(&mut w, "#trace-reset");
     click(&mut w, "#trace-close");
     assert!(w.app.find("#trace-page").is_none());
+}
+
+#[test]
+fn slowest_and_filters_replace_a_deep_scrolled_window_with_visible_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut w = long_timeline(tmp.path());
+    for _ in 0..3 {
+        click(&mut w, "#trace-page-down");
+    }
+    let p = click(&mut w, "#trace-slowest");
+    assert_eq!(p["data"]["offset"], 0);
+    assert_eq!(p["data"]["ranked"], true);
+    let first = p["data"]["rows"][0]["id"].as_str().unwrap();
+    let r = w.app.bounds(&format!("#trace-row-{first}"));
+    let list = w.app.bounds("#trace-rows-scroll");
+    assert!((r.y - list.y).abs() < 2., "{r:?} {list:?}");
+    w.capture("trace-ranked");
+    let p = click(&mut w, "#trace-filter-tool");
+    assert_eq!(p["data"]["filter"], "tool");
+    let filter = w.app.bounds("#trace-filter-tool");
+    let search = w.app.bounds("#trace-search");
+    assert!((filter.y - search.y).abs() < 8.);
+    assert!(search.x > filter.x + filter.width);
+    w.app.fill("#trace-search", "no such operation");
+    w.settle(|d| d.trace_page()["data"]["total"] == 0);
+    frame(&mut w);
+    assert!(w.app.find("#trace-clear").is_some());
+    click(&mut w, "#trace-clear");
+    assert!(w.app.find("#trace-row-op-0").is_some());
 }
