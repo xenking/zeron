@@ -61,6 +61,57 @@ pub(super) fn visible_image(image: &api::RenderedImage, messages: &[api::History
     }
 }
 
+// The Harness can concatenate its separate image annotation directly onto
+// the last text block. Preserve prose and unrecognised markers verbatim.
+pub(super) fn caption(text: &str, count: usize) -> &str {
+    text.trim_end()
+        .rsplit_once("Attached session images: ")
+        .filter(|(_, ids)| {
+            let mut markers = ids.split(", ");
+            markers.clone().count() <= count
+                && markers.all(|m| {
+                    m.strip_prefix("[#")
+                        .and_then(|v| v.strip_suffix(']'))
+                        .is_some_and(api::transcript::is_session_image_id)
+                })
+        })
+        .map_or(text, |(body, _)| body.trim_end())
+}
+
+pub(super) fn preview(path: String) -> MessagePart {
+    MessagePart::Image {
+        id: path.clone(),
+        path,
+        name: "Image".into(),
+        mime_type: "image/jpeg".into(),
+    }
+}
+
+pub(super) fn restored_text(
+    row: &mut SessionMessageEntry,
+    mut text: String,
+    mut photos: Vec<String>,
+) {
+    if !photos.is_empty() {
+        let body = caption(&text, photos.len());
+        // Only human bubbles parse the attachment suffix. Agent messages
+        // render as Markdown followed by explicit image parts.
+        if row.role == MessageRole::User {
+            text = zeron_client::attachments::with_attachments(body, &photos);
+            photos.clear();
+        } else {
+            text.truncate(body.len());
+        }
+    }
+    if !text.is_empty() {
+        row.parts.push(MessagePart::Text {
+            id: "t0".into(),
+            text,
+        });
+    }
+    row.parts.extend(photos.into_iter().map(preview));
+}
+
 pub(super) fn entry(id: String, user: bool) -> SessionMessageEntry {
     SessionMessageEntry {
         id,
@@ -203,6 +254,23 @@ fn only_public_chat_and_decisions_survive_reload() {
     m.ask = Some(from_value(json!({"questions":[],"response":{}})).unwrap());
     assert_eq!(project(&mut m), Some(false));
     assert!(!m.content.contains("hello"));
+}
+
+#[test]
+fn agent_photos_keep_the_caption_and_render_as_distinct_images() {
+    let mut row = entry("agent".into(), false);
+    restored_text(&mut row,
+        "Agent reviewer · LookAttached session images: [#img_0123456789abcdef0123456789abcdef], [#img_0123456789abcdef0123456789abcdee]".into(),
+        vec!["one.jpg".into(), "two.jpg".into()]);
+    assert!(matches!(row.parts.as_slice(), [
+        MessagePart::Text { text, .. },
+        MessagePart::Image { path: a, id: first, .. },
+        MessagePart::Image { path: b, id: second, .. },
+    ] if text == "Agent reviewer · Look" && a == "one.jpg" && b == "two.jpg" && first != second));
+    assert_eq!(
+        caption("Keep Attached session images: notes", 1),
+        "Keep Attached session images: notes"
+    );
 }
 
 #[test]

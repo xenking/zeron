@@ -23,7 +23,7 @@ use zeron_proto::AgentEvent;
 
 use crate::{
     client_ffi::CoreError,
-    jcode_response::{entry, project, tool, visible_image},
+    jcode_response::{caption, entry, preview, project, restored_text, tool, visible_image},
     layout::{TranscriptInput, TranscriptView},
 };
 
@@ -712,24 +712,6 @@ struct Feed {
     active: Option<String>,
     dirty: bool,
 }
-// The Harness can concatenate its separate image annotation directly onto
-// the last text block. Preserve prose and unrecognised markers verbatim.
-fn prompt_with_images(text: &str, refs: &[String]) -> String {
-    let body = text
-        .trim_end()
-        .rsplit_once("Attached session images: ")
-        .filter(|(_, ids)| {
-            let mut markers = ids.split(", ");
-            markers.clone().count() <= refs.len()
-                && markers.all(|m| {
-                    m.strip_prefix("[#")
-                        .and_then(|v| v.strip_suffix(']'))
-                        .is_some_and(jcode_sdk::transcript::is_session_image_id)
-                })
-        })
-        .map_or(text, |(body, _)| body.trim_end());
-    zeron_client::attachments::with_attachments(body, refs)
-}
 impl Feed {
     // Receipts can arrive before the corresponding queue snapshot. Keep
     // retired client IDs scoped to this chat so stale snapshots cannot
@@ -812,7 +794,8 @@ impl Feed {
             .into_iter()
             .map(|id| self.store_image(format!("jcode-lazy:{id}")))
             .collect::<Vec<_>>();
-        let body = prompt_with_images(original, &refs);
+        let body =
+            zeron_client::attachments::with_attachments(caption(original, refs.len()), &refs);
         if let Some(index) = target {
             if let [MessagePart::Text { text, .. }] =
                 Arc::make_mut(&mut self.rows[index]).parts.as_mut_slice()
@@ -826,12 +809,7 @@ impl Feed {
     }
     fn picture(&mut self, reference: String) {
         let mut row = entry(reference.clone(), false);
-        row.parts.push(MessagePart::Image {
-            id: "preview".into(),
-            path: reference,
-            name: "Image".into(),
-            mime_type: "image/jpeg".into(),
-        });
+        row.parts.push(preview(reference));
         self.rows.push(Arc::new(row));
         self.dirty = true;
     }
@@ -909,18 +887,6 @@ impl Feed {
                     self.retire(ids);
                 }
             }
-            // Agent and automation prompts also carry attachments, but
-            // they must never acknowledge a human's pending message.
-            if matches!(m.role.as_str(), "user" | "jarvis_user") && m.ask.is_none() {
-                jcode_session_types::expand_stored_pastes(&mut m.content, &m.attachments);
-                if let Some(photos) = photos {
-                    let refs = photos
-                        .into_iter()
-                        .map(|data| self.store_image(data))
-                        .collect::<Vec<_>>();
-                    m.content = prompt_with_images(&m.content, &refs);
-                }
-            }
             let key = format!("history-{batch}-{index}-{}", m.id.unwrap_or_default());
             let mut row = entry(key, user);
             row.created_at = m.timestamp_ms.unwrap_or_default() as _;
@@ -932,13 +898,22 @@ impl Feed {
                     Some(t.input),
                     Some((m.content, t.is_error)),
                 );
-            } else if !m.content.is_empty() {
-                row.parts.push(MessagePart::Text {
-                    id: "t0".into(),
-                    text: m.content,
-                });
             } else {
-                continue;
+                // Agent prompts can carry attachments, but never acknowledge a human delivery.
+                let mut refs = Vec::new();
+                if matches!(m.role.as_str(), "user" | "jarvis_user") && m.ask.is_none() {
+                    jcode_session_types::expand_stored_pastes(&mut m.content, &m.attachments);
+                    refs.extend(
+                        photos
+                            .into_iter()
+                            .flatten()
+                            .map(|data| self.store_image(data)),
+                    );
+                }
+                restored_text(&mut row, m.content, refs);
+                if row.parts.is_empty() {
+                    continue;
+                }
             }
             self.rows.push(Arc::new(row));
         }
@@ -982,6 +957,18 @@ impl Feed {
             row.status = Some(MessageStatus::Streaming);
         }
         fold_event_into_parts(&mut row.parts, &AgentEvent::TextDelta { text });
+    }
+    // A peer delivery has no assistant stream ID. Keep the current stream
+    // intact so that a later TextReplace can only replace that response.
+    fn peer_message(&mut self, sender: String, text: String) {
+        self.serial += 1;
+        let mut row = entry(format!("delivery-{}", self.serial), false);
+        row.parts.push(MessagePart::Text {
+            id: "t0".into(),
+            text: format!("{sender} · {text}"),
+        });
+        self.rows.push(Arc::new(row));
+        self.dirty = true;
     }
     fn event(&mut self, event: ApiEvent, snapshot: bool) {
         match event {
@@ -1044,16 +1031,7 @@ impl Feed {
                 }
                 if live && let Some(text) = content.filter(|s| !s.trim().is_empty()) {
                     if let Some(sender) = label {
-                        // A delivery from a peer has no assistant stream ID.
-                        // Keep the active stream intact for a later TextReplace.
-                        self.serial += 1;
-                        let mut row = entry(format!("delivery-{}", self.serial), false);
-                        row.parts.push(MessagePart::Text {
-                            id: "t0".into(),
-                            text: format!("{sender} · {text}"),
-                        });
-                        self.rows.push(Arc::new(row));
-                        self.dirty = true;
+                        self.peer_message(sender, text);
                     } else if user {
                         self.text(true, text, None, false);
                     }
@@ -1142,6 +1120,17 @@ impl Feed {
             }
             ApiEvent::AskClosed { request_id, .. } => self.prompts.retain(|p| p.id != request_id),
             _ if snapshot => (),
+            ApiEvent::AgentMessage {
+                from_session,
+                from_name,
+                message,
+                ..
+            } => {
+                let name = from_name
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(from_session);
+                self.peer_message(format!("Agent {name}"), message);
+            }
             ApiEvent::PeerUserMessage { content, .. } => self.text(true, content, None, false),
             ApiEvent::UserImageIds {
                 original_content,
