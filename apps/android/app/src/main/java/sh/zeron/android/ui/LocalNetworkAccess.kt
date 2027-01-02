@@ -8,6 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import sh.zeron.android.core.AppModel
 
@@ -30,9 +32,15 @@ fun RequestLocalNetworkOnce(model: AppModel, wanted: Boolean) {
 @Composable
 internal fun rememberConnectAction(connect: () -> Unit): () -> Unit {
     val context = LocalContext.current
-    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { connect() }
-    return {
+    val requesting = rememberSaveable { mutableStateOf(false) }
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        requesting.value = false
+        connect()
+    }
+    return connectClick@{
+        if (requesting.value) return@connectClick
         if (shouldAskForLocalNetwork(context)) {
+            requesting.value = true
             prefs(context).edit().putBoolean(ASKED, true).apply()
             request.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
         } else connect()
@@ -40,9 +48,11 @@ internal fun rememberConnectAction(connect: () -> Unit): () -> Unit {
 }
 
 private fun shouldAskForLocalNetwork(context: Context): Boolean =
+    localNetworkBlocked(context) && !prefs(context).getBoolean(ASKED, false)
+
+internal fun localNetworkBlocked(context: Context): Boolean =
     Build.VERSION.SDK_INT >= 37 &&
-        context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED &&
-        !prefs(context).getBoolean(ASKED, false)
+        context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
 
 private fun prefs(context: Context) = context.getSharedPreferences("settings", 0)
 

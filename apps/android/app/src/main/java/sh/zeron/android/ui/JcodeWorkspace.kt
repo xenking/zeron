@@ -19,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -198,6 +200,10 @@ internal fun JcodeWorkspace() {
                 }
                 if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 state.problem?.let { ConnectionIssue(it) { state.problem = null } }
+                if (host == null && state.problem != null && localNetworkBlocked(LocalContext.current)) {
+                    Text("For a local address, allow Local network in Android app permissions.",
+                        Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall)
+                }
                 if (host == null) PairHost(state) else SessionCatalog(state)
             }
         }
@@ -235,20 +241,25 @@ private fun PairHost(state: DirectWorkspace) {
         Text("Your computer", style = MaterialTheme.typography.titleMedium)
         Text("Paste the output of jcode iroh identity from your computer, or enter the two fields below.",
             style = MaterialTheme.typography.bodyMedium)
+        val addressInput = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false)
         OutlinedTextField(state.target, {
             val parsed = parseHostInput(it)
             state.target = parsed.target
             parsed.relay?.let { url -> state.relay = url }
         }, singleLine = true, enabled = !state.busy, modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = addressInput,
             label = { Text("Endpoint ID or ticket") },
             trailingIcon = { if (state.target.isNotEmpty()) IconButton(onClick = { state.target = "" }, enabled = !state.busy) { ZIcon(ZIcons.Close, "Clear endpoint") } })
         OutlinedTextField(state.relay, { state.relay = it }, singleLine = true, enabled = !state.busy, modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = addressInput,
             label = { Text("Iroh relay URL") }, placeholder = { Text("https://relay.example.org") },
             trailingIcon = { if (state.relay.isNotEmpty()) IconButton(onClick = { state.relay = "" }, enabled = !state.busy) { ZIcon(ZIcons.Close, "Clear relay") } })
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 Text("Relay only", style = MaterialTheme.typography.titleSmall)
                 Text(when {
+                    state.target.isNotBlank() && state.relayOnly && state.relay.isBlank() ->
+                        "Enter the HTTPS relay URL from your computer to connect."
                     state.relay.contains(".ts.net", true) -> "Turn on Tailscale for a private relay. Keep the full path."
                     state.relayOnly -> "Use only the HTTPS relay above."
                     else -> "Allow direct connections. Leave the URL blank for an IP ticket without a relay."
