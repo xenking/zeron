@@ -45,7 +45,7 @@ end
 
 local function projected(s)
 	local raw = mode.rows(s.j, s.bookmark_key)
-	if #(s.j.surfaces or {}) == 0 then return raw end
+	if #(s.j.surfaces or {}) == 0 and #raw == #store.messages:get() then return raw end
 	local byId, aligned = {}, {}
 	for _, row in ipairs(raw) do byId[row.id] = row end
 	for i, row in ipairs(store.messages:get()) do
@@ -268,6 +268,12 @@ local function move(by, bookmark)
 	local rows = store.messages:peek()
 	local index = locate(s, rows) or (if by < 0 then #rows + 1 else 0)
 	local target = if bookmark then previous(s, rows, index) else index + by
+	if not bookmark then
+		local raw = projected(s)
+		while rows[target] and (rows[target].role == "wake" or (raw[target] and private(raw[target]))) do
+			target += by
+		end
+	end
 	if target and rows[target] then
 		active.pending = nil
 		go(s, target, rows[target].id)
@@ -294,7 +300,11 @@ function M.install()
 			if not s or not active or active.which() ~= s.j.session_id then return end
 			local rows = store.messages:peek()
 			local index = locate(s, rows) or #rows
-			toggle_bookmark(s, index)
+			local raw = projected(s)
+			while index > 0 and (rows[index].role == "wake" or (raw[index] and private(raw[index]))) do
+				index -= 1
+			end
+			if index > 0 then toggle_bookmark(s, index) end
 		end }
 end
 

@@ -31,7 +31,7 @@ fn skill_hint_offers_one_click_actions_without_an_alert_or_draft_edit() {
             "{tree}"
         );
         let hint = app.bounds("#skill-hint");
-        assert!(hint.height <= 28.);
+        assert!(hint.height > 0. && hint.height <= 28.);
         let mute = app.bounds("#skill-hint-mute");
         if width == 1320 {
             assert!(app.bounds("#skill-hint-reason").width > 100.);
@@ -39,7 +39,6 @@ fn skill_hint_offers_one_click_actions_without_an_alert_or_draft_edit() {
         let details = app.bounds("#skill-hint-details");
         let queue = app.bounds("#skill-hint-queue");
         let dismiss = app.bounds("#skill-hint-dismiss");
-        assert!(hint.height <= 36. && hint.height > 0.);
         assert!(details.x + details.width <= queue.x && queue.x + queue.width <= dismiss.x);
         assert!(dismiss.x + dismiss.width <= mute.x && mute.x + mute.width <= hint.x + hint.width);
         assert!(hint.width >= 0.9 * app.bounds("#draft").width);

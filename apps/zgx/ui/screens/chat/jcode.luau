@@ -336,9 +336,8 @@ function M.messages(j, owner, scope, passive)
 		require("@app/screens/chat/surfaces").attach(messages, rows, j, owner, passive)
 	end
 	if activity then
-		local tail = messages[#messages]
-		if tail and tail.streaming then
-			tail.activity = activity
+		if reply and reply.streaming then
+			reply.activity = activity
 		else
 			table.insert(messages, { id = "activity:" .. tostring(j.session_id), role = "wake",
 				text = "", waiting = "working", tight = true, activity = activity })

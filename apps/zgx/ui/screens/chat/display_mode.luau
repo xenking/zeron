@@ -243,7 +243,7 @@ function M.rows(j, scope, reveal)
 	end
 	if reveal then return false end
 	emit(#rows)
-	local active = j.online and j.running and #(j.decisions or {}) == 0
+	local active = j.online and j.running and not j.has_decisions and #(j.decisions or {}) == 0
 	return result, true, if active then (if tools then "Running tools" else "Working") else nil
 end
 
