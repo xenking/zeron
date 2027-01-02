@@ -413,7 +413,7 @@ fn can_discover(socket: &Path) -> bool {
     default_route(socket) && local_start::missing(socket)
 }
 
-pub(crate) const SDK_REVISION: &str = "c6734b0c9af1892738fb8d3bb392e7c14948a922";
+pub(crate) const SDK_REVISION: &str = "287b431a6a4ba669a3f748a906ee59e8dc503180";
 fn bundle_endpoint(
     base: &Path,
     companion: &Path,

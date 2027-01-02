@@ -1040,7 +1040,16 @@ impl Feed {
                 }
                 if live && let Some(text) = content.filter(|s| !s.trim().is_empty()) {
                     if let Some(sender) = label {
-                        self.text(false, format!("{sender} · {text}"), None, false);
+                        // A delivery from a peer has no assistant stream ID.
+                        // Keep the active stream intact for a later TextReplace.
+                        self.serial += 1;
+                        let mut row = entry(format!("delivery-{}", self.serial), false);
+                        row.parts.push(MessagePart::Text {
+                            id: "t0".into(),
+                            text: format!("{sender} · {text}"),
+                        });
+                        self.rows.push(Arc::new(row));
+                        self.dirty = true;
                     } else if user {
                         self.text(true, text, None, false);
                     }
