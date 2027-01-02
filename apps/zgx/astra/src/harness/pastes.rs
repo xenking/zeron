@@ -7,34 +7,12 @@ pub struct Paste {
     pub text: String,
 }
 
-fn marker(anchor: u32) -> String {
-    format!("[#paste {anchor}]")
-}
-
-// Replace only markers in the original source. A marker inside a pasted code
-// example is literal, even when another paste happens to use the same ID.
 pub(super) fn expand(source: &str, pastes: &[Paste]) -> String {
-    let mut tokens: Vec<_> = pastes
-        .iter()
-        .filter_map(|paste| {
-            let token = marker(paste.anchor);
-            source
-                .find(&token)
-                .map(|pos| (pos, token.len(), &paste.text))
-        })
-        .collect();
-    tokens.sort_by_key(|r| r.0);
-    let mut start = 0;
-    let mut text = String::new();
-    for (pos, len, body) in tokens {
-        if pos < start {
-            continue;
-        }
-        text.push_str(&source[start..pos]);
-        text.push_str(body);
-        start = pos + len;
-    }
-    text.push_str(&source[start..]);
+    let mut text = source.to_owned();
+    jcode_session_types::expand_pastes(
+        &mut text,
+        pastes.iter().map(|p| (Some(p.anchor), p.text.as_str())),
+    );
     text
 }
 
@@ -46,7 +24,7 @@ pub(super) fn to_wire(text: &str, pastes: Vec<Paste>) -> Result<Vec<api::Attachm
         if paste.anchor == 0 || !seen.insert(paste.anchor) {
             return Err("Invalid paste anchor".into());
         }
-        let token = marker(paste.anchor);
+        let token = jcode_session_types::paste_marker(paste.anchor);
         match text.matches(&token).count() {
             0 => continue,
             1 => (),

@@ -203,18 +203,15 @@ impl Worker {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let mut text = pastes::expand(&message.content, &pasted);
+        let mut text = message.content.clone();
+        jcode_session_types::expand_stored_pastes(&mut text, &message.attachments);
         let mut files = history_files::Files::for_role(&role);
         for attachment in &message.attachments {
-            match attachment {
-                api::StoredAttachment::File {
-                    name, mime, path, ..
-                } => files.stored(name, mime, path.is_some()),
-                api::StoredAttachment::PastedText {
-                    anchor: Some(_), ..
-                } => (),
-                api::StoredAttachment::PastedText { text: paste, .. } => text.push_str(paste),
-                _ => {}
+            if let api::StoredAttachment::File {
+                name, mime, path, ..
+            } = attachment
+            {
+                files.stored(name, mime, path.is_some());
             }
         }
         let mut detail = json!({});

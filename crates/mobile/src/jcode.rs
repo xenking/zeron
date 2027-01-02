@@ -475,7 +475,10 @@ impl JcodeChat {
                 ..
             } = &file
             {
-                match text.matches(&format!("[#paste {anchor}]")).count() {
+                match text
+                    .matches(&jcode_session_types::paste_marker(*anchor))
+                    .count()
+                {
                     0 => continue,
                     1 => (),
                     _ => return Err(err("Each paste can appear only once.")),
@@ -889,6 +892,7 @@ impl Feed {
                 {
                     self.retire(ids);
                 }
+                jcode_session_types::expand_stored_pastes(&mut m.content, &m.attachments);
                 if let Some(refs) = user_images.remove(&ordinal) {
                     m.content = prompt_with_images(&m.content, &refs);
                 }

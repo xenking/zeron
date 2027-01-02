@@ -43,8 +43,8 @@ zeron-term.workspace = true
 # Keep the Android client on the same Harness API revision as Zeron Desktop.
 [target.'cfg(target_os = "android")'.dependencies]
 sha2.workspace = true
-jcode-session-types = { git = "https://github.com/xenking/jcode", rev = "b307b16d5555086dbc62ada7d181a0e91a31f876" }
-jcode-sdk = { git = "https://github.com/xenking/jcode", rev = "b307b16d5555086dbc62ada7d181a0e91a31f876", default-features = false, features = ["iroh", "ssh-native"] }
+jcode-session-types = { git = "https://github.com/xenking/jcode", rev = "671fd9021bb9530a8be3d86b1b860beea42ecfc6" }
+jcode-sdk = { git = "https://github.com/xenking/jcode", rev = "671fd9021bb9530a8be3d86b1b860beea42ecfc6", default-features = false, features = ["iroh", "ssh-native"] }
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
 iroh-tickets = "=1.0.0"
 russh = { version = "0.65", default-features = false, features = ["ring"] }
