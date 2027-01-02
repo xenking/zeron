@@ -23,7 +23,7 @@ use zeron_proto::AgentEvent;
 
 use crate::{
     client_ffi::CoreError,
-    jcode_response::{entry, tool},
+    jcode_response::{entry, project, tool, visible_image},
     layout::{TranscriptInput, TranscriptView},
 };
 
@@ -862,18 +862,21 @@ impl Feed {
         let mut at: HashMap<usize, Vec<String>> = HashMap::new();
         let count = page.messages.len();
         for image in page.images {
-            if image.data.is_empty() {
+            if image.data.is_empty() || !visible_image(&image, &page.messages) {
                 continue;
             }
-            let reference = self.store_image(image.data);
             match image.anchor {
                 Some(api::RenderedImageAnchor::UserPrompt { ordinal }) => {
-                    user_images.entry(ordinal).or_default().push(reference)
+                    user_images.entry(ordinal).or_default().push(image.data)
                 }
-                _ => at
-                    .entry(image.history_message_index.unwrap_or(count).min(count))
-                    .or_default()
-                    .push(reference),
+                _ => {
+                    let index = image.history_message_index.unwrap_or(count);
+                    if index <= count {
+                        at.entry(index)
+                            .or_default()
+                            .push(self.store_image(image.data));
+                    }
+                }
             }
         }
         let mut ordinal = 0;
@@ -881,7 +884,18 @@ impl Feed {
             for reference in at.remove(&index).unwrap_or_default() {
                 self.picture(reference)
             }
-            if m.role == "user" {
+            // Both ordinals and boundaries count the original unfiltered page.
+            let photos = if m.role == "user" {
+                let photos = user_images.remove(&ordinal);
+                ordinal += 1;
+                photos
+            } else {
+                None
+            };
+            let Some(user) = project(&mut m) else {
+                continue;
+            };
+            if user {
                 // Session-scoped persisted queue receipts carry a JSON array
                 // followed by timing and row fields.
                 if let Some(receipt) =
@@ -895,13 +909,16 @@ impl Feed {
                     self.retire(ids);
                 }
                 jcode_session_types::expand_stored_pastes(&mut m.content, &m.attachments);
-                if let Some(refs) = user_images.remove(&ordinal) {
+                if let Some(photos) = photos {
+                    let refs = photos
+                        .into_iter()
+                        .map(|data| self.store_image(data))
+                        .collect::<Vec<_>>();
                     m.content = prompt_with_images(&m.content, &refs);
                 }
-                ordinal += 1;
             }
             let key = format!("history-{batch}-{index}-{}", m.id.unwrap_or_default());
-            let mut row = entry(key, m.role == "user");
+            let mut row = entry(key, user);
             row.created_at = m.timestamp_ms.unwrap_or_default() as _;
             if let Some(t) = m.tool {
                 tool(
@@ -1014,14 +1031,19 @@ impl Feed {
                 author,
                 ..
             } => {
-                let role = author.and_then(|a| a.label()).or(display_role);
-                let user = jcode_sdk::transcript::confirms_input(role.as_deref());
+                let label = author.and_then(|a| a.label());
+                let user = label.is_none()
+                    && jcode_sdk::transcript::confirms_input(display_role.as_deref());
                 let live = !snapshot && point != "already_delivered";
                 if user {
                     self.retire(client_ids);
                 }
                 if live && let Some(text) = content.filter(|s| !s.trim().is_empty()) {
-                    self.text(user, text, None, false);
+                    if let Some(sender) = label {
+                        self.text(false, format!("{sender} · {text}"), None, false);
+                    } else if user {
+                        self.text(true, text, None, false);
+                    }
                 }
             }
             ApiEvent::TurnStopped {
@@ -1142,7 +1164,7 @@ impl Feed {
             }
             ApiEvent::SidePaneImages { images, .. } => {
                 for image in images {
-                    if !image.data.is_empty() {
+                    if !image.data.is_empty() && visible_image(&image, &[]) {
                         let reference = self.store_image(image.data);
                         self.picture(reference)
                     }
@@ -1169,6 +1191,10 @@ impl Feed {
         }
     }
     fn call(&mut self, id: String, name: String, result: Option<(String, bool)>) {
+        if name.eq_ignore_ascii_case("memory") {
+            self.inputs.remove(&id);
+            return;
+        }
         let key = format!("call-{id}");
         let mut row = entry(key.clone(), false);
         let input = if result.is_some() {

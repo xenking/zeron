@@ -1,8 +1,65 @@
 //! Shared conversion for live and restored Android messages.
+#[cfg(not(target_os = "android"))]
+use jcode_harness_api as api;
+#[cfg(target_os = "android")]
+use jcode_sdk::api;
 use zeron_doc::{
     MessagePart, MessageRole, MessageStatus, SessionMessageEntry, parts::fold_event_into_parts,
 };
 use zeron_proto::{AgentEvent, ToolCall};
+
+fn hidden(m: &api::HistoryMessage) -> bool {
+    m.memory.is_some()
+        || m.tool
+            .as_ref()
+            .is_some_and(|t| t.name.eq_ignore_ascii_case("memory"))
+}
+
+// Only a human delivery may retire a queued prompt. A typed answer can be
+// shown without exposing the system envelope it was stored in.
+pub(super) fn project(m: &mut api::HistoryMessage) -> Option<bool> {
+    if hidden(m) {
+        return None;
+    }
+    if let Some(ask) = &m.ask {
+        m.content = ask.preview_text();
+        m.tool = None;
+        return Some(false);
+    }
+    match api::transcript::history_role(&m.role, &m.content) {
+        "user" | "jarvis_user" => {
+            let text = api::transcript::user_prompt_text(&m.content)?;
+            if let Some(label) = m.author.as_ref().and_then(|a| a.label()) {
+                m.content = format!("{label} · {text}");
+                return Some(false);
+            }
+            if text != m.content {
+                m.content = text.to_owned();
+            }
+            Some(true)
+        }
+        "assistant" | "tool" => Some(false),
+        _ => None,
+    }
+}
+
+pub(super) fn visible_image(image: &api::RenderedImage, messages: &[api::HistoryMessage]) -> bool {
+    use api::{RenderedImageAnchor as Anchor, RenderedImageSource as Source};
+    match (&image.source, &image.anchor) {
+        (Source::UserInput, Some(Anchor::UserPrompt { .. })) => true,
+        (Source::Other { role }, None) => role == "assistant",
+        (Source::ToolResult { tool_name }, anchor) if !tool_name.eq_ignore_ascii_case("memory") => {
+            match anchor {
+                Some(Anchor::ToolCall { id }) => !messages.iter().any(|m| {
+                    m.tool.as_ref().is_some_and(|t| t.id == *id) && (hidden(m) || m.role != "tool")
+                }),
+                None => true,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
 
 pub(super) fn entry(id: String, user: bool) -> SessionMessageEntry {
     SessionMessageEntry {
@@ -110,4 +167,67 @@ fn responses_show_markdown_only_after_success() {
             );
         }
     }
+}
+
+#[test]
+fn only_public_chat_and_decisions_survive_reload() {
+    use serde_json::{from_value, json};
+    for role in [
+        "system",
+        "wake:4",
+        "memory",
+        "compaction",
+        "background_task",
+        "file_activity",
+    ] {
+        let mut row = from_value(json!({"role":role,"content":"internal"})).unwrap();
+        assert_eq!(project(&mut row), None);
+    }
+    let mut m: api::HistoryMessage =
+        from_value(json!({"role":"user","content":"<system-reminder>internal"})).unwrap();
+    assert_eq!(project(&mut m), None);
+    m.content = "hello<system-reminder>internal".into();
+    assert_eq!(project(&mut m), Some(true));
+    assert_eq!(m.content, "hello");
+    m.author = Some(jcode_session_types::MessageAuthor::Agent {
+        session: "worker".into(),
+    });
+    assert_eq!(project(&mut m), Some(false));
+    assert!(m.content.contains("worker"));
+    m.role = "assistant".into();
+    assert_eq!(project(&mut m), Some(false));
+    m.role = "system".into();
+    m.ask = Some(from_value(json!({"questions":[],"response":{}})).unwrap());
+    assert_eq!(project(&mut m), Some(false));
+    assert!(!m.content.contains("hello"));
+}
+
+#[test]
+fn memory_text_and_images_stay_out_of_the_transcript() {
+    use serde_json::{from_value, json};
+    let mut row: api::HistoryMessage =
+        from_value(json!({"role":"tool","content":"internal","tool":{"id":"a","name":"Memory"}}))
+            .unwrap();
+    let mut image: api::RenderedImage = from_value(json!({"media_type":"image/jpeg","data":"x","source":{"kind":"tool_result","tool_name":"memory"},"anchor":{"kind":"tool_call","id":"a"}})).unwrap();
+    assert!(!visible_image(&image, &[]));
+    image.source = api::RenderedImageSource::ToolResult {
+        tool_name: "read".into(),
+    };
+    assert_eq!(project(&mut row), None);
+    assert!(!visible_image(&image, std::slice::from_ref(&row)));
+    row.tool.as_mut().unwrap().name = "read".into();
+    row.memory = Some(from_value(json!({"action":"auto_recalled"})).unwrap());
+    assert_eq!(project(&mut row), None);
+    assert!(!visible_image(&image, std::slice::from_ref(&row)));
+    row.memory = None;
+    assert_eq!(project(&mut row), Some(false));
+    assert!(visible_image(&image, &[row]));
+    image.anchor = None;
+    image.source = api::RenderedImageSource::Other {
+        role: "system".into(),
+    };
+    assert!(!visible_image(&image, &[]));
+    image.source = api::RenderedImageSource::UserInput;
+    image.anchor = Some(api::RenderedImageAnchor::UserPrompt { ordinal: 1 });
+    assert!(visible_image(&image, &[]));
 }
