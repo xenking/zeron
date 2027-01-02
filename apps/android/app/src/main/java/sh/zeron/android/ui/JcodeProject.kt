@@ -139,7 +139,7 @@ private fun ColumnScope.CodePreview(text: String, patch: Boolean) {
 internal data class ChangeSide(val file: JcodeChange, val staged: Boolean)
 internal fun List<JcodeChange>.sides(): List<ChangeSide> {
     val working = filter { it.status.getOrNull(1)?.isWhitespace() == false }.map { ChangeSide(it, false) }
-    val staged = filter { it.status.isNotEmpty() && it.status[0] in "MADT" }.map { ChangeSide(it, true) }
+    val staged = filter { it.status.isNotEmpty() && it.status[0] in "MADTRC" }.map { ChangeSide(it, true) }
     return working + staged
 }
 

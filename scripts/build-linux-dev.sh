@@ -13,7 +13,7 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   docker build --platform linux/amd64 -t "$IMAGE" - <<'DOCKERFILE'
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
-# The release workflow's gpui system deps (.github/workflows/release.yml).
+# System dependencies for the GPUI build.
 RUN apt-get update -qq && apt-get install -y -qq \
       build-essential curl git ca-certificates pkg-config cmake clang \
       libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \

@@ -699,7 +699,6 @@ struct Feed {
     before: Option<String>,
     retired: HashSet<String>,
     images: HashMap<String, String>,
-    queued_images: HashMap<String, Vec<String>>,
     inputs: HashMap<String, String>,
     rows: Vec<Arc<SessionMessageEntry>>,
     state: JcodeState,
@@ -718,9 +717,9 @@ fn prompt_with_images(text: &str, refs: &[String]) -> String {
             let mut markers = ids.split(", ");
             markers.clone().count() <= refs.len()
                 && markers.all(|m| {
-                    m.strip_prefix("[#img_")
+                    m.strip_prefix("[#")
                         .and_then(|v| v.strip_suffix(']'))
-                        .is_some_and(|v| v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .is_some_and(jcode_sdk::transcript::is_session_image_id)
                 })
         })
         .map_or(text, |(body, _)| body.trim_end());
@@ -731,25 +730,18 @@ impl Feed {
     // retired client IDs scoped to this chat so stale snapshots cannot
     // resurrect a delivered prompt or remove another with the same text.
     fn retire(&mut self, ids: impl IntoIterator<Item = String>) {
-        self.retired.extend(ids);
+        for id in ids {
+            self.retired.insert(id);
+        }
         self.state.queued.retain(|q| !self.retired.contains(&q.id));
     }
     fn queue(&mut self, prompts: Vec<api::QueuedPrompt>) {
-        // Hold the bytes only until the delivery receipt places the photos
-        // on their actual row. Multiple inputs may share a single receipt.
-        self.queued_images.clear();
         self.state.queued.clear();
         for p in prompts {
             if self.retired.contains(&p.client_id) {
                 continue;
             }
             let attachments = (p.images.len() + p.attachments.len()) as u32;
-            if !p.images.is_empty() {
-                self.queued_images.insert(
-                    p.client_id.clone(),
-                    p.images.into_iter().map(|(_, data)| data).collect(),
-                );
-            }
             self.state.queued.push(JcodeQueued {
                 id: p.client_id,
                 text: p.content,
@@ -786,6 +778,51 @@ impl Feed {
         let reference = format!("jcode-{:032x}.jpg", rand::random::<u128>());
         self.images.insert(reference.clone(), data);
         reference
+    }
+    fn user_images(&mut self, original: &str, content: &str, ids: Vec<String>, ordinals: &[usize]) {
+        if !jcode_sdk::transcript::valid_user_images(&ids, ordinals)
+            || self.images.values().any(|value| {
+                value
+                    .strip_prefix("jcode-lazy:")
+                    .is_some_and(|key| ids.iter().any(|id| id == key))
+            })
+        {
+            return;
+        }
+        // Direct sends and queue deliveries both issue this typed receipt.
+        // A queue snapshot can miss an in-flight prompt entirely. A photo
+        // without a caption also has no PeerUserMessage to attach it to.
+        let target = if original.trim().is_empty() {
+            None
+        } else {
+            // Without a message ID, never guess between identical captions.
+            let mut matches = self.rows.iter().enumerate().filter(|(_, row)| {
+                row.role == MessageRole::User && row.id.starts_with("local-")
+                    && matches!(row.parts.as_slice(), [MessagePart::Text { text, .. }] if text == original || text == content)
+            });
+            let Some((index, _)) = matches.next() else {
+                return;
+            };
+            if matches.next().is_some() {
+                return;
+            }
+            Some(index)
+        };
+        let refs = ids
+            .into_iter()
+            .map(|id| self.store_image(format!("jcode-lazy:{id}")))
+            .collect::<Vec<_>>();
+        let body = prompt_with_images(original, &refs);
+        if let Some(index) = target {
+            if let [MessagePart::Text { text, .. }] =
+                Arc::make_mut(&mut self.rows[index]).parts.as_mut_slice()
+            {
+                *text = body;
+                self.dirty = true;
+            }
+        } else {
+            self.text(true, body, None, false);
+        }
     }
     fn picture(&mut self, reference: String) {
         let mut row = entry(reference.clone(), false);
@@ -954,6 +991,11 @@ impl Feed {
             }
             ApiEvent::Error { message, .. } => self.state.error = Some(message),
             ApiEvent::QueuedPrompts { prompts, .. } => self.queue(prompts),
+            ApiEvent::QueuedPromptRemoved {
+                prompt_id,
+                outcome: api::QueuedPromptRemovalOutcome::Removed,
+                ..
+            } => self.retire([prompt_id]),
             ApiEvent::SoftInterruptInjected {
                 client_ids,
                 content,
@@ -965,20 +1007,11 @@ impl Feed {
                 let role = author.and_then(|a| a.label()).or(display_role);
                 let user = jcode_sdk::transcript::confirms_input(role.as_deref());
                 let live = !snapshot && point != "already_delivered";
-                let mut photos = Vec::new();
                 if user {
-                    for id in &client_ids {
-                        if let Some(images) = self.queued_images.remove(id)
-                            && live
-                        {
-                            photos.extend(images.into_iter().map(|data| self.store_image(data)));
-                        }
-                    }
                     self.retire(client_ids);
                 }
-                if live && (content.is_some() || !photos.is_empty()) {
-                    let text = content.unwrap_or_default();
-                    self.text(user, prompt_with_images(&text, &photos), None, false);
+                if live && let Some(text) = content.filter(|s| !s.trim().is_empty()) {
+                    self.text(user, text, None, false);
                 }
             }
             ApiEvent::TurnStopped {
@@ -1065,6 +1098,15 @@ impl Feed {
             ApiEvent::AskClosed { request_id, .. } => self.prompts.retain(|p| p.id != request_id),
             _ if snapshot => (),
             ApiEvent::PeerUserMessage { content, .. } => self.text(true, content, None, false),
+            ApiEvent::UserImageIds {
+                original_content,
+                content,
+                image_ids,
+                image_ordinals,
+                ..
+            } => {
+                self.user_images(&original_content, &content, image_ids, &image_ordinals);
+            }
             ApiEvent::TextDelta {
                 text, message_id, ..
             } => self.text(false, text, message_id, false),

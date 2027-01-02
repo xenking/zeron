@@ -455,6 +455,7 @@ function M.in_chat(session)
         local function height()
             local cap=math.max(96,math.floor(((ui.window.size:get() or {}).height or 720)*0.44))
             if name=="Queue" then
+                if state:get().managed or j().read_only then return 82 end
                 local force = j().running and table.find(j().capabilities or {}, "force_stop_turn_v1")
                 return math.min(cap,if j().unconfirmed_id or j().rollout or force then 156 else 82)
             end
@@ -464,6 +465,8 @@ function M.in_chat(session)
         end
         return ui.column {
             id="session-action", w_full=true,h=height,min_h=0,shrink=0,overflow="hidden",
+            bg=if state:get().managed then "$zeron.inset.bg" else nil,
+            rounded=if state:get().managed then "$zeron.inset.radius" else nil,
             px="$space.3",pt="$space.2",pb="$space.1",gap="$space.1",
             header(),warning(),body(),ui.div{h=1,w_full=true,bg="$border.subtle",shrink=0}}
     end)

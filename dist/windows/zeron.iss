@@ -1,3 +1,6 @@
+#ifndef FileVersion
+  #error FileVersion must be defined (/DFileVersion=x.y.z.w)
+#endif
 #ifndef AppVersion
   #error AppVersion must be defined (/DAppVersion=x.y.z)
 #endif
@@ -26,7 +29,7 @@ AppPublisher=Zeron
 AppPublisherURL=https://zeron.sh
 AppSupportURL=https://github.com/zeronsh/zeron/issues
 AppUpdatesURL=https://github.com/zeronsh/zeron/releases
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#FileVersion}
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\Zeron
 DisableProgramGroupPage=yes

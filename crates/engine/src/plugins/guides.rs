@@ -8,7 +8,7 @@ pub const DIR: &str = "docs";
 pub const README: &str = "README.md";
 
 pub const PLUGINS_SUMMARY: &str = "How to write a Zeron plugin: the manifest and permissions, placing by selector (zeron.place, the stable element names and what each provides), context (zeron.context, need, live; records per grant), actions, tools for agents, commands, services (service.luau run headless on each device, zeron.service(device):call from windows, failure reasons), the loop (create_plugin, edit, plugin_status, fix) and three worked examples.";
-pub const TEMPLATES_SUMMARY: &str = "How to write a Zeron template: how it's laid over Zeron's own with per-file fallback, the folder map (app.luau, screens/, ds/ tokens and themes), the rules (tokens, concentric corners, data in place, reloads, keeping element names), what's never templated, the loop (create_template, use_template, edit, template_status) and two worked examples.";
+pub const TEMPLATES_SUMMARY: &str = "Template folders and CLI commands for hosts that supply a base interface. Zeron Jcode uses its native interface.";
 
 pub fn ensure(data_dir: &Path) -> (PathBuf, PathBuf) {
     let dir = data_dir.join(DIR);
@@ -42,7 +42,7 @@ pub fn plugin_readme(name: &str, guide: &Path) -> String {
 
 pub fn template_readme(name: &str, guide: &Path) -> String {
     format!(
-        "# {name}\n\nA Zeron template: a whole interface, laid over Zeron's own. Any file here replaces Zeron's; delete one to inherit Zeron's. This README isn't part of the interface.\n\nHow to write one: {guide}\n\nUse it with `use_template`, check it with `template_status`, and see what each screen is with `describe_app`.\n",
+        "# {name}\n\nA Zeron template: a whole interface, laid over Zeron's own. Any file here replaces Zeron's; delete one to inherit Zeron's. This README isn't part of the interface.\n\nHow to write one: {guide}\n\nOn a host with template support, check the folder with `zeron template status <id>`.\n",
         guide = guide.display()
     )
 }
@@ -58,7 +58,7 @@ mod tests {
         let (plugins, templates) = ensure(&data);
         assert_eq!(std::fs::read_to_string(&plugins).unwrap(), PLUGINS);
         assert_eq!(std::fs::read_to_string(&templates).unwrap(), TEMPLATES);
-        assert!(PLUGINS.contains("zeron.place") && TEMPLATES.contains("template_status"));
+        assert!(PLUGINS.contains("zeron.place") && TEMPLATES.contains("zeron template status"));
         assert!(plugin_readme("Focus", &plugins).contains(&plugins.display().to_string()));
         assert!(template_readme("Dusk", &templates).contains("isn't part of the interface"));
         let _ = std::fs::remove_dir_all(&data);

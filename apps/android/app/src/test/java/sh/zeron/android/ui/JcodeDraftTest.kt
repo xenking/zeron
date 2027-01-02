@@ -9,10 +9,11 @@ import uniffi.zeron_core.JcodeQueued
 class JcodeDraftTest {
     @Test fun newModifiedAndStagedFilesKeepBothIndexSides() {
         val rows = listOf(JcodeChange("new.txt", "??"), JcodeChange("only.md", "A "),
-            JcodeChange("deleted.rs", " D"), JcodeChange("both.js", "MM"))
+            JcodeChange("deleted.rs", " D"), JcodeChange("both.js", "MM"),
+            JcodeChange("renamed.rs", "R "), JcodeChange("copy.js", "CM"))
         val sides = rows.sides()
-        assertEquals(listOf("new.txt", "deleted.rs", "both.js"), sides.filterNot { it.staged }.map { it.file.path })
-        assertEquals(listOf("only.md", "both.js"), sides.filter { it.staged }.map { it.file.path })
+        assertEquals(listOf("new.txt", "deleted.rs", "both.js", "copy.js"), sides.filterNot { it.staged }.map { it.file.path })
+        assertEquals(listOf("only.md", "both.js", "renamed.rs", "copy.js"), sides.filter { it.staged }.map { it.file.path })
     }
 
     @Test fun limitsDistinguishUnknownAvailableAndExhausted() {

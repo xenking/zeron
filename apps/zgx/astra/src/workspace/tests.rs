@@ -308,6 +308,28 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn stage_modify_delete_conflict_keeps_the_resolved_worktree() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-b", "fixture"]);
+    git(root, &["commit", "--allow-empty", "-m", "deleted"]);
+    let file = root.join("note.txt");
+    for contents in ["base", "ours"] {
+        fs::write(&file, contents).unwrap();
+        git(root, &["add", "note.txt"]);
+        git(root, &["commit", "-m", contents]);
+    }
+    git(root, &["read-tree", "-i", "-m", "HEAD~", "HEAD", "HEAD~2"]);
+    assert_eq!(git(root, &["status", "--porcelain"]), "UD note.txt");
+    fs::write(&file, "resolved").unwrap();
+    let mut panel = owner(root);
+    ok(&mut panel, "git", "");
+    ok(&mut panel, "stage", "note.txt");
+    assert_eq!(git(root, &["show", ":note.txt"]), "resolved");
+    assert_eq!(fs::read_to_string(file).unwrap(), "resolved");
+}
+
+#[test]
 fn stage_preserves_git_line_ending_policy() {
     let dir = tempdir().unwrap();
     let root = dir.path();

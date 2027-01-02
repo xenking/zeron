@@ -17,7 +17,7 @@ pub const PREVIEW: &str = "preview.png";
 pub const REMOVED: &str = ".removed";
 const LUAURC: &str = ".luaurc";
 
-const NOT_SET_UP: &str = "Zeron hasn't set up its templates yet. Open Zeron once, then try again.";
+const NOT_SET_UP: &str = "This host has no base template. Connect to a Zeron host with template support.";
 
 pub const MAP: &str = "\
 app.luau is the root: it builds the window from the rest.
@@ -26,10 +26,9 @@ screens/chat is a chat and the composer.
 screens/files is the files pane.
 ds/ is the design system: tokens.luau, themes/*.json, and the components.
 assets/ holds icons and art.
-Elements are named by id and class (id = \"…\", class = \"…\"): plugins place their nodes by those (describe_elements lists them), so keep the names to keep plugins working.
+Elements are named by id and class (id = \"…\", class = \"…\"): plugins place their nodes by those, so keep the names to keep plugins working.
 screens/plugins and account/ always load Zeron's own, whatever the template has.
-Each saved edit shows live while Zeron is open and this template is in use.
-A file with an error falls back to Zeron's own for that file; template_status gives the error.";
+Use `zeron template status <id>` to inspect inherited files and any errors reported by the host.";
 
 #[derive(Debug, Default, Deserialize)]
 struct Manifest {
@@ -607,7 +606,7 @@ mod tests {
         assert!(
             super::list(&dir("list-empty"))
                 .unwrap_err()
-                .contains("Open Zeron once")
+                .contains("no base template")
         );
     }
 

@@ -115,6 +115,29 @@ fn history_images_reverse_delivery_links_the_right_user_and_ignores_duplicates()
 }
 
 #[test]
+fn history_image_captionless_peer_and_queue_receipts_each_make_one_row() {
+    exercise(|w| {
+        let receipt = |n| {
+            json!({"ev":"user_image_ids","session_id":"s","original_content":"",
+            "content":format!("[#{}]",id(n)), "image_ids":[id(n)],"image_ordinals":[n]})
+        };
+        let mut invalid = receipt(3);
+        invalid["image_ids"] = json!(["not-an-image"]);
+        event(w, invalid);
+        event(w, receipt(2));
+        event(w, receipt(2));
+        assert_eq!(w.view.rows.len(), 1);
+        assert_eq!(w.view.rows[0].role, "user");
+        assert_eq!(w.view.rows[0].images[0].src, handle(&id(2)));
+        w.append("user", String::new());
+        event(w, receipt(3));
+        assert_eq!(w.view.rows.len(), 2);
+        assert_eq!(w.view.rows[1].images[0].src, handle(&id(3)));
+        assert!(w.view.rows.iter().all(|row| row.text.is_empty()));
+    });
+}
+
+#[test]
 fn history_image_receipt_is_scoped_to_accepted_submission_in_either_order() {
     for early in [true, false] {
         let trace = exercise(|w| {

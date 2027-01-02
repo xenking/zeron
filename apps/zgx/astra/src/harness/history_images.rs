@@ -2,6 +2,7 @@
 use super::*;
 use crate::workspace::{MAX_IMAGE, image_type};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use sdk::transcript::is_session_image_id as valid_id;
 use sdk::{RenderedImageAnchor as Anchor, RenderedImageSource as Source};
 use sha2::{Digest, Sha256};
 
@@ -22,10 +23,6 @@ pub(crate) struct Image {
     media: String,
     #[serde(skip)]
     payload: Arc<str>,
-}
-
-fn valid_id(id: &str) -> bool {
-    id.len() == 36 && id.starts_with("img_") && id[4..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn handle(key: &str) -> String {
@@ -267,11 +264,7 @@ impl Worker {
         ids: Vec<String>,
         ordinals: &[usize],
     ) {
-        let mut seen = HashSet::new();
-        if ids.is_empty()
-            || (!ordinals.is_empty() && ids.len() != ordinals.len())
-            || ids.iter().any(|id| !valid_id(id) || !seen.insert(id))
-        {
+        if !sdk::transcript::valid_user_images(&ids, ordinals) {
             return;
         }
         let prompt: [u8; 32] = Sha256::digest(original).into();
@@ -319,7 +312,15 @@ impl Worker {
             }
             return;
         }
-        let Some(row) = candidates.next() else { return };
+        let Some(row) = candidates.next() else {
+            // A peer sending a photo alone emits only UserImageIds. The
+            // receipt itself is the row, subject to the same ID deduplication.
+            if original.trim().is_empty() {
+                self.append("user", String::new());
+                self.view.rows.last_mut().unwrap().images = images;
+            }
+            return;
+        };
         if candidates.next().is_some() {
             return;
         }

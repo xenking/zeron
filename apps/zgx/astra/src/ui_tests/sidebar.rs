@@ -247,6 +247,8 @@ fn managed_chat_uses_its_own_tab_label_without_a_catalog() {
     state["new_draft"] = json!(false);
     state["j"]["catalog"] = json!([]);
     state["j"]["session_id"] = json!("session_hidden_id");
+    state["j"]["capabilities"] = json!(["force_stop_turn_v1"]);
+    state["j"]["running"] = json!(true);
     state["tabs"] = json!([{
         "id":state["id"],"pane":state["pane"],"session":"session_hidden_id","online":true,
         "here":true,"managed":true,"title":"Review · Lab","name":"This Mac","waiting":0
@@ -264,6 +266,14 @@ fn managed_chat_uses_its_own_tab_label_without_a_catalog() {
         assert!(!app.shown("#jcode-inspector"));
         assert!(!app.shown(r#"role:button "Park draft text""#));
         let bounds = app.bounds("#session-action");
+        if name == "Queue" {
+            assert!(bounds.height <= 83.);
+            assert!(!app.shown(r#"role:button "Force stop…""#));
+            capture(&mut app, "managed-queue", 1380, HEIGHT as u32);
+        }
+        if name == "Hosts" {
+            capture(&mut app, "managed-hosts", 1380, HEIGHT as u32);
+        }
         assert!(
             bounds.y + bounds.height <= app.bounds("#managed-chat").y + 1.,
             "{name}"

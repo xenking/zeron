@@ -94,7 +94,9 @@ try {
     )
     Copy-Item -LiteralPath $built -Destination "$stage.exe"
     $iscc = Find-InnoSetupCompiler
-    & $iscc /Qp "/DAppVersion=$version" "/DArch=$arch" `
+    # Inno Setup requires a numeric Windows file version even on beta builds.
+    $fileVersion = $version.Replace('-beta.', '.')
+    & $iscc /Qp "/DAppVersion=$version" "/DFileVersion=$fileVersion" "/DArch=$arch" `
         "/DPackageDir=$([IO.Path]::GetFullPath($stage))" `
         "/DOutputDir=$([IO.Path]::GetFullPath($out))" `
         ([IO.Path]::GetFullPath((Join-Path $root 'dist/windows/zeron.iss')))

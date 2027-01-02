@@ -94,7 +94,9 @@ impl Binding {
             "Checkout changed. Refresh Git before continuing"
         );
         let mut args = match op {
-            "stage" if change.unstaged && change.status.ends_with('D') => {
+            // UD means the other side deleted our modified file. Resolve
+            // it with the checked worktree bytes, just like git add.
+            "stage" if change.unstaged && change.status.ends_with('D') && change.status != "UD" => {
                 vec!["update-index", "--force-remove", "--"]
             }
             "stage" if change.unstaged => vec!["add", "--"],
