@@ -46,7 +46,7 @@ val buildCore by tasks.registering(Exec::class) {
     commandLine("bash", "scripts/android/build-core.sh", coreOut.path)
     environment("ANDROID_NDK_HOME", ndk)
     onlyIf {
-        !skip || !bindings.isFile || !bindings.readText().contains("class JcodeHost:") ||
+        !skip || !bindings.isFile || !bindings.readText().contains("`relayOnly`: kotlin.Boolean") ||
             abis.any { !libs.resolve("$it/libzeron_mobile.so").isFile || !libs.resolve("$it/libc++_shared.so").isFile }
     }
 }

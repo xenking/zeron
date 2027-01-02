@@ -1,6 +1,5 @@
 package sh.zeron.android.ui
 
-import sh.zeron.android.core.CloudStore
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.ui.graphics.asImageBitmap
@@ -96,7 +95,7 @@ internal fun ColumnScope.JcodeConversation(
                 delay(16)
             }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { failed = true; issue = CloudStore.message(e) }
+        catch (e: Exception) { failed = true; issue = jcodeMessage(e) }
         finally {
             chat = null
             withContext(NonCancellable + Dispatchers.IO) { opened?.close() }
@@ -109,7 +108,7 @@ internal fun ColumnScope.JcodeConversation(
         catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             models = null
-            modelError = CloudStore.message(e)
+            modelError = jcodeMessage(e)
         }
     }
     fun <T> perform(action: (JcodeChat) -> T, done: (T) -> Unit = {}) {
@@ -122,7 +121,7 @@ internal fun ColumnScope.JcodeConversation(
                 val result = withContext(Dispatchers.IO) { action(connection) }
                 if (chat === connection) done(result)
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { issue = CloudStore.message(e) }
+            catch (e: Exception) { issue = jcodeMessage(e) }
             finally { pending = false }
         }
     }
@@ -140,7 +139,7 @@ internal fun ColumnScope.JcodeConversation(
                 }
                 accepted = true
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { issue = CloudStore.message(e) }
+            catch (e: Exception) { issue = jcodeMessage(e) }
             finally { state.finish(submission.id, accepted) }
         }
     }
@@ -327,7 +326,7 @@ private fun SelectionDialog(kind: Picker, chat: JcodeChat, models: JcodeModels?,
                 catalog.map { it.name }
             } else withContext(Dispatchers.IO) { chat.files(remote) }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { failure = CloudStore.message(e) }
+        catch (e: Exception) { failure = jcodeMessage(e) }
     }
     val problem = if (needsHost) failure else modelError
     val rows = when (kind) {

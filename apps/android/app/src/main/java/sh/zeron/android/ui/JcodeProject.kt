@@ -20,7 +20,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import sh.zeron.android.core.CloudStore
 import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
 import uniffi.zeron_core.*
@@ -102,7 +101,7 @@ internal fun ProjectDocument(chat: JcodeChat, file: JcodeFile, state: JcodeDraft
                             dismiss()
                         } catch (e: CancellationException) { throw e }
                         catch (e: Exception) {
-                            problem = CloudStore.message(e)
+                            problem = jcodeMessage(e)
                         } finally { saving = false }
                     }
                 }, enabled = !saving && !stale && problem == null) { Text(if (saving) "Saving…" else "Save") }
@@ -158,7 +157,7 @@ internal fun ProjectChanges(chat: JcodeChat, dismiss: () -> Unit) {
         scope.launch {
             try { apply(withContext(Dispatchers.IO) { action() }) }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { issue = CloudStore.message(e) }
+            catch (e: Exception) { issue = jcodeMessage(e) }
             finally { busy = false }
         }
     }

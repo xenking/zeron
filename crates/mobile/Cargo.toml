@@ -47,11 +47,15 @@ jcode-session-types = { git = "https://github.com/xenking/jcode", rev = "c86f764
 jcode-sdk = { git = "https://github.com/xenking/jcode", rev = "c86f7648d5489defaa0a780758e8a5c5bb29e242", default-features = false, features = ["iroh", "ssh-native"] }
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
 iroh-tickets = "=1.0.0"
+n0-error = "1"
 russh = { version = "0.65", default-features = false, features = ["ring"] }
 rand = "0.10"
 tempfile = "3"
 zeroize = "1"
 
 [dev-dependencies]
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
+iroh-tickets = "=1.0.0"
+n0-error = "1"
 jcode-session-types = { git = "https://github.com/xenking/jcode", rev = "c86f7648d5489defaa0a780758e8a5c5bb29e242" }
 jcode-harness-api = { git = "https://github.com/xenking/jcode", rev = "c86f7648d5489defaa0a780758e8a5c5bb29e242" }

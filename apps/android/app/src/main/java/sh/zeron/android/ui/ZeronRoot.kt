@@ -1,10 +1,6 @@
 package sh.zeron.android.ui
 
 import android.net.Uri
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,21 +68,10 @@ import sh.zeron.android.design.ZIcons
 import sh.zeron.android.design.ZeronTheme
 
 @Composable
-fun ZeronRoot(model: AppModel) {
-    val appearance by model.appearance.collectAsState()
-    ZeronTheme(appearance) {
+fun ZeronRoot() {
+    ZeronTheme {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            val client by model.client.collectAsState()
-            val direct by model.jcodeOpen.collectAsState()
-            if (direct) {
-                RequestLocalNetworkOnce(model, true)
-                JcodeWorkspace { model.jcodeOpen.value = false }
-            } else Box(Modifier.fillMaxSize()) {
-                AnimatedContent(client != null, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "root") { signedIn ->
-                    if (signedIn) MainNav(model) else SignInScreen(model)
-                }
-                sh.zeron.android.voice.VoiceHost(model.voice)
-            }
+            JcodeWorkspace()
         }
     }
 }

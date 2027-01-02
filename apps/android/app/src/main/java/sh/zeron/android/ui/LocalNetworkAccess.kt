@@ -12,10 +12,10 @@ import androidx.compose.ui.platform.LocalContext
 import sh.zeron.android.core.AppModel
 
 @Composable
-fun RequestLocalNetworkOnce(model: AppModel, wanted: Boolean) {
+fun RequestLocalNetworkOnce(model: AppModel? = null, wanted: Boolean) {
     val context = LocalContext.current
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) runCatching { model.client.value?.networkPathChanged() }
+        if (granted) runCatching { model?.client?.value?.networkPathChanged() }
     }
     LaunchedEffect(wanted) {
         if (wanted && shouldAskForLocalNetwork(context)) {

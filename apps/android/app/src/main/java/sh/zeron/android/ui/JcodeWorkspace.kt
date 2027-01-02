@@ -1,6 +1,5 @@
 package sh.zeron.android.ui
 
-import sh.zeron.android.core.CloudStore
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -12,7 +11,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,7 +18,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
@@ -37,6 +34,8 @@ class DirectWorkspace(app: Application) : AndroidViewModel(app) {
     private val directory = app.noBackupFilesDir.absolutePath
     private val prefs = app.getSharedPreferences("jcode", Context.MODE_PRIVATE)
     var target by mutableStateOf(prefs.getString("target", "").orEmpty())
+    var relay by mutableStateOf(prefs.getString("relay", "").orEmpty())
+    var relayOnly by mutableStateOf(prefs.getBoolean("relayOnly", true))
     var ssh by mutableStateOf(prefs.getBoolean("ssh", false))
     var sshHost by mutableStateOf(prefs.getString("address", "").orEmpty())
     var sshUser by mutableStateOf(prefs.getString("user", "").orEmpty())
@@ -63,9 +62,9 @@ class DirectWorkspace(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             try { publicId = withContext(Dispatchers.IO) { jcodeDeviceId(directory) } }
-            catch (e: Exception) { problem = CloudStore.message(e) }
+            catch (e: Exception) { problem = jcodeMessage(e) }
             try { sshKey = withContext(Dispatchers.IO) { jcodeSshPublicKey(directory) } }
-            catch (e: Exception) { problem = CloudStore.message(e) }
+            catch (e: Exception) { problem = jcodeMessage(e) }
         }
     }
 
@@ -78,10 +77,11 @@ class DirectWorkspace(app: Application) : AndroidViewModel(app) {
             try { block() }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (token == generation) {
+                val message = jcodeMessage(e)
                 problem = when {
-                    !ssh && CloudStore.message(e).contains("connection lost", true) ->
-                        "Connection closed. Check that the host has allowed this phone and Iroh is enabled."
-                    else -> CloudStore.message(e)
+                    !ssh && (message.contains("connection lost", true) || message.contains("timed out", true)) ->
+                        "Could not reach Jcode. Check the relay URL and make sure the relay and the computer both allow this phone."
+                    else -> message
                 }
             } }
             finally { if (token == generation) busy = false }
@@ -93,12 +93,14 @@ class DirectWorkspace(app: Application) : AndroidViewModel(app) {
         // conversation and its immutable submissions until the new host is ready.
         val previous = host
         val address = target.trim()
+        val relayUrl = relay.trim()
+        val only = relayOnly
         val token = generation
         var pending: JcodeHost? = null
         try {
             val list = withContext(Dispatchers.IO) {
                 val opened = if (ssh) JcodeHost.ssh(directory, sshHost, sshPort.toUShort(), sshUser, sshPin)
-                    else JcodeHost(directory, address)
+                    else JcodeHost(directory, address, relayUrl, only)
                 pending = opened
                 opened.sessions()
             }
@@ -114,7 +116,11 @@ class DirectWorkspace(app: Application) : AndroidViewModel(app) {
                         putString("user", sshUser)
                         putString("port", sshPort)
                         putString("pin", sshPin)
-                    } else putString("target", address)
+                    } else {
+                        putString("target", address)
+                        putString("relay", relayUrl)
+                        putBoolean("relayOnly", only)
+                    }
                 }.apply()
             }
         } finally {
@@ -152,7 +158,7 @@ class DirectWorkspace(app: Application) : AndroidViewModel(app) {
 }
 
 @Composable
-internal fun JcodeWorkspace(exit: () -> Unit) {
+internal fun JcodeWorkspace() {
     val state = viewModel<DirectWorkspace>()
     val session = state.current
     val host = state.host
@@ -168,10 +174,10 @@ internal fun JcodeWorkspace(exit: () -> Unit) {
             session != null -> { state.current = null; state.update() }
             host != null && state.drafts.values.any { it.hasUnsentWork } -> confirmDisconnect = true
             host != null || state.busy -> state.disconnect()
-            else -> exit()
         }
     }
-    BackHandler { back() }
+    BackHandler(enabled = host != null || state.busy) { back() }
+    RequestLocalNetworkOnce(wanted = state.ssh || !state.relayOnly)
     Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 840.dp).fillMaxSize()) {
             if (host != null && session != null) {
@@ -183,7 +189,8 @@ internal fun JcodeWorkspace(exit: () -> Unit) {
                 }
             } else {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = ::back) { ZIcon(if (host == null) ZIcons.Back else ZIcons.Logout, if (host == null) "Back" else "Disconnect") }
+                    if (host != null) IconButton(onClick = ::back) { ZIcon(ZIcons.Settings, "Connection settings") }
+                    else Spacer(Modifier.width(12.dp))
                     Text(if (host == null) "Connect to Jcode" else "Sessions", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                     if (host != null) {
                         if (state.problem != null) TextButton(state::connect, enabled = !state.busy) { Text("Reconnect") }
@@ -211,8 +218,12 @@ internal fun ConnectionIssue(text: String, dismiss: () -> Unit) {
 @Composable
 private fun PairHost(state: DirectWorkspace) {
     val context = LocalContext.current
-    var copied by remember { mutableStateOf(false) }
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    var copied by remember { mutableStateOf("") }
+    fun copy(label: String, text: String) {
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, text))
+        copied = label
+    }
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             FilterChip(!state.ssh, { state.ssh = false; state.problem = null }, { Text("Iroh") }, enabled = !state.busy)
             FilterChip(state.ssh, { state.ssh = true; state.problem = null }, { Text("SSH") }, enabled = !state.busy)
@@ -221,29 +232,49 @@ private fun PairHost(state: DirectWorkspace) {
             SshSetup(state)
             return@Column
         }
-        Text("Your computer runs the agents. This phone connects directly to your Jcode daemon over Iroh.", style = MaterialTheme.typography.bodyLarge)
-        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("1   Trust this phone", style = MaterialTheme.typography.titleMedium)
-                Text("Enable Iroh on your computer, then run this command there. It grants this phone access to your sessions and tools.", style = MaterialTheme.typography.bodyMedium)
-                val command = "jcode iroh allow ${state.publicId} android"
-                SelectionContainer { Text(command, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
-                FilledTonalButton(enabled = state.publicId.isNotEmpty(), onClick = {
-                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Jcode pairing", command))
-                    copied = true
-                }) {
-                    ZIcon(ZIcons.Copy, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (copied) "Command copied" else "Copy command")
-                }
+        Text("Your computer", style = MaterialTheme.typography.titleMedium)
+        Text("Paste the output of jcode iroh identity from your computer, or enter the two fields below.",
+            style = MaterialTheme.typography.bodyMedium)
+        OutlinedTextField(state.target, {
+            val parsed = parseHostInput(it)
+            state.target = parsed.target
+            parsed.relay?.let { url -> state.relay = url }
+        }, singleLine = true, enabled = !state.busy, modifier = Modifier.fillMaxWidth(),
+            label = { Text("Endpoint ID or ticket") },
+            trailingIcon = { if (state.target.isNotEmpty()) IconButton(onClick = { state.target = "" }, enabled = !state.busy) { ZIcon(ZIcons.Close, "Clear endpoint") } })
+        OutlinedTextField(state.relay, { state.relay = it }, singleLine = true, enabled = !state.busy, modifier = Modifier.fillMaxWidth(),
+            label = { Text("Iroh relay URL") }, placeholder = { Text("https://relay.example.org") },
+            trailingIcon = { if (state.relay.isNotEmpty()) IconButton(onClick = { state.relay = "" }, enabled = !state.busy) { ZIcon(ZIcons.Close, "Clear relay") } })
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Relay only", style = MaterialTheme.typography.titleSmall)
+                Text(when {
+                    state.relay.contains(".ts.net", true) -> "Turn on Tailscale for a private relay. Keep the full path."
+                    state.relayOnly -> "Use only the HTTPS relay above."
+                    else -> "Allow direct connections. Leave the URL blank for an IP ticket without a relay."
+                }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(state.relayOnly, { state.relayOnly = it }, enabled = !state.busy)
+        }
+        HorizontalDivider()
+        Text("Trust this phone", style = MaterialTheme.typography.titleMedium)
+        Text("Run the command once on your computer to grant owner access. If your relay has an allowlist, add the phone ID there too.",
+            style = MaterialTheme.typography.bodyMedium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(enabled = state.publicId.isNotEmpty(), onClick = {
+                copy("Command", "jcode iroh allow ${state.publicId} android --role owner-device")
+            }) {
+                ZIcon(ZIcons.Copy, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (copied == "Command") "Command copied" else "Copy command")
+            }
+            TextButton(enabled = state.publicId.isNotEmpty(), onClick = { copy("ID", state.publicId) }) {
+                Text(if (copied == "ID") "ID copied" else "Copy phone ID")
             }
         }
-        Text("2   Add your computer", style = MaterialTheme.typography.titleMedium)
-        Text("Run jcode iroh identity on the computer and paste its public endpoint ID or ticket here.", style = MaterialTheme.typography.bodyMedium)
-        OutlinedTextField(state.target, { state.target = it }, singleLine = true, enabled = !state.busy,
-            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), label = { Text("Endpoint ID or ticket") },
-            trailingIcon = { if (state.target.isNotEmpty()) IconButton(onClick = { state.target = "" }, enabled = !state.busy) { ZIcon(ZIcons.Close, "Clear") } })
-        Button(state::connect, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = state.publicId.isNotBlank() && state.target.isNotBlank() && !state.busy) {
+        Button(state::connect, Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            enabled = state.publicId.isNotBlank() && state.target.isNotBlank() &&
+                (!state.relayOnly || state.relay.isNotBlank()) && !state.busy) {
             Text(if (state.busy) "Connecting…" else "Connect")
         }
     }

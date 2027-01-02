@@ -18,7 +18,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import sh.zeron.android.core.CloudStore
 import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
 import uniffi.zeron_core.*
@@ -68,7 +67,7 @@ internal fun RoutingDialog(chat: JcodeChat, idle: Boolean, dismiss: () -> Unit, 
                 }
                 data = withContext(Dispatchers.IO) { chat.accounts() }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { issue = CloudStore.message(e) }
+            catch (e: Exception) { issue = jcodeMessage(e) }
             finally { busy = false }
         }
     }
