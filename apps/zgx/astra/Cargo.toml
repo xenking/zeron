@@ -25,7 +25,7 @@ zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee
 jcode-build-support = { git = "https://github.com/xenking/jcode", rev = "b307b16d5555086dbc62ada7d181a0e91a31f876" }
 jcode-sdk = { git = "https://github.com/xenking/jcode", rev = "b307b16d5555086dbc62ada7d181a0e91a31f876", default-features = false, features = ["iroh", "local-bridge"] }
 jcode-session-types = { git = "https://github.com/xenking/jcode", rev = "b307b16d5555086dbc62ada7d181a0e91a31f876" }
-jcode-desktop-openrig = { git = "https://github.com/xenking/jcode-desktop", rev = "613a7c08ce11e2a0a67d5f1076d44aa51149494f" }
+jcode-desktop-openrig = { git = "https://github.com/xenking/jcode-desktop", rev = "54af84cd46cd13f97eec74d550e15bf3efe0f36d" }
 anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false }

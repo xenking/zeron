@@ -3142,7 +3142,7 @@ dependencies = [
 [[package]]
 name = "jcode-desktop-openrig"
 version = "0.1.0"
-source = "git+https://github.com/xenking/jcode-desktop?rev=613a7c08ce11e2a0a67d5f1076d44aa51149494f#613a7c08ce11e2a0a67d5f1076d44aa51149494f"
+source = "git+https://github.com/xenking/jcode-desktop?rev=54af84cd46cd13f97eec74d550e15bf3efe0f36d#54af84cd46cd13f97eec74d550e15bf3efe0f36d"
 dependencies = [
  "chrono",
  "serde",
