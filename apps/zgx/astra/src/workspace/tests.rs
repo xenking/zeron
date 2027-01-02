@@ -308,6 +308,26 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn stage_preserves_git_line_ending_policy() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-b", "fixture"]);
+    git(root, &["commit", "--allow-empty", "-m", "base"]);
+    let mut panel = owner(root);
+    for (name, mode) in [("normalize", "input"), ("keep", "false")] {
+        git(root, &["config", "core.autocrlf", mode]);
+        fs::write(root.join(name), "sample\r\nline two\r\n").unwrap();
+        git(root, &["add", "--", name]);
+        let index_name = format!(":{name}");
+        let expected = git(root, &["rev-parse", &index_name]);
+        git(root, &["restore", "--staged", "--", name]);
+        ok(&mut panel, "git", "");
+        ok(&mut panel, "stage", name);
+        assert_eq!(git(root, &["rev-parse", &index_name]), expected, "{mode}");
+    }
+}
+
+#[test]
 fn stage_checks_per_checkout_attributes_and_status_never_launches_a_filter() {
     let dir = tempdir().unwrap();
     let root = dir.path();
@@ -337,10 +357,35 @@ fn stage_checks_per_checkout_attributes_and_status_never_launches_a_filter() {
     );
     assert!(!root.join("filter-ran").exists());
     assert_eq!(git(root, &["show", ":report.txt"]), "first");
+    fs::remove_file(root.join(".git/info/attributes")).unwrap();
+    fs::write(root.join("local.rules"), "report.txt filter=fixture\n").unwrap();
+    git(root, &["config", "core.attributesFile", "local.rules"]);
+    ok(&mut panel, "git", "");
+    act(&mut panel, "stage", "report.txt");
+    assert!(
+        panel.view.error.contains("Custom Git attributes"),
+        "{}",
+        panel.view.error
+    );
+    assert_eq!(git(root, &["show", ":report.txt"]), "first");
+    git(root, &["config", "--unset", "core.attributesFile"]);
     fs::write(root.join(".git/info/attributes"), "report.txt -filter\n").unwrap();
     ok(&mut panel, "git", "");
     ok(&mut panel, "stage", "report.txt");
     assert_eq!(git(root, &["show", ":report.txt"]), "updated content");
+    fs::write(
+        root.join(".git/info/attributes"),
+        "report.txt filter=fixture\n",
+    )
+    .unwrap();
+    fs::remove_file(root.join("report.txt")).unwrap();
+    ok(&mut panel, "git", "");
+    ok(&mut panel, "stage", "report.txt");
+    assert_eq!(
+        git(root, &["diff", "--cached", "--name-status"]),
+        "D\treport.txt"
+    );
+    assert!(!root.join("filter-ran").exists());
 }
 
 #[test]

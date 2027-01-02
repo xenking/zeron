@@ -7,7 +7,7 @@ pub const THEMES: &str = include_str!("../../../../apps/zgx/docs/themes.md");
 pub const DIR: &str = "docs";
 pub const README: &str = "README.md";
 
-pub const PLUGINS_SUMMARY: &str = "How to write a Zeron plugin: the manifest and permissions, placing by selector (zeron.place, the stable element names and what each provides), context (zeron.context, need, live; records per grant), actions, tools for agents, commands, services (service.luau run headless on each device, zeron.service(device):call from windows, failure reasons), the loop (create_plugin, edit, plugin_status with snapshot, fix) and three worked examples.";
+pub const PLUGINS_SUMMARY: &str = "How to write a Zeron plugin: the manifest and permissions, placing by selector (zeron.place, the stable element names and what each provides), context (zeron.context, need, live; records per grant), actions, tools for agents, commands, services (service.luau run headless on each device, zeron.service(device):call from windows, failure reasons), the loop (create_plugin, edit, plugin_status, fix) and three worked examples.";
 pub const TEMPLATES_SUMMARY: &str = "How to write a Zeron template: how it's laid over Zeron's own with per-file fallback, the folder map (app.luau, screens/, ds/ tokens and themes), the rules (tokens, concentric corners, data in place, reloads, keeping element names), what's never templated, the loop (create_template, use_template, edit, template_status) and two worked examples.";
 
 pub fn ensure(data_dir: &Path) -> (PathBuf, PathBuf) {
@@ -35,7 +35,7 @@ pub fn themes(data_dir: &Path) -> PathBuf {
 
 pub fn plugin_readme(name: &str, guide: &Path) -> String {
     format!(
-        "# {name}\n\nA Zeron plugin. `init.luau` is its code, `zeron-plugin.json` its manifest (permissions, what it may change, its tools) and `zeron.luau` Zeron's helpers. Zeron re-signs and reloads it each time you save.\n\nHow to write one: {guide}\n\nCheck your work with the `plugin_status` tool (`snapshot: true` for a picture of where it shows), and `describe_elements` for where it can go.\n",
+        "# {name}\n\nA Zeron plugin. `init.luau` is its code, `zeron-plugin.json` its manifest (permissions, what it may change, its tools) and `zeron.luau` Zeron's helpers. Zeron re-signs and reloads it each time you save.\n\nHow to write one: {guide}\n\nCheck permissions, service and agent status with `plugin_status`.\n",
         guide = guide.display()
     )
 }

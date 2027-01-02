@@ -1381,16 +1381,19 @@ local function Composer(): Node
 		for key, value in controls() do props[key] = value end
 		if jcode then
 			local state = ui.shared("astra", {} :: any)
+			local function action()
+				return require("@app/screens/shell/jcode").in_chat(session_id)
+			end
 			return ui.show(function()
 				return state:get().managed == true
 			end, function()
-				return require("@app/screens/chat/managed")(state)
+				return require("@app/screens/chat/managed")(state, action())
 			end, function()
 				return ui.presence(props.composer_key, function(key)
-					if key == "draft" then return ds.Composer(props) end
-					local editing = props.edit_props()
-					editing.on_sizes, editing.snap, editing.send_with = props.on_sizes, props.snap, props.send_with
-					return ds.Composer(editing)
+					local dock = if key == "draft" then table.clone(props) else props.edit_props()
+					dock.on_sizes, dock.snap, dock.send_with = props.on_sizes, props.snap, props.send_with
+					dock.draft_preview = ui.column { w_full = true, action(), dock.draft_preview }
+					return ds.Composer(dock)
 				end)
 			end)
 		end

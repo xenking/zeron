@@ -94,6 +94,9 @@ impl Binding {
             "Checkout changed. Refresh Git before continuing"
         );
         let mut args = match op {
+            "stage" if change.unstaged && change.status.ends_with('D') => {
+                vec!["update-index", "--force-remove", "--"]
+            }
             "stage" if change.unstaged => vec!["add", "--"],
             "unstage" if change.staged && status.head.is_empty() => vec!["rm", "--cached", "--"],
             "unstage" if change.staged => vec!["restore", "--staged", "--"],
@@ -283,6 +286,7 @@ fn run_git(root: &Path, args: &[&str], pinned: Option<File>) -> Result<String> {
     ) {
         // Never launch checkout-defined filters during background status or a preview.
         // Query names only, keeping the directory handle pinned for mutations.
+        let mut rules = FileRules::read()?;
         let keys = execute_git(
             git_command(root, pinned.as_ref())?,
             &[
@@ -290,10 +294,21 @@ fn run_git(root: &Path, args: &[&str], pinned: Option<File>) -> Result<String> {
                 "--null",
                 "--name-only",
                 "--get-regexp",
-                r"^filter\..*\.(clean|smudge|process|required)$",
+                r"^(filter\..*\.(clean|smudge|process|required)|core\.(attributesfile|autocrlf|eol|safecrlf|filemode))$",
             ],
         )?;
         for key in keys.split_terminator('\0') {
+            if key == "core.attributesfile" {
+                ensure!(
+                    args.first() != Some(&"add"),
+                    "Custom Git attributes. Stage this file with Git in your terminal."
+                );
+                continue;
+            }
+            if key.starts_with("core.") {
+                rules.prefer_checkout(key);
+                continue;
+            }
             ensure!(
                 !key.contains(['=', '\n', '\r']),
                 "Unsupported Git filter name"
@@ -305,7 +320,6 @@ fn run_git(root: &Path, args: &[&str], pinned: Option<File>) -> Result<String> {
             };
             command.arg("-c").arg(format!("{key}={value}"));
         }
-        let rules = FileRules::read()?;
         rules.apply(&mut command)?;
         if let ["add", "--", path] = args {
             let mut attrs = git_command(root, pinned.as_ref())?;

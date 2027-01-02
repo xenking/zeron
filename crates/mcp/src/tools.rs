@@ -1238,22 +1238,10 @@ impl Tools {
             WAIT_ON_BACKGROUND => self.wait_on_background(parse(args)?).await,
             plugins::CREATE_PLUGIN => return self.create_plugin(args).await,
             plugins::LIST_PLUGINS => return self.list_plugins().await,
-            plugins::DESCRIBE_ELEMENTS => return self.describe_elements().await,
             plugins::PLUGIN_STATUS => return self.plugin_status(args).await,
             plugins::INSTALL_PLUGIN => return self.install_plugin(args).await,
             plugins::UPDATE_PLUGIN => return self.update_plugin(args).await,
             plugins::EXPORT_PLUGIN => return self.export_plugin(args).await,
-            plugins::LIST_TEMPLATES
-            | plugins::CREATE_TEMPLATE
-            | plugins::USE_TEMPLATE
-            | plugins::TEMPLATE_STATUS
-            | plugins::DELETE_TEMPLATE
-            | plugins::DESCRIBE_APP => {
-                return self.templates(name, args).await;
-            }
-            plugins::EXPORT_TEMPLATE | plugins::IMPORT_TEMPLATE => {
-                return self.template_packages(name, args).await;
-            }
             command if commands::NAMES.contains(&command) => {
                 return self.commands(command, args).await;
             }

@@ -773,7 +773,6 @@ function M.controls(session_id, model_open, slide)
 		on_paste_image = paste_image,
 		dictation = voice,
         draft_preview = ui.column {w_full=true,
-            require("@app/screens/shell/jcode").in_chat(session_id),
 			Delivery.strip {
 				state = desktop, cmd = command, allowed = allowed, interrupt = interrupt,
 				visible = function()

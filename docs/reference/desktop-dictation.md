@@ -32,8 +32,10 @@ Real-model verification is an explicit development check using the `verify` exam
 
 Future mobile implementation is scoped in the [PR #591 handoff](https://github.com/zeronsh/zeron/pull/591#issuecomment-5869764738), including native capture, lifecycle cancellation, mobile inference benchmarks, UTF-16/UTF-8 selection handling and preservation of iOS delivery modes.
 
-See the task evidence under `/Users/gaelcado/zeron/evidence/voice/` for actual runtime transcripts, hardware measurements and native build captures. Standalone synthetic model accuracy is distinct from a live microphone test.
+## Zeron Jcode
 
-## ZGX
-
-ZGX has the same dictation as a feature of the app (`apps/zgx/src/dictation.rs`, `ui/screens/chat/dictation.luau`, Settings → Voice), with the same `zeron-voice` model cache. It runs in the window: the engine has no part in it.
+The native chat uses [voice capture](../../apps/zgx/ui/screens/chat/voice_capture.luau)
+and [voice preview](../../apps/zgx/ui/screens/chat/voice_preview.luau).
+Jcode sends the audio to its configured speech provider. In live mode, it
+starts streaming audio while you record. See the
+[desktop guide](../../apps/zgx/astra/SURFACES.md) for the session controls.

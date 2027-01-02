@@ -455,7 +455,8 @@ function M.in_chat(session)
         local function height()
             local cap=math.max(96,math.floor(((ui.window.size:get() or {}).height or 720)*0.44))
             if name=="Queue" then
-                return math.min(cap,if j().unconfirmed_id or j().rollout then 156 else 82)
+                local force = j().running and table.find(j().capabilities or {}, "force_stop_turn_v1")
+                return math.min(cap,if j().unconfirmed_id or j().rollout or force then 156 else 82)
             end
             if name=="Topics" then return math.min(cap,90+math.max(1,#(j().topics or {}))*70) end
             if name=="Todos" then return math.min(cap,86+math.max(1,#((j().todos or {}).todos or {}))*39) end

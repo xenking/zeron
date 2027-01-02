@@ -39,6 +39,16 @@ class JcodeDraftTest {
         assertTrue(chat.hasUnsentWork)
     }
 
+    @Test fun returnToQueueCanReacquireHeldEditsWithoutOverwritingNewText() {
+        val row = JcodeQueued("a", "original", false, true, 0u)
+        val saved = QueueEdit(row.text, "unfinished")
+        assertEquals("Resume editing", row.editAction(saved))
+        assertEquals("Resume editing", row.editAction(null)) // missed acknowledgement
+        assertEquals("Resume editing", row.copy(editing = false).editAction(saved))
+        assertEquals("Edit message", row.copy(editing = false).editAction(null))
+        assertNull(row.copy(text = "changed elsewhere").editAction(saved))
+    }
+
     @Test fun movingWithinOneLaneKeepsOtherLaneAndHeldMessagesInPlace() {
         val first = JcodeQueued("a", "same", false, false, 0u)
         val steering = first.copy(id = "b", steering = true)

@@ -234,7 +234,10 @@ fn fleet_shows_model_and_session_differences_without_repeating_equal_values() {
 #[test]
 fn snapshot_accounts_for_all_desktop_sections_and_absent_values() {
     let snap = Snapshot::fixture();
-    assert_eq!(snap.sections.len(), 14);
+    assert_eq!(snap.sections.len(), core::SECTIONS.len());
+    for (kind, _) in core::SECTIONS {
+        assert!(snap.sections.iter().any(|s| s.kind == kind));
+    }
     for section in &snap.sections {
         assert!(panel::supported(&format!("{:?}", section.kind)));
     }

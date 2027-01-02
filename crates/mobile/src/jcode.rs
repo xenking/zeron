@@ -699,6 +699,7 @@ struct Feed {
     before: Option<String>,
     retired: HashSet<String>,
     images: HashMap<String, String>,
+    queued_images: HashMap<String, Vec<String>>,
     inputs: HashMap<String, String>,
     rows: Vec<Arc<SessionMessageEntry>>,
     state: JcodeState,
@@ -734,19 +735,35 @@ impl Feed {
         self.state.queued.retain(|q| !self.retired.contains(&q.id));
     }
     fn queue(&mut self, prompts: Vec<api::QueuedPrompt>) {
-        self.state.queued = prompts
-            .into_iter()
-            .filter(|p| !self.retired.contains(&p.client_id))
-            .map(|p| JcodeQueued {
+        // Hold the bytes only until the delivery receipt places the photos
+        // on their actual row. Multiple inputs may share a single receipt.
+        self.queued_images.clear();
+        self.state.queued.clear();
+        for p in prompts {
+            if self.retired.contains(&p.client_id) {
+                continue;
+            }
+            let attachments = (p.images.len() + p.attachments.len()) as u32;
+            if !p.images.is_empty() {
+                self.queued_images.insert(
+                    p.client_id.clone(),
+                    p.images.into_iter().map(|(_, data)| data).collect(),
+                );
+            }
+            self.state.queued.push(JcodeQueued {
                 id: p.client_id,
                 text: p.content,
                 steering: p.mode == api::QueuedPromptMode::Steer,
                 editing: p.editing,
-                attachments: (p.images.len() + p.attachments.len()) as u32,
-            })
-            .collect();
+                attachments,
+            });
+        }
     }
     fn status(&mut self, status: &str) {
+        // A session announcement can replay after the processing snapshot.
+        if status == "attached" {
+            return;
+        }
         self.state.working = matches!(
             status,
             "running"
@@ -947,14 +964,21 @@ impl Feed {
             } => {
                 let role = author.and_then(|a| a.label()).or(display_role);
                 let user = jcode_sdk::transcript::confirms_input(role.as_deref());
+                let live = !snapshot && point != "already_delivered";
+                let mut photos = Vec::new();
                 if user {
+                    for id in &client_ids {
+                        if let Some(images) = self.queued_images.remove(id)
+                            && live
+                        {
+                            photos.extend(images.into_iter().map(|data| self.store_image(data)));
+                        }
+                    }
                     self.retire(client_ids);
                 }
-                if !snapshot
-                    && point != "already_delivered"
-                    && let Some(content) = content
-                {
-                    self.text(user, content, None, false);
+                if live && (content.is_some() || !photos.is_empty()) {
+                    let text = content.unwrap_or_default();
+                    self.text(user, prompt_with_images(&text, &photos), None, false);
                 }
             }
             ApiEvent::TurnStopped {

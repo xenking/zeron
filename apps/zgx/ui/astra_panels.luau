@@ -307,6 +307,13 @@ function M.view(c)
                 Topics=function()return topics(c)end, Results=function()return results(c)end,
                 Swarm=function()return swarm(c)end,Todos=function()return swarm(c)end,
                 Queue=function()
+                    if c.state:get().managed or c.j().read_only then
+                        return line(function()
+                            local n=#c.j().queue
+                            if n==0 then return "No queued messages" end
+                            return if n==1 then "1 queued message" else tostring(n).." queued messages"
+                        end)
+                    end
                     return column(ui.show(function()return c.j().rollout~=nil end,function()
                         return card(line(function()return c.j().rollout or ""end),
                             ui.show(function()return c.j().cancellable_rollout~=nil end,function()
@@ -325,7 +332,7 @@ function M.view(c)
                                 return c.button("Remove from queue",function()c.cmd("remove",{id=c.j().unconfirmed_id})end)
                             end)))
                     end),
-                    ui.show(function()return c.j().running and c.has("force_stop_turn_v1") and not c.state:get().managed end,function()
+                    ui.show(function()return c.j().running and c.has("force_stop_turn_v1") end,function()
                         local stop=ui.use_state("")
                         local function current()
                             local s=c.state:get()

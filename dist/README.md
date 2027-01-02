@@ -1,92 +1,50 @@
 # Packaging
 
-Releases ship the **zgx** desktop app (`apps/zgx`, built with `--features beta`)
-alongside `zeron-engine` built from the same commit (`.github/workflows/release.yml`
-→ `.github/workflows/zgx-build.yml`). Each platform packages `ui/` and
-`plugins-builtin/` beside the binary so templates inherit from Zeron's scripts.
-The engine must be built with `LUAU_CXXFLAGS=-DNDEBUG` (release scripts refuse
-an engine compiled with Luau asserts).
+## Zeron Jcode for macOS and Android
 
-## Linux
+Start on an Apple silicon Mac with Xcode, stable Rust, justrust, Python 3.11+
+and the [desktop prerequisites](../apps/zgx/astra/README.md).
+For a local build, run this command from the repository root.
 
 ```sh
-LUAU_CXXFLAGS=-DNDEBUG cargo build --release --locked -p zeron --bin zeron-engine
-ZGX_VERSION="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')" \
-ZGX_ENGINE="$PWD/target/release/zeron-engine" \
-  scripts/package-linux.sh
+scripts/package-zgx-macos.sh
 ```
 
-Produces `target/package/zeron-<version>-linux-<arch>.tar.gz` containing:
+The last output line gives the path to the ad-hoc signed app under
+`target/astra/build.*/`. Packaging leaves the installed app and profile alone.
+The app connects directly to Jcode. It does not bundle the standalone engine.
 
-- `zeron` — the ZGX desktop app and CLI dispatcher (`zeron headless` and other
-  engine subcommands hand off to `zeron-engine` beside it)
-- `zeron-engine` — the background engine binary
-- `ui/` and `plugins-builtin/` — Zeron's Luau interface and built-in plugins
-- `zeron.desktop` — XDG desktop entry template (`Exec=zeron` for packagers;
-  the installers rewrite `Exec`, `TryExec`, and `Icon` to absolute paths under
-  `~/.zeron/app/current`, since `~/.local/bin` is often not on a desktop
-  session's `PATH`)
-- `zeron.png` — 1024×1024 Zeron app icon (`scripts/make-app-icons.py`)
-- `install.sh` — installs into `~/.zeron/app/<version>` behind a `current`
-  symlink (the curl installer's layout, which the in-app updater manages),
-  links `~/.local/bin/zeron` to it, and writes the desktop entry and icon under
-  `$XDG_DATA_HOME` (default `~/.local/share`). The curl installer does the same
-  from the extracted tarball; `scripts/test-linux-desktop-entry.sh` checks both
-
-Without `ZGX_VERSION` / `ZGX_ENGINE`, `scripts/package-linux.sh` packages the
-standalone `apps/zeron` CLI/engine binaries (`PROFILE=debug` for a fast CI
-smoke package).
-
-## macOS
-
-Requires a macOS host (Apple silicon, macOS 13+ minimum) and **Zig 0.16**
-(`brew install zig@0.16`, for Ghostty terminals in `apps/zgx`):
+For a release, use a clean, reviewed main checkout on the release Mac.
+Build and sign the [arm64 Android APK](../apps/android/README.md) first.
+Set `ANDROID_HOME` to the SDK and `ZERON_ANDROID_APK` to the signed APK.
+Both apps must use the same version and build number. Keep the existing
+Android signing identity and Sparkle key in the release environment.
 
 ```sh
-LUAU_CXXFLAGS=-DNDEBUG cargo build --release --locked -p zeron --bin zeron-engine
-ZGX_VERSION="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')" \
-ZGX_ENGINE="$PWD/target/release/zeron-engine" \
-  scripts/package-zgx-macos.sh
+scripts/release-zgx-macos.sh apps/zgx/astra/RELEASE_NOTES.txt
 ```
 
-Produces, under `target/package-zgx/`:
+Check the extracted bundle, signed appcast, macOS ZIP, optional APK and
+`SHA256SUMS` in the output directory. Run the same command with
+`--publish` to create the GitHub release and make it available to Sparkle.
+The tag is `zeron-jcode-v<version>-<build>`. Never reuse a tag.
 
-- `Zeron.app` — with `Contents/MacOS/zeron` (the ZGX app),
-  `Contents/MacOS/Zeron Engine` (the engine helper), and
-  `Contents/Resources/{ui,plugins-builtin,zeron.icns,Assets.car,licenses}`
-- `zeron-<version>-macos-<arch>.dmg` — distributable disk image
-- `zeron-<version>-macos-<arch>-app.tar.gz` — auto-updater archive
+## Standalone engine
 
-The script runs `scripts/macos-app-icon.sh` (`Assets.car` from
-`dist/macos/Zeron.icon` on Xcode 26+, plus `zeron.icns` from
-`dist/macos/icon-1024.png`), ad-hoc signs by default, and signs/notarizes when
-`CODESIGN_IDENTITY` and `NOTARY_KEY_PATH` / `NOTARY_KEY_ID` / `NOTARY_ISSUER_ID`
-are set.
+The Linux and Windows packaging scripts build `apps/zeron`. They are
+independent of the Jcode app releases.
 
-## Windows
+On Linux, `scripts/package-linux.sh` creates the engine tarball under
+`target/package/`. Set `PROFILE=debug` for a smoke build. The archive
+includes the command, installer, XDG desktop entry and icon.
 
-Requires Inno Setup 6 (`winget install JRSoftware.InnoSetup`):
+On Windows, install Inno Setup 6 and the
+[Windows prerequisites](../docs/reference/windows-development.md).
+Pass the HTTPS releases URL for your distribution.
 
 ```powershell
-$env:LUAU_CXXFLAGS = '-DNDEBUG'
-cargo build --release --locked -p zeron --bin zeron
-$version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
-./scripts/package-windows.ps1 `
-  -ReleasesUrl https://zeron.sh/releases `
-  -ZgxVersion $version `
-  -ZgxEngine "$PWD\target\release\zeron.exe"
+./scripts/package-windows.ps1 -ReleasesUrl https://example.org/releases
 ```
 
-Produces, under `target/package/`:
-
-- `zeron-<version>-windows-<arch>-setup.exe` — the per-user installer built
-  from `dist/windows/zeron.iss` with Inno Setup 6
-- `zeron-<version>-windows-<arch>.zip` — the portable package containing
-  `zeron.exe`, `zeron-update.json`, and `beta\<version>\{ui,plugins-builtin,engine\zeron.exe}`
-- `zeron-<version>-windows-<arch>.exe` — the standalone executable for legacy
-  in-place updaters (on first run it fetches the matching zip to populate its
-  version folder; omitted on beta builds)
-
-Omitting `-ZgxVersion` / `-ZgxEngine` packages the standalone `apps/zeron`
-CLI/engine binary (exercised by Windows CI installer/CLI smoke tests via
-`scripts/test-windows-installer.ps1`).
+The outputs in `target/package/` are a portable ZIP, updater payload and
+per-user installer.

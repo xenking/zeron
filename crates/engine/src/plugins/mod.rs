@@ -696,16 +696,11 @@ pub fn handles(method: &str) -> bool {
             | methods::CHECK_TEMPLATE_UPDATES
             | methods::UPDATE_TEMPLATE
             | methods::DESCRIBE_APP
-            | methods::DESCRIBE_ELEMENTS
             | methods::PLUGIN_STATUS
             | methods::WATCH_THEMES
     ) || lifecycle::handles(method)
         || themes::handles(method)
 }
-
-const STATUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
-
-pub const ELEMENTS_FILE: &str = ".elements.json";
 
 type AccountFn = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 type NotifyFn = Arc<dyn Fn(&str, &str, &str, Option<&str>) -> String + Send + Sync>;
@@ -6238,8 +6233,6 @@ impl Plugins {
                 #[derive(serde::Deserialize)]
                 struct StatusParams {
                     id: String,
-                    #[serde(default)]
-                    snapshot: bool,
                 }
                 let p: StatusParams = parse_params(params)?;
                 self.rescan().await;
@@ -6261,45 +6254,7 @@ impl Plugins {
                 if !agents.is_null() {
                     out["agents"] = agents;
                 }
-                let tool = if p.snapshot { "@snapshot" } else { "@status" };
-                match self
-                    .inner
-                    .tools
-                    .call(&entry.item.id, tool, serde_json::json!({}), None, STATUS_TIMEOUT)
-                    .await
-                {
-                    Ok(window) => {
-                        out["open"] = serde_json::json!(true);
-                        for (k, v) in window.as_object().into_iter().flatten() {
-                            out[k] = v.clone();
-                        }
-                    }
-                    Err(CallError::NotOpen) => {
-                        out["open"] = serde_json::json!(false);
-                        out["note"] = serde_json::json!("Zeron's window isn't open on this device: open it to see where the plugin shows.");
-                    }
-                    Err(CallError::TimedOut) => {
-                        out["open"] = serde_json::json!(true);
-                        out["note"] = serde_json::json!("The window didn't answer in time.");
-                    }
-                    Err(CallError::Failed(why)) => {
-                        out["open"] = serde_json::json!(true);
-                        out["note"] = serde_json::json!(why);
-                    }
-                }
                 RpcReply::value(&out)
-            }
-            methods::DESCRIBE_ELEMENTS => {
-                let path = self.inner.plugins_dir.join(ELEMENTS_FILE);
-                let text = tokio::fs::read_to_string(&path).await.map_err(|_| {
-                    failed("Zeron's window hasn't said where plugins can go yet: open Zeron, then ask again.")
-                })?;
-                let mut map: serde_json::Value = serde_json::from_str(&text)
-                    .map_err(|_| failed("Zeron's map of where plugins can go couldn't be read."))?;
-                let (guide, _) = guides::ensure(&self.inner.data_dir);
-                map["guide"] = serde_json::json!(guide.display().to_string());
-                map["guide_summary"] = serde_json::json!(guides::PLUGINS_SUMMARY);
-                RpcReply::value(&map)
             }
             methods::CHECK_PLUGIN_KEY => {
                 let this = self.clone();

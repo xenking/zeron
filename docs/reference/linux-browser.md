@@ -1,4 +1,8 @@
-# Browser on Linux
+# Browser on Linux (archived)
+
+This document covers the former Linux desktop client. The standalone
+Linux engine has no embedded browser. See the [packaging guide](../../dist/README.md)
+for the current native applications.
 
 The desktop app (`apps/zgx`) renders browser tabs through `zgx-desktop`'s
 `webkitgtk` feature (`ui.webview`), loading system **WebKitGTK 4.1**
@@ -7,7 +11,7 @@ so headless servers and desktops without WebKitGTK still run normally — browse
 tabs show a placeholder when the runtime is absent, and links can still be
 opened externally.
 
-At startup, `apps/zgx/src/main.rs` defaults `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`
+At startup, the former client set `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`
 so offscreen GTK 3 web views return frames through shared memory without
 requiring a GDK GL context.
 
@@ -27,15 +31,3 @@ install the distribution's WebKitGTK 4.1 runtime to enable embedded browser tabs
 
 WebKit itself stays system-managed and receives security updates through the
 distribution.
-
-## Building from source
-
-Development builds on Linux install `libwebkit2gtk-4.1-dev` and
-`libjson-glib-dev` alongside the other desktop build libraries listed in
-[`CONTRIBUTORS.md`](../../CONTRIBUTORS.md).
-
-## Links
-
-HTTP(S) links in chat open new Browser tabs in their conversation's companion
-panel. If the WebKitGTK runtime is unavailable, use **Open in external browser**
-from the link's context menu or the browser toolbar.

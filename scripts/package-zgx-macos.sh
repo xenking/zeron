@@ -31,7 +31,7 @@ contents="$app/Contents"
 res="$contents/Resources"
 mkdir -p "$contents/MacOS" "$res/ui" "$res/Notices"
 install -m 755 "$bin" "$contents/MacOS/Zeron Jcode"
-cp -R ui/{ds,assets,locales,account,screens,templates} "$res/ui/"
+cp -R ui/{ds,assets,locales,account,screens} "$res/ui/"
 # The fork has no upstream updater or its About page.
 rm "$res/ui/screens/settings/about.luau"
 cp ui/{.luaurc,theme.luau,app.luau,astra_panels.luau,astra_workspace.luau,astra_rig.luau} "$res/ui/"

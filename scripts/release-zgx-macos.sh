@@ -95,9 +95,10 @@ if [[ ${2:-} == --publish ]]; then
   if grep -Fxq "refs/tags/$tag" <<< "$tags"; then
     echo "Release tag already exists" >&2; exit 1
   fi
-  latest="$(gh api --paginate --slurp "repos/$repo/releases?per_page=100" --jq '
-    [.[][] | select(.draft==false and .prerelease==false) | .tag_name
-    | capture("^zeron-jcode-v[0-9.]+-(?<build>[0-9]+)$").build | tonumber] | max // 0')"
+  # gh evaluates --jq per page. Use the largest build across every page.
+  latest="$(gh api --paginate "repos/$repo/releases?per_page=100" --jq '
+    [.[] | select(.draft==false and .prerelease==false) | .tag_name
+    | capture("^zeron-jcode-v[0-9.]+-(?<build>[0-9]+)$").build | tonumber] | max // 0' | sort -n | tail -1)"
   [[ "$latest" =~ ^[0-9]+$ && "$build" -gt "$latest" ]] || { echo "Increase the build number" >&2; exit 1; }
   on_main
   gh release create "$tag" -R "$repo" --target "$sha" --latest \

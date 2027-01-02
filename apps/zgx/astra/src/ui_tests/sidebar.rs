@@ -252,6 +252,26 @@ fn managed_chat_uses_its_own_tab_label_without_a_catalog() {
         "here":true,"managed":true,"title":"Review · Lab","name":"This Mac","waiting":0
     }]);
     publish(&mut app, &state);
+    for name in [
+        "Hosts", "Queue", "Results", "Context", "Cache", "Todos", "Topics",
+    ] {
+        app.host
+            .shared("astra.panel", Value::Nil)
+            .set(Value::from(name));
+        app.frames(16);
+        assert_eq!(app.error(), None, "{name}");
+        assert!(app.shown("#session-action"), "{name}");
+        assert!(!app.shown("#jcode-inspector"));
+        assert!(!app.shown(r#"role:button "Park draft text""#));
+        let bounds = app.bounds("#session-action");
+        assert!(
+            bounds.y + bounds.height <= app.bounds("#managed-chat").y + 1.,
+            "{name}"
+        );
+        app.click("#session-action-close");
+        app.frames(10);
+        assert!(!app.shown("#session-action"));
+    }
     let row = r#"#shell-sidebar >> role:button "Review · Lab""#;
     let fallback = r#"#shell-sidebar >> role:button "Agent chat""#;
     assert!(app.find(row).is_some());

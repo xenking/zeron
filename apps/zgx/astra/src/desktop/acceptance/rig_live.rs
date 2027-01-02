@@ -298,7 +298,6 @@ fn isolated_core_fleet_inbox_and_panels() {
         "Connections",
         "System",
         "Config",
-        "Terminals",
     ] {
         show(&mut ui, section);
         if section == "Chat" {

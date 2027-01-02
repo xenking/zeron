@@ -27,6 +27,14 @@ internal fun List<JcodeQueued>.moveEarlier(row: JcodeQueued): List<String>? {
     return map { it.id }.toMutableList().also { java.util.Collections.swap(it, at, previous) }
 }
 
+// An editing flag is not proof that this connection still owns the hold.
+// Reacquire through the server even when only the acknowledgement was lost.
+internal fun JcodeQueued.editAction(saved: QueueEdit?): String? = when {
+    saved != null && saved.original != text -> null
+    editing || saved != null -> "Resume editing"
+    else -> "Edit message"
+}
+
 @Composable
 internal fun JcodeQueue(
     rows: List<JcodeQueued>, draft: JcodeDraft, working: Boolean, enabled: Boolean,
@@ -54,8 +62,9 @@ internal fun JcodeQueue(
             }
             items(ordered, key = { it.id }) { row ->
                 val id = row.id
-                val current = edits[id]
-                val active = editor == id && current != null && id !in lost
+                val action = row.editAction(edits[id])
+                val current = edits[id]?.takeIf { action != null }
+                val active = editor == id && current != null
                 val allowed = enabled && (editor == null || editor in lost)
                 val next = if (row.steering) Delivery.Queue else Delivery.Steer
                 val earlier = rows.moveEarlier(row)
@@ -90,15 +99,15 @@ internal fun JcodeQueue(
                                 }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                             }
                         }
+                        if (earlier != null) IconButton({
+                            perform({ it.reorderQueued(earlier, request()) }, {})
+                        }, enabled = allowed) { ZIcon(ZIcons.ArrowUp, "Move earlier in " + label.label) }
+                        if (action != null) IconButton({ perform({ it.holdQueued(id, request(), true) }, {
+                            edits.putIfAbsent(id, QueueEdit(row.text, row.text))
+                            editor = id
+                        }) }, enabled = allowed) { ZIcon(ZIcons.Rename, action) }
                         if (!row.editing) {
-                            if (earlier != null) IconButton({
-                                perform({ it.reorderQueued(earlier, request()) }, {})
-                            }, enabled = allowed) { ZIcon(ZIcons.ArrowUp, "Move earlier in " + label.label) }
-                            IconButton({ perform({ it.holdQueued(id, request(), true) }, {
-                                edits.putIfAbsent(id, QueueEdit(row.text, row.text))
-                                editor = id
-                            }) }, enabled = allowed && id !in lost) { ZIcon(ZIcons.Rename, "Edit message") }
-                            IconButton({ perform({ it.removeQueued(id, request()) }, { edits.remove(id) }) }, enabled = allowed) {
+                            IconButton({ perform({ it.removeQueued(id, request()) }, {}) }, enabled = allowed) {
                                 ZIcon(ZIcons.Delete, "Remove from queue")
                             }
                             if (working) {

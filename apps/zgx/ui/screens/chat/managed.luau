@@ -3,7 +3,7 @@ local ds = require("@ds")
 local shared = require("@app/screens/chat/shared")
 local roles = require("@app/screens/shell/roles")
 
-return function(state)
+return function(state, action)
 	local function role()
 		local s = state:get()
 		return s.j.online and roles.for_session(s, s.j.session_id) or nil
@@ -51,6 +51,7 @@ return function(state)
 				shared.dock_target:set(size.h)
 			end
 		end,
+		action,
 		ui.show(function() return notice() ~= "" end, function()
 			return ds.Text { notice, tone = "secondary", style = "caption", wrap = true, w_full = true, px = "$space.3" }
 		end),

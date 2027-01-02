@@ -15,6 +15,8 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/ci/check-astra.py
+      - run: python3 apps/zgx/tools/i18n.py check
+      - run: python3 apps/zgx/tools/icon_svgs.py && git diff --exit-code -- apps/zgx/ui/ds/icon_svgs.luau
       - run: python3 -BI apps/zgx/astra/fixtures/test_compare_tabs.py
   client:
     runs-on: macos-26
@@ -74,7 +76,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y librsvg2-bin
-          sdkmanager "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.14206865"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.14206865"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
           rustup target add aarch64-linux-android
           cargo install --locked --path .ci-justrust

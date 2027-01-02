@@ -15,7 +15,6 @@ local sections = {
 	{ value = "Connections", label = "Connections" },
 	{ value = "System", label = "System" },
 	{ value = "Config", label = "Config" },
-	{ value = "Terminals", label = "Terminal views" },
 }
 
 local decision = require("@app/screens/chat/rig_decision")

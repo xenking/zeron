@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parents[2]
 zgx = root / "apps/zgx"
 app = zgx / "astra"
 scripts = root / "scripts"
-pin = "28e5009d4b92efc9b1a52b57bc49d54550345c0a"
+pin = "70a9b0d8d5884709cb121815427010dbe1498d3a"
 failures = []
 
 
@@ -41,7 +41,7 @@ check(pin in transport.read_text() and "ensure_runtime: false" in transport.read
 # silently fall outside the text and upstream-service checks.
 ui = set((zgx / "ui").glob("astra*.luau"))
 ui.update(zgx / "ui" / name for name in ("app.luau", "theme.luau"))
-for directory in ("ds", "account", "screens", "templates"):
+for directory in ("ds", "account", "screens"):
     ui.update((zgx / "ui" / directory).rglob("*.luau"))
 ui.discard(zgx / "ui/screens/settings/about.luau")  # upstream updater, excluded from bundle
 entry = app / "src/main.rs"
