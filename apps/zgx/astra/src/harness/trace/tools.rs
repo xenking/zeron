@@ -90,14 +90,14 @@ pub(super) fn enrich(span: &mut Span, row: &Row, allow_diff: bool) {
     }
     let d = &mut span.detail;
     let closed = !row.live || row.detail["complete"] == true;
-    // Each authorized snapshot replaces the preview. A later row may
-    // withhold a command, file path or the entire payload.
-    *d = Detail {
-        argument_tokens: d.argument_tokens,
-        result_tokens: d.result_tokens,
-        ..Detail::default()
-    };
+    // Only the settled transcript knows which arguments may be retained.
+    // Partial inputs can be withdrawn, including by an inline HTML receipt.
     if closed {
+        *d = Detail {
+            argument_tokens: d.argument_tokens,
+            result_tokens: d.result_tokens,
+            ..Detail::default()
+        };
         span.row_id = Some(row.id.clone());
         let failed = source["is_error"] == true || source["failed"] == true;
         span.status = if failed {
@@ -135,9 +135,6 @@ pub(super) fn enrich(span: &mut Span, row: &Row, allow_diff: bool) {
         .as_u64()
         .or(d.argument_tokens);
     d.result_tokens = row.detail["tokens"]["result"].as_u64().or(d.result_tokens);
-    if !closed && !hidden(row) && !row.detail["ask"].is_object() && span.title != "ask" {
-        input(&source["input"], d);
-    }
     if !closed && span.row_id.is_none() {
         span.row_id = Some(row.id.clone());
     }

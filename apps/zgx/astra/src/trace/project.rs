@@ -35,6 +35,7 @@ pub(super) struct Layout {
     errors_omitted: usize,
     totals: Totals,
     longest: u64,
+    step_row: Option<usize>,
     pub blocker: Option<String>,
     pub skip_ms: Option<u64>,
     count: usize,
@@ -68,7 +69,7 @@ impl Layout {
     pub(super) fn playhead_row(&self) -> Option<usize> {
         self.cut?;
         if self.axis.stepwise {
-            return self.rows.len().checked_sub(1);
+            return self.step_row;
         }
         self.rows
             .iter()
@@ -231,6 +232,7 @@ impl Layout {
             errors,
             errors_omitted,
             longest: 0,
+            step_row: None,
             totals,
             tree: (0..j.len()).map(|_| Tree::default()).collect(),
             positions: HashMap::new(),
@@ -252,6 +254,13 @@ impl Layout {
         };
         order.retain(|&i| layout.frames[i].present && turn != Some(&j.0.spans[i].id));
         layout.organize(state, j, &order);
+        if layout.axis.stepwise && cut.is_some() {
+            // Playback follows native sequence even when the view ranks by duration.
+            layout.step_row = order
+                .iter()
+                .rev()
+                .find_map(|&i| layout.index(&j.0.spans[i].id));
+        }
         for (from, to) in &j.0.aliases {
             if let Some(index) = layout.index(to) {
                 layout.positions.insert(Arc::from(from.as_str()), index);

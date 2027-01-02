@@ -881,3 +881,26 @@ fn slowest_ranks_only_real_steps_and_keeps_the_filter_at_the_top() {
         reset["total"]
     );
 }
+
+#[test]
+fn ranked_stepwise_replay_follows_sequence_instead_of_duration() {
+    let mut j = Journal::new("replay".into(), 1, Coverage::Partial);
+    for i in (1..=12).rev() {
+        assert!(j.upsert(Span {
+            id: format!("tool-{i}"),
+            sequence: Some(i),
+            duration_ms: Some(100 * i),
+            kind: Kind::Tool,
+            status: Status::Succeeded,
+            ..Default::default()
+        }));
+    }
+    let mut s = TraceState::default();
+    command(&mut s, &j, json!({"action":"window","value":0,"limit":3}));
+    command(&mut s, &j, json!({"action":"slowest"}));
+    let view = command(&mut s, &j, json!({"action":"seek","value":10}));
+    assert_eq!(view["replay"]["stepwise"], true);
+    assert_eq!(view["playhead_row"], "tool-10");
+    assert_eq!(view["rows"][0]["id"], "tool-10");
+    assert_eq!(view["offset"], 0);
+}

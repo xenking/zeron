@@ -584,6 +584,48 @@ fn s1_recovery_replaces_obsolete_live_rows_without_duplicate_actions_or_usage() 
 }
 
 #[test]
+fn withdrawn_arguments_never_enter_the_journal_or_frozen_replay() {
+    let _ = exercise(|w| {
+        let turn = begin(w);
+        let name = sdk::api::inline_html::NAME;
+        event(w, json!({"ev":"tool_start","call_id":"card","name":name}));
+        event(
+            w,
+            json!({"ev":"tool_input_delta","call_id":"card",
+            "delta":r#"{"command":"fixture-private","path":"fixture-private","description":"fixture-private"}"#}),
+        );
+        let id = key("call", &turn, "card");
+        let mut state = TraceState::default();
+        state.open_turn(&w.view.trace, &turn);
+        assert!(state.action(&w.view.trace, &json!({"action":"select","id":id})));
+        assert!(
+            !state
+                .project(&w.view.trace)
+                .to_string()
+                .contains("fixture-private")
+        );
+        assert!(state.action(&w.view.trace, &json!({"action":"play"})));
+        event(
+            w,
+            json!({"ev":"tool_done","call_id":"card","name":name,"output":"Receipt"}),
+        );
+        assert!(
+            !state
+                .project(&w.view.trace)
+                .to_string()
+                .contains("fixture-private")
+        );
+        assert!(state.action(&w.view.trace, &json!({"action":"live"})));
+        let j = &w.view.trace;
+        let span = j.span(&id).unwrap();
+        assert!(span.detail.input.is_none() && span.detail.command.is_none());
+        assert!(span.detail.description.is_none() && span.detail.files.is_empty());
+        assert!(state.action(j, &json!({"action":"search","value":"fixture-private"})));
+        assert_eq!(state.project(j)["matches"], 0);
+    });
+}
+
+#[test]
 fn r1_private_memory_never_enters_a_tool_preview_or_search() {
     let requests = exercise(|w| {
         let turn = begin(w);
