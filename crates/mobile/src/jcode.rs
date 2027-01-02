@@ -282,6 +282,7 @@ pub struct JcodeState {
     error: Option<String>,
     empty: bool,
     has_earlier: bool,
+    model_revision: i64,
 }
 #[derive(uniffi::Record)]
 pub struct JcodeModels {
@@ -962,6 +963,15 @@ impl Feed {
     }
     fn event(&mut self, event: ApiEvent, snapshot: bool) {
         match event {
+            // The stream is scoped to this chat. Invalidate the same snapshot
+            // used by the composer and picker, without reloading for each poll
+            // or for the Models and RuntimeInfo replies to that reload.
+            ApiEvent::ModelInfo { .. }
+            | ApiEvent::ModelSwitch {
+                state: api::ModelSwitchState::Applied,
+                ..
+            }
+            | ApiEvent::SpeedModeChanged { .. } => self.state.model_revision += 1,
             ApiEvent::SessionRenamed {
                 display_title,
                 title,

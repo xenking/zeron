@@ -274,21 +274,14 @@ impl Worker {
         })
     }
 
-    pub(super) fn history(&mut self, earlier: bool) -> Result {
+    fn history_page(
+        &mut self,
+        cursor: Option<String>,
+        preceding: &mut Vec<ApiEvent>,
+    ) -> Result<(Vec<Row>, Option<String>)> {
         let id = self.id()?.to_owned();
-        let mut preceding = Vec::new();
         let mut metadata = Vec::new();
         let (messages, images, before) = if self.client.supports("bounded_history_v1") {
-            let cursor = if earlier {
-                Some(
-                    self.session
-                        .before
-                        .clone()
-                        .ok_or("Beginning of conversation")?,
-                )
-            } else {
-                None
-            };
             let page = if self.view.clean {
                 self.client.get_clean_history_page(&id, cursor.clone())
             } else if self
@@ -305,20 +298,9 @@ impl Worker {
                 self.client.get_history_page(&id, cursor.clone())
             }
             .map_err(reason)?;
-            if earlier && let Some(previous) = cursor {
-                self.session.cursor_history.insert(previous);
-                if page
-                    .before
-                    .as_ref()
-                    .is_some_and(|v| self.session.cursor_history.contains(v))
-                {
-                    self.view.trace.gap("Repeated history cursor");
-                    return Err("Invalid repeated history cursor".into());
-                }
-            }
             (page.messages, page.images, page.before)
         } else {
-            if earlier {
+            if cursor.is_some() {
                 return Err("This bridge does not support history pages".into());
             }
             if self.session.resume.is_some() {
@@ -332,7 +314,7 @@ impl Worker {
                     .ok_or("Missing event stream")?
                     .history_snapshot(&self.client, &id)
                     .map_err(reason)?;
-                preceding = snapshot.preceding;
+                *preceding = snapshot.preceding;
                 (snapshot.messages, snapshot.images, None)
             }
         };
@@ -341,7 +323,6 @@ impl Worker {
         // and before a user row may be relabelled as an agent or coordinator.
         let (attached, mut boundaries) =
             history_images::by_row(&messages, if self.private { vec![] } else { images });
-        let mut unique = HashSet::new();
         let mut metadata = metadata.into_iter();
         let mut rows = Vec::with_capacity(messages.len() + boundaries.len());
         let mut boundary = |index, rows: &mut Vec<Row>| {
@@ -359,17 +340,76 @@ impl Worker {
             rows.push(row);
         }
         boundary(end, &mut rows);
+        Ok((rows, before))
+    }
+
+    pub(super) fn history(&mut self, earlier: bool) -> Result {
+        let cursor = if earlier {
+            Some(
+                self.session
+                    .before
+                    .clone()
+                    .ok_or("Beginning of conversation")?,
+            )
+        } else {
+            None
+        };
+        let mut preceding = Vec::new();
+        let (mut rows, mut before) = self.history_page(cursor.clone(), &mut preceding)?;
+        let mut unique = HashSet::new();
         rows.retain(|r| unique.insert(r.id.clone()));
-        if earlier {
+        if let Some(previous) = cursor {
+            if before
+                .as_ref()
+                .is_some_and(|v| *v == previous || self.session.cursor_history.contains(v))
+            {
+                self.view.trace.gap("Repeated history cursor");
+                return Err("Invalid repeated history cursor".into());
+            }
+            self.session.cursor_history.insert(previous);
             let known: HashSet<&str> = self.view.rows.iter().map(|r| r.id.as_str()).collect();
             rows.retain(|r| !known.contains(r.id.as_str()));
             rows.append(&mut self.view.rows);
         } else {
-            self.session.cursor_history.clear();
+            // A tail refresh replaces only the overlapping part of a reader's
+            // loaded history. A long turn may span multiple bounded pages.
+            let mut prefix = None;
+            if !self.session.cursor_history.is_empty() && self.client.supports("history_row_ids") {
+                let mut seen = HashSet::new();
+                while let Some(next) = before.as_ref() {
+                    if let Some(index) = self
+                        .view
+                        .rows
+                        .iter()
+                        .position(|r| !r.live && unique.contains(&r.id))
+                    {
+                        prefix = Some(index);
+                        before = self.session.before.clone();
+                        break;
+                    }
+                    // Never publish a gap, or follow an invalid cursor forever.
+                    if seen.len() >= 32 || !seen.insert(next.clone()) {
+                        return Err("Could not join the latest messages to earlier history".into());
+                    }
+                    let (mut older, cursor) = self.history_page(before, &mut preceding)?;
+                    older.retain(|r| unique.insert(r.id.clone()));
+                    older.append(&mut rows);
+                    rows = older;
+                    before = cursor;
+                }
+            }
+            if prefix.is_none() {
+                self.session.cursor_history.clear();
+            }
             for event in preceding {
                 self.event(event);
             }
             carry_observations(&self.view.rows, &mut rows);
+            let mut older: Vec<Row> = self.view.rows[..prefix.unwrap_or_default()]
+                .iter()
+                .filter(|r| !r.live)
+                .cloned()
+                .collect();
             let mut live: Vec<Row> = self
                 .view
                 .rows
@@ -393,6 +433,10 @@ impl Worker {
             live.drain(..overlap);
             if self.view.running || self.session.sending.is_some() || rows.is_empty() {
                 rows.append(&mut live);
+            }
+            if !older.is_empty() {
+                older.append(&mut rows);
+                rows = older;
             }
         }
         // A stored result and a replayed stream can overlap away from the

@@ -51,7 +51,9 @@ internal fun ColumnScope.JcodeConversation(
     var failed by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf(false) }
-    var models by remember { mutableStateOf<JcodeModels?>(null) }
+    var models by remember(chat) { mutableStateOf<JcodeModels?>(null) }
+    var reloadModels by remember(chat) { mutableIntStateOf(0) }
+    var modelError by remember(chat) { mutableStateOf<String?>(null) }
     var changes by remember { mutableStateOf(false) }
     var accounts by remember { mutableStateOf(false) }
     var document by remember { mutableStateOf<JcodeFile?>(null) }
@@ -100,11 +102,15 @@ internal fun ColumnScope.JcodeConversation(
             withContext(NonCancellable + Dispatchers.IO) { opened?.close() }
         }
     }
-    LaunchedEffect(chat) {
+    LaunchedEffect(chat, live?.modelRevision ?: 0L, reloadModels) {
         val connection = chat ?: return@LaunchedEffect
+        modelError = null
         try { models = withContext(Dispatchers.IO) { connection.models() } }
         catch (e: CancellationException) { throw e }
-        catch (_: Exception) { models = null } // Catalog is optional on older hosts.
+        catch (e: Exception) {
+            models = null
+            modelError = CloudStore.message(e)
+        }
     }
     fun <T> perform(action: (JcodeChat) -> T, done: (T) -> Unit = {}) {
         val connection = chat ?: return
@@ -259,7 +265,7 @@ internal fun ColumnScope.JcodeConversation(
                         if (models?.efforts.orEmpty().isNotEmpty()) DropdownMenuItem({ Text("Reasoning effort") }, { actions = false; picker = Picker.Effort }, leadingIcon = { ZIcon(ZIcons.Effort, null) })
                     }
                 }
-                TextButton({ picker = Picker.Models }, Modifier.weight(1f), enabled = enabled) {
+                TextButton({ reloadModels++; picker = Picker.Models }, Modifier.weight(1f), enabled = enabled) {
                     Text(listOfNotNull(models?.current ?: "Model", models?.effort, models?.speed?.takeIf { it.isNotBlank() && it != "Standard" }).joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     ZIcon(ZIcons.ChevronDown, null, Modifier.size(16.dp))
                 }
@@ -279,16 +285,16 @@ internal fun ColumnScope.JcodeConversation(
     val connection = chat
     if (connection != null) {
         if (changes) ProjectChanges(connection) { changes = false }
-        if (accounts) RoutingDialog(connection, !working && enabled, { accounts = false }) { models = it }
+        if (accounts) RoutingDialog(connection, !working && enabled, { accounts = false }) { reloadModels++ }
         document?.let { file -> ProjectDocument(connection, file, state) { document = null } }
     }
     if (connection != null) picker?.let { kind ->
-        SelectionDialog(kind, connection, models, { picker = null }) { name ->
+        SelectionDialog(kind, connection, models, modelError, { picker = null }) { name ->
             picker = null
             when (kind) {
-                Picker.Models -> perform({ it.model(name); it.models() }) { models = it }
-                Picker.Effort -> perform({ it.effort(name); it.models() }) { models = it }
-                Picker.Speed -> perform({ it.speed(name); it.models() }) { models = it }
+                Picker.Models -> perform({ it.model(name) }) { reloadModels++ }
+                Picker.Effort -> perform({ it.effort(name) }) { reloadModels++ }
+                Picker.Speed -> perform({ it.speed(name) }) { reloadModels++ }
                 Picker.Skills -> state.skill = name
                 Picker.Files -> perform({ it.projectFile(name) }) { document = it }
             }
@@ -303,30 +309,32 @@ internal fun ColumnScope.JcodeConversation(
 }
 
 @Composable
-private fun SelectionDialog(kind: Picker, chat: JcodeChat, models: JcodeModels?, dismiss: () -> Unit, choose: (String) -> Unit) {
+private fun SelectionDialog(kind: Picker, chat: JcodeChat, models: JcodeModels?, modelError: String?, dismiss: () -> Unit, choose: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     var skills by remember { mutableStateOf<Map<String, JcodeSkill>>(emptyMap()) }
-    var rows by remember { mutableStateOf<List<String>?>(null) }
-    var problem by remember { mutableStateOf<String?>(null) }
+    var fetched by remember { mutableStateOf<List<String>?>(null) }
+    var failure by remember { mutableStateOf<String?>(null) }
     val remote = if (kind == Picker.Files) query else ""
-    LaunchedEffect(remote) {
-        rows = null
-        problem = null
+    val needsHost = kind == Picker.Files || kind == Picker.Skills
+    if (needsHost) LaunchedEffect(chat, kind, remote) {
+        fetched = null
+        failure = null
         if (remote.isNotEmpty()) delay(250)
         try {
-            val catalog = if (kind == Picker.Skills) withContext(Dispatchers.IO) { chat.skills() } else emptyList()
-            skills = catalog.associateBy { it.name }
-            rows = withContext(Dispatchers.IO) {
-                when (kind) {
-                    Picker.Models -> chat.models().names
-                    Picker.Files -> chat.files(remote)
-                    Picker.Skills -> catalog.map { it.name }
-                    Picker.Effort -> models?.efforts.orEmpty()
-                    Picker.Speed -> models?.speeds.orEmpty()
-                }
-            }
+            fetched = if (kind == Picker.Skills) {
+                val catalog = withContext(Dispatchers.IO) { chat.skills() }
+                skills = catalog.associateBy { it.name }
+                catalog.map { it.name }
+            } else withContext(Dispatchers.IO) { chat.files(remote) }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { problem = CloudStore.message(e) }
+        catch (e: Exception) { failure = CloudStore.message(e) }
+    }
+    val problem = if (needsHost) failure else modelError
+    val rows = when (kind) {
+        Picker.Models -> models?.names
+        Picker.Effort -> models?.efforts
+        Picker.Speed -> models?.speeds
+        Picker.Files, Picker.Skills -> fetched
     }
     AlertDialog(onDismissRequest = dismiss, title = { Text(kind.heading) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

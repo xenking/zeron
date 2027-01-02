@@ -50,7 +50,7 @@ private fun LimitMeter(limit: JcodeLimit) {
 }
 
 @Composable
-internal fun RoutingDialog(chat: JcodeChat, idle: Boolean, dismiss: () -> Unit, updated: (JcodeModels) -> Unit) {
+internal fun RoutingDialog(chat: JcodeChat, idle: Boolean, dismiss: () -> Unit, updated: () -> Unit) {
     var data by remember { mutableStateOf<JcodeRouting?>(null) }
     var issue by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -64,7 +64,7 @@ internal fun RoutingDialog(chat: JcodeChat, idle: Boolean, dismiss: () -> Unit, 
             try {
                 if (change != null) {
                     withContext(Dispatchers.IO) { change() }
-                    updated(withContext(Dispatchers.IO) { chat.models() })
+                    updated()
                 }
                 data = withContext(Dispatchers.IO) { chat.accounts() }
             } catch (e: CancellationException) { throw e }

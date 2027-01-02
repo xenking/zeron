@@ -183,12 +183,55 @@ fn long_clean_full_history_overlaps_unicode_and_authors_survive_stream_replay() 
             );
             assert_eq!(answer.as_bytes(), last.text.as_bytes());
             w.history(false).unwrap();
+            assert_eq!(w.view.rows.len(), 402);
+            assert!(!w.view.earlier);
             assert_eq!(
                 w.view.rows.iter().filter(|r| r.text == last.text).count(),
                 1
             );
             assert_eq!(w.view.rows.last().unwrap().id, last.id);
         });
+    }
+}
+
+#[test]
+fn refreshing_a_later_turn_keeps_the_readers_page_and_next_cursor() {
+    for clean in [false, true] {
+        for appended in [4, 145] {
+            let mut tail = 402;
+            let latest = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(tail));
+            let incoming = latest.clone();
+            exercise_pages(
+                false,
+                move |req| {
+                    let mut req = req.clone();
+                    if req["before"].is_null() {
+                        req["before"] = json!(incoming.load(Ordering::SeqCst).to_string());
+                    }
+                    page(&req)
+                },
+                |w| {
+                    w.view.clean = clean;
+                    w.history(false).unwrap();
+                    w.history(true).unwrap();
+                    let oldest = w.view.rows[0].id.clone();
+                    let cursor = w.session.before.clone();
+                    tail += appended;
+                    latest.store(tail, Ordering::SeqCst);
+                    w.history(false).unwrap();
+                    assert_eq!(w.view.rows[0].id, oldest);
+                    assert_eq!(w.session.before, cursor);
+                    while w.view.earlier {
+                        w.history(true).unwrap();
+                    }
+                    let expected = (0..tail)
+                        .filter(|i| !clean || i % 3 != 0)
+                        .map(|i| format!("s:{i}"))
+                        .collect::<Vec<_>>();
+                    assert!(w.view.rows.iter().map(|r| &r.id).eq(expected.iter()));
+                },
+            );
+        }
     }
 }
 
