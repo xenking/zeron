@@ -257,14 +257,18 @@ local function lanes(c)
 		local maximum=(m.limit or 1)*height
 		return if (m.replay or {}).active then maximum else math.min(maximum,top(m.total or 0))
 	end
+	-- The replay spacer after the last step is part of the scroll range.
+	local function maxScroll()
+		return math.max(0,top(count())-viewportHeight())
+	end
 	local function page(delta)
 		local m = c.data()
-		local n = math.max(0, (m.total or 0) + (m.padding or 0) - (m.limit or 1))
+		local n = math.max(0, count() - (m.limit or 1))
 		local first=m.offset or 0
 		local nextPage=math.clamp(first+delta,0,n)
 		if nextPage==first then
 			-- An open result can extend past the final logical page.
-			scroll:set(if delta>0 then math.max(0,top(m.total or 0)-viewportHeight()) else 0)
+			scroll:set(if delta>0 then maxScroll() else 0)
 		else
 			c.send("window",nil,nextPage)
 		end
@@ -301,7 +305,7 @@ local function lanes(c)
 			S.caption(function() return S.timing(item()) end),
 		}
 	end
-	local applied, requested, restoring, previous, followed, lastFocus
+	local applied, requested, restoring, previous, followed, lastFocus, wasPlaying
 	local chosen,chosenLimit
 	local function listKey(m)
 		return table.concat({m.query or "",m.filter or "",m.status_filter or "",m.host or "",m.actor or "",tostring(m.ranked)},"\0")
@@ -319,10 +323,10 @@ local function lanes(c)
 		-- A wheel request only changes the slice and keeps its pixel offset.
 		local replay=m.replay or {}
 		local playhead=m.playhead_index
-		local target=if playhead then math.max(0,top(playhead)-(viewportHeight()-height)/2) else nil
-		local centered=followed and (y==followed or restoring==followed) and chosen==m.selected
-		local follow=target and (replay.focus~=lastFocus or (target~=followed and (replay.playing or centered)))
-		lastFocus,followed=replay.focus,target
+		local target=if playhead then math.clamp(top(playhead)-(viewportHeight()-height)/2,0,maxScroll()) else nil
+		local centered=followed and (math.abs(y-followed)<1 or restoring==followed) and chosen==m.selected
+		local follow=target and (replay.focus~=lastFocus or (target~=followed and (replay.playing or wasPlaying or centered)))
+		lastFocus,followed,wasPlaying=replay.focus,target,replay.playing
 		if follow or replay.playing then chosen,chosenLimit=m.selected,m.limit end
 		if first ~= applied or follow then
 			applied = first

@@ -448,6 +448,27 @@ fn paused_seek_accounts_for_the_inline_result_then_allows_manual_scrolling() {
 }
 
 #[test]
+fn replay_next_at_the_last_row_cannot_page_backwards() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut w = long_timeline(tmp.path());
+    w.desk
+        .borrow_mut()
+        .trace_action(&json!({"action":"seek","value":12_000_000}))
+        .unwrap();
+    let step = frame(&mut w);
+    assert_eq!(step["data"]["playhead_row"], "op-179");
+    let before = w.app.bounds("#trace-bar-op-179").y;
+    for _ in 0..2 {
+        click(&mut w, "#trace-page-down");
+        let after = w.app.bounds("#trace-bar-op-179").y;
+        assert!(
+            (before - after).abs() < 1.,
+            "last row moved from {before} to {after}"
+        );
+    }
+}
+
+#[test]
 fn timeline_transport_keeps_playhead_centered_and_details_can_close() {
     let tmp = tempfile::tempdir().unwrap();
     let mut w = long_timeline(tmp.path());
