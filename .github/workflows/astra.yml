@@ -15,6 +15,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/ci/check-astra.py
+      - run: python3 -BI apps/zgx/astra/fixtures/test_compare_tabs.py
   client:
     runs-on: macos-26
     timeout-minutes: 180

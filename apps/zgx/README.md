@@ -1,3 +1,5 @@
+> Build the native Jcode client from [astra](astra/README.md). The original Zeron host was retired from this fork. The following upstream notes remain as reference for the shared Luau and design system.
+
 > **Zeron Jcode macOS fork** · [Build, test and connect](astra/README.md). This branch uses the native Zeron interface with Jcode Server and OpenRig. The upstream documentation below describes the original product.
 
 # Zeron in zgx
