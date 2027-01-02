@@ -179,14 +179,20 @@ mod tests {
             assert!(state.action(j, &json!({"action":"live"})));
             let bookmark = state.bookmark();
             w.history(false).unwrap();
-            w.history(true).unwrap();
+            // Refresh retains the loaded prompt and its exhausted cursor.
+            assert_eq!(w.view.trace.len(), 3);
+            assert_eq!(w.history(true).unwrap_err(), "Beginning of conversation");
             let mut restarted = TraceState::default();
             restarted.restore(&bookmark);
             let restored = restarted.project(&w.view.trace);
             assert_eq!(restored["detail"], ui["detail"]);
             assert_eq!(restored["totals"], ui["totals"]);
         });
-        assert_eq!(requests.len(), 5);
+        assert_eq!(requests.len(), 4);
+        assert_eq!(
+            requests.iter().filter(|r| r["before"] == "older").count(),
+            1
+        );
         assert!(
             requests
                 .iter()
