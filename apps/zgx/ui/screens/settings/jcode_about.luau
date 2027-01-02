@@ -182,27 +182,7 @@ local function view()
 		ds.Settings.Section { title = "Server compatibility", ds.Settings.Group { connection(), server_status() } },
 		ds.Settings.Section { title = "Release notes",
 			ds.Settings.Group {
-				ds.Settings.Row {
-					label = "0.8.3",
-					description = "Check for signed desktop updates. Start a chat in a project and review changes before sending your first message.",
-				},
-				ds.Settings.Row {
-					label = "0.8.2",
-					description = "Edit files and stage changes in each chat on a trusted Jcode host.\n"
-						.. "Send attachments to a paired OpenRig agent.",
-				},
-				ds.Settings.Row {
-					label = "0.8.1",
-					description = "Let an agent show menus and panels, then review any settings changes.\n"
-						.. "Try the Ristretto dark theme and new math fonts.\n"
-						.. "Pin HTML previews and keep edits when reports update.\n"
-						.. "Choose subscription dictation in Voice and retry failed recordings.",
-				},
-				ds.Settings.Row {
-					label = "0.8.0",
-					description = "Share tabs, split layouts and drafts across devices on the same Jcode server.\n"
-						.. "Idle chats release resources and reconnect when work resumes.",
-				},
+				ds.Settings.Row { label = build.version, description = build.notes },
 			},
 		},
 	}

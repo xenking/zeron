@@ -401,11 +401,10 @@ pub fn settings(
     backend: Option<String>,
     expected: Option<String>,
 ) -> std::result::Result<Settings, String> {
-    use jcode_base::config::Config;
     use std::io::{Read, Write};
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let load = || -> Result<Settings> {
-        let path = Config::path().context("No Jcode home")?;
+        let path = jcode_storage::jcode_dir()?.join("config.toml");
         let dir = path.parent().context("No Jcode home")?;
         let owner = rustix::process::geteuid().as_raw();
         let meta = dir.symlink_metadata()?;
@@ -455,7 +454,6 @@ pub fn settings(
             } else {
                 temp.persist(&path)?;
             }
-            Config::invalidate_cache();
             current = next;
         }
         Ok(Settings {

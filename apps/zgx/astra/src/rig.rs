@@ -167,7 +167,7 @@ impl Seat {
     }
 
     fn check(&self, base: &str) -> Result<(), String> {
-        let mut fleet = core::fetch_inventory(base, false).fleet;
+        let mut fleet = core::fetch_section(base, SectionKind::Fleet).fleet;
         managed::resolve_executors(&mut fleet);
         if Self::resolve(&fleet, &self.target, &self.native).as_ref() != Some(self) {
             return Err("The seat changed or disconnected. Reopen Fleet.".into());
@@ -306,7 +306,7 @@ impl Operation {
                 }
             }
             Self::Relay { host, recipient } => {
-                let fleet = core::fetch_inventory(base, false).fleet;
+                let fleet = core::fetch_section(base, SectionKind::Fleet).fleet;
                 let still_offered=chat::roster(&fleet).zip(&fleet.hosts).any(|(roster,h)|{
                     h.self_host_id.as_ref()==Some(&host)&&h.error.is_none()&&roster.seats.into_iter().any(|s|
                         matches!(s.access,chat::Access::Relay{recipient:current,..} if current==recipient))
@@ -455,9 +455,14 @@ fn inventory_state(
     InventoryState::Complete
 }
 
+fn unique<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+    let item = items.next()?;
+    items.next().is_none().then_some(item)
+}
+
 #[derive(Default)]
 struct Page {
-    trace_index: trace::Index,
+    trace_index: Arc<trace::Index>,
     routes: Arc<[Executor]>,
     rows: Vec<Row>,
     actions: BTreeMap<String, Operation>,
@@ -554,6 +559,7 @@ enum FleetFocus {
 }
 
 pub struct Rig {
+    trace_index: Arc<trace::Index>,
     routes: Arc<[Executor]>,
     base: Option<String>,
     require_core: bool,
@@ -620,6 +626,7 @@ impl Rig {
     fn init(base: Option<String>) -> Self {
         Self {
             base,
+            trace_index: Arc::default(),
             routes: Arc::default(),
             require_core: true,
             checked: BTreeMap::new(),
@@ -794,6 +801,7 @@ impl Rig {
     pub fn show_for(&mut self, section: &str, seat: Option<(String, String)>) {
         self.workflow = None;
         self.trace_focus = None;
+        self.trace_index = Arc::default();
         self.focus = seat
             .filter(|_| section == "Fleet")
             .map(|(host, session)| FleetFocus::Chat(host, session));
@@ -864,8 +872,15 @@ impl Rig {
         self.view.inspecting = matches!(self.detail, Detail::Work(_) | Detail::Preview(..));
         let detail = self.detail.clone();
         let routes = self.routes.clone();
+        // Refresh trace shortcuts less often than the active view. A new
+        // destination or explicit refresh always gets its own lookup.
+        let index = if busy {
+            Arc::default()
+        } else {
+            self.trace_index.clone()
+        };
         self.start(busy, false, move |base, _| {
-            Reply::Page(panel::load(&base, &section, &detail, routes))
+            Reply::Page(panel::load(&base, &section, &detail, routes, index))
         });
     }
 
@@ -985,6 +1000,7 @@ impl Rig {
     }
 
     fn replace(&mut self, mut page: Page) -> bool {
+        self.trace_index = page.trace_index;
         let count = self.managed.len() + self.local_managed.len();
         self.managed.append(&mut page.managed);
         self.local_managed.append(&mut page.local_managed);

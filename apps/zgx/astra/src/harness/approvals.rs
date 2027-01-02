@@ -140,7 +140,11 @@ impl Worker {
             return Err("Worker budget reply did not match the attached session".into());
         }
         self.view.worker_budget = result.data["budget"].clone();
-        self.view.worker_notice = Some(result.message);
+        self.view.worker_notice = if self.view.worker_budget.is_null() {
+            Some("No worker budget is active in this chat.".into())
+        } else {
+            change.map(|_| result.message)
+        };
         Ok(())
     }
 

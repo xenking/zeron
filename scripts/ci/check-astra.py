@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parents[2]
 zgx = root / "apps/zgx"
 app = zgx / "astra"
 scripts = root / "scripts"
-pin = "bbb67e40c32e1977850ed002afa319ae2eaf0805"
+pin = "28e5009d4b92efc9b1a52b57bc49d54550345c0a"
 failures = []
 
 
@@ -18,7 +18,7 @@ def check(ok, path, what):
         failures.append(f"{path.relative_to(root)}: {what}")
 
 
-pins = ("jcode-sdk", "jcode-build-support", "jcode-base", "jcode-applet-types", "jcode-session-types")
+pins = ("jcode-sdk", "jcode-build-support", "jcode-provider-core", "jcode-logging", "jcode-storage", "jcode-applet-types", "jcode-session-types")
 manifest = app / "Cargo.toml"
 deps = tomllib.loads(manifest.read_text())["dependencies"]
 for crate in pins:
@@ -32,7 +32,7 @@ for crate in pins:
     resolved = [p.get("source", "") for p in packages if p["name"] == crate]
     check(len(resolved) == 1 and resolved[0].endswith("#" + pin),
           lock, f"Incorrect pin for {crate}")
-check(not any(p["name"].startswith(("zeron-", "sentry")) for p in packages),
+check(not any(p["name"] == "jcode-base" or p["name"].startswith(("zeron-", "sentry")) for p in packages),
       lock, "Unexpected runtime dependency")
 transport = app / "src/harness/transport.rs"
 check(pin in transport.read_text() and "ensure_runtime: false" in transport.read_text(),

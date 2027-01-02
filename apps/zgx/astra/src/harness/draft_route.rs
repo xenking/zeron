@@ -11,7 +11,7 @@ fn efforts(route: &sdk::ModelRouteInfo) -> Vec<String> {
             .filter(|(prefix, _)| !prefix.contains('/'))
             .map_or(route.model.as_str(), |(_, name)| name);
         let model = model.split('@').next().unwrap_or(model);
-        jcode_base::provider::inferred_reasoning_efforts(Some(&route.provider), Some(model))
+        jcode_provider_core::inferred_reasoning_efforts(Some(&route.provider), Some(model))
             .into_iter()
             .map(str::to_owned)
             .collect()
@@ -370,7 +370,7 @@ impl View {
 // use. An offer is still required. ChatGPT needs verified availability.
 fn probes(r: &sdk::ModelRouteInfo) -> &'static [api::SpeedMode] {
     use api::SpeedMode::*;
-    use jcode_base::provider::ModelRouteApiMethod as Method;
+    use jcode_provider_core::ModelRouteApiMethod as Method;
     match Method::parse(&r.api_method) {
         Method::OpenAIApiKey if r.provider.eq_ignore_ascii_case("openai") => &[Fast, Ultrafast],
         Method::ClaudeOAuth | Method::AnthropicApiKey

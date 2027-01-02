@@ -47,8 +47,16 @@ and a picture, open the image, then disconnect. Reopen the same chat through
 the other transport and compare the history. Switch between the two chats
 and verify that drafts and messages remain separate. Open a file from the
 project. Exercise the queue and decisions against a host that supports them.
-The direct client does not run a daemon on the phone. Full terminal, Git,
-OpenRig and applet interfaces still require Desktop.
+Try a diff, stage and unstage a file, edit a text file and attempt to save after a
+concurrent change. Verify the phone preserves both versions. Check provider limits,
+model choices and skills against the same host in Desktop. Only a verified owner
+connection can use workspace features enabled by the host.
+
+The phone runs a native client. Commands, Git and model calls execute on the host.
+Use Desktop for the terminal, branch switching, OpenRig, applets and owner-only
+approvals. A debug install and a distribution APK have different signing keys.
+Keep any unsent drafts before replacing a debug install. Pair the device again
+after uninstalling.
 
 ## Build & run
 

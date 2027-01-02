@@ -143,7 +143,7 @@ impl Worker {
                     usage: Some(Usage {
                         provider: Some(provider.clone()),
                         model: Some(model.clone()),
-                        prompt_tokens: jcode_base::provider::SimpleCompletionUsage {
+                        prompt_tokens: jcode_provider_core::SimpleCompletionUsage {
                             input_tokens: *input,
                             output_tokens: *output,
                             cache_read_input_tokens: *cache_read_input,

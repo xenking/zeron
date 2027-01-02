@@ -1,11 +1,6 @@
 use super::*;
 use jcode_desktop_openrig::work::{QueueItem, Work, Workflow, fetch_work};
 
-fn unique<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
-    let item = items.next()?;
-    items.next().is_none().then_some(item)
-}
-
 fn queue_item<'a>(queue: &'a [QueueItem], id: &str) -> Option<&'a QueueItem> {
     unique(queue.iter().filter(|item| item.qitem_id == id))
 }
@@ -99,7 +94,7 @@ impl WorkKey {
 
     pub(in crate::rig) fn check(&self, base: &str, expected: &Seat) -> Result<(), String> {
         let work = fetch_work(base);
-        let mut fleet = core::fetch_inventory(base, false).fleet;
+        let mut fleet = core::fetch_section(base, SectionKind::Fleet).fleet;
         managed::resolve_executors(&mut fleet);
         if self
             .resolve(&work)
@@ -166,14 +161,14 @@ impl Page {
     pub(super) fn inspect(&mut self, base: &str, key: &WorkKey) {
         self.back(&format!("{} / {}", key.host, key.tab));
         let (index, work) = trace::Index::catalog(base);
-        self.trace_index = index;
+        self.trace_index = Arc::new(index);
         let Some((mut row, name)) = key.resolve(&work) else {
             self.issue("This work item is no longer uniquely available.");
             return;
         };
         row.depth = 0;
         if let Some(name) = name {
-            let mut fleet = core::fetch_inventory(base, false).fleet;
+            let mut fleet = core::fetch_section(base, SectionKind::Fleet).fleet;
             managed::resolve_executors(&mut fleet);
             self.identify(&fleet);
             if let Some(seat) = key.seat(&fleet, name)

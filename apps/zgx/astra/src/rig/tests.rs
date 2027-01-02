@@ -253,6 +253,14 @@ fn snapshot_accounts_for_all_desktop_sections_and_absent_values() {
     assert!(page.rows.iter().any(|r| r.label == "Members"));
     assert_eq!(panel::safe("Bearer example"), "[sensitive field withheld]");
     assert_eq!(panel::safe(&"ø".repeat(5000)).chars().count(), 4097);
+    for field in [
+        "access\u{200b}-token",
+        "terminal-token",
+        "passwd",
+        "api-key",
+    ] {
+        assert_eq!(panel::safe(field), crate::trace::WITHHELD);
+    }
 }
 
 #[test]

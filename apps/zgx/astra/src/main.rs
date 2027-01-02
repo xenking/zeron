@@ -252,6 +252,10 @@ fn shell_services(host: &ScriptHost) {
         "jcode.build",
         Value::record([
             ("version", Value::from(env!("CARGO_PKG_VERSION"))),
+            (
+                "notes",
+                Value::from(include_str!("../RELEASE_NOTES.txt").trim()),
+            ),
             ("revision", Value::from(harness::SDK_REVISION)),
             (
                 "protocol",

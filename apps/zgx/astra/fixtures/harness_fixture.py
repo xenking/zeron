@@ -143,9 +143,13 @@ class Handler(socketserver.StreamRequestHandler):
                                         'session_search', 'bounded_history_v1', 'clean_history_v1',
                                         'history_row_ids', 'openrig_self_host_id=' + options.host]
                                + (['runtime_commands', 'skill_message_v1'] if options.skills else [])
+                               + (['session_tools'] if options.session_tools else [])
                                + (['desktop_state_v1'] if options.desktop_tabs else [])
                                + (['file_attachments_v1'] if options.attachments else [])
                                + (['side_questions_v1'] if options.side_trace else []) + owners, **hello)
+            elif request == 'list_tools' and options.session_tools:
+                self.send('tools', tag, session_id=packet['session_id'], tools=[
+                    dict(name='mcp__docs__lookup', description='Find documentation', parameters={})])
             elif request == 'ping':
                 self.send('pong', tag)
             elif request == 'desktop_state_subscribe' and options.desktop_tabs:
@@ -250,6 +254,7 @@ if __name__ == '__main__':
     parser.add_argument('--allow-rename', action='store_true')
     parser.add_argument('--attachments', action='store_true')
     parser.add_argument('--skills', action='store_true')
+    parser.add_argument('--session-tools', action='store_true')
     parser.add_argument('--desktop-tabs', action='store_true')
     parser.add_argument('--desktop-restarts', action='store_true')
     parser.add_argument('--history-image')

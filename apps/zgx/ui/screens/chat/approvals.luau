@@ -616,46 +616,85 @@ local Grant=ui.component(function(p)
         end))
 end)
 
+-- Key the inputs to both the tab and its attached worker. The side panel
+-- stays mounted while the active tab changes.
 local function budget(c)
-    local token=c.state:peek().token
-    local target=c.state:peek().j.session_id
-    local calls,seconds,requests=ui.use_state(""),ui.use_state(""),ui.use_state("")
-    local errorText=ui.use_state("")
-    local function amount(field)
-        local text=field:peek()
-        if text=="" then return 0 end
-        if not string.match(text,"^%d+$") then return nil end
-        return tonumber(text)
+    local function targets()
+        local s=c.state:get()
+        local j=s.j
+        if not j.local_owner or not c.has("worker_budget_v1") or not j.session_id then return {} end
+        return {{token=s.token,id=j.session_id}}
     end
-    local function limits()
-        local available=c.j().worker_budget
-        if not available then return "No usage measurement loaded" end
-        local parts={}
-        for _,kind in ipairs({"tool_calls","runtime_secs","requests"}) do
-            local meter=available[kind]
-            if meter and meter.used~=nil then
-                local state=if meter.limit and meter.used>=meter.limit then "Limit reached · " else ""
-                local bound=if meter.limit then " / "..meter.limit else ""
-                table.insert(parts,state..string.gsub(kind,"_"," ").."   "..meter.used..bound)
-            end
+    return each(targets,function(target)
+        local function current()
+            local s=c.state:peek()
+            return s.token==target.token and s.j.session_id==target.id and s.j.local_owner
         end
-        return table.concat(parts,"\n")
-    end
-    return card(title("Worker limits"),note(target or ""),note(limits),
-        c.button("Read current limits",function()
-            if c.state:peek().token==token then c.cmd("worker_budget",{target=target}) end
-        end),field(calls,"More tool calls",false,"extra-worker-calls"),field(seconds,"More seconds"),field(requests,"More requests"),
-        note(function()return errorText:get()end),
-        c.button("Extend worker limit",function()
-            if c.state:peek().token~=token then return end
-            local a,b,d=amount(calls),amount(seconds),amount(requests)
-            if not a or not b or not d or a+b+d==0 then
-                errorText:set("Enter a positive whole amount.")
-                return
-            end
-            errorText:set("")
-            c.cmd("extend_worker",{target=target,calls=a,seconds=b,requests=d})
-        end,"secondary"))
+        local function loaded()return c.j().worker_budget~=nil end
+        local function read()
+            if current() then c.cmd("worker_budget",{target=target.id}) end
+        end
+        return card(ui.row {w_full=true,items="center",gap=8,
+            ds.Text {"Worker limits",weight="$font.weight.semibold",grow=1,min_w=0},
+            c.button(function()return if loaded() then "Refresh" else "Read limits" end,read,"ghost","refresh-worker-budget")},
+            ui.show(loaded,function()
+                local inputs={ui.use_state(""),ui.use_state(""),ui.use_state("")}
+                local attempted=ui.use_state(false)
+                local function metric(i,key,label,id)
+                    local function usage()
+                        local m=(c.j().worker_budget or {})[key]
+                        if not m or m.used==nil then return "—" end
+                        if not m.limit then return tostring(m.used) end
+                        return m.used.." / "..m.limit
+                    end
+                    return ui.row {w_full=true,gap=8,items="center",
+                        ds.Text {label,style="caption",grow=1,min_w=0,wrap=true},
+                        ui.show(function()
+                            local m=(c.j().worker_budget or {})[key]
+                            return m~=nil and m.limit~=nil and m.used~=nil and m.used>=m.limit
+                        end,function()
+                            return ds.Text {"Limit reached",tone="danger",style="caption"}
+                        end),
+                        ds.Text {usage,style="caption",tone="secondary",shrink=0},
+                        ds.TextField {value=inputs[i],name="Add "..label,placeholder="+ 0",inputmode="numeric",
+                            input_id="extra-worker-"..id,w=82,size="sm"}}
+                end
+                local function validate()
+                    local amounts={}
+                    for i,input in ipairs(inputs) do
+                        local value=input:get()
+                        local n=if value=="" then 0 else string.match(value,"^%d+$") and tonumber(value)
+                        if not n or n>4294967295 then
+                            return nil,"Enter a whole number up to 4,294,967,295."
+                        end
+                        amounts[i]=n
+                    end
+                    if amounts[1]+amounts[2]+amounts[3]==0 then return nil,"Enter an amount to add." end
+                    return amounts,""
+                end
+                local function errorText()
+                    if not attempted:get() then return "" end
+                    local _,message=validate()
+                    return message
+                end
+                local function apply()
+                    if not current() or not loaded() then return end
+                    local amounts=validate()
+                    attempted:set(amounts==nil)
+                    if not amounts then return end
+                    c.cmd("extend_worker",{target=target.id,calls=amounts[1],seconds=amounts[2],requests=amounts[3]})
+                    for _,input in ipairs(inputs) do input:set("") end
+                end
+                return column(
+                    metric(1,"tool_calls","Tool calls","calls"),
+                    metric(2,"runtime_secs","Seconds","seconds"),
+                    metric(3,"requests","Requests","requests"),
+                    ui.show(function()return errorText()~="" end,function()
+                        return ds.Text {errorText,tone="danger",style="caption",wrap=true,w_full=true}
+                    end),
+                    ui.row {w_full=true,justify="end",c.button("Extend limits",apply,"secondary","extend-worker-budget")})
+            end))
+    end,function(t)return t.token.."/"..t.id end)
 end
 
 local ended={completed=true,stopped=true,superseded=true,interrupted=true,failed=true,
@@ -724,9 +763,7 @@ function M.swarm(c)
     end),
     todoList(c),group("Workers",false),group("Completed workers",true),
     require("@app/screens/chat/results").tasks(c,true),
-    ui.show(function()return c.j().local_owner and c.has("worker_budget_v1") and c.j().session_id~=nil end,function()
-        return budget(c)
-    end),
+    budget(c),
     ui.show(function()return c.has("todo_state") end,function()
         return c.button("Refresh task list",function()c.cmd("details",{panel="todos"})end)
     end))

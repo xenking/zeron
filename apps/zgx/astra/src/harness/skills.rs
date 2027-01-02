@@ -1,6 +1,9 @@
 //! Capability-gated Jcode skill selection. Keep confirmed modes separate from
 //! unacknowledged intentions, queued message skills and the draft delivery mode.
 use super::*;
+use api::project_mcp::{
+    Action as McpAction, Catalog as McpReply, Command as McpCommand, Preview, Server, Tool,
+};
 use sdk::RuntimeCommand;
 
 #[derive(Default, Clone, Serialize)]
@@ -433,48 +436,6 @@ impl Worker {
     }
 }
 
-// The API lists session tools remotely but does not expose project MCP config.
-// Only this machine's verified owner may opt into the local config reader.
-// No process pool and no server connection when opening a menu or listing tools.
-use jcode_base::mcp::{
-    McpClient, McpConfig, McpSchemaCache, McpSkill, McpToolDef, fingerprint_config,
-};
-
-// Jcode's loader performs a one-time Codex migration when its own catalog is
-// missing. Opening an inspector must not copy third-party settings or secrets.
-fn check_catalog_source() -> Result {
-    use jcode_base::storage::{jcode_dir, user_home_path};
-    let error = "Cannot verify this machine's MCP catalog.";
-    let catalog = jcode_dir().map_err(|_| error)?.join("mcp.json");
-    if !catalog.try_exists().map_err(|_| error)?
-        && user_home_path(".codex/config.toml")
-            .map_err(|_| error)?
-            .try_exists()
-            .map_err(|_| error)?
-    {
-        return Err("Initialize the MCP catalog in Jcode first. Automatic import from Codex is disabled here.".into());
-    }
-    Ok(())
-}
-
-#[derive(Clone, Serialize)]
-struct Server {
-    name: String,
-    enabled: bool,
-    transport: String,
-    revision: String,
-    #[serde(skip)]
-    fingerprint: String,
-    tools: Vec<Tool>,
-    skills: Vec<Listing>,
-}
-
-#[derive(Clone, Serialize)]
-struct Tool {
-    name: String,
-    description: String,
-}
-
 // ListTools is the effective surface, which can be a single MCP search tool
 // even when discovery reports many live tools. Keep both observations.
 #[derive(Clone, Default, Serialize)]
@@ -537,231 +498,6 @@ impl Worker {
     }
 }
 
-#[derive(Clone, Serialize)]
-struct Listing {
-    name: String,
-    uri: String,
-    description: String,
-    dynamic: bool,
-    #[serde(skip)]
-    skill: McpSkill,
-}
-
-impl From<McpSkill> for Listing {
-    fn from(skill: McpSkill) -> Self {
-        Self {
-            name: skill.name().to_string(),
-            uri: skill.uri().to_string(),
-            description: skill.description().to_string(),
-            dynamic: skill.is_dynamic(),
-            skill,
-        }
-    }
-}
-
-#[derive(Clone, Serialize)]
-pub struct Preview {
-    pub uri: String,
-    pub server: String,
-    pub text: String,
-    pub receipt: String,
-}
-
-struct McpReply {
-    servers: Vec<Server>,
-    notice: Option<String>,
-    preview: Option<Preview>,
-}
-
-fn tool_rows(tools: &[McpToolDef]) -> Vec<Tool> {
-    tools
-        .iter()
-        .map(|t| Tool {
-            name: t.name.clone(),
-            description: t.description.clone().unwrap_or_default(),
-        })
-        .collect()
-}
-
-fn cached_servers(config: &McpConfig, cache: &McpSchemaCache) -> Vec<Server> {
-    let mut servers: Vec<_> = config
-        .servers
-        .iter()
-        .map(|(name, cfg)| Server {
-            name: name.clone(),
-            enabled: cfg.is_enabled(),
-            transport: cfg.remote_transport().map_or("Local", |t| t.label()).into(),
-            revision: Uuid::new_v4().to_string(),
-            fingerprint: fingerprint_config(cfg),
-            tools: tool_rows(cache.tools_for(name, cfg).unwrap_or_default()),
-            skills: Vec::new(),
-        })
-        .collect();
-    servers.sort_by(|a, b| a.name.cmp(&b.name));
-    servers
-}
-
-enum Operation {
-    Startup(bool),
-    Refresh,
-    Lookup(String),
-    Inspect(String),
-}
-
-fn check_preview(server: &str, uri: &str, text: String) -> Result<Preview> {
-    if text.len() > 64 * 1024 || text.contains('\0') {
-        return Err("Only text skills up to 64 KiB can be attached.".into());
-    }
-    Ok(Preview {
-        uri: uri.into(),
-        server: server.into(),
-        text,
-        receipt: Uuid::new_v4().to_string(),
-    })
-}
-
-impl Server {
-    fn operation(&self, action: &str, revision: &str, uri: Option<String>) -> Result<Operation> {
-        if revision != self.revision {
-            return Err("Server list changed. Reopen the project.".into());
-        }
-        match action {
-            "enable" if !self.enabled => Ok(Operation::Startup(true)),
-            "disable" if self.enabled => Ok(Operation::Startup(false)),
-            "refresh" if self.enabled => Ok(Operation::Refresh),
-            "lookup" if self.enabled => {
-                let uri = uri
-                    .filter(|uri| {
-                        uri.len() <= 4096
-                            && !uri.chars().any(|c| c.is_control() || c.is_whitespace())
-                            && uri.ends_with("/SKILL.md")
-                            && url::Url::parse(uri).is_ok_and(|u| {
-                                u.host_str().is_some()
-                                    && u.username().is_empty()
-                                    && u.password().is_none()
-                                    && u.fragment().is_none()
-                                    && u.query().is_none()
-                            })
-                    })
-                    .ok_or("Enter an exact skill URI ending in /SKILL.md.")?;
-                Ok(Operation::Lookup(uri))
-            }
-            "preview" if self.enabled => {
-                let uri = uri
-                    .filter(|uri| uri.len() <= 4096 && !uri.chars().any(char::is_control))
-                    .ok_or("Choose a skill URI")?;
-                if !self
-                    .skills
-                    .iter()
-                    .any(|r| r.uri == uri && !r.dynamic && r.skill.server() == self.name)
-                {
-                    return Err(
-                        "Choose a verifiable skill from this server's current listing.".into(),
-                    );
-                }
-                Ok(Operation::Inspect(uri))
-            }
-            _ => Err("Operation not available. Check project startup settings.".into()),
-        }
-    }
-
-    async fn read(&mut self, client: &McpClient, op: Operation) -> Result<Option<Preview>> {
-        let handle = client.handle();
-        match op {
-            Operation::Refresh => {
-                self.tools = tool_rows(&client.tools());
-                self.skills = handle
-                    .list_skills()
-                    .await
-                    .map_err(|_| "Cannot verify the skill listing. Refresh and retry.")?
-                    .into_iter()
-                    .map(Listing::from)
-                    .collect();
-                Ok(None)
-            }
-            Operation::Inspect(uri) => {
-                let entry = self
-                    .skills
-                    .iter()
-                    .find(|r| r.uri == uri && r.skill.server() == self.name)
-                    .ok_or("Refresh this skill listing.")?;
-                // Jcode re-fetches skills/get by exact URI, compares the listing,
-                // then checks resources/read URI, size, SHA-256 and frontmatter.
-                let text = handle.read_skill(&entry.skill).await.map_err(
-                    |_| "Skill verification failed. Refresh the listing and review again.",
-                )?;
-                check_preview(&self.name, &uri, text).map(Some)
-            }
-            Operation::Lookup(uri) => {
-                let skill = handle
-                    .get_skill(&uri)
-                    .await
-                    .map_err(|_| "Cannot verify this URI on the selected server.")?;
-                if skill.uri() != uri || skill.server() != self.name || skill.is_dynamic() {
-                    return Err("Cannot verify this resource on the selected server.".into());
-                }
-                let text = handle
-                    .read_skill(&skill)
-                    .await
-                    .map_err(|_| "Skill verification failed. Review the URI.")?;
-                self.skills.retain(|entry| entry.uri != uri);
-                self.skills.push(Listing::from(skill));
-                check_preview(&self.name, &uri, text).map(Some)
-            }
-            Operation::Startup(_) => Err("Startup settings cannot start a server".into()),
-        }
-    }
-}
-
-impl McpReply {
-    fn operate(&mut self, cwd: &Path, index: usize, op: Operation, config: &McpConfig) -> Result {
-        if !cwd.is_absolute() || !cwd.is_dir() {
-            return Err("The selected project is no longer available.".into());
-        }
-        let server = &mut self.servers[index];
-        let cfg = config
-            .servers
-            .get(&server.name)
-            .ok_or("Server no longer configured.")?;
-        if cfg.is_enabled() != server.enabled || fingerprint_config(cfg) != server.fingerprint {
-            return Err("Server configuration changed. Reload project servers.".into());
-        }
-        server.revision = Uuid::new_v4().to_string();
-        if let Operation::Startup(enable) = op {
-            check_catalog_source()?;
-            McpConfig::set_server_enabled(Some(cwd), &server.name, &server.fingerprint, enable)
-                .map_err(|_| "Could not save project startup. Reload project servers.")?;
-            server.enabled = enable;
-            server.skills.clear();
-            self.notice = Some("Startup saved for new sessions in this project.".into());
-            return Ok(());
-        }
-        if !server.enabled {
-            return Err("Server disabled for this project.".into());
-        }
-        self.preview = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| "Could not start the MCP operation.")?
-            .block_on(async {
-                tokio::time::timeout(Duration::from_secs(20), async {
-                    let mut client = McpClient::connect_in_dir(server.name.clone(), cfg, Some(cwd))
-                        .await
-                        .map_err(|_| "MCP connection failed. Check server settings.")?;
-                    let result = server.read(&client, op).await;
-                    client.shutdown().await;
-                    result
-                })
-                .await
-                .map_err(|_| "MCP request timed out. Refresh explicitly to retry.")?
-            })?;
-        if self.preview.is_none() {
-            self.notice = Some("Refreshed tools and skills from this server.".into());
-        }
-        Ok(())
-    }
-}
-
 impl Worker {
     pub(super) fn mcp_action(
         &mut self,
@@ -771,7 +507,7 @@ impl Worker {
         uri: Option<String>,
     ) -> Result {
         self.active()?;
-        self.id()?;
+        let id = self.id()?.to_owned();
         let context = &mut self.view.skill_context;
         if !self.local || self.private || self.view.read_only || !context.local_mcp {
             return Err("Project MCP controls are local to the owning machine.".into());
@@ -783,63 +519,45 @@ impl Worker {
             context.preview = None;
             return Ok(());
         }
-        let cwd = self
-            .view
-            .working_dir
-            .as_deref()
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute() && p.is_dir())
-            .ok_or("Open a local project first.")?;
-        let job = if action == "list" {
-            None
+        let operation = if action == "list" {
+            McpAction::List
         } else {
-            let index = context
+            let selected = context
                 .mcp
                 .iter()
-                .position(|s| Some(&s.name) == server.as_ref())
-                .ok_or("Select a project server first.")?;
-            let op = context.mcp[index].operation(
-                action,
-                revision.as_deref().unwrap_or_default(),
-                uri,
-            )?;
-            Some((index, op))
-        };
-        let mut reply = McpReply {
-            servers: context.mcp.clone(),
-            notice: None,
-            preview: None,
+                .find(|s| {
+                    Some(&s.name) == server.as_ref() && Some(&s.revision) == revision.as_ref()
+                })
+                .ok_or("Reopen project servers.")?;
+            let command = match action {
+                "enable" | "disable" => McpCommand::Startup {
+                    enabled: action == "enable",
+                },
+                "refresh" => McpCommand::Refresh,
+                "preview" => McpCommand::Preview {
+                    uri: uri.ok_or("Choose a skill URI.")?,
+                },
+                "lookup" => McpCommand::Lookup {
+                    uri: uri.ok_or("Enter a skill URI.")?,
+                },
+                _ => return Err("Unknown server action.".into()),
+            };
+            McpAction::Server {
+                name: selected.name.clone(),
+                revision: selected.revision.clone(),
+                command,
+            }
         };
         let generation = self.view.generation;
         let current = self.current.clone();
+        let client = self.client.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("astra-project-mcp".into())
             .spawn(move || {
-                if current.load(Ordering::Acquire) != generation {
-                    return;
+                if current.load(Ordering::Acquire) == generation && !client.is_closed() {
+                    let _ = tx.send(client.project_mcp(&id, operation).map_err(reason));
                 }
-                if let Err(error) = check_catalog_source() {
-                    let _ = tx.send(Err(error));
-                    return;
-                }
-                let config = McpConfig::load_for_dir(Some(&cwd));
-                if current.load(Ordering::Acquire) != generation {
-                    return;
-                }
-                let outcome = if let Some((index, op)) = job {
-                    reply.operate(&cwd, index, op, &config)
-                } else {
-                    reply.servers = cached_servers(&config, &McpSchemaCache::load());
-                    reply.notice = Some(if reply.servers.is_empty() {
-                        "No configured servers for this project.".into()
-                    } else {
-                        "Showing cached tool descriptions. Choose Refresh to contact a server."
-                            .into()
-                    });
-                    Ok(())
-                };
-                let _ = tx.send(outcome.map(|_| reply));
             })
             .map_err(|_| "Cannot start MCP request")?;
         context.loading = true;
@@ -889,7 +607,15 @@ mod tests {
                 let mut reply = match req["req"].as_str().unwrap() {
                     "hello" => json!({"ev":"hello_ok","version":1,"server":"test","capabilities":[
                         "sessions","streaming","runtime_commands","draft_skills","skill_message_v1","queued_prompts",
-                        "queued_prompt_fifo_v1","queued_prompt_active_skill","transcribe_v1","session_tools"]}),
+                        "queued_prompt_fifo_v1","queued_prompt_active_skill","transcribe_v1","session_tools","project_mcp_v1"]}),
+                    "project_mcp" => {
+                        assert_eq!(req["session_id"], "same");
+                        assert!(req.get("working_dir").is_none());
+                        json!({"ev":"project_mcp","session_id":"same","catalog":{
+                            "servers":[{"name":"docs","revision":"r1","enabled":true,"transport":"Local","tools":[],"skills":[]}],
+                            "notice":"Catalog ready", "preview": null
+                        }})
+                    }
                     "list_tools" => json!({"ev":"tools","session_id":"same","tools":[
                         {"name":"mcp__docs__lookup","description":"Find a page","parameters":{"private":"schema"}},
                         {"name":"read","description":"Read files","parameters":{}}]}),
@@ -1227,55 +953,54 @@ mod tests {
     }
 
     #[test]
-    fn project_mcp_is_inert_until_explicit_refresh_and_rejects_stale_or_disabled_servers() {
-        let config: McpConfig = serde_json::from_value(json!({"mcpServers":{
-            "docs":{"command":"never-start","enabled":false,"env":{"TEST":"SYNTHETIC_KEY"}},
-            "search":{"command":"never-start"}
-        }}))
-        .unwrap();
-        let servers = cached_servers(&config, &McpSchemaCache::default());
-        let wire = serde_json::to_string(&servers).unwrap();
-        assert!(!wire.contains("SYNTHETIC_KEY") && !wire.contains("never-start"));
-        assert_eq!(servers.len(), 2);
-        let docs = &servers[0];
-        assert!(docs.operation("refresh", &docs.revision, None).is_err());
-        assert!(
-            docs.operation(
-                "lookup",
-                &docs.revision,
-                Some("skill://team/docs/SKILL.md".into())
-            )
-            .is_err()
-        );
-        assert!(docs.operation("enable", "stale", None).is_err());
-        assert!(matches!(
-            docs.operation("enable", &docs.revision, None),
-            Ok(Operation::Startup(true))
-        ));
-        let search = &servers[1];
-        for invalid in [
-            "skill://team/docs",
-            "skill://user:secret@team/docs/SKILL.md",
-            "skill://team/docs/SKILL.md?token=private",
-            "invalid/SKILL.md",
-        ] {
-            assert!(
-                search
-                    .operation("lookup", &search.revision, Some(invalid.to_owned()))
-                    .is_err()
-            );
+    fn project_mcp_runs_only_for_a_local_owner_and_a_current_catalog_row() {
+        for local in [true, false] {
+            let (mut w, peer) = worker(local);
+            w.view.skill_context.local_mcp = true;
+            let start = w.mcp_action("list", None, None, None);
+            if local {
+                start.unwrap();
+                let drain = |w: &mut Worker| {
+                    for _ in 0..200 {
+                        w.poll_skills();
+                        if !w.view.skill_context.loading {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    panic!("missing MCP reply")
+                };
+                drain(&mut w);
+                assert_eq!(w.view.skill_context.mcp[0].name, "docs");
+                assert!(
+                    w.mcp_action("disable", Some("docs".into()), Some("old".into()), None)
+                        .is_err()
+                );
+                w.mcp_action("disable", Some("docs".into()), Some("r1".into()), None)
+                    .unwrap();
+                drain(&mut w);
+                w.view.read_only = true;
+                assert!(w.mcp_action("list", None, None, None).is_err());
+            } else {
+                assert!(start.is_err());
+            }
+            drop(w);
+            let trace = peer.join().unwrap();
+            let calls = trace
+                .iter()
+                .filter(|r| r["req"] == "project_mcp")
+                .collect::<Vec<_>>();
+            if local {
+                assert_eq!(calls.len(), 2);
+                assert_eq!(calls[0]["action"], json!({"op":"list"}));
+                assert_eq!(
+                    calls[1]["action"],
+                    json!({"op":"server","name":"docs","revision":"r1","command":{"kind":"startup","enabled":false}})
+                );
+            } else {
+                assert!(calls.is_empty());
+            }
         }
-        assert!(
-            search
-                .operation(
-                    "preview",
-                    &search.revision,
-                    Some("skill://team/wrong/SKILL.md".into())
-                )
-                .is_err()
-        );
-        assert!(check_preview("docs", "uri", "x".repeat(65537)).is_err());
-        assert!(check_preview("docs", "uri", "x\0".into()).is_err());
     }
 }
 
@@ -1284,7 +1009,7 @@ mod verification {
     use super::*;
 
     #[test]
-    fn isolated_project_startup_and_voice_settings_persist_only_after_confirmation() {
+    fn isolated_voice_settings_persist_only_after_confirmation() {
         // Jcode's configuration is process-scoped. Avoid mutating environment
         // variables in a multithreaded test process, even briefly.
         const FLAG: &str = "ASTRA_SETTINGS_FIXTURE";
@@ -1298,7 +1023,7 @@ mod verification {
                 .env("JCODE_DISABLE_CLAUDE_MCP", "1")
                 .env(FLAG, home.path())
                 .current_dir(home.path())
-                .args(["--exact", "harness::skills::verification::isolated_project_startup_and_voice_settings_persist_only_after_confirmation"])
+                .args(["--exact", "harness::skills::verification::isolated_voice_settings_persist_only_after_confirmation"])
                 .output().unwrap();
             assert!(
                 child.status.success(),
@@ -1313,45 +1038,12 @@ mod verification {
             return;
         }
         let base = PathBuf::from(std::env::var_os(FLAG).unwrap());
-        let home = jcode_base::storage::jcode_dir().unwrap();
+        let home = jcode_storage::jcode_dir().unwrap();
         assert_eq!(home, base.join(".jcode"));
         // Require a fresh home so an accidental invocation never writes into
         // an existing profile.
         std::fs::create_dir(&home).unwrap();
-        let codex = jcode_base::storage::user_home_path(".codex/config.toml").unwrap();
-        assert!(codex.starts_with(&base));
-        std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
-        std::fs::write(&codex, "[mcp_servers.unused]\ncommand = 'never-start'\n").unwrap();
-        assert!(check_catalog_source().is_err());
-        let file = home.join("mcp.json");
-        assert!(!file.exists());
-        let source = br#"{"mcpServers":{"docs":{"command":"never-start"}}}"#;
-        std::fs::write(&file, source).unwrap();
-        check_catalog_source().unwrap();
-        let a = base.join("first");
-        let b = base.join("second");
-        for project in [&a, &b] {
-            std::fs::create_dir(project).unwrap();
-        }
-        let enabled =
-            |root: &Path| McpConfig::load_for_dir(Some(root)).servers["docs"].is_enabled();
-        assert!(enabled(&a) && enabled(&b));
-        for (action, expected) in [("disable", false), ("enable", true)] {
-            let config = McpConfig::load_for_dir(Some(&a));
-            let mut reply = McpReply {
-                servers: cached_servers(&config, &McpSchemaCache::default()),
-                notice: None,
-                preview: None,
-            };
-            let server = &reply.servers[0];
-            let op = server.operation(action, &server.revision, None).unwrap();
-            reply.operate(&a, 0, op, &config).unwrap();
-            assert_eq!(enabled(&a), expected);
-            assert!(enabled(&b));
-            assert_eq!(std::fs::read(&file).unwrap(), source);
-        }
-        let config = jcode_base::config::Config::path().unwrap();
-        assert_eq!(config, home.join("config.toml"));
+        let config = home.join("config.toml");
         let settings = crate::voice::settings;
         assert_eq!(settings(None, None).unwrap().backend, "auto");
         assert!(!config.exists());
@@ -1360,91 +1052,5 @@ mod verification {
         settings(Some("soniox".into()), Some("auto".into())).unwrap();
         assert_eq!(settings(None, None).unwrap().backend, "soniox");
         std::fs::write(base.join("passed"), b"isolated").unwrap();
-    }
-
-    // A stdio-only, disposable peer. It never invokes a tool, opens a network
-    // connection or reads an operator's MCP catalog.
-    const SERVER: &str = r#"
-import sys,json,hashlib
-uri='skill://team/docs/SKILL.md'
-text='---\nname: docs\ndescription: Fixture\n---\nRead this first.\n'
-raw=text.encode('utf-8')
-entry={'uri':uri,'frontmatter':{'name':'docs','description':'Fixture'},
-       'resources':[{'uri':uri,'size':len(raw),'digest':'sha256:'+hashlib.sha256(raw).hexdigest()}]}
-for line in sys.stdin:
-    request=json.loads(line)
-    if 'id' not in request: continue
-    method=request['method']
-    if method=='initialize':
-        result={'protocolVersion':'2024-11-05',
-                'capabilities':{'tools':{},'resources':{},'extensions':{'io.modelcontextprotocol/skills':{}}},
-                'serverInfo':{'name':'test','version':'1'}}
-    elif method=='tools/list':
-        result={'tools':[{'name':'verify','description':'Verify a fixture','inputSchema':{'type':'object'}}]}
-    elif method=='skills/list': result={'skills':[entry]}
-    elif method=='skills/get':
-        assert request['params']['uri']==uri
-        result={'skill':entry}
-    elif method=='resources/read':
-        assert request['params']['uri']==uri
-        result={'contents':[{'uri':uri,'text':text.replace('first','later') if sys.argv[1]=='bad' else text}]}
-    else: raise AssertionError(method)
-    result['resultType']='complete'
-    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
-"#;
-
-    #[test]
-    fn explicit_mcp_refresh_and_exact_uri_preview_validate_returned_bytes() {
-        let project = tempfile::tempdir().unwrap();
-        for mode in ["ok", "bad"] {
-            let config: McpConfig = serde_json::from_value(json!({"mcpServers":{"docs":{
-                "command":"python3", "args":["-I","-S","-u","-c", SERVER,mode], "timeout_secs":3
-            }}}))
-            .unwrap();
-            let mut reply = McpReply {
-                servers: cached_servers(&config, &McpSchemaCache::default()),
-                notice: None,
-                preview: None,
-            };
-            reply
-                .operate(project.path(), 0, Operation::Refresh, &config)
-                .unwrap();
-            let server = &reply.servers[0];
-            assert_eq!(server.tools[0].name, "verify");
-            assert_eq!(server.skills.len(), 1);
-            assert!(reply.preview.is_none());
-            assert!(
-                server
-                    .operation(
-                        "preview",
-                        &server.revision,
-                        Some("skill://else/docs/SKILL.md".into())
-                    )
-                    .is_err()
-            );
-            let uri = "skill://team/docs/SKILL.md";
-            let op = server
-                .operation("preview", &server.revision, Some(uri.into()))
-                .unwrap();
-            let result = reply.operate(project.path(), 0, op, &config);
-            if mode == "ok" {
-                result.unwrap();
-                let preview = reply.preview.take().unwrap();
-                assert_eq!(preview.uri, uri);
-                assert!(preview.text.ends_with("Read this first.\n"));
-                reply.servers[0].skills.clear();
-                let server = &reply.servers[0];
-                let op = server
-                    .operation("lookup", &server.revision, Some(uri.into()))
-                    .unwrap();
-                reply.operate(project.path(), 0, op, &config).unwrap();
-                let by_uri = reply.preview.as_ref().unwrap();
-                assert_eq!(by_uri.text, preview.text);
-                assert_ne!(by_uri.receipt, preview.receipt);
-            } else {
-                assert!(result.unwrap_err().contains("verification failed"));
-                assert!(reply.preview.is_none());
-            }
-        }
     }
 }

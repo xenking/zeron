@@ -5,51 +5,26 @@ use sha2::{Digest, Sha256};
 mod inbox_tests;
 mod work;
 
-const SECTIONS: &[SectionKind] = &[
-    SectionKind::Fleet,
-    SectionKind::Inbox,
-    SectionKind::Work,
-    SectionKind::Build,
-    SectionKind::Chat,
-    SectionKind::Scopes,
-    SectionKind::Terminals,
-    SectionKind::Needs,
-    SectionKind::System,
-    SectionKind::Config,
-    SectionKind::Connections,
-    SectionKind::Usage,
-    SectionKind::UsageHosts,
-    SectionKind::Cost,
-];
-
 pub(crate) fn section_names() -> impl Iterator<Item = String> {
-    SECTIONS.iter().map(|k| format!("{k:?}"))
+    core::SECTIONS.into_iter().map(|(k, _)| format!("{k:?}"))
+}
+
+fn section_kind(name: &str) -> Option<SectionKind> {
+    core::SECTIONS
+        .into_iter()
+        .find(|(k, _)| format!("{k:?}") == name)
+        .map(|(k, _)| k)
 }
 
 pub(super) fn supported(name: &str) -> bool {
-    section_names().any(|k| k == name)
+    section_kind(name).is_some()
 }
 
-fn private(text: &str) -> bool {
-    let key = text.to_ascii_lowercase();
-    [
-        "bearer",
-        "password",
-        "credential",
-        "secret",
-        "private_key",
-        "api_key",
-        "auth_token",
-        "terminal-token",
-        "access_token",
-        "token=",
-    ]
-    .iter()
-    .any(|word| key.contains(word))
-}
+use crate::trace::sensitive as private;
+
 pub(super) fn safe(text: &str) -> String {
     if private(text) {
-        return "[sensitive field withheld]".into();
+        return crate::trace::WITHHELD.into();
     }
     let mut clean: String = text
         .chars()
@@ -57,7 +32,7 @@ pub(super) fn safe(text: &str) -> String {
         .take(4096)
         .collect();
     if private(&clean) {
-        return "[sensitive field withheld]".into();
+        return crate::trace::WITHHELD.into();
     }
     if text.len() > clean.len() && clean.chars().count() == 4096 {
         clean.push('…');
@@ -752,12 +727,12 @@ impl Page {
                 Operation::Model(seat.clone(), choice),
             );
         }
-        if let Ok((work, origin)) =
-            core::work::trace::Origin::one_host(base, &seat.machine, &seat.host)
-        {
-            self.trace_index = trace::Index::new(&work, &[origin]);
-            self.seat_trace(&mut row, seat);
+        if !self.trace_index.fresh() {
+            self.trace_index = core::work::trace::Origin::one_host(base, &seat.machine, &seat.host)
+                .map(|(work, origin)| Arc::new(trace::Index::new(&work, &[origin])))
+                .unwrap_or_default();
         }
+        self.seat_trace(&mut row, seat);
         self.rows.push(row);
         for msg in chat.messages {
             self.add(1, &msg.role, None, &msg.text);
@@ -822,9 +797,16 @@ pub(super) fn can_decide<'a>(snap: &'a Snapshot, item: &Item) -> Option<(&'a str
     Some((identity(&snap.fleet, host)?, target))
 }
 
-pub(super) fn load(base: &str, section: &str, detail: &Detail, routes: Arc<[Executor]>) -> Page {
+pub(super) fn load(
+    base: &str,
+    section: &str,
+    detail: &Detail,
+    routes: Arc<[Executor]>,
+    trace_index: Arc<trace::Index>,
+) -> Page {
     let mut page = Page {
         routes,
+        trace_index,
         ..Default::default()
     };
     match detail {
@@ -844,26 +826,28 @@ pub(super) fn load(base: &str, section: &str, detail: &Detail, routes: Arc<[Exec
         Detail::List => match section {
             "Work" => {
                 let (index, work) = trace::Index::catalog(base);
-                page.trace_index = index;
+                page.trace_index = Arc::new(index);
                 page.work(work);
             }
             "Build" => page.build(build::fetch_build(base)),
             _ => {
-                let mut snap = match section {
-                    "Fleet" | "Chat" => core::fetch_inventory(base, false),
-                    "Inbox" | "Needs" => core::fetch_inventory(base, true),
-                    _ => core::fetch_snapshot(base),
+                let Some(kind) = section_kind(section) else {
+                    page.issue("Unknown section");
+                    return page;
                 };
-                if matches!(section, "Fleet" | "Inbox" | "Chat" | "Needs")
-                    || !page.routes.is_empty()
-                {
+                let mut snap = core::fetch_section(base, kind);
+                if matches!(
+                    kind,
+                    SectionKind::Fleet
+                        | SectionKind::Inbox
+                        | SectionKind::Chat
+                        | SectionKind::Needs
+                ) {
                     managed::resolve_executors(&mut snap.fleet);
-                }
-                page.identify(&snap.fleet);
-                if matches!(section, "Fleet" | "Chat" | "Inbox" | "Needs")
-                    && !snap.fleet.hosts.is_empty()
-                {
-                    page.trace_index = trace::Index::catalog(base).0;
+                    page.identify(&snap.fleet);
+                    if !snap.fleet.hosts.is_empty() && !page.trace_index.fresh() {
+                        page.trace_index = Arc::new(trace::Index::catalog(base).0);
+                    }
                 }
                 if let Some(err) = &snap.error {
                     page.issue(err);

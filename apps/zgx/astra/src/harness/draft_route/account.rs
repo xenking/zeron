@@ -1,7 +1,7 @@
 //! A policy intent is not an exact route. Only the server's typed status
 //! establishes a pin. RuntimeInfo remains the independent serving identity.
 use super::*;
-use jcode_base::provider::{ModelRouteApiMethod, RouteSelection, RuntimeKey};
+use jcode_provider_core::{ModelRouteApiMethod, RouteSelection, RuntimeKey};
 use sdk::{RoutingIntentAction as Intent, RoutingRoutePin as Pin, RoutingRoutePinScope as Scope};
 
 pub(super) const SETTINGS: &str = "route_pin_settings_v1";
@@ -202,7 +202,7 @@ pub(super) fn model_spec(pin: &Pin) -> String {
 
 pub(super) fn desktop_selection(route: &sdk::ModelRouteInfo) -> RouteSelection {
     // Matches Desktop's input/model/menu.rs, including older prefixed catalog IDs.
-    let bare = jcode_base::provider::explicit_model_provider_prefix(&route.model)
+    let bare = jcode_provider_core::explicit_model_provider_prefix(&route.model)
         .map_or(route.model.as_str(), |(_, _, name)| name);
     selection(bare, &route.provider, &route.api_method)
 }

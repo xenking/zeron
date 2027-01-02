@@ -13,11 +13,6 @@ mod project;
 mod tests;
 pub(super) use index::Index;
 
-fn unique<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
-    let item = items.next()?;
-    items.next().is_none().then_some(item)
-}
-
 #[derive(Clone, PartialEq, Eq)]
 struct Key {
     origin: wire::Origin,
@@ -302,7 +297,7 @@ impl Rig {
                 }
             }
             let mut page = Page {
-                trace_index: index,
+                trace_index: Arc::new(index),
                 routes,
                 ..Default::default()
             };

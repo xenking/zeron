@@ -1622,9 +1622,10 @@ impl Worker {
     fn bound(&mut self, session: sdk::SessionInfo, read_only: bool, stream: EventStream) {
         self.view.session_id = Some(session.session_id.clone());
         self.view.working_dir = session.working_dir.clone();
-        self.view.skill_context.local_mcp = self.local && !self.private && !read_only;
         self.view.read_only = read_only;
         self.view.local_owner = self.local && !self.private && !read_only;
+        self.view.skill_context.local_mcp =
+            self.view.local_owner && self.client.supports(api::project_mcp::CAPABILITY);
         self.view.clean = !self.full_history
             && self.client.supports("clean_history_v1")
             && self.client.supports("bounded_history_v1");

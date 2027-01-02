@@ -1,4 +1,4 @@
-# Zeron Jcode 0.8.3 for macOS
+# Zeron Jcode 0.9.0 for macOS
 
 This fork runs Zeron's desktop interface against Jcode Server.
 The application opens `ui/app.luau`, installs session, file and chat bindings,
@@ -7,6 +7,11 @@ OpenRig Studio opens in the same tab strip. Jcode details, Git, project
 files and Core inspectors use the resizable work panel.
 Open a section from the menu or with ⌘K. Closing it returns to the previous workspace.
 The internal Rust workspace member and bridge key are called `astra`.
+
+## In 0.9.0
+
+Read the [release notes](RELEASE_NOTES.txt) for what changed in chat and the [Android guide](../../android/README.md) for the companion app.
+Local project MCP settings and resources go through a verified Jcode bridge. The desktop no longer starts a separate MCP client.
 
 ## In 0.8.3
 
@@ -77,7 +82,7 @@ Test and commit the changes, then run from the repository root with a
 plain text notes file outside the clean working tree.
 
 ```sh
-scripts/release-zgx-macos.sh /absolute/path/notes.txt
+scripts/release-zgx-macos.sh apps/zgx/astra/RELEASE_NOTES.txt
 ```
 
 The printed directory contains a signed feed with embedded notes and
@@ -425,10 +430,11 @@ Messages on hold stay in the queue.
   menu. **Modes** pins a mode,
   **Skills** queues a skill for the next message and **MCP** lists the
   servers and tools reported for this session. Expand a server in place.
-  Older hosts may expose only a total. Use the separate **/tools** panel
-  to inspect local MCP configuration and cached schema data. Explicit refresh
-  and resource requests may start the configured server. Review its
-  command and the resource before enabling it or attaching bytes.
+  Older hosts may expose only a total. A verified local Jcode bridge can
+  show cached project servers without connecting or importing settings.
+  Refresh and resource requests may start the selected server. Review
+  its configuration and the resource before enabling or attaching it.
+  Startup changes apply to new sessions in this project.
 * In Skills, Modes and MCP, the arrow beside search takes you back to
   **Add**. Skills show the package or source reported by this session's
   host. Search by name, package, path or description. Expand a name in

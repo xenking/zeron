@@ -114,8 +114,8 @@ fn send_gesture_preserves_the_edited_anchor_order_of_restored_pastes() {
     let Shell { mut app, actions } = shell(1320.);
     let mut state: Json =
         serde_json::from_str(&app.host.shared("astra", Value::Nil).get().to_json()).unwrap();
-    let first = json!({"anchor":4,"text":"first\\n".repeat(11)});
-    let second = json!({"anchor":9,"text":"second\\n".repeat(11)});
+    let first = json!({"anchor":4,"text":"first\n".repeat(11)});
+    let second = json!({"anchor":9,"text":"second\n".repeat(11)});
     state["token"] = json!("restored");
     state["draft"]["text"] = json!("before [#paste 4] between [#paste 9] end");
     state["draft"]["pastes"] = json!([first, second]);

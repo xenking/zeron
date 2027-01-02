@@ -585,6 +585,17 @@ pub(crate) fn safe(text: &str, limit: usize) -> String {
     let mut short =
         text[..text.floor_char_boundary(limit.saturating_add(256).min(text.len()))].to_owned();
     short.retain(visible_char);
+    if sensitive(&short) {
+        return WITHHELD.into();
+    }
+    if short.len() > limit {
+        short.truncate(short.floor_char_boundary(limit));
+        short.push('…');
+    }
+    short
+}
+
+pub(crate) fn sensitive(short: &str) -> bool {
     let lower = short.to_ascii_lowercase();
     if [
         "password",
@@ -610,8 +621,8 @@ pub(crate) fn safe(text: &str, limit: usize) -> String {
         "token\"",
         "--token ",
         "cookie",
-        "bearer ",
-        "bearer\t",
+        "bearer",
+        "terminal-token",
         "ghu_",
         "ghr_",
         "glpat-",
@@ -634,7 +645,7 @@ pub(crate) fn safe(text: &str, limit: usize) -> String {
     .iter()
     .any(|p| lower.contains(p))
     {
-        return WITHHELD.into();
+        return true;
     }
     if short.contains(['=', ':', '@'])
         || [
@@ -654,14 +665,10 @@ pub(crate) fn safe(text: &str, limit: usize) -> String {
         .iter()
         .any(|v| short.contains(v))
     {
-        let redacted = jcode_base::message::redact_preview_secrets(&short);
+        let redacted = jcode_logging::redact::redact_preview_secrets(&short);
         if redacted != short {
-            return WITHHELD.into();
+            return true;
         }
     }
-    if short.len() > limit {
-        short.truncate(short.floor_char_boundary(limit));
-        short.push('…');
-    }
-    short
+    false
 }

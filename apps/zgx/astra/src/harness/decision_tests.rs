@@ -753,12 +753,37 @@ pub(in crate::harness) mod native {
             app.frames(8);
             let lines = app.texts().join("\n");
             assert!(
-                lines.contains("Limit reached · tool calls   10 / 10")
-                    && lines.contains("requests   4 / 8"),
+                lines.contains("Limit reached")
+                    && lines.contains("10 / 10")
+                    && lines.contains("4 / 8"),
                 "{lines}"
             );
+            app.fill("#extra-worker-calls", "99");
+            state["token"] = json!("second-tab");
+            state["j"]["session_id"] = json!("worker-2");
+            publish(app, state);
+            app.click("#refresh-worker-budget");
+            app.frames(4);
+            assert!(
+                trace.borrow().iter().any(
+                    |v| v["arg"]["kind"] == "worker_budget" && v["arg"]["target"] == "worker-2"
+                )
+            );
+            app.click("#extend-worker-budget");
+            app.frames(4);
+            assert!(
+                !trace
+                    .borrow()
+                    .iter()
+                    .any(|v| v["arg"]["kind"] == "extend_worker")
+            );
+            assert!(app.texts().join(" ").contains("Enter an amount to add."));
             app.fill("#extra-worker-calls", "2");
-            app.click(r#"role:button "Extend worker limit""#);
+            app.fill("#extra-worker-seconds", "120");
+            app.frames(4);
+            assert!(!app.texts().join(" ").contains("Enter an amount to add."));
+            crate::ui_tests::capture(app, "worker-budget", 1320, 846);
+            app.click("#extend-worker-budget");
             app.frames(4);
             let sent = trace.borrow();
             let request = sent
@@ -766,12 +791,14 @@ pub(in crate::harness) mod native {
                 .find(|v| v["arg"]["kind"] == "extend_worker")
                 .unwrap();
             assert_eq!(request["arg"]["calls"], 2);
-            assert_eq!(request["arg"]["target"], "root");
+            assert_eq!(request["arg"]["target"], "worker-2");
+            assert_eq!(request["arg"]["seconds"], 120);
+            assert_eq!(request["arg"]["requests"], 0);
             assert!(serde_json::from_value::<Command>(request["arg"].clone()).is_ok());
             drop(sent);
             state["j"]["local_owner"] = json!(false);
             publish(app, state);
-            assert!(!app.tree().contains("Extend worker limit"));
+            assert!(!app.tree().contains("Extend limits"));
         });
     }
 

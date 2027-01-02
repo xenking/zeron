@@ -1,6 +1,12 @@
-> **Zeron Jcode macOS fork** · [Build, test and connect](apps/zgx/astra/README.md). This branch uses the native Zeron interface with Jcode Server and OpenRig. The upstream documentation below describes the original product.
+# Zeron Jcode
 
-# Zeron
+[Download the latest release](https://github.com/xenking/zeron/releases/latest) · [Desktop build and connection guide](apps/zgx/astra/README.md) · [CI](docs/reference/ci.md)
+
+Zeron Jcode connects a native macOS workspace and an Android ARM64 client to Jcode. Desktop includes project review, timelines, queues, skills, account limits and OpenRig. On Android, use the Jcode connection to reach an existing server over SSH or Iroh.
+
+## Original Zeron project
+
+The following documentation and package links describe the upstream project. The Jcode release uses the downloads and guide above.
 
 Control your coding agents (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Oh My Pi, Antigravity, Muse Code, fx) locally by default, with optional multi-device sync.
 

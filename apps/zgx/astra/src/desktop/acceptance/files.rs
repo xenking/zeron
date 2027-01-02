@@ -67,6 +67,7 @@ fn checkout_window(clipboard: bool) -> (tempfile::TempDir, Peer, Window, PathBuf
             "--host",
             "workspace-test",
             "--skills",
+            "--session-tools",
             "--finish-after",
             "0.02",
         ],
