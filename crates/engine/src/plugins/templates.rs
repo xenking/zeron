@@ -395,7 +395,7 @@ pub fn create(dir: &Path, id: &str, name: &str, from: Option<&str>, guide: &Path
     } else {
         Some(
             template_dir(dir, from)
-                .ok_or_else(|| format!("There's no template {from}. list_templates names them."))?,
+                .ok_or_else(|| format!("There's no template {from}. Run `zeron template list` to see available templates."))?,
         )
     };
 
@@ -427,7 +427,7 @@ pub fn use_template(dir: &Path, id: &str, by: Option<&Value>) -> Result<Value, S
     let id = id.trim();
     if id != ZERON && template_dir(dir, id).is_none() {
         return Err(format!(
-            "There's no template {id}. list_templates names them."
+            "There's no template {id}. Run `zeron template list` to see available templates."
         ));
     }
     match by {
@@ -455,7 +455,7 @@ pub fn status(dir: &Path, id: &str) -> Result<Value, String> {
         zeron.clone()
     } else {
         template_dir(dir, id)
-            .ok_or_else(|| format!("There's no template {id}. list_templates names them."))?
+            .ok_or_else(|| format!("There's no template {id}. Run `zeron template list` to see available templates."))?
     };
     let health = health(dir, id);
     let theirs = zeron_files(&zeron);
@@ -489,7 +489,7 @@ pub fn delete(dir: &Path, id: &str) -> Result<Value, String> {
         return Err("The default template can't be deleted.".into());
     }
     let folder = template_dir(dir, id)
-        .ok_or_else(|| format!("There's no template {id}. list_templates names them."))?;
+        .ok_or_else(|| format!("There's no template {id}. Run `zeron template list` to see available templates."))?;
     let manifest: Manifest = read_json(&folder.join(MANIFEST));
     if official(id, &folder, &manifest) {
         let name = manifest.name.unwrap_or_else(|| id.to_owned());

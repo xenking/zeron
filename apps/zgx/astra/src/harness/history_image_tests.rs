@@ -144,6 +144,7 @@ fn history_image_receipt_is_scoped_to_accepted_submission_in_either_order() {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("test.png");
             std::fs::write(&file, b"synthetic").unwrap();
+            w.append("user", "Look".into());
             w.submit(
                 "Look".into(),
                 "send",
@@ -160,13 +161,14 @@ fn history_image_receipt_is_scoped_to_accepted_submission_in_either_order() {
             let accepted = json!({"ev":"message_accepted","session_id":"s"});
             if early {
                 event(w, receipt);
-                assert!(w.view.rows.is_empty());
+                assert_eq!(w.view.rows.len(), 1);
                 event(w, accepted);
             } else {
                 event(w, accepted);
                 event(w, receipt);
             }
-            let row = &w.view.rows[0];
+            assert!(w.view.rows[0].images.is_empty());
+            let row = &w.view.rows[1];
             assert_eq!(row.text, "Look");
             assert_eq!(row.images[0].ordinal, 17);
             assert_eq!(row.images[0].src, handle(&id(17)));
@@ -178,6 +180,30 @@ fn history_image_receipt_is_scoped_to_accepted_submission_in_either_order() {
             1
         );
     }
+}
+
+#[test]
+fn history_images_same_caption_after_text_and_separate_steers() {
+    exercise(|w| {
+        w.append("user", "Same".into());
+        w.append("assistant", "Done".into());
+        for n in [3, 4] {
+            event(
+                w,
+                json!({"ev":"soft_interrupt_injected","session_id":"s",
+                "point":"turn_start","content":"Same","client_ids":[format!("client-{n}")]}),
+            );
+            event(
+                w,
+                json!({"ev":"user_image_ids","session_id":"s","original_content":"Same",
+                "content":format!("Same [#{}]",id(n)), "image_ids":[id(n)],"image_ordinals":[n]}),
+            );
+        }
+        assert_eq!(w.view.rows.len(), 4);
+        assert!(w.view.rows[0].images.is_empty());
+        assert_eq!(w.view.rows[2].images[0].src, handle(&id(3)));
+        assert_eq!(w.view.rows[3].images[0].src, handle(&id(4)));
+    });
 }
 
 #[test]

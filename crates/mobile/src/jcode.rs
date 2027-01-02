@@ -795,17 +795,12 @@ impl Feed {
         let target = if original.trim().is_empty() {
             None
         } else {
-            // Without a message ID, never guess between identical captions.
-            let mut matches = self.rows.iter().enumerate().filter(|(_, row)| {
-                row.role == MessageRole::User && row.id.starts_with("local-")
-                    && matches!(row.parts.as_slice(), [MessagePart::Text { text, .. }] if text == original || text == content)
-            });
-            let Some((index, _)) = matches.next() else {
-                return;
-            };
-            if matches.next().is_some() {
-                return;
-            }
+            // The receipt follows its own input. Do not search past a reply
+            // or let an earlier text-only message shadow the latest caption.
+            let Some((index, _)) = self.rows.iter().enumerate().rev()
+                .take_while(|(_, row)| row.role == MessageRole::User && row.id.starts_with("local-"))
+                .find(|(_, row)| matches!(row.parts.as_slice(), [MessagePart::Text { text, .. }] if text == original || text == content))
+            else { return };
             Some(index)
         };
         let refs = ids

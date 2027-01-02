@@ -291,39 +291,52 @@ impl Worker {
                 payload: format!("jcode-lazy:{id}").into(),
             });
         }
-        let sending = self
+        // An accepted submission or in-flight send carries the prompt digest.
+        // Older text-only messages with the same caption must not shadow it.
+        let row = if let Some(row) = self
+            .view
+            .rows
+            .iter_mut()
+            .find(|row| row.pending_images.as_deref().is_some_and(matches))
+        {
+            row
+        } else if let Some(pending) = self
             .session
             .sending
             .as_mut()
             .and_then(|s| s.images.as_deref_mut())
-            .filter(|p| matches(p));
-        let mut candidates = self.view.rows.iter_mut().filter(|r| {
-            r.live
-                && sdk::transcript::is_human(&r.role)
-                && r.images.is_empty()
-                && r.pending_images
-                    .as_deref()
-                    .map_or(r.text == original || r.text == content, matches)
-        });
-        // The event has no message ID. Ambiguous duplicates wait for anchored history.
-        if let Some(pending) = sending {
-            if pending.receipt.is_empty() && candidates.next().is_none() {
+            .filter(|p| matches(p))
+        {
+            if pending.receipt.is_empty() {
                 pending.receipt = images;
             }
             return;
-        }
-        let Some(row) = candidates.next() else {
-            // A peer sending a photo alone emits only UserImageIds. The
-            // receipt itself is the row, subject to the same ID deduplication.
-            if original.trim().is_empty() {
-                self.append("user", String::new());
-                self.view.rows.last_mut().unwrap().images = images;
+        } else {
+            // Peer and queued receipts follow their input, before the next
+            // response. Leave ambiguous matches to anchored history.
+            let mut candidates = self
+                .view
+                .rows
+                .iter_mut()
+                .rev()
+                .take_while(|r| r.live && sdk::transcript::is_human(&r.role))
+                .filter(|r| {
+                    r.images.is_empty()
+                        && r.pending_images.is_none()
+                        && (r.text == original || r.text == content)
+                });
+            let Some(row) = candidates.next() else {
+                if original.trim().is_empty() {
+                    self.append("user", String::new());
+                    self.view.rows.last_mut().unwrap().images = images;
+                }
+                return;
+            };
+            if candidates.next().is_some() {
+                return;
             }
-            return;
+            row
         };
-        if candidates.next().is_some() {
-            return;
-        }
         row.pending_images = None;
         if row.text == original && original.contains("[#img_") {
             row.text = content.to_owned();
