@@ -113,6 +113,11 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    pub(super) fn rank_duration(&self, kind: Kind) -> Option<u64> {
+        self.duration
+            .filter(|&d| d > 0 && !matches!(kind, Kind::Turn | Kind::Gap | Kind::Event))
+    }
+
     pub fn at(s: &Span, axis: &Axis, now: i64, cursor: Option<u64>) -> Self {
         let start = s.start_ms.map(|t| axis.relative(s, t));
         let end = s.end_ms.map(|t| axis.relative(s, t));
@@ -210,6 +215,13 @@ pub(super) struct Totals {
     models: Option<usize>,
     pub(super) duration_ms: Option<u64>,
     active_ms: Option<u64>,
+    // Independent clocks cannot be added or aligned. The largest measured
+    // interval/union is a lower bound even if every other host overlapped.
+    observed_active_ms: Option<u64>,
+    pub(super) observed_elapsed_ms: Option<u64>,
+    pub background: usize,
+    pub waits: usize,
+    pub notices: usize,
     waiting_ms: Option<u64>,
     tool_ms: Option<u64>,
     #[serde(flatten)]
@@ -235,7 +247,7 @@ impl Totals {
             partial: j.0.coverage != Coverage::Complete || axis.unsynced(),
             ..Default::default()
         };
-        let mut active = Ranges::default();
+        let mut active: HashMap<&str, Ranges> = HashMap::new();
         let mut waiting = Ranges::default();
         let mut tools = Ranges::default();
         let mut turn_time = None;
@@ -267,12 +279,14 @@ impl Totals {
                     }
                 }
                 Kind::Gap => continue,
-                _ => {}
+                Kind::Background => totals.background += 1,
+                Kind::Wait => totals.waits += 1,
+                Kind::Event => totals.notices += 1,
             }
             if s.kind != Kind::Turn {
                 totals.steps += 1;
                 totals.failures += usize::from(f.status == Status::Failed);
-                if let Some(duration) = f.duration
+                if let Some(duration) = f.rank_duration(s.kind)
                     && totals.slowest_ms.is_none_or(|prev| duration > prev)
                 {
                     totals.slowest = Some(s.id.clone());
@@ -281,7 +295,11 @@ impl Totals {
                 if let Some(mut range) = f.start.zip(f.end) {
                     // A linked background job can outlive the foreground
                     // response. Its full range belongs to Session only.
-                    if let Some((a, b)) = bounds {
+                    if let Some((a, b)) = bounds
+                        && turn
+                            .and_then(|id| j.span(id))
+                            .is_some_and(|t| t.clock == s.clock)
+                    {
                         range = (range.0.max(a), range.1.min(b));
                         if range.0 > range.1 {
                             continue;
@@ -294,13 +312,17 @@ impl Totals {
                         // executing it. Count only a documented claim to closure.
                         if let Some(exec) = f.exec {
                             if exec <= range.1 {
-                                active.0.push((exec.max(range.0), range.1));
+                                active
+                                    .entry(&s.clock)
+                                    .or_default()
+                                    .0
+                                    .push((exec.max(range.0), range.1));
                             }
                         } else {
                             totals.partial = true;
                         }
-                    } else {
-                        active.0.push(range);
+                    } else if s.kind != Kind::Event && f.status != Status::Queued {
+                        active.entry(&s.clock).or_default().0.push(range);
                     }
                     if s.kind == Kind::Tool {
                         tools.0.push(range)
@@ -311,7 +333,12 @@ impl Totals {
             }
         }
         totals.participants = participants.len();
+        let measured = active.values_mut().filter_map(Ranges::union).max();
         if axis.unsynced() {
+            totals.observed_active_ms = measured;
+            if axis.width > 0 {
+                totals.observed_elapsed_ms = Some(axis.width);
+            }
             totals.duration_ms = if turn.is_some() {
                 turn_time
             } else if axis.local_observation {
@@ -329,7 +356,7 @@ impl Totals {
             } else {
                 None
             };
-            totals.active_ms = active.union();
+            totals.active_ms = measured;
             totals.waiting_ms = waiting.union();
             totals.tool_ms = tools.union();
         }

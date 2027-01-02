@@ -29,7 +29,7 @@ fn hidden(row: &Row) -> bool {
             })
 }
 
-fn input(value: &Value, detail: &mut Detail) {
+fn input(value: &Value, detail: &mut Detail, codemode: bool) {
     if value.is_null() {
         return;
     }
@@ -56,11 +56,23 @@ fn input(value: &Value, detail: &mut Detail) {
     };
     detail.truncated |= raw.len() > 16 * 1024;
     if text != WITHHELD {
+        detail.description = args
+            .get("description")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|v| safe(v, 192));
         detail.command = args
             .get("command")
             .or_else(|| args.get("cmd"))
+            .or_else(|| {
+                if codemode {
+                    args.get("code").or_else(|| args.get("js"))
+                } else {
+                    None
+                }
+            })
             .and_then(Value::as_str)
-            .map(|s| safe(s, 1024));
+            .map(|s| safe(s, 16 * 1024));
         if let Some(file) = args
             .get("file_path")
             .or_else(|| args.get("path"))
@@ -85,16 +97,14 @@ pub(super) fn enrich(span: &mut Span, row: &Row, allow_diff: bool) {
     }
     let d = &mut span.detail;
     let closed = !row.live || row.detail["complete"] == true;
+    // Only the settled transcript knows which arguments may be retained.
+    // Partial inputs can be withdrawn, including by an inline HTML receipt.
     if closed {
-        // A newer authorized page can withdraw a command, path or error.
-        // Never retain those from a previous live preview.
-        if !row.live {
-            *d = Detail {
-                argument_tokens: d.argument_tokens,
-                result_tokens: d.result_tokens,
-                ..Detail::default()
-            };
-        }
+        *d = Detail {
+            argument_tokens: d.argument_tokens,
+            result_tokens: d.result_tokens,
+            ..Detail::default()
+        };
         span.row_id = Some(row.id.clone());
         let failed = source["is_error"] == true || source["failed"] == true;
         span.status = if failed {
@@ -116,7 +126,7 @@ pub(super) fn enrich(span: &mut Span, row: &Row, allow_diff: bool) {
                 span.status = Status::Cancelled;
             }
         } else {
-            input(&source["input"], d);
+            input(&source["input"], d, span.title == "codemode");
             d.output = (!row.text.is_empty()).then(|| safe(&row.text, 16 * 1024));
             d.truncated |= row.text.len() > 16 * 1024;
             d.error = source["error"].as_str().map(|s| safe(s, 4096));
@@ -132,7 +142,7 @@ pub(super) fn enrich(span: &mut Span, row: &Row, allow_diff: bool) {
         .as_u64()
         .or(d.argument_tokens);
     d.result_tokens = row.detail["tokens"]["result"].as_u64().or(d.result_tokens);
-    if !closed && row.live && span.row_id.is_none() {
+    if !closed && span.row_id.is_none() {
         span.row_id = Some(row.id.clone());
     }
 }
@@ -188,7 +198,10 @@ pub(super) fn receipts(tracker: &mut Tracker, j: &mut Journal, row: &Row, parent
             Detail::default()
         } else {
             Detail {
-                description: call["intent"].as_str().map(str::to_owned),
+                description: call["intent"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| safe(s, 192)),
                 error: call["diagnostic"].as_str().map(str::to_owned),
                 ..Default::default()
             }

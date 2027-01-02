@@ -1,135 +1,146 @@
--- A disclosure holds no results. All visible data is from the selected
--- event at the current cursor, including while replay moves backwards.
+-- A detail belongs to one visible row and reads only the current replay cut.
 local S = require("@app/screens/chat/trace/style")
-local ds = require("@ds")
+local Code = require("@app/screens/chat/tool_code")
 
-local function block(d, field, label, color)
-	local shown = ui.use_state(false)
-	return ui.show(function() return d()[field] ~= nil and d()[field] ~= "" end, function()
-		return ui.column { w_full = true, gap = "$space.1",
-			ui.button {
-				id = "trace-" .. field, h = 24, w_full = true, items = "center", gap = "$space.1",
-				px = 0, py = 0, rounded = "$radius.sm", label = label, cursor = "pointer",
-				bg = "#00000000", hover = { bg = "$hover" }, on_click = function() shown:toggle() end,
-				ds.Icon { name = function() return if shown:get() then "alt-arrow-down" else "alt-arrow-right" end,
-					size = 12, color = color or "$text.secondary" },
-				S.caption(label, color),
-			},
-			ui.show(shown, function()
-				return ui.column { w_full = true, p = "$space.2", rounded = "$radius.sm", bg = "$zeron.secondary.bg",
-					S.text(function() return d()[field] or "" end) }
-			end),
-		}
-	end)
-end
-
-local function detail(c, id)
+return function(c,id)
 	local function d()
-		local record = c.data().detail
-		return if record and record.id == id then record else {}
+		local record=c.data().detail
+		return if record and record.id==id then record else {}
 	end
 	local function links() return c.page().links or {} end
-	local function info()
-		local t, l = d(), links()
-		local parts = {}
-		local function add(k, v)
-			if v and v ~= "" then table.insert(parts, k .. tostring(v)) end
-		end
-		add("", S.timing(t))
-		if t.exec_ms ~= t.start_ms and t.exec_ms then add("Execution at ", S.time(t.exec_ms, true)) end
-		if l.actor or l.owner or l.recipient then
-			add("Sender  ", l.sender)
-			if l.owner ~= l.actor and l.owner ~= t.actor then add("Owner  ", l.owner) end
-			if l.recipient ~= l.actor and l.recipient ~= l.owner then add("Recipient  ", l.recipient) end
-			if l.actor and l.actor ~= t.actor then add("Executed by  ", l.actor) end
-			if l.role ~= t.title then add("Role  ", l.role) end
-		end
-		if t.exit ~= nil then add("Exit  ", t.exit) end
-		if not t.usage and (t.argument_tokens or t.result_tokens) then
-			add("Tool tokens  ", (t.argument_tokens or "—") .. " in  ·  " .. (t.result_tokens or "—") .. " out")
-		end
-		return table.concat(parts, "\n")
-	end
-	local function jump(action, title, can)
-		return ui.show(can, function()
-			return S.chip(action .. "-jump", title, function() c.send(action, id) end, nil, "$zeron.tone.accent.ink")
-		end)
-	end
+	local function workflow() return c.page().mode=="workflow" end
 	local function allowed(name)
-		return c.page().mode ~= "workflow" and table.find(d().jumps or {}, name) ~= nil
+		return not workflow() and table.find(d().jumps or {},name)~=nil
 	end
-	local function scope(field, kind)
-		local function value() return d()[field] end
-		return ui.show(function() return value() ~= nil and value() ~= "" end, function()
-			local function lit() return c.data()[field] == value() end
-			return S.chip("scope-" .. field, value, function()
-				c.send(field, nil, if lit() then "" else value())
-			end, lit, "$text.secondary", function()
-				return (if lit() then "Clear " else "Filter by ") .. kind .. "  ·  " .. (value() or "")
-			end)
+	local function jump(action,icon,title,can)
+		return ui.show(can,function()
+			return S.action(action.."-jump",icon,title,function() c.send(action,id) end)
 		end)
 	end
-	local edges = ui.computed(function() return d().edges or {} end)
-	return ui.column {
-		id = "trace-detail", w_full = true, min_w = 0, gap = "$space.2", p = "$space.3",
-		ui.row { items = "center", gap = "$space.1", w_full = true,
-			ds.Icon { name = function() return S.icon(d()) end, color = function() return S.color(d()) end, size = 15 },
-			S.caption(function() return S.status(d()) .. "  ·  " .. S.time(d().duration_ms, true) end, function() return S.color(d()) end, true),
-			ui.show(function() return c.data().can_back == true end, function()
-				return S.action("detail-back", "arrow-left", "Back", function() c.send("back") end)
-			end),
-			S.action("detail-close", "close", "Close details", function() c.send("dismiss_detail") end),
-		},
-		ui.text { function() return d().title or "" end, literal = true, w_full = true, wrap = true,
-			weight = "$font.weight.semibold", text_size = "$font.size.sm", color = "$text.primary" },
-		ui.show(function() return d().retry ~= nil end, function()
-			return ds.Button { "View retry", id = "trace-retry", size = "sm", tone = "secondary",
-				on_click = function() if d().retry then c.send("reveal", d().retry) end end }
-		end),
-		ui.row { w_full = true, items = "center", flex_wrap = true, gap = "$space.1",
-			jump("turn", "Open turn", function() return d().kind == "turn" and not (c.data().replay or {}).active end),
-			jump("open_session", function() return links().session_label or "Open executing session" end, function() return links().session == true end),
-			jump("open_session", "Open agent chat", function() return allowed("session") end),
-			jump("fleet", "Locate in Fleet", function() return links().fleet == true end),
-			jump("message", "Jump to message", function() return allowed("message") end),
-			jump("result", "View result", function() return allowed("result") end),
-			jump("turn_diff", "Turn diff", function() return allowed("turn_diff") end),
-		},
-		S.text(info, "$text.secondary"),
-		ui.show(function() return d().host ~= nil or d().actor ~= nil end, function()
-			return ui.row { w_full = true, items = "center", gap = "$space.1", flex_wrap = true,
-				scope("actor","agent"), scope("host","host") }
-		end),
-		require("@app/screens/chat/trace/usage").detail(c,d),
-		ui.show(function() return d().description ~= nil end, function() return S.text(function() return d().description or "" end) end),
-		ui.show(function() return d().command ~= nil end, function()
-			return ui.column { w_full = true, p = "$space.2", rounded = "$radius.sm", bg = "$zeron.secondary.bg",
-				S.text(function() return d().command or "" end) }
-		end),
-		ui.show(function()
-			return c.page().mode == "workflow" and d().kind == "step" and not links().session and not (c.data().replay or {}).active
-		end, function() return S.text("No verified session for this attempt.", "$text.tertiary") end),
-		block(d, "error", "Error", "$danger"), block(d, "input", "Input"), block(d, "output", "Output"),
-		ui.show(function() return d().truncated or (d().omitted or 0) > 0 end, function()
-			return S.text("Preview only. Open the linked result for available pages.", "$text.secondary")
-		end),
-		ui.show(function() return #(d().files or {}) > 0 end, function()
-			return S.text(function() return table.concat(d().files or {}, "\n") end)
-		end),
-		ui.show(function() return #edges:get() > 0 end, function()
-			return ui.column { w_full = true, gap = "$space.1", S.rule(), S.caption("Connections"),
-				ui.each(edges, function(link)
-					local title = (if link.incoming then "←  " else "→  ") .. link.relation .. "  ·  " .. link.title
-					return S.chip("link-" .. link.id, title, function() c.send("reveal", link.id) end, nil, "$text.primary", title)
-				end, { key = function(t) return t.id .. "/" .. t.relation .. tostring(t.incoming) end, w_full = true }),
-				ui.show(function() return (d().edges_omitted or 0) > 0 end, function()
-					return S.caption(function() return tostring(d().edges_omitted) .. " more connections" end)
-				end),
+	local raw,full=ui.use_state(false),ui.use_state(false)
+	local function source() return if raw:get() then d().input or "" else d().command or d().input or "" end
+	local function output()
+		local t=d()
+		if t.error and t.output and t.error~=t.output then return t.error.."\n"..t.output end
+		return t.error or t.output or ""
+	end
+	local function language()
+		if raw:get() or not d().command then return nil end
+		return if d().title=="codemode" then "javascript" else "shell"
+	end
+	local function cell(value,key,wide)
+		local input=key=="input"
+		return ui.show(function() return value()~="" end,function()
+			return ui.row {id="trace-cell-"..key,grow=if wide then 1 else 0,basis=if wide then 0 else nil,w_full=not wide,min_w=0,items="start",gap="$space.1",
+				rounded="$radius.sm",bg="$zeron.secondary.bg",px="$space.1",py="$space.1",
+				ui.scroll {w_full=true,grow=1,min_w=0,basis=0,max_h=function() return if full:get() then 312 else 145 end,
+					Code.block(value,"trace-text-"..key,if input then language else nil)},
+				ui.row {items="center",shrink=0,
+					if input then ui.show(function() return d().input~=nil and d().command~=nil end,function()
+						return S.action("input","document","Raw arguments",function()raw:toggle()end,function()return raw:get()end)
+					end) else S.action("output","expand-arrows","Expand output",function()full:toggle()end,function()return full:get()end),
+					S.action("copy-"..key,"copy","Copy "..key,function() ui.clipboard.write(value()) end),
+				},
 			}
-		end),
+		end)
+	end
+	local function scope(field,kind)
+		local function value() return d()[field] end
+		return ui.show(function()return value()~=nil and value()~="" end,function()
+			local function lit()return c.data()[field]==value()end
+			return S.chip("scope-"..field,value,function() c.send(field,nil,if lit() then "" else value()) end,lit,"$text.primary",
+				function()return (if lit() then "Clear " else "Filter by ")..kind.."  ·  "..(value() or "")end)
+		end)
+	end
+	local function owner()
+		local t,l=d(),links()
+		local parts={}
+		if l.sender then table.insert(parts,"From "..l.sender) end
+		if l.owner and l.owner~=t.actor then table.insert(parts,"Owner "..l.owner) end
+		if l.recipient and l.recipient~=l.owner and l.recipient~=t.actor then table.insert(parts,"To "..l.recipient) end
+		if l.actor and l.actor~=t.actor then table.insert(parts,"By "..l.actor) end
+		if l.role and l.role~=t.title then table.insert(parts,l.role) end
+		if t.start_ms or t.end_ms then table.insert(parts,S.timing(t)) end
+		if t.exec_ms and t.exec_ms~=t.start_ms then table.insert(parts,"Executing at "..S.time(t.exec_ms,true)) end
+		return table.concat(parts,"  ·  ")
+	end
+	local edges=ui.computed(function()
+		local items={}
+		for _,edge in ipairs(d().edges or {}) do
+			if edge.id~=d().retry then table.insert(items,edge) end
+		end
+		return items
+	end)
+	local function io()
+		return ui.presence(function()
+			return if c.width()>=570 and not full:get() then "row" else "column"
+		end,function(layout)
+			return (if layout=="row" then ui.row else ui.column) {w_full=true,min_w=0,items="stretch",gap="$space.1",
+				cell(source,"input",layout=="row"),cell(output,"output",layout=="row")}
+		end,{w_full=true,min_w=0})
+	end
+	local function payload()
+		return source()~="" or output()~=""
+	end
+	return ui.row {id="trace-detail",w_full=true, min_w=0,shrink=0,bg="$zeron.tone.neutral.wash",
+		items="start",gap="$space.2",pr="$space.2",py="$space.1",
+		pl=function() return if c.width()>=580 then "$space.6" else "$space.2" end,
+		ui.column {grow=1,min_w=0,basis=0,shrink=0,gap="$space.1",
+			ui.show(function()return workflow() or (d().actor~=nil and not payload()) end,function()
+				return ui.row {w_full=true,items="center",gap="$space.1",flex_wrap=true,
+					scope("actor","participant"),
+					if workflow() then scope("host","host") else nil,
+					if workflow() then S.text(owner,"$text.secondary") else nil}
+			end),
+			ui.show(function() return c.width()<530 end,function()
+				return S.caption(function() return S.status(d()) end,function() return S.color(d()) end)
+			end),
+			require("@app/screens/chat/trace/usage").detail(d),
+			ui.show(function()return d().description~=nil and (not payload() or d().description~=d().label) and d().description~=d().title end,
+				function()return S.text(function()return d().description or "" end)end),
+			ui.show(payload,io),
+			ui.show(function()
+				local t=d()
+				return not payload() and not t.description and not t.usage and not workflow() and not t.actor
+			end,function()
+				return S.caption(function()
+					local t=d()
+					if t.kind=="turn" then return S.count(t.children or 0,"step") end
+					if t.status=="running" or t.status=="queued" then return "No output yet" end
+					if t.kind=="gap" then return "No activity recorded in this interval." end
+					return if t.start_ms or t.end_ms then S.timing(t) else "The source did not include a result."
+				end)
+			end),
+			ui.show(function() return d().truncated or (d().omitted or 0)>0 end,function()
+				return S.caption("Partial output · only the recorded excerpt is shown")
+			end),
+			ui.show(function()return #(d().files or {})>0 and source()=="" end,function()
+				return S.text(function()return table.concat(d().files or {},"\n")end)
+			end),
+			ui.show(function() return #edges:get()>0 end,function()
+				return ui.each(edges,function(link)
+					local title=(if link.incoming then "← " else "→ ")..link.relation.."  ·  "..link.title
+					return S.chip("link-"..link.id,title,function() c.send("reveal",link.id) end,nil,"$text.primary",title)
+				end,{key=function(t)return t.id.."/"..t.relation..tostring(t.incoming)end,w_full=true,direction="row",flex_wrap=true})
+			end),
+			ui.show(function() return (d().edges_omitted or 0)>0 end,function()
+				return S.caption(function()return tostring(d().edges_omitted).." more connections" end)
+			end),
+		},
+		ui.row {id="trace-actions",w=50,shrink=0,flex_wrap=true,items="center",justify="start",
+			ui.show(function()return d().retry~=nil end,function()
+				return S.action("retry","restart","View recorded retry",function() if d().retry then c.send("reveal",d().retry) end end)
+			end),
+			jump("message","chat-round-line","Jump to message",function()return allowed("message")end),
+			jump("result","eye","View result",function()return allowed("result")end),
+			jump("turn_diff","document","Turn diff",function()return allowed("turn_diff")end),
+			ui.show(function()
+				return c.page().mode=="session" and (d().kind=="turn" or d().turn~=nil) and not (c.data().replay or {}).active
+			end,function()
+				return S.action("turn-jump","arrow-right","Open turn",function() c.send("turn",d().turn or id) end)
+			end),
+			jump("open_session","chat-round-line",function() return if workflow() then links().session_label or "Open executing session" else "Open agent chat" end,function()return links().session==true or allowed("session")end),
+			jump("fleet","user-rounded","Locate in Fleet",function()return links().fleet==true end),
+		},
 	}
-end
-
-return function(c)
-	return ui.presence(function() return c.data().selected end, function(id) return detail(c, id) end, { w_full = true })
 end

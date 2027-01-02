@@ -23,13 +23,29 @@ fn integer(value: &Value) -> Option<u64> {
 pub(super) struct Filter {
     pub query: String,
     pub kind: String,
+    pub status: String,
+    pub ranked: bool,
     pub actor: String,
     pub host: String,
 }
 
+fn status_filter(value: &str) -> Option<&str> {
+    match value {
+        "" | "all" => Some(""),
+        "error" => Some("failed"),
+        "failed" | "queued" | "running" | "waiting" | "succeeded" | "cancelled" | "interrupted"
+        | "unknown" => Some(value),
+        _ => None,
+    }
+}
+
 impl Filter {
     pub fn active(&self) -> bool {
-        self != &Self::default()
+        !self.kind.is_empty()
+            || !self.status.is_empty()
+            || !self.query.is_empty()
+            || !self.actor.is_empty()
+            || !self.host.is_empty()
     }
 }
 
@@ -70,6 +86,8 @@ pub(super) struct Replay {
     pub limit: u64,
     pub speed: u64,
     pub playing: Option<Instant>,
+    // Explicit navigation can recenter a paused replay without changing its time.
+    pub focus: u64,
 }
 
 #[derive(Clone, Default)]
@@ -175,7 +193,7 @@ impl TraceState {
             }
             r.position = r.position.saturating_add(advance).min(r.limit);
             r.playing = (r.position < r.limit).then(Instant::now);
-            self.follow(j);
+            self.center_playhead(j);
             return true;
         }
         let mut changed = false;
@@ -194,6 +212,13 @@ impl TraceState {
     // Move the viewport only in response to transport and scale changes.
     // A paused inspection stays exactly where the user scrolled it.
     fn follow(&mut self, j: &Journal) {
+        if let Some(r) = &mut self.replay {
+            r.focus += 1;
+            self.center_playhead(j);
+        }
+    }
+
+    fn center_playhead(&mut self, j: &Journal) {
         let Some(r) = &self.replay else {
             return;
         };
@@ -224,6 +249,7 @@ impl TraceState {
             position: 0,
             speed: self.speed(),
             playing: None,
+            focus: 0,
         });
         self.pos.offset = 0;
         true
@@ -422,14 +448,30 @@ impl TraceState {
                 self.cache.get_mut().take();
             }
             "reveal" => return self.reveal(j, id),
-            "slowest" | "blocker" => {
+            "blocker" => {
                 let layout = self.layout(self.journal(j));
-                let choice = if name == "slowest" {
-                    &layout.slowest
-                } else {
-                    &layout.blocker
-                };
-                return choice.as_deref().is_some_and(|id| self.reveal(j, id));
+                return layout
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|id| self.reveal(j, id));
+            }
+            "expand_all" => {
+                let layout = self.layout(self.journal(j));
+                let turns: Vec<_> = layout
+                    .expandable_turns(self.journal(j))
+                    .map(|(s, _)| s.id.clone())
+                    .collect();
+                let expand = turns.iter().any(|id| !self.pos.changed.contains(id));
+                for id in turns {
+                    if expand {
+                        self.pos.changed.insert(id);
+                    } else {
+                        self.pos.changed.remove(&id);
+                    }
+                }
+                self.cache.get_mut().take();
+                self.pos.offset = 0;
+                self.pos.selected = None;
             }
             "next" | "previous" => {
                 let layout = self.layout(self.journal(j));
@@ -438,23 +480,34 @@ impl TraceState {
                 };
                 return self.focus(j, &id);
             }
-            "reset" | "search" | "filter" | "actor" | "host" => {
+            "reset" | "search" | "filter" | "actor" | "host" | "status" | "slowest" => {
                 let text = value.as_str().unwrap_or_default();
                 let filter = &mut self.pos.filter;
                 match name {
                     "reset" => *filter = Filter::default(),
+                    "slowest" => filter.ranked = !filter.ranked,
+                    "status" => {
+                        let Some(status) = status_filter(text) else {
+                            return false;
+                        };
+                        filter.status = status.into();
+                    }
                     "search" => filter.query = safe(text, MAX_LABEL),
                     "actor" => filter.actor = safe(text, MAX_LABEL),
                     "host" => filter.host = safe(text, MAX_LABEL),
                     _ => {
-                        filter.kind = match text {
-                            "" | "all" => String::new(),
-                            "error" | "failed" | "tool" | "agent" | "turn" | "wait" | "model"
-                            | "background" | "step" | "event" | "gap" | "queued" | "running"
-                            | "waiting" | "succeeded" | "cancelled" | "interrupted" | "unknown" => {
-                                text.into()
+                        // Previously the single picker also stored status values in "filter".
+                        match text {
+                            "" | "all" => filter.kind.clear(),
+                            "tool" | "agent" | "turn" | "wait" | "model" | "background"
+                            | "step" | "event" | "gap" => filter.kind = text.into(),
+                            _ => {
+                                let Some(status) = status_filter(text) else {
+                                    return false;
+                                };
+                                filter.kind.clear();
+                                filter.status = status.into();
                             }
-                            _ => return false,
                         }
                     }
                 }
@@ -523,6 +576,9 @@ impl TraceState {
             .as_ref()
             .map(|(id, _)| format!("{:x}", Sha256::digest(id)))
             .or_else(|| self.restored_scope.clone());
+        let mut changed: Vec<_> = self.pos.changed.iter().collect();
+        changed.sort_unstable();
+        changed.truncate(128);
         json!({
             "scope":scope,
             "turn": self.turn,
@@ -531,7 +587,9 @@ impl TraceState {
             "zoom": self.pos.zoom,
             "pan": self.pos.pan,
             "filter": self.pos.filter.kind,
-            "changed": self.pos.changed.iter().take(128).collect::<Vec<_>>(),
+            "status": self.pos.filter.status,
+            "ranked": self.pos.filter.ranked,
+            "changed": changed,
         })
     }
 
@@ -543,7 +601,8 @@ impl TraceState {
         else {
             return;
         };
-        for name in ["zoom", "pan", "filter"] {
+        self.pos.filter.ranked = value["ranked"] == true;
+        for name in ["zoom", "pan", "status", "filter"] {
             self.action(
                 &Journal::default(),
                 &json!({"action":name,"value":value[name]}),

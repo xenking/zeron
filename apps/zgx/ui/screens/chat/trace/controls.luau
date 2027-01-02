@@ -5,33 +5,28 @@ local function gap() return ui.div { grow = 1, min_w = 0 } end
 
 local function controls(c)
 	local function model() return c.data() end
-	local function axis() return model().axis or {} end
 	local function totals() return model().totals or {} end
 	local function replay() return model().replay or {} end
 	local function send(name) return function() c.send(name) end end
 	local function run()
 		if replay().playing then c.send("pause") else c.send("play") end
 	end
-	local function move(k)
-		return function()
-			local a = axis()
-			if (a.zoom or 1) <= 1 then return end
-			c.send("pan", nil, math.clamp((a.pan or 0) + k / (a.zoom - 1), 0, 1))
-		end
-	end
-	local function scale(k)
-		return function() c.send("zoom", nil, (axis().zoom or 1) * k) end
-	end
 	local function filter(name)
 		return function()
 			c.send("filter", nil, if model().filter == name then "all" else name)
 		end
 	end
-	local function pill(k, title)
-		return S.chip("filter-" .. k, title, filter(k), function() return model().filter == k end, S.color({kind=k}))
+	local function pill(k, title, key)
+		local function text()
+			local t = totals()
+			local count = if key == "steps" then t.steps else t[key]
+			return title .. (if count and (c.width() >= 995 or k == "all") then " " .. count else "")
+		end
+		return S.chip("filter-" .. k, text, filter(k), function() return model().filter == k end, S.color({kind=k}))
 	end
 	local position = ui.use_state(1)
 	local filterValue = ui.use_state(model().filter or "all")
+	local status = ui.use_state(model().status_filter or "all")
 	local q = ui.use_state(model().query or "")
 	local revision, pending, alive = 0, nil, true
 	ui.on_cleanup(function() alive = false end)
@@ -40,6 +35,8 @@ local function controls(c)
 		local n = (r.position_ms or 0) / math.max(1, r.limit_ms or 1)
 		if position:peek() ~= n then position:set(n) end
 		local selected = model().filter or "all"
+		local result = model().status_filter or "all"
+		if status:peek() ~= result then status:set(result) end
 		if filterValue:peek() ~= selected then filterValue:set(selected) end
 		local from = model().query or ""
 		if from == pending then pending = nil end
@@ -63,7 +60,7 @@ local function controls(c)
 	end
 	local function clock()
 		local r = replay()
-		if r.stepwise then return "Step " .. tostring(r.position_ms or 0) .. " / " .. tostring(r.limit_ms or 0) end
+		if r.stepwise then return tostring(r.position_ms or 0) .. " / " .. tostring(r.limit_ms or 0) end
 		return S.time(r.position_ms) .. " / " .. S.time(r.limit_ms)
 	end
 	local function selectSpeed()
@@ -71,15 +68,12 @@ local function controls(c)
 		local speed = if r.speed == 1 then 4 elseif r.speed == 4 then 10 elseif r.speed == 10 then 25 else 1
 		c.send("speed", nil, speed)
 	end
-	local function filtered()
-		return c.filtering() or (model().query or "") ~= ""
-	end
 	local function isWorkflow() return c.page().mode == "workflow" end
-	local function fullWidth() return c.width() > 535 end
+	local function fullWidth() return c.width() >= (if isWorkflow() then 580 else 668) end
 	local function search()
 		return ds.TextField {
 			value = q, input_id = "trace-search", placeholder = "Search steps", name = "Search steps",
-			icon = "search", size = "sm", clearable = true, w = 145,
+			icon = "search", size = "sm", clearable = true, w_full = true,
 			on_key = function(e)
 				if e.key == "Escape" and q:peek() ~= "" then reset() return true end
 				if e.key == "Enter" then c.send(if e.shift then "previous" else "next") return true end
@@ -88,85 +82,81 @@ local function controls(c)
 			end,
 		}
 	end
-	local function filters()
-		local items = { {value="all",label="All events"} }
-		local options = if isWorkflow() then {"step","agent","wait"} else {"tool","model","agent","wait","background"}
-		for _, s in ipairs({"error", "running", "queued", "waiting", "succeeded", "interrupted", "cancelled", "unknown"}) do
-			table.insert(options,s)
-		end
-		for _, s in ipairs(options) do
-			table.insert(items, {value=s,label=string.upper(string.sub(s,1,1)) .. string.sub(s,2)})
-		end
-		return ds.Select { options = items, value = filterValue,
-			name = "Filter events", size = "sm", w = 154, on_change = function(value) c.send("filter", nil, value) end }
+	local function types()
+		if isWorkflow() then return {{"step","Step","attempts"},{"agent","Agent","agents"},{"wait","Wait","waits"}} end
+		return {{"model","Model","models"},{"tool","Tool","tools"},{"agent","Agent","agents"},
+			{"wait","Wait","waits"},{"background","Background","background"},{"event","Notice","notices"}}
 	end
-	local top = ui.column { w_full = true, gap = "$space.1", p = "$space.2",
-		ui.row { w_full = true, gap = "$space.1", items = "center", flex_wrap = true,
-			ui.show(function() return c.page().inline end, function()
-				return ui.text { "Turn trace", literal = true, text_size = "$font.size.sm", color = "$text.primary", weight = "$font.weight.semibold" }
+	local function filters()
+		local items, chips = {{value="all",label="All"}}, {pill("all","All","steps")}
+		for _, item in ipairs(types()) do
+			local k, label, key = table.unpack(item)
+			table.insert(items, {value=k, label=label})
+			table.insert(chips, ui.show(function()
+				return (totals()[key] or 0)>0 or model().filter==k
+			end, function() return pill(k,label,key) end))
+		end
+		return ui.row { id="trace-filters", w_full=true, min_w=0, h=30, items="center", gap="$space.1",
+			ui.show(fullWidth,function() return ui.row {items="center",table.unpack(chips)} end),
+			ui.show(function() return not fullWidth() end, function()
+				return ds.Select { options=items, value=filterValue, name="Filter events", size="sm",w=function() return if c.width()<385 then 91 else 116 end,
+					on_change=function(value) c.send("filter",nil,value) end }
 			end),
-			ui.show(function() return not c.page().inline end, function()
-				return S.caption(function()
-					local t, bits = totals(), {}
-					if t.active_ms and t.active_ms ~= t.duration_ms then table.insert(bits,S.time(t.active_ms) .. (if t.partial then " observed" else " active")) end
-					if t.tool_ms and t.tool_ms > 0 then table.insert(bits,S.time(t.tool_ms) .. " in tools") end
-					if t.waiting_ms and t.waiting_ms > 0 then table.insert(bits,S.time(t.waiting_ms) .. " waiting") end
-					if c.page().mode == "session" and t.tools then table.insert(bits,S.count(t.tools,"tool call")) end
-					return table.concat(bits,"  ·  ")
+			ds.Select { value=status, name="Filter status", size="sm", w=function() return if c.width()<385 then 88 else 112 end,
+				options={{value="all",label="Status"},{value="failed",label="Failed"},{value="running",label="Running"},
+					{value="waiting",label="Waiting"},{value="queued",label="Queued"},{value="succeeded",label="Success"},
+					{value="interrupted",label="Stopped"},{value="cancelled",label="Cancelled"},{value="unknown",label="Partial"}},
+				on_change=function(value) c.send("status",nil,value) end },
+			ui.show(function() return totals().slowest ~= nil or model().ranked end, function()
+				local function ranked() return model().ranked end
+				return ui.presence(function() return if c.width()<535 then "icon" else "label" end,function(mode)
+					if mode=="icon" then return S.action("slowest","clock-circle","Longest first",send("slowest"),ranked) end
+					return S.chip("slowest","Slowest",send("slowest"),ranked,nil,"Order by recorded duration")
 				end)
 			end),
-			gap(), search(),
-			ui.show(function() return c.page().inline end, function()
-				return ui.row { items = "center",
-					S.action("expand", "expand-arrows", "Expand timeline", send("expand")),
-					S.action("inline-close", "close", "Close timeline", send("close")),
-				}
-			end),
-		},
-		require("@app/screens/chat/trace/usage").summary(c),
-		ui.row { w_full = true, gap = "$zeron.space.hair", items = "center", flex_wrap = true,
-			filters(),
-			ui.show(fullWidth, function()
-				return ui.row { items = "center",
-					if isWorkflow() then pill("step","Step") else pill("model","Model"),
-					if not isWorkflow() then pill("tool","Tool") else nil,
-					pill("agent","Agent"), pill("wait","Wait"),
-				}
-			end),
-			ui.show(function() return totals().slowest ~= nil end, function()
-				return S.chip("slowest", "Slowest", send("slowest"), nil, nil, "Show longest recorded step")
-			end),
-			ui.show(function() return model().blocker ~= nil end, function()
-				return S.chip("blocker", "Blocker", send("blocker"), nil, "$zeron.tone.warning.ink")
-			end),
-			gap(),
-			ui.show(function() return (axis().total_ms or 0) > 0 end, function()
-				return ui.row { items = "center",
-					S.action("left", "arrow-left", "Pan earlier", move(-0.7)),
-					S.action("less", "minus", "Zoom out", scale(0.5)),
-					S.chip("fit", "Fit", send("fit"), nil, nil, "Fit the entire time range"),
-					S.action("more", "plus", "Zoom in", scale(2)),
-					S.action("right", "arrow-right", "Pan later", move(0.7)),
-					ui.show(function() return (axis().zoom or 1) > 1 end, function()
-						return S.chip("now", "Latest", send("now"))
+			ui.show(function()return c.width()>860 end,gap),
+			ui.column { grow=2, basis=0, min_w=56, max_w=340, search() },
+		}
+	end
+	local function turnMap()
+		local groups = ui.computed(function() return model().groups or {} end)
+		return ui.show(function() return #groups:get()>1 and not c.filtering() and not model().ranked end,function()
+			return ui.scroll_x {wheel_across=true,w_full=true,h=30,shrink=0,
+				ui.row { items="center", shrink=0, h=30, gap="$space.1",
+					ui.show(function() return (model().group_count or 0)>#groups:get() end,function()
+						return ui.row { shrink=0, S.caption(function()return tostring((model().group_count or 0)-#groups:get()).." earlier" end) }
 					end),
-				}
-			end),
-		},
-		ui.show(filtered, function()
-			return ui.row { w_full = true, items = "center", gap = "$space.1", flex_wrap = true,
-				S.caption(function()
-					local n = model().matches or 0
-					local scope = table.concat({model().host or "", model().actor or ""}, " "):match("^%s*(.-)%s*$")
-					return (if n == 0 then "No matches" elseif n == 1 then "1 match" else n .. " matches")
-						.. (if scope ~= "" then "  ·  " .. scope else "")
-				end, nil, true),
-				S.action("previous", "arrow-up", "Previous match", send("previous")),
-				S.action("next", "arrow-down", "Next match", send("next")),
-				S.chip("reset", "Reset", reset),
+					ui.each(groups,function(e,_,source)
+						local function group() return source:get() or e end
+						local function label()
+							local t=group()
+							local time=if t.duration_ms then S.time(t.duration_ms) else S.status(t)
+							return if t.gap then time else (string.match(t.title or "","^%d+%.") or "").." "..time
+						end
+						return ui.button { id="trace-group-"..e.id,label=label,tooltip=require("@ds/tooltip").of(function() return group().title end),
+							h=26, px="$space.2", py=0, items="center", justify="center", cursor="pointer", rounded="$radius.sm",
+							bg=function() return if model().selected==e.id then "$zeron.tone.accent.wash" else "$zeron.secondary.bg" end,
+							hover={bg="$hover"},on_click=function()
+								if group().collapsed then c.send("toggle",e.id) end
+								c.send("select",e.id)
+							end,
+							S.caption(label,function() return if group().gap then "$text.tertiary" else S.color({kind="turn",status=group().status}) end) }
+					end,{direction="row",gap="$space.1",key=function(t) return t.id end})
+				} }
+		end)
+	end
+	local top = ui.column { w_full=true, gap="$space.1", px="$space.2", py="$space.1",
+		ui.show(function() return c.page().inline end,function()
+			return ui.row { w_full=true, h=24, items="center", gap="$space.1",
+				S.caption(function() return "Turn trace  ·  "..S.count(totals().steps or 0,"step") end,"$text.primary",true),
+				S.action("expand","expand-arrows","Expand timeline",send("expand")),
+				S.action("inline-close","close","Close timeline",send("close")),
 			}
 		end),
+		require("@app/screens/chat/trace/usage").summary(c),
+		turnMap(),filters(),
 	}
+	c.reset=reset
 	local function playLabel()
 		local r = replay()
 		if r.stepwise then return "Step" end
@@ -197,7 +187,7 @@ local function controls(c)
 						c.send("seek", nil, math.floor((replay().limit_ms or 0) * v + 0.5))
 					end },
 			},
-			S.caption(clock),
+			ui.show(function() return c.width()>435 end,function() return S.caption(clock) end),
 		}
 	end)
 	return top, bottom

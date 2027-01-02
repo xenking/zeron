@@ -50,6 +50,8 @@ fn t1_counts_parallel_time_once_and_keeps_retry_evidence() {
     );
     command(&mut state, &j, json!({"action":"reset"}));
     let errors = command(&mut state, &j, json!({"action":"filter","value":"error"}));
+    assert_eq!(errors["filter"], "all");
+    assert_eq!(errors["status_filter"], "failed");
     assert_eq!(errors["detail"]["exit"], 101);
     assert_eq!(errors["detail"]["retry"], "retry");
     let retry = command(&mut state, &j, json!({"action":"reveal","id":"retry"}));
@@ -57,7 +59,8 @@ fn t1_counts_parallel_time_once_and_keeps_retry_evidence() {
     assert_eq!(retry["filter"], "all");
     assert_eq!(retry["totals"]["failures"], 1);
     let back = command(&mut state, &j, json!({"action":"back"}));
-    assert_eq!(back["filter"], "error");
+    assert_eq!(back["filter"], "all");
+    assert_eq!(back["status_filter"], "failed");
     assert_eq!(back["selected"], "test");
     command(&mut state, &j, json!({"action":"reset"}));
     command(&mut state, &j, json!({"action":"select","id":"edit"}));
@@ -259,6 +262,7 @@ fn observed_answers_do_not_hide_a_server_timed_session_or_merge_unrelated_clocks
     assert_eq!(ui["axis"]["unsynced"], true);
     assert_eq!(ui["axis"]["local_observation"], true);
     assert_eq!(ui["totals"]["duration_ms"], 2000);
+    assert_eq!(ui["totals"]["observed_elapsed_ms"], 2000);
     assert!(ui["totals"]["active_ms"].is_null());
     assert_eq!(ui["replay"]["stepwise"], true);
     j.upsert(Span {
@@ -304,6 +308,8 @@ fn r1_cycles_mixed_clocks_and_secret_previews_remain_bounded() {
     assert_eq!(ui["axis"]["unsynced"], true);
     assert_eq!(ui["replay"]["stepwise"], true);
     assert!(ui["totals"]["duration_ms"].is_null());
+    assert_eq!(ui["totals"]["observed_active_ms"], 10);
+    assert_eq!(ui["totals"]["observed_elapsed_ms"], 10);
     assert_eq!(ui["detail"]["truncated"], true);
     assert!(!ui.to_string().contains("forbidden"));
     assert!(!ui.to_string().contains("hidden-value"));
@@ -546,6 +552,7 @@ fn r1_stepwise_hides_turn_totals_until_final_row_and_never_activates_speed() {
     command(&mut state, &j, json!({"action":"select","id":"t1"}));
     let head = command(&mut state, &j, json!({"action":"play"}));
     assert!(head["totals"]["duration_ms"].is_null());
+    assert!(head["totals"]["observed_elapsed_ms"].is_null());
     assert!(head["totals"]["cost"].is_null());
     assert!(head["detail"]["usage"].is_null());
     let tail = command(&mut state, &j, json!({"action":"seek","value":999}));
@@ -846,4 +853,89 @@ fn replay_follows_large_ranges_on_both_axes_without_opening_details() {
     );
     assert_eq!(end["rows"][5]["id"], "step-299");
     assert_eq!(end["axis"]["playhead_x"], 1.0);
+}
+
+#[test]
+fn newest_turns_stay_visible_and_expand_all_reaches_older_history() {
+    let mut state = TraceState::default();
+    let mut j = fixture::s1();
+    for i in 0..70 {
+        j.upsert(Span {
+            id: format!("recent-{i}"),
+            kind: Kind::Turn,
+            start_ms: Some(210_000 + i * 100),
+            end_ms: Some(210_050 + i * 100),
+            clock: "server".into(),
+            quality: Quality::Server,
+            status: Status::Succeeded,
+            ..Default::default()
+        });
+    }
+    let ui = state.project(&j);
+    assert_eq!(ui["group_count"], 74);
+    assert_eq!(ui["groups"][63]["id"], "recent-69");
+    assert_eq!(ui["turns_collapsed"], true);
+    let expanded = command(&mut state, &j, json!({"action":"expand_all"}));
+    assert_eq!(expanded["turns_collapsed"], false);
+    assert_eq!(expanded["rows"][1]["id"], "plan");
+    let collapsed = command(&mut state, &j, json!({"action":"expand_all"}));
+    assert_eq!(collapsed["total"], ui["total"]);
+    assert_eq!(collapsed["turns_collapsed"], true);
+}
+
+#[test]
+fn slowest_ranks_only_real_steps_and_keeps_the_filter_at_the_top() {
+    let mut state = TraceState::default();
+    let j = fixture::s1();
+    command(
+        &mut state,
+        &j,
+        json!({"action":"window","value":3,"limit":2}),
+    );
+    let sorted = command(&mut state, &j, json!({"action":"slowest"}));
+    assert_eq!(sorted["offset"], 0);
+    assert_eq!(sorted["rows"][0]["w"], 1.0);
+    assert_eq!(sorted["rows"][0]["kind"], "background");
+    assert_eq!(sorted["rows"][1]["duration_ms"], 11_000);
+    assert_eq!(sorted["rows"][1]["x"], 0.0);
+    let tools = command(&mut state, &j, json!({"action":"filter","value":"tool"}));
+    assert_eq!(tools["rows"][0]["id"], "retry");
+    let failed = command(&mut state, &j, json!({"action":"status","value":"failed"}));
+    assert_eq!(failed["total"], 1);
+    assert_eq!(failed["rows"][0]["id"], "test");
+    let none = command(&mut state, &j, json!({"action":"search","value":"absent"}));
+    assert_eq!(none["total"], 0);
+    let reset = command(&mut state, &j, json!({"action":"reset"}));
+    assert_eq!(reset["ranked"], false);
+    assert_eq!(reset["groups"].as_array().unwrap().len(), 4);
+    assert_eq!(reset["rows"][0]["id"], "t1");
+    let expanded = command(&mut state, &j, json!({"action":"expand_all"}));
+    assert_eq!(expanded["rows"][1]["id"], "plan");
+    assert_eq!(
+        command(&mut state, &j, json!({"action":"expand_all"}))["total"],
+        reset["total"]
+    );
+}
+
+#[test]
+fn ranked_stepwise_replay_follows_sequence_instead_of_duration() {
+    let mut j = Journal::new("replay".into(), 1, Coverage::Partial);
+    for i in (1..=12).rev() {
+        assert!(j.upsert(Span {
+            id: format!("tool-{i}"),
+            sequence: Some(i),
+            duration_ms: Some(100 * i),
+            kind: Kind::Tool,
+            status: Status::Succeeded,
+            ..Default::default()
+        }));
+    }
+    let mut s = TraceState::default();
+    command(&mut s, &j, json!({"action":"window","value":0,"limit":3}));
+    command(&mut s, &j, json!({"action":"slowest"}));
+    let view = command(&mut s, &j, json!({"action":"seek","value":10}));
+    assert_eq!(view["replay"]["stepwise"], true);
+    assert_eq!(view["playhead_row"], "tool-10");
+    assert_eq!(view["rows"][0]["id"], "tool-10");
+    assert_eq!(view["offset"], 0);
 }

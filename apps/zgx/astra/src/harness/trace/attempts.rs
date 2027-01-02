@@ -170,6 +170,7 @@ mod tests {
             assert_eq!(ui["detail"]["duration_ms"], 1200);
             assert_eq!(ui["rows"][0]["status"], "cancelled");
             assert_eq!(ui["rows"][1]["status"], "unknown");
+            assert_eq!(ui["rows"][1]["response"], true);
             assert!(state.action(j, &json!({"action":"seek","value":500})));
             let early = state.project(j);
             assert!(early["totals"]["tokens"].is_null());

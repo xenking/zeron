@@ -584,6 +584,55 @@ fn s1_recovery_replaces_obsolete_live_rows_without_duplicate_actions_or_usage() 
 }
 
 #[test]
+fn withdrawn_arguments_never_enter_the_journal_or_frozen_replay() {
+    let _ = exercise(|w| {
+        let turn = begin(w);
+        let name = sdk::api::inline_html::NAME;
+        event(w, json!({"ev":"tool_start","call_id":"card","name":name}));
+        event(
+            w,
+            json!({"ev":"tool_input_delta","call_id":"card",
+            "delta":r#"{"command":"fixture-private","path":"fixture-private","description":"fixture-private"}"#}),
+        );
+        event(
+            w,
+            json!({"ev":"tool_token_usage","call_id":"card","argument_tokens":8,"result_tokens":0}),
+        );
+        let id = key("call", &turn, "card");
+        let pending = &w.view.trace.span(&id).unwrap().detail;
+        assert_eq!(pending.argument_tokens, Some(8));
+        assert!(pending.input.is_none() && pending.command.is_none());
+        let mut state = TraceState::default();
+        state.open_turn(&w.view.trace, &turn);
+        assert!(state.action(&w.view.trace, &json!({"action":"select","id":id})));
+        assert!(
+            !state
+                .project(&w.view.trace)
+                .to_string()
+                .contains("fixture-private")
+        );
+        assert!(state.action(&w.view.trace, &json!({"action":"play"})));
+        event(
+            w,
+            json!({"ev":"tool_done","call_id":"card","name":name,"output":"Receipt"}),
+        );
+        assert!(
+            !state
+                .project(&w.view.trace)
+                .to_string()
+                .contains("fixture-private")
+        );
+        assert!(state.action(&w.view.trace, &json!({"action":"live"})));
+        let j = &w.view.trace;
+        let span = j.span(&id).unwrap();
+        assert!(span.detail.input.is_none() && span.detail.command.is_none());
+        assert!(span.detail.description.is_none() && span.detail.files.is_empty());
+        assert!(state.action(j, &json!({"action":"search","value":"fixture-private"})));
+        assert_eq!(state.project(j)["matches"], 0);
+    });
+}
+
+#[test]
 fn r1_private_memory_never_enters_a_tool_preview_or_search() {
     let requests = exercise(|w| {
         let turn = begin(w);
@@ -626,6 +675,60 @@ fn r1_private_memory_never_enters_a_tool_preview_or_search() {
         verify(w, &key("turn", "", "u"));
     });
     assert_eq!(requests.len(), 1);
+}
+
+#[test]
+fn private_tool_placeholders_do_not_replace_action_names() {
+    for detail in [
+        json!({"ask": {}, "tool": {}}),
+        json!({"hidden": true, "tool": {}}),
+    ] {
+        let row = Row::from(crate::harness::RowData {
+            id: "message".into(),
+            role: "tool".into(),
+            detail,
+            ..Default::default()
+        });
+        let mut span = Span {
+            id: "call".into(),
+            title: "write".into(),
+            kind: Kind::Tool,
+            ..Default::default()
+        };
+        tools::enrich(&mut span, &row, false);
+        assert!(span.detail.description.is_some());
+        let mut journal = Journal::new("host".into(), 1, Coverage::Complete);
+        assert!(journal.upsert(span));
+        let cut = TraceState::default().project(&journal);
+        assert_eq!(cut["rows"][0]["id"], "call");
+        assert!(cut["rows"][0]["label"].is_null());
+    }
+}
+
+#[test]
+fn nested_intent_and_complete_codemode_command_survive_projection() {
+    let script = "read();\n".repeat(250);
+    let row = Row::from(crate::harness::RowData {
+        id: "message".into(),
+        role: "tool".into(),
+        detail: json!({"tool":{"name":"codemode","input":{"code":script},
+            "codemode_calls":[{"tool":"read","status":"success","intent":"Read the project manifest","duration_ms":3}]}}),
+        ..Default::default()
+    });
+    let mut span = Span {
+        id: "wrapper".into(),
+        kind: Kind::Tool,
+        ..Default::default()
+    };
+    tools::enrich(&mut span, &row, false);
+    let mut journal = Journal::new("host".into(), 1, Coverage::Complete);
+    journal.upsert(span);
+    tools::receipts(&mut Tracker::default(), &mut journal, &row, "wrapper");
+    let mut view = TraceState::default();
+    assert!(view.action(&journal, &json!({"action":"select","id":"wrapper"})));
+    let cut = view.project(&journal);
+    assert_eq!(cut["detail"]["command"], script);
+    assert_eq!(cut["rows"][1]["label"], "Read the project manifest");
 }
 
 #[test]
