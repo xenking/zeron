@@ -312,29 +312,26 @@ impl Worker {
             }
             return;
         } else {
-            // Peer and queued receipts follow their input, before the next
-            // response. Leave ambiguous matches to anchored history.
-            let mut candidates = self
+            // Queued inputs are emitted in order, each immediately followed by
+            // its own receipt. Never cross a reply looking for a matching caption.
+            let Some(row) = self
                 .view
                 .rows
                 .iter_mut()
                 .rev()
                 .take_while(|r| r.live && sdk::transcript::is_human(&r.role))
-                .filter(|r| {
+                .find(|r| {
                     r.images.is_empty()
                         && r.pending_images.is_none()
                         && (r.text == original || r.text == content)
-                });
-            let Some(row) = candidates.next() else {
+                })
+            else {
                 if original.trim().is_empty() {
                     self.append("user", String::new());
                     self.view.rows.last_mut().unwrap().images = images;
                 }
                 return;
             };
-            if candidates.next().is_some() {
-                return;
-            }
             row
         };
         row.pending_images = None;

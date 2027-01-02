@@ -185,35 +185,36 @@ fn history_image_receipt_is_scoped_to_accepted_submission_in_either_order() {
 #[test]
 fn history_images_same_caption_after_text_and_separate_steers() {
     exercise(|w| {
+        let steer = |n| {
+            json!({"ev":"soft_interrupt_injected","session_id":"s",
+            "point":"turn_start","content":"Same","client_ids":[format!("client-{n}")]})
+        };
         w.append("user", "Same".into());
         w.append("assistant", "Done".into());
+        event(w, steer(2)); // Text only. The next two prompts both carry images.
         for n in [3, 4] {
-            event(
-                w,
-                json!({"ev":"soft_interrupt_injected","session_id":"s",
-                "point":"turn_start","content":"Same","client_ids":[format!("client-{n}")]}),
-            );
+            event(w, steer(n));
             event(
                 w,
                 json!({"ev":"user_image_ids","session_id":"s","original_content":"Same",
                 "content":format!("Same [#{}]",id(n)), "image_ids":[id(n)],"image_ordinals":[n]}),
             );
         }
-        assert_eq!(w.view.rows.len(), 4);
-        assert!(w.view.rows[0].images.is_empty());
-        assert_eq!(w.view.rows[2].images[0].src, handle(&id(3)));
-        assert_eq!(w.view.rows[3].images[0].src, handle(&id(4)));
+        assert_eq!(w.view.rows.len(), 5);
+        assert!(w.view.rows[..3].iter().all(|row| row.images.is_empty()));
+        assert_eq!(w.view.rows[3].images[0].src, handle(&id(3)));
+        assert_eq!(w.view.rows[4].images[0].src, handle(&id(4)));
     });
 }
 
 #[test]
-fn history_images_do_not_follow_forged_markers_ambiguous_prompts_or_private_tools() {
+fn history_images_do_not_follow_forged_markers_past_turns_or_private_tools() {
     exercise(|w| {
         let mut text = format!("Unverified [#{}]", id(77));
         labels(&mut text, &[]);
         assert_eq!(text, "Unverified [Image]");
         w.append("user", "Same".into());
-        w.append("user", "Same".into());
+        w.append("assistant", "Done".into());
         event(
             w,
             json!({"ev":"user_image_ids","session_id":"s","original_content":"Same",
