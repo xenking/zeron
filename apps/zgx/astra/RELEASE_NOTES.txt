@@ -1,5 +1,5 @@
 Android opens directly into Jcode connections. Enter your own HTTPS Iroh relay or paste the host identity to fill both fields. Relay only keeps traffic on that relay. SSH remains available.
 
-This update removes the Android Zeron account flow and cloud callbacks. Updating an existing installation preserves the phone identity. Check that both your host and relay allow this device.
+This update removes the Android Zeron account flow and cloud callbacks. Updating an existing installation preserves the phone identity. Existing Iroh connections need the relay URL once after upgrading. Check that both your host and relay allow this device.
 
 The desktop app is unchanged in this release.

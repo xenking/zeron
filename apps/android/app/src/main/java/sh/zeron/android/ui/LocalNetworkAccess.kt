@@ -12,16 +12,30 @@ import androidx.compose.ui.platform.LocalContext
 import sh.zeron.android.core.AppModel
 
 @Composable
-fun RequestLocalNetworkOnce(model: AppModel? = null, wanted: Boolean) {
+fun RequestLocalNetworkOnce(model: AppModel, wanted: Boolean) {
     val context = LocalContext.current
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) runCatching { model?.client?.value?.networkPathChanged() }
+        if (granted) runCatching { model.client.value?.networkPathChanged() }
     }
     LaunchedEffect(wanted) {
         if (wanted && shouldAskForLocalNetwork(context)) {
             prefs(context).edit().putBoolean(ASKED, true).apply()
             request.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
         }
+    }
+}
+
+// A relay may itself be on the LAN, even when direct paths are disabled.
+// Ask on the first connection attempt. Internet relays can work after a denial.
+@Composable
+internal fun rememberConnectAction(connect: () -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { connect() }
+    return {
+        if (shouldAskForLocalNetwork(context)) {
+            prefs(context).edit().putBoolean(ASKED, true).apply()
+            request.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        } else connect()
     }
 }
 

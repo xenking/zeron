@@ -177,7 +177,6 @@ internal fun JcodeWorkspace() {
         }
     }
     BackHandler(enabled = host != null || state.busy) { back() }
-    RequestLocalNetworkOnce(wanted = state.ssh || !state.relayOnly)
     Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 840.dp).fillMaxSize()) {
             if (host != null && session != null) {
@@ -218,6 +217,7 @@ internal fun ConnectionIssue(text: String, dismiss: () -> Unit) {
 @Composable
 private fun PairHost(state: DirectWorkspace) {
     val context = LocalContext.current
+    val connect = rememberConnectAction(state::connect)
     var copied by remember { mutableStateOf("") }
     fun copy(label: String, text: String) {
         context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, text))
@@ -229,7 +229,7 @@ private fun PairHost(state: DirectWorkspace) {
             FilterChip(state.ssh, { state.ssh = true; state.problem = null }, { Text("SSH") }, enabled = !state.busy)
         }
         if (state.ssh) {
-            SshSetup(state)
+            SshSetup(state, connect)
             return@Column
         }
         Text("Your computer", style = MaterialTheme.typography.titleMedium)
@@ -272,7 +272,7 @@ private fun PairHost(state: DirectWorkspace) {
                 Text(if (copied == "ID") "ID copied" else "Copy phone ID")
             }
         }
-        Button(state::connect, Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        Button(connect, Modifier.fillMaxWidth().heightIn(min = 52.dp),
             enabled = state.publicId.isNotBlank() && state.target.isNotBlank() &&
                 (!state.relayOnly || state.relay.isNotBlank()) && !state.busy) {
             Text(if (state.busy) "Connecting…" else "Connect")
@@ -281,7 +281,7 @@ private fun PairHost(state: DirectWorkspace) {
 }
 
 @Composable
-private fun SshSetup(state: DirectWorkspace) {
+private fun SshSetup(state: DirectWorkspace, connect: () -> Unit) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
     Text("1   Authorize this phone", style = MaterialTheme.typography.titleMedium)
@@ -303,7 +303,7 @@ private fun SshSetup(state: DirectWorkspace) {
     }
     OutlinedTextField(state.sshPin, { if (!it.contains("PRIVATE KEY")) state.sshPin = it }, Modifier.fillMaxWidth(), enabled = !state.busy,
         singleLine = true, label = { Text("Public host key") }, placeholder = { Text("ssh-ed25519 AAAA…") })
-    Button(state::connect, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = !state.busy && state.sshKey.isNotEmpty() &&
+    Button(connect, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = !state.busy && state.sshKey.isNotEmpty() &&
         state.sshUser.isNotBlank() && state.sshHost.isNotBlank() && (state.sshPort.toUShortOrNull()?.toInt() ?: 0) > 0 && state.sshPin.isNotBlank()) {
         Text(if (state.busy) "Connecting…" else "Connect")
     }

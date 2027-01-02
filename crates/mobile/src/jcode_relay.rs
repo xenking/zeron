@@ -150,6 +150,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn relay_only_binds_no_ip_sockets_or_public_lookup() {
+        let id = iroh::SecretKey::generate().public().to_string();
+        let (builder, _) = route(&id, "https://127.0.0.1:443", true).unwrap();
+        let endpoint = builder.bind().await.unwrap();
+        assert!(endpoint.bound_sockets().is_empty());
+        assert!(endpoint.address_lookup().unwrap().is_empty());
+        endpoint.close().await;
+    }
+
+    #[tokio::test]
     async fn os_resolves_relay_hosts_without_discovery() {
         assert!(
             SystemDns
