@@ -162,11 +162,19 @@ fn studio_bytes(
     {
         return Err("Unknown Studio route.".into());
     }
+    // Studio rechecks the binding before its 105s paired upload request.
+    let timeout = if body.is_some() && path.ends_with("/send-with-files") {
+        130
+    } else if body.is_some() && paired_agent {
+        25
+    } else {
+        15
+    };
     let agent = ureq::AgentBuilder::new()
         .try_proxy_from_env(false)
         .redirects(0)
         .timeout_connect(Duration::from_secs(3))
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(timeout))
         .build();
     let url = format!("{host}{route}");
     let uncertain = if body.is_some() { UNKNOWN } else { OFFLINE };

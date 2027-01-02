@@ -90,6 +90,9 @@ pub struct Draft {
 
 pub struct Store(PathBuf);
 
+const MAX_LAYOUT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_DRAFT_BYTES: u64 = 64 * 1024 * 1024;
+
 fn owner(m: &fs::Metadata) -> bool {
     m.uid() == rustix::process::geteuid().as_raw() && m.mode() & 0o077 == 0
 }
@@ -199,11 +202,17 @@ impl Store {
     }
     pub fn load(&self, key: &str) -> Result<Draft> {
         let path = self.file(key);
-        if !path.try_exists()? {
+        if matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
             return Ok(Draft::default());
         }
         let mut bytes = Vec::new();
-        open_private(&path)?.read_to_end(&mut bytes)?;
+        open_private(&path)?
+            .take(MAX_DRAFT_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= MAX_DRAFT_BYTES,
+            "Draft exceeds the local limit"
+        );
         let mut draft: Draft = serde_json::from_slice(&bytes)?;
         // Older snapshots used the next-message field for a single pin.
         if std::mem::take(&mut draft.old_pin)
@@ -341,6 +350,10 @@ impl Store {
     }
     pub fn save(&self, key: &str, draft: &mut Draft) -> Result<()> {
         let bytes = serde_json::to_vec(&draft)?;
+        ensure!(
+            bytes.len() as u64 <= MAX_DRAFT_BYTES,
+            "Draft exceeds the local limit"
+        );
         let fingerprint = Sha256::digest(&bytes).into();
         // Serialize compare-and-rename across windows without blocking the UI.
         // The directory inode is stable even while the draft itself is replaced.
@@ -600,13 +613,73 @@ mod tests {
 }
 
 impl Store {
-    pub(crate) fn read_layout<T: serde::de::DeserializeOwned + Default>(&self) -> Result<T> {
+    // Only initial opens may move malformed JSON aside. Normal saves must
+    // still compare against the exact snapshot, even after a failed read.
+    fn reopen<T: Default>(
+        &self,
+        path: PathBuf,
+        read: impl Fn() -> Result<T>,
+        label: &str,
+        notice: &mut String,
+    ) -> T {
+        if let Ok(value) = read() {
+            return value;
+        }
+        let mut recover = || -> Result<T> {
+            let dir = File::open(&self.0)?;
+            dir.try_lock()?;
+            // Another window might have repaired the file before the lock.
+            match read() {
+                Ok(value) => Ok(value),
+                Err(e)
+                    if e.downcast_ref::<serde_json::Error>()
+                        .is_some_and(|e| !e.is_io()) =>
+                {
+                    let backup =
+                        path.with_extension(format!("damaged-{}.json", uuid::Uuid::new_v4()));
+                    fs::rename(&path, backup)?;
+                    *notice = format!(
+                        "Could not restore {label}. The original is saved in the private profile."
+                    );
+                    Ok(T::default())
+                }
+                Err(e) => Err(e),
+            }
+        };
+        recover().unwrap_or_else(|_| {
+            *notice = format!("Cannot open {label}. The original file is unchanged. Check the profile before saving.");
+            T::default()
+        })
+    }
+
+    pub(crate) fn reopen_draft(&self, key: &str, notice: &mut String) -> Draft {
+        self.reopen(self.file(key), || self.load(key), "a draft", notice)
+    }
+
+    pub(crate) fn reopen_layout<T: serde::de::DeserializeOwned + Default>(
+        &self,
+        notice: &mut String,
+    ) -> T {
+        self.reopen(
+            self.0.join("window.json"),
+            || self.read_layout(),
+            "the window layout",
+            notice,
+        )
+    }
+
+    fn read_layout<T: serde::de::DeserializeOwned + Default>(&self) -> Result<T> {
         let path = self.0.join("window.json");
-        if !path.try_exists()? {
+        if matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
             return Ok(T::default());
         }
+        let file = open_private(&path)?;
+        ensure!(
+            file.metadata()?.len() <= MAX_LAYOUT_BYTES,
+            "Window layout exceeds the local limit"
+        );
         Ok(serde_json::from_reader(std::io::BufReader::new(
-            open_private(&path)?.take(2 * 1024 * 1024),
+            file.take(MAX_LAYOUT_BYTES + 1),
         ))?)
     }
     pub(crate) fn write_layout<T: serde::de::DeserializeOwned + Default + PartialEq + Serialize>(
@@ -625,6 +698,10 @@ impl Store {
                 serde_json::to_writer(&mut buf, next)?;
                 std::io::Write::flush(&mut buf)?;
             }
+            ensure!(
+                tmp.as_file().metadata()?.len() <= MAX_LAYOUT_BYTES,
+                "Window layout exceeds the local limit"
+            );
             tmp.as_file().sync_all()?;
             tmp.persist(self.0.join("window.json"))?;
         }

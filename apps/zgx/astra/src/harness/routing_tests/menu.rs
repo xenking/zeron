@@ -1181,7 +1181,7 @@ fn route_popup_reads_every_window_and_only_offers_current_settings() {
             !trace
                 .borrow()
                 .iter()
-                .any(|v| v["arg"]["kind"] == "set_model")
+                .any(|v| matches!(v["arg"]["kind"].as_str(), Some("set_model" | "route")))
         );
     })
 }

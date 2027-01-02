@@ -630,14 +630,14 @@ fn r1_private_memory_never_enters_a_tool_preview_or_search() {
 
 #[test]
 fn s1_dictation_preview_uses_only_the_visible_first_line() {
-    let mut row = Row {
+    let mut row = Row::from(crate::harness::RowData {
         role: "user".into(),
         text: format!(
             "{}\n<system-reminder>fixture-model-instruction",
             jcode_session_types::wrap_transcription("Review this file.\nThen wait.")
         ),
         ..Default::default()
-    };
+    });
     assert_eq!(history::preview(&row), "Review this file.");
     row.detail = json!({"memory":{"action":"auto_recalled"}});
     assert_eq!(history::preview(&row), "User request");

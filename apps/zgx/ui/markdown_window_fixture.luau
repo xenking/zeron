@@ -1,8 +1,13 @@
 local Markdown = require("@ds/markdown")
 
 local PARAGRAPH = "The layout pass runs first and measures every row it shows, then paint fills the scene, then present hands the frame to the display; a width change asks layout again for every line that wraps, so a long paragraph like this one takes a different number of lines at each width."
-local paragraphs = table.create(10, PARAGRAPH)
-local text = table.concat(paragraphs, "\n\n")
+-- Start with one initially rendered chunk. Earlier unseen chunks only
+-- have estimates until they enter the viewport.
+local count = ui.state("markdown_window_count", 4)
+local top = ui.state("markdown_window_top", -5000)
+local function text()
+	return table.concat(table.create(count:get(), PARAGRAPH), "\n\n")
+end
 
 local view = ui.ref()
 local offset = ui.state("markdown_window_offset", 0)
@@ -25,7 +30,7 @@ return ui.div {
 		absolute = true,
 		id = "row",
 		left = 0,
-		top = -5000,
+		top = function() return top:get() end,
 		w = 660,
 		on_resize = function()
 			local from = os.clock()
@@ -34,9 +39,7 @@ return ui.div {
 			offset:set(offset:peek() + 1)
 		end,
 		Markdown {
-			text = function(): string
-				return text
-			end,
+			text = text,
 			window = { key = "fixture:t", view = view, offset = offset },
 		},
 	},

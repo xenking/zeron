@@ -1,5 +1,15 @@
 use super::*;
 
+fn assert_send_blocked(ui: &Window) {
+    let mut desk = ui.desk.borrow_mut();
+    let index = desk.active;
+    desk.tabs[index].draft.text = "Blocked".into();
+    drop(desk);
+    let error = event(ui, "send", json!({})).unwrap_err();
+    assert_eq!(error, "Managed chat is read-only here.");
+    assert_eq!(ui.desk.borrow().tab().draft.text, "Blocked");
+}
+
 #[test]
 fn direct_open_refreshes_a_previously_empty_inventory_with_fleet_closed() {
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
@@ -28,7 +38,7 @@ fn direct_open_refreshes_a_previously_empty_inventory_with_fleet_closed() {
     });
     assert!(ui.desk.borrow().tab().managed);
     assert!(ui.desk.borrow().rig.view().section.is_empty());
-    assert!(event(&ui, "send", json!({"text":"blocked"})).is_err());
+    assert_send_blocked(&ui);
 }
 
 #[test]
@@ -59,7 +69,7 @@ fn missing_inventory_holds_direct_access_until_a_verified_reconnect() {
     ui.settle(read_only);
     assert!(ui.desk.borrow().rig.incomplete("fixture-host"));
     assert!(!ui.desk.borrow().tab().managed);
-    assert!(event(&ui, "send", json!({})).is_err());
+    assert_send_blocked(&ui);
     assert!(event(&ui, "ade", json!({"action":"access","value":"full"})).is_err());
     assert_eq!(ui.desk.borrow().agent_view()["available"], false);
     for route in ["/api/rigs/summary", "/api/rigs/rig-1/nodes", "/healthz"] {
@@ -72,6 +82,6 @@ fn missing_inventory_holds_direct_access_until_a_verified_reconnect() {
     event(&ui, "reconnect", json!({})).unwrap();
     ui.settle(|d| read_only(d) && d.tab().managed);
     assert!(!ui.desk.borrow().rig.is_checking("fixture-host"));
-    assert!(event(&ui, "send", json!({})).is_err());
+    assert_send_blocked(&ui);
     ui.capture("verified-ownership");
 }

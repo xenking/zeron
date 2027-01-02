@@ -33,13 +33,6 @@ struct Change {
     enabled: bool,
 }
 
-fn busy(error: &sdk::Error) -> bool {
-    matches!(
-        error.kind,
-        sdk::ErrorKind::Harness(api::ErrorCode::Internal)
-    ) && error.message.contains("Session is busy")
-}
-
 fn pins(data: &Value) -> Result<Vec<String>> {
     serde_json::from_value(data["pinned_skills"].clone())
         .map_err(|_| "Jcode did not confirm the session modes. Refresh Skills.".to_owned())
@@ -73,7 +66,9 @@ fn session_listing(client: &JcodeClient, id: &str) -> Result<Option<Value>> {
     match client.runtime_command(id, command, vec![]) {
         Ok(reply) if reply.command == command && reply.session_id == id => Ok(Some(reply.data)),
         Ok(_) => Err("Wrong session for skill catalog".into()),
-        Err(e) if busy(&e) => Ok(None),
+        Err(e) if matches!(e.kind, sdk::ErrorKind::Harness(api::ErrorCode::SessionBusy)) => {
+            Ok(None)
+        }
         Err(e) => Err(reason(e)),
     }
 }
@@ -311,7 +306,9 @@ impl Worker {
                 pins(&reply.data).map(Some)
             }
             Ok(_) => Err("Jcode returned modes for a different session".into()),
-            Err(e) if busy(&e) => Ok(None),
+            Err(e) if matches!(e.kind, sdk::ErrorKind::Harness(api::ErrorCode::SessionBusy)) => {
+                Ok(None)
+            }
             Err(e) => Err(reason(e)),
         }
     }
@@ -902,7 +899,7 @@ mod tests {
                     ]}),
                     "runtime_command" if command == "mode" && args[0] == "toggle" && busy => {
                         busy = false;
-                        json!({"ev":"error","code":"internal","message":"Session is busy. Retry this runtime command after the current turn."})
+                        json!({"ev":"error","code":"session_busy","message":"Please wait"})
                     }
                     "runtime_command" => {
                         assert_eq!(req["session_id"], "same");

@@ -224,6 +224,7 @@ exec /usr/bin/nc -U "$HOME/peer.sock"
         .map(|s| serde_json::from_str::<Value>(s).unwrap());
     let mut subscriptions = 0;
     for call in calls {
+        assert!(call["id"].is_number(), "missing request id");
         match call["req"].as_str() {
             Some("desktop_state_get") => assert_eq!(call["space"], "desktop"),
             Some("desktop_state_subscribe") => {

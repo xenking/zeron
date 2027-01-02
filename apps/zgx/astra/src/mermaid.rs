@@ -1,15 +1,7 @@
-use std::{
-    collections::{HashMap, VecDeque},
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
-};
-
-use resvg::tiny_skia;
-use sha2::{Digest, Sha256};
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Semaphore;
 use zgx_script::{ScriptHost, Value};
 
-pub const ENGINE_VERSION: &str = "mermaid-rs-renderer/0.3.1";
-const STYLE_VERSION: u32 = 2;
 pub const MAX_SOURCE_BYTES: usize = 16 * 1024;
 const DENSITY: f32 = 2.0;
 const MAX_SIDE: f32 = 8192.0;
@@ -17,87 +9,59 @@ const MAX_PIXELS: f32 = 12.0 * 1024.0 * 1024.0;
 const MAX_SVG_BYTES: usize = 3 * 1024 * 1024;
 const MAX_LAYERS_AREA: f32 = 16.0 * 1024.0 * 1024.0;
 const FILTER_COST: f32 = 10.0;
-const KEEP_FILES: usize = 600;
-const KEEP_FAILURES: usize = 256;
+// Only two diagrams may parse and outline fonts concurrently. Wait for
+// capacity before starting a thread. Cancellation never leaves queued threads.
+static SLOTS: Semaphore = Semaphore::const_new(2);
 
-static RENDER_LOCK: Mutex<()> = Mutex::new(());
-
-pub fn install(host: &ScriptHost, cache: Option<PathBuf>) {
-    host.async_action("mermaid.render", move |arg| {
-        let cache = cache.clone();
-        async move {
-            let request = Request::from_value(&arg)?;
-            let (drawn, parts) = off_thread(move || match cache {
-                Some(dir) => draw_cached(&request, &dir).map(|image| (image, Vec::new())),
-                None => {
-                    let palette = Palette::from_request(&request);
-                    let (svg, parts) = render_scene(&request.source, &palette)?;
-                    let picture = draw(&svg, &palette)?;
-                    Ok((
-                        Drawn {
-                            svg: picture.svg,
-                            plate_svg: picture.plate_svg,
-                            plate: PathBuf::new(),
-                            w: picture.w,
-                            h: picture.h,
-                        },
-                        parts,
-                    ))
-                }
+pub fn install(host: &ScriptHost) {
+    host.async_action("mermaid.render", |arg| async move {
+        let request = Request::from_value(&arg)?;
+        let permit = SLOTS.acquire().await.map_err(|_| "Diagram viewer closed")?;
+        let (send, mut receive) = zgx::task::latest();
+        std::thread::Builder::new()
+            .name("diagram".into())
+            .spawn(move || {
+                let _permit = permit;
+                send.send(diagram(&request));
             })
+            .map_err(|_| "Could not start diagram renderer")?;
+        let (drawn, parts) = receive
+            .recv()
             .await
             .ok_or("Diagram could not be rendered")??;
-            Ok(Value::record([
-                ("svg", Value::from(drawn.svg.as_str())),
-                ("plate_svg", Value::from(drawn.plate_svg.as_str())),
-                ("plate", Value::from(drawn.plate.to_string_lossy().as_ref())),
-                ("w", Value::from(drawn.w as f64)),
-                ("h", Value::from(drawn.h as f64)),
-                (
-                    "parts",
-                    Value::List(
-                        parts
-                            .into_iter()
-                            .map(|part| {
-                                Value::record([
-                                    ("label", Value::from(part.label.as_str())),
-                                    ("edge", Value::Bool(part.edge)),
-                                    ("x", Value::from(part.x as f64)),
-                                    ("y", Value::from(part.y as f64)),
-                                    ("w", Value::from(part.w as f64)),
-                                    ("h", Value::from(part.h as f64)),
-                                ])
-                            })
-                            .collect::<Vec<_>>()
-                            .into(),
-                    ),
+        Ok(Value::record([
+            ("svg", Value::from(drawn.svg.as_str())),
+            ("plate_svg", Value::from(drawn.plate_svg.as_str())),
+            ("plate", Value::from("")),
+            ("w", Value::from(drawn.w as f64)),
+            ("h", Value::from(drawn.h as f64)),
+            (
+                "parts",
+                Value::List(
+                    parts
+                        .into_iter()
+                        .map(|part| {
+                            Value::record([
+                                ("label", Value::from(part.label.as_str())),
+                                ("edge", Value::Bool(part.edge)),
+                                ("x", Value::from(part.x as f64)),
+                                ("y", Value::from(part.y as f64)),
+                                ("w", Value::from(part.w as f64)),
+                                ("h", Value::from(part.h as f64)),
+                            ])
+                        })
+                        .collect::<Vec<_>>()
+                        .into(),
                 ),
-            ]))
-        }
+            ),
+        ]))
     });
 }
 
-#[allow(dead_code)] // Only the upstream host uses a disk cache.
-pub fn cache_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let cache = if cfg!(target_os = "macos") {
-        home.map(|h| h.join("Library/Caches"))
-    } else {
-        std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home.map(|h| h.join(".cache")))
-    };
-    cache
-        .unwrap_or_else(std::env::temp_dir)
-        .join("zeron-zgx/mermaid")
-}
-
-async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    let (tx, mut rx) = zgx::task::latest();
-    std::thread::spawn(move || {
-        tx.send(work());
-    });
-    rx.recv().await
+fn diagram(request: &Request) -> Result<(Pictures, Vec<Part>), String> {
+    let palette = Palette::from_request(request);
+    let (svg, parts) = render_scene(&request.source, &palette)?;
+    Ok((draw(&svg, &palette)?, parts))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -197,30 +161,6 @@ impl Request {
             source,
         })
     }
-
-    fn key(&self) -> String {
-        let mut hash = Sha256::new();
-        hash.update(format!("{ENGINE_VERSION}/{STYLE_VERSION}/{DENSITY}\0"));
-        hash.update(self.source.as_bytes());
-        hash.update(format!(
-            "\0{}\0{}\0{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
-            self.dark,
-            self.font,
-            self.background,
-            self.code,
-            self.text,
-            self.secondary,
-            self.tertiary,
-            self.border,
-            self.strong,
-            self.accent
-        ));
-        hash.finalize()
-            .iter()
-            .take(16)
-            .map(|b| format!("{b:02x}"))
-            .collect()
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -297,167 +237,6 @@ fn font_family(theme: &str) -> String {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Drawn {
-    svg: String,
-    plate_svg: String,
-    plate: PathBuf,
-    w: f32,
-    h: f32,
-}
-
-fn failures() -> &'static Mutex<(HashMap<String, String>, VecDeque<String>)> {
-    static FAILED: OnceLock<Mutex<(HashMap<String, String>, VecDeque<String>)>> = OnceLock::new();
-    FAILED.get_or_init(Default::default)
-}
-
-fn draw_cached(request: &Request, dir: &Path) -> Result<Drawn, String> {
-    let key = request.key();
-    if let Some(why) = failures()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .0
-        .get(&key)
-    {
-        return Err(why.clone());
-    }
-    let files = Files::of(dir, &key);
-    if let Some(drawn) = files.kept() {
-        return Ok(drawn);
-    }
-    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(drawn) = files.kept() {
-        return Ok(drawn);
-    }
-    let palette = Palette::from_request(request);
-    let result = render(&request.source, &palette)
-        .and_then(|svg| draw(&svg, &palette))
-        .and_then(|pictures| {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            write_atomic(&files.svg, pictures.svg.as_bytes())?;
-            write_atomic(&files.plate_svg, pictures.plate_svg.as_bytes())?;
-            write_png(&files.plate, &pictures.plate)?;
-            write_atomic(
-                &files.size,
-                format!("{} {}", pictures.w, pictures.h).as_bytes(),
-            )?;
-            Ok(Drawn {
-                svg: pictures.svg,
-                plate_svg: pictures.plate_svg,
-                plate: files.plate.clone(),
-                w: pictures.w,
-                h: pictures.h,
-            })
-        });
-    match &result {
-        Ok(_) => prune(dir),
-        Err(why) => {
-            let mut failed = failures().lock().unwrap_or_else(|e| e.into_inner());
-            failed.0.insert(key.clone(), why.clone());
-            failed.1.push_back(key);
-            while failed.1.len() > KEEP_FAILURES {
-                if let Some(old) = failed.1.pop_front() {
-                    failed.0.remove(&old);
-                }
-            }
-        }
-    }
-    result
-}
-
-struct Files {
-    svg: PathBuf,
-    plate_svg: PathBuf,
-    plate: PathBuf,
-    size: PathBuf,
-}
-
-impl Files {
-    fn of(dir: &Path, key: &str) -> Files {
-        Files {
-            svg: dir.join(format!("{key}.svg")),
-            plate_svg: dir.join(format!("{key}.plate.svg")),
-            plate: dir.join(format!("{key}.plate.png")),
-            size: dir.join(format!("{key}.size")),
-        }
-    }
-
-    fn kept(&self) -> Option<Drawn> {
-        let text = std::fs::read_to_string(&self.size).ok()?;
-        let mut parts = text.split_whitespace().map(|n| n.parse::<f32>().ok());
-        let (w, h) = (parts.next()??, parts.next()??);
-        if !(w > 0. && h > 0. && self.plate.is_file()) {
-            return None;
-        }
-        let svg = std::fs::read_to_string(&self.svg).ok()?;
-        let plate_svg = std::fs::read_to_string(&self.plate_svg).ok()?;
-        Some(Drawn {
-            svg,
-            plate_svg,
-            plate: self.plate.clone(),
-            w,
-            h,
-        })
-    }
-}
-
-fn prune(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut sizes: Vec<(std::time::SystemTime, PathBuf)> = entries
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "size"))
-        .map(|e| {
-            (
-                e.metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(std::time::UNIX_EPOCH),
-                e.path(),
-            )
-        })
-        .collect();
-    if sizes.len() <= KEEP_FILES {
-        return;
-    }
-    sizes.sort();
-    for (_, size) in &sizes[..sizes.len() - KEEP_FILES] {
-        let key = size.with_extension("");
-        for path in [
-            size.clone(),
-            key.with_extension("svg"),
-            key.with_extension("plate.svg"),
-            key.with_extension("plate.png"),
-        ] {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let part = path.with_extension(format!("{}.part", std::process::id()));
-    std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&part, path).map_err(|e| e.to_string())
-}
-
-fn write_png(path: &Path, pixmap: &tiny_skia::Pixmap) -> Result<(), String> {
-    let mut rgba = Vec::with_capacity(pixmap.data().len());
-    for p in pixmap.pixels() {
-        let c = p.demultiply();
-        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
-    }
-    let mut bytes = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut bytes, pixmap.width(), pixmap.height());
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
-        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-        writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
-    }
-    write_atomic(path, &bytes)
-}
-
 fn svg_options(font: &str) -> usvg::Options<'static> {
     usvg::Options {
         font_family: font.to_string(),
@@ -470,10 +249,10 @@ fn svg_options(font: &str) -> usvg::Options<'static> {
     }
 }
 
+#[derive(Debug, PartialEq)]
 struct Pictures {
     svg: String,
     plate_svg: String,
-    plate: tiny_skia::Pixmap,
     w: f32,
     h: f32,
 }
@@ -498,28 +277,9 @@ fn draw(svg: &str, palette: &Palette) -> Result<Pictures, String> {
     if density < 0.5 {
         return Err("Diagram exceeds preview size limit".into());
     }
-    let (pw, ph) = ((w * density).ceil() as u32, (h * density).ceil() as u32);
-    let mut clear = tiny_skia::Pixmap::new(pw, ph).ok_or("Diagram exceeds preview size limit")?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(density, density),
-        &mut clear.as_mut(),
-    );
-    let mut plate = tiny_skia::Pixmap::new(pw, ph).ok_or("Diagram exceeds preview size limit")?;
-    let [r, g, b, a] = palette.plate.0;
-    plate.fill(tiny_skia::Color::from_rgba(r, g, b, a).unwrap_or(tiny_skia::Color::BLACK));
-    plate.draw_pixmap(
-        0,
-        0,
-        clear.as_ref(),
-        &tiny_skia::PixmapPaint::default(),
-        tiny_skia::Transform::identity(),
-        None,
-    );
     Ok(Pictures {
         svg: outlined,
         plate_svg,
-        plate,
         w,
         h,
     })
@@ -641,7 +401,8 @@ fn flowchart_parts(layout: &mermaid_rs_renderer::Layout, parts: &mut Vec<Part>) 
     }
 }
 
-pub fn render(source: &str, palette: &Palette) -> Result<String, String> {
+#[cfg(test)]
+fn render(source: &str, palette: &Palette) -> Result<String, String> {
     render_scene(source, palette).map(|(svg, _)| svg)
 }
 
@@ -869,15 +630,12 @@ mod tests {
         .unwrap()
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("zgx-mermaid-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    fn preview(request: &Request) -> Result<Pictures, String> {
+        diagram(request).map(|(picture, _)| picture)
     }
 
     #[test]
     fn flowcharts_and_sequences_draw_in_both_appearances() {
-        let dir = scratch("draw");
         for dark in [false, true] {
             for source in [
                 FLOWCHART,
@@ -885,7 +643,7 @@ mod tests {
                 "flowchart LR\n A[Пример] --> B[Ответ]",
                 "sequenceDiagram\n Alice->>Bob: Пример",
             ] {
-                let drawn = draw_cached(&request(source, dark), &dir).unwrap();
+                let drawn = preview(&request(source, dark)).unwrap();
                 assert!(drawn.w > 50. && drawn.h > 50., "{drawn:?}");
                 assert!(!drawn.svg.contains("<text") && drawn.svg.contains("<path"));
                 let (pw, ph) = ((drawn.w * 3.).ceil() as u32, (drawn.h * 3.).ceil() as u32);
@@ -902,20 +660,15 @@ mod tests {
                     255,
                     "the plate's vectors are opaque"
                 );
-                let plate =
-                    zgx_gpu::assets::decode_image(&std::fs::read(&drawn.plate).unwrap()).unwrap();
-                assert_eq!(plate.pixels()[3], 255, "the plate is opaque");
-                assert_eq!(draw_cached(&request(source, dark), &dir).unwrap(), drawn);
+                assert_eq!(preview(&request(source, dark)).unwrap(), drawn);
             }
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_image_in_the_svg_reads_nothing() {
-        let dir = scratch("image");
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("secret.png");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("secret.png");
         let mut png = Vec::new();
         {
             let mut encoder = png::Encoder::new(&mut png, 2, 2);
@@ -951,11 +704,11 @@ mod tests {
                 "{href}: {}",
                 drawn.svg
             );
-            let red = drawn
-                .plate
+            let image = zgx_gpu::assets::decode_svg(drawn.plate_svg.as_bytes(), 64, 64).unwrap();
+            let red = image
                 .pixels()
-                .iter()
-                .filter(|p| p.red() > 200 && p.green() < 50)
+                .chunks_exact(4)
+                .filter(|p| p[0] > 200 && p[1] < 50)
                 .count();
             assert_eq!(red, 0, "{href}");
         }
@@ -967,7 +720,6 @@ mod tests {
             let drawn = draw(&svg, &palette).unwrap();
             assert!(!drawn.svg.contains("<image") && !drawn.plate_svg.contains("<image"));
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1011,22 +763,20 @@ mod tests {
 
     #[test]
     fn appearances_and_sources_are_kept_apart() {
-        let light = request(FLOWCHART, false);
-        assert_ne!(light.key(), request(FLOWCHART, true).key());
-        assert_ne!(light.key(), request(SEQUENCE, false).key());
-        assert_eq!(light.key(), request(FLOWCHART, false).key());
+        let light = preview(&request(FLOWCHART, false)).unwrap();
+        assert_ne!(light, preview(&request(FLOWCHART, true)).unwrap());
+        assert_ne!(light, preview(&request(SEQUENCE, false)).unwrap());
+        assert_eq!(light, preview(&request(FLOWCHART, false)).unwrap());
     }
 
     #[test]
     fn malformed_and_oversized_diagrams_fail_with_a_reason() {
-        let dir = scratch("fail");
         let bad = request("this is not a diagram", true);
-        let why = draw_cached(&bad, &dir).unwrap_err();
+        let why = preview(&bad).unwrap_err();
         assert!(!why.is_empty() && !why.contains('\n'), "{why}");
-        assert_eq!(draw_cached(&bad, &dir).unwrap_err(), why);
-        assert!(draw_cached(&request(&"x".repeat(MAX_SOURCE_BYTES + 1), true), &dir).is_err());
-        assert!(draw_cached(&request("  \n", true), &dir).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(preview(&bad).unwrap_err(), why);
+        assert!(preview(&request(&"x".repeat(MAX_SOURCE_BYTES + 1), true)).is_err());
+        assert!(preview(&request("  \n", true)).is_err());
     }
 
     #[test]

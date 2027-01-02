@@ -134,10 +134,7 @@ impl Tab {
 }
 impl Desktop {
     pub(super) fn restore_layout(&mut self) -> Result<(), String> {
-        let prior: Layout = self
-            .store
-            .read_layout()
-            .map_err(|_| "Cannot read private window layout")?;
+        let prior: Layout = self.store.reopen_layout(&mut self.notice);
         self.choices.clone_from(&prior.choices);
         let mut seen = HashSet::new();
         for slot in &prior.tabs {
@@ -201,11 +198,10 @@ impl Desktop {
             let host = self.default_host()?;
             self.select(host.clone(), None, false, false)?;
             // Import a pre-0.3 new-chat draft once, without altering the old profile.
-            if self.layout.tabs.is_empty() {
+            if self.layout.tabs.is_empty() && self.notice.is_empty() {
                 let mut old = self
                     .store
-                    .load(&format!("{}:", host.key()))
-                    .map_err(|_| "Cannot read earlier draft")?;
+                    .reopen_draft(&format!("{}:", host.key()), &mut self.notice);
                 if old.base.take().is_some() {
                     self.tabs[0].draft = old;
                     self.tabs[0].protect_unbound_compose();
@@ -274,12 +270,11 @@ impl Desktop {
             }
             let v = &t.harness.view;
             let online = v.online && t.target == v.session_id;
-            let mut view = if online {
-                json!({"rows":v.rows,"running":v.running,"model":v.model,"clean":v.clean,"session_id":v.session_id})
+            let view = if online {
+                json!({"running":v.running,"model":v.model,"clean":v.clean,"session_id":v.session_id})
             } else {
-                json!({"rows":[]})
+                json!({})
             };
-            display::project(&mut view, false);
             let question = if online && !t.managed && !v.read_only {
                 v.decisions.first().map(|d| {
                     d.questions

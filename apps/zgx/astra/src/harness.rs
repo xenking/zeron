@@ -332,8 +332,44 @@ fn catalog_preserves_archive_metadata_independently_of_saved() {
     assert_eq!(saved.archived_at_ms, None);
 }
 
+/// The worker and published snapshots share immutable rows. Mutating a
+/// streaming tail copies only that row while prior turns keep their identity.
+#[derive(Default, Clone)]
+pub struct Row(Arc<RowData>);
+
+impl From<RowData> for Row {
+    fn from(value: RowData) -> Self {
+        Self(Arc::new(value))
+    }
+}
+
+impl std::ops::Deref for Row {
+    type Target = RowData;
+    fn deref(&self) -> &RowData {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Row {
+    fn deref_mut(&mut self) -> &mut RowData {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl Serialize for Row {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        self.0.serialize(s)
+    }
+}
+
+impl Row {
+    pub(crate) fn identity(&self) -> std::sync::Weak<RowData> {
+        Arc::downgrade(&self.0)
+    }
+}
+
 #[derive(Default, Clone, Serialize)]
-pub struct Row {
+pub struct RowData {
     pub id: String,
     pub role: String,
     #[serde(serialize_with = "history_images::visible")]
@@ -493,6 +529,8 @@ pub struct View {
     pub session_id: Option<String>,
     pub working_dir: Option<String>,
     pub read_only: bool,
+    // Published separately as shared native script values in desktop::display.
+    #[serde(skip)]
     pub rows: SnapshotList<Row>,
     #[serde(skip)]
     pub trace: crate::trace::Journal,
@@ -1506,7 +1544,7 @@ impl Worker {
         let stream = self.client.events(Some(id));
         let (session, pending) = match self.client.attach_session_with_pending_asks(id) {
             Ok(attached) => attached,
-            Err(e) if resume::owner_conflict(&e, id) => {
+            Err(e) if matches!(e.kind, sdk::ErrorKind::Harness(api::ErrorCode::SessionBusy)) => {
                 return self.wait_for_owner(id, read_only, attempt);
             }
             Err(e) => {
@@ -1669,9 +1707,6 @@ fn reason(error: sdk::Error) -> String {
     match error.kind {
         sdk::ErrorKind::Harness(api::ErrorCode::UnsupportedVersion)
         | sdk::ErrorKind::Paired(sdk::PairedFailure::TooOld) => UNSUPPORTED_PROTOCOL.into(),
-        sdk::ErrorKind::Protocol if error.message.contains(UNSUPPORTED_PROTOCOL) => {
-            UNSUPPORTED_PROTOCOL.into()
-        }
         sdk::ErrorKind::Paired(sdk::PairedFailure::Revoked) => PAIR_REVOKED.into(),
         sdk::ErrorKind::Paired(sdk::PairedFailure::AtCapacity) => {
             "Host at capacity. Try again later.".into()

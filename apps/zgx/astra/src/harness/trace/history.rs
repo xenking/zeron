@@ -603,7 +603,7 @@ mod tests {
                     json!({"id":format!("answer-{i}"),"role":"tool","content":"Shown to the user.",
                         "timestamp_ms":start+500,
                         "tool":{"id":format!("reply-{i}"),"name":"user_response","input":{"content":"Answer"}},
-                        "response_stats":{"turn_prompt_tokens":20,"output_tokens":2}}),
+                        "response_stats":{"prompt_tokens":20,"output_tokens":2}}),
                 ] {
                     let mut row = w.saved(serde_json::from_value(value).unwrap());
                     row.history_trace = Some(meta.clone().into());

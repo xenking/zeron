@@ -121,8 +121,7 @@ class Handler(socketserver.StreamRequestHandler):
                 print(request, sequence, flush=True)
             if options.side_trace:
                 with options.side_trace.open('a') as out:
-                    scope = dict(space=packet.get('space')) if request.startswith('desktop_state_') else {}
-                    out.write(json.dumps(dict(req=request, session=packet.get('session_id'), **scope)) + '\n')
+                    out.write(json.dumps(dict(packet, session=packet.get('session_id'))) + '\n')
                 if self.side(packet):
                     continue
             session = dict(session_id=options.session, title='Operator · Workspace checks',
@@ -143,6 +142,7 @@ class Handler(socketserver.StreamRequestHandler):
                           capabilities=['sessions', 'streaming', 'queued_prompts', 'text_framing',
                                         'session_search', 'bounded_history_v1', 'clean_history_v1',
                                         'history_row_ids', 'openrig_self_host_id=' + options.host]
+                               + (['runtime_commands', 'skill_message_v1'] if options.skills else [])
                                + (['desktop_state_v1'] if options.desktop_tabs else [])
                                + (['file_attachments_v1'] if options.attachments else [])
                                + (['side_questions_v1'] if options.side_trace else []) + owners, **hello)
@@ -249,6 +249,7 @@ if __name__ == '__main__':
     parser.add_argument('--side-fault', choices=('owner', 'missing-ack', 'missing-follow-ack'))
     parser.add_argument('--allow-rename', action='store_true')
     parser.add_argument('--attachments', action='store_true')
+    parser.add_argument('--skills', action='store_true')
     parser.add_argument('--desktop-tabs', action='store_true')
     parser.add_argument('--desktop-restarts', action='store_true')
     parser.add_argument('--history-image')

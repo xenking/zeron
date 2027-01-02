@@ -1,7 +1,8 @@
 -- A project's file or folder as Zeron mentions it in a prompt (crates/proto file_mentions.rs `local_file_link`): `[name](zeron-file:path)`, the name's brackets es
 
 local M = {}
-local jcode = ui.shared("jcode", false):peek()
+-- Pure link parsing also runs outside a mounted window.
+local jcode = ui ~= nil and ui.shared("jcode", false):peek()
 
 function M.link(path: string, dir: boolean?): string
 	local bare = string.gsub(path, "/+$", "")
@@ -276,10 +277,10 @@ function M.resolve(target: string, root: string?): Resolved?
 	return { path = path, line = line, column = column, end_line = end_line }
 end
 
-local documentTypes = ui.shared("files.chat_document_types", "")
+local documentTypes = if jcode then ui.shared("files.chat_document_types", "") else nil
 local cachedTypes, external = "", {}
 local function isDocument(path: string): boolean
-	local types = documentTypes:get()
+	local types = if documentTypes then documentTypes:get() else ""
 	if types ~= cachedTypes then
 		cachedTypes = types
 		table.clear(external)

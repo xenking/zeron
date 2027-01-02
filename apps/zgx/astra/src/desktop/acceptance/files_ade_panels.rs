@@ -50,10 +50,18 @@ fn workspace_shows_the_native_menu_and_reviews_rig_without_overwriting_the_draft
     assert!(w.app.texts().iter().any(|t| t.starts_with("Attach a file")));
     w.capture("ade-add-menu");
     for name in ["Modes", "Skills", "MCP"] {
-        if menus.contains(&json!(name)) {
-            let selector = format!("menu:{name}");
-            assert_eq!(open(&mut w, &target, &selector)["active_panel"], selector);
-        }
+        assert!(
+            menus.contains(&json!(name)),
+            "{name} missing from {menus:?}"
+        );
+        let selector = format!("menu:{name}");
+        let shown = open(&mut w, &target, &selector);
+        assert_eq!(
+            shown["active_panel"],
+            selector,
+            "{shown} {:?}",
+            w.app.texts()
+        );
     }
     assert_eq!(
         open(&mut w, &target, "menu:Model picker")["active_panel"],

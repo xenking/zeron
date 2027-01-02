@@ -579,8 +579,7 @@ impl Worker {
                             c["by"].as_str().unwrap_or("another client")
                         )
                     });
-                self.view.decision_notice = Some(message.clone());
-                self.view.status = message;
+                self.view.decision_notice = Some(message);
                 return;
             }
             ApiEvent::ClientAskResolved {
@@ -787,7 +786,6 @@ impl Worker {
                         self.close_card(&id);
                     }
                     self.view.decision_notice = Some(message.into());
-                    self.view.status = message.into();
                 }
                 Err(error) => {
                     match error.kind {

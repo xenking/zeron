@@ -37,7 +37,7 @@ fn replay_masks_reads_and_writes_before_rendering_and_copy() {
             message["tool"] = json!({"name":"memory","id":"mem","input":"synthetic-private-input"});
         }
         let row = Row::replay_for_test(message);
-        let mut ui = content(&row.text, &row.role, row.detail);
+        let mut ui = content(&row.text, &row.role, row.detail.clone());
         let description = format!("{label} · {action} · 1");
         assert!(
             !ui.desk
@@ -74,7 +74,7 @@ fn reordered_pastes_replay_in_place_and_copy_the_entire_prompt() {
                        {"type":"pasted_text","anchor":9,"text":second}]}));
     let expected = format!("edited {second} between {first} end");
     assert_eq!(row.text, expected);
-    let mut ui = content(&row.text, &row.role, row.detail);
+    let mut ui = content(&row.text, &row.role, row.detail.clone());
     ui.app.frames(24);
     assert!(!ui.app.tree().contains("[#paste"));
     let expand = r#"role:button "Expand message""#;
@@ -105,7 +105,7 @@ fn check_history_disclosure(width: u32) {
     let words = "Keep all the details in this voice note. ".repeat(65) + "Final spoken word.";
     let source = jcode_session_types::wrap_transcription(&format!("[#image 7] {words}"));
     let row = Row::replay_for_test(json!({"role":"user","id":"spoken","content":source}));
-    let mut ui = content(&row.text, &row.role, row.detail);
+    let mut ui = content(&row.text, &row.role, row.detail.clone());
     let size = ui.app.ui.runtime.signal((width as f32, 846.));
     ui.app.host.window_size(size);
     ui.app.ui.scene.borrow_mut().resize(width as f32, 846.);

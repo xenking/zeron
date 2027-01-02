@@ -359,6 +359,7 @@ type RouteParents<'a> = std::collections::HashMap<(String, Option<String>), Pare
 pub(crate) struct Desktop {
     diagnostics: crate::diagnostics::Diagnostics,
     diagnostics_pending: bool,
+    frame: RefCell<display::Frame>,
     store: Store,
     control: ade::Control,
     layout: layout::Layout,
@@ -405,6 +406,7 @@ impl Desktop {
         let mut app = Self {
             diagnostics: crate::diagnostics::Diagnostics::disabled(),
             diagnostics_pending: false,
+            frame: RefCell::default(),
             store,
             control: Default::default(),
             layout: Default::default(),
@@ -660,10 +662,7 @@ impl Desktop {
             bound: None,
             id: self.next,
         };
-        tab.draft = self
-            .store
-            .load(&tab.key())
-            .map_err(|_| "Cannot read the private draft. Check its permissions.")?;
+        tab.draft = self.store.reopen_draft(&tab.key(), &mut self.notice);
         self.tabs.push(tab);
         if connect {
             self.connect_session(self.tabs.len() - 1);
@@ -1087,7 +1086,16 @@ impl Desktop {
         Some(json!({"id":id,"title":title}))
     }
 
+    #[cfg(test)]
     pub(crate) fn state(&self) -> Value {
+        serde_json::from_str(&self.published().expect("publish view").to_json()).unwrap()
+    }
+
+    fn published(&self) -> Option<Lua> {
+        self.frame.borrow_mut().publish(self, self.metadata())
+    }
+
+    fn metadata(&self) -> Value {
         let tab = self.tab();
         let active_scope = tab.host.session_scope();
         let mut catalog = &tab.harness.view.catalog;
@@ -1236,8 +1244,6 @@ impl Desktop {
                 && !tab.managed
                 && !tab.harness.view.read_only
         );
-        display::project(&mut harness, tab.reveal_memory);
-        display::mark_turn_diffs(&mut harness, tab);
         if root.is_some() && harness["online"] == true {
             self.project_ancestors(tab, &mut harness["catalog"]);
         }
@@ -1316,8 +1322,6 @@ impl Desktop {
                 }
             }
         }
-        // Moving the projected transcript into the envelope avoids serializing
-        // every history row a second time inside the json! macro.
         let mut state = json!({"diagnostics":self.diagnostics.status(),"ade":self.agent_view(),"return_tab":self.return_tab(tab),"seat_by_session":seat_by_session,"folders":tab.folder_view(),"places":self.places(),"pane":tab.pane,"peers":self.peers(),"workspace_tokens":workspace_tokens,"root":root,"search":self.search.view(),"bookmark_key":tab.key(),"token":tab.token(),"id":tab.id,"name":tab.host.name,"tabs":null,
             "shared_layout":self.shared.incoming,"imported_rows":self.imported_rows,"machine_list":self.machine_list(),"hosts":self.hosts.iter().map(|h|&h.name).collect::<Vec<_>>(),"j":null,
             "new_draft":tab.target.is_none() && tab.harness.view.session_id.is_none(),
@@ -2397,7 +2401,9 @@ pub fn install(
     });
     let shared = host.shared(
         "astra",
-        Lua::from_json(&app.borrow().state().to_string()).ok_or("Cannot publish initial view")?,
+        app.borrow()
+            .published()
+            .ok_or("Cannot publish initial view")?,
     );
     let trace = host.shared(
         "astra.trace",
@@ -2422,7 +2428,7 @@ pub fn install(
         // Publish a new binding before the next gesture. Otherwise a rapid
         // second click carries the previous generation until the timer fires.
         if desk.tab().token() != token || recording != desk.recording.is_some() {
-            let value = Lua::from_json(&desk.state().to_string());
+            let value = desk.published();
             drop(desk);
             reset_voice.set(Lua::from_json("{}").unwrap());
             if let Some(value) = value {
@@ -2441,7 +2447,7 @@ pub fn install(
             let changed = desk.poll();
             let meter = desk.voice_update(recording);
             let frame = desk.trace_update(changed);
-            let data = changed.then(|| desk.state());
+            let data = changed.then(|| desk.published()).flatten();
             if start.elapsed() >= Duration::from_millis(100) {
                 desk.diagnostics
                     .event("ui", "slow", Some(start.elapsed().as_millis() as u64), 1);
@@ -2450,7 +2456,7 @@ pub fn install(
             if let Some(preview) = meter {
                 voice.set(preview);
             }
-            if let Some(value) = data.and_then(|v| Lua::from_json(&v.to_string())) {
+            if let Some(value) = data {
                 shared.set(value);
             }
             if let Some(frame) = frame {
@@ -2561,6 +2567,84 @@ mod guard_tests {
                 .unwrap()
                 .iter()
                 .all(|t| { t["update_deferred"] == false && t["messages_pending"] == false })
+        );
+    }
+
+    #[test]
+    fn startup_preserves_malformed_layout_and_never_truncates_large_valid_layout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("profile");
+        let mut d = Desktop::new(Store::open(dir.clone()).unwrap()).unwrap();
+        d.save_layout().unwrap();
+        let pane = d.tab().pane.clone();
+        let path = dir.join("window.json");
+        let mut bytes = vec![b' '; 2 * 1024 * 1024 + 7];
+        bytes.extend(std::fs::read(&path).unwrap());
+        std::fs::write(&path, bytes).unwrap();
+        drop(d);
+        let d = Desktop::new(Store::open(dir.clone()).unwrap()).unwrap();
+        assert_eq!(d.tab().pane, pane);
+        drop(d);
+        std::fs::write(&path, b"broken").unwrap();
+        let mut d = Desktop::new(Store::open(dir.clone()).unwrap()).unwrap();
+        assert!(!d.notice.is_empty());
+        assert_eq!(d.tabs.len(), 1);
+        d.save_layout().unwrap();
+        let saved = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("window.damaged-")
+            })
+            .unwrap();
+        assert_eq!(std::fs::read(saved.path()).unwrap(), b"broken");
+        assert!(serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn startup_keeps_other_drafts_and_the_saved_focus_when_one_draft_is_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("profile");
+        let mut d = Desktop::new(Store::open(dir.clone()).unwrap()).unwrap();
+        d.tabs[0].draft.text = "first".into();
+        d.tabs[0].edited = Some(Instant::now());
+        d.tabs[0].save(&d.store).unwrap();
+        let host = d.hosts[0].clone();
+        let pane = uuid::Uuid::new_v4().to_string();
+        d.insert(host, None, false, false, pane.clone()).unwrap();
+        d.tabs[1].draft.text = "keep".into();
+        d.tabs[1].edited = Some(Instant::now());
+        d.tabs[1].save(&d.store).unwrap();
+        d.save_layout().unwrap();
+        drop(d);
+        let path = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .find(|e| {
+                e.file_name().to_string_lossy().starts_with("draft-")
+                    && std::fs::read_to_string(e.path()).unwrap().contains("first")
+            })
+            .unwrap()
+            .path();
+        std::fs::write(&path, b"{").unwrap();
+        let mut d = Desktop::new(Store::open(dir.clone()).unwrap()).unwrap();
+        assert_eq!(d.tabs.len(), 2);
+        assert_eq!(d.tab().pane, pane);
+        assert_eq!(d.tab().draft.text, "keep");
+        assert!(!d.notice.is_empty());
+        assert!(d.tabs[0].draft.text.is_empty());
+        d.tabs[0].draft.text = "fresh".into();
+        d.tabs[0].edited = Some(Instant::now());
+        d.tabs[0].save(&d.store).unwrap();
+        assert_eq!(d.store.load(&d.tabs[0].key()).unwrap().text, "fresh");
+        assert!(
+            std::fs::read_dir(dir).unwrap().flatten().any(|e| e
+                .file_name()
+                .to_string_lossy()
+                .contains(".damaged-")
+                && std::fs::read(e.path()).unwrap() == b"{")
         );
     }
 

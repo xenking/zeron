@@ -60,8 +60,8 @@ fn fixture(
                 "attach_session" => {
                     if host == "held" && !trace.iter().any(|r| r["req"] == "attach_session") {
                         trace.push(request);
-                        let rejection = json!({"v":1, "reply_to":id, "ev":"error", "code":"unknown_session",
-                            "message":"Failed to restore session: Session same still has a runtime owner"});
+                        let rejection = json!({"v":1, "reply_to":id, "ev":"error", "code":"session_busy",
+                            "message":"Owner active"});
                         writeln!(stream, "{rejection}").unwrap();
                         continue;
                     }

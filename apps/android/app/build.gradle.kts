@@ -27,7 +27,12 @@ val buildNumber = providers.gradleProperty("zeronVersionCode").orNull?.toInt()
     ?: Regex("(?m)^build = ([0-9]+)$").find(jcodeManifest)?.groupValues?.get(1)?.toInt()
     ?: error("Missing Jcode build number")
 
-val releaseKeystore = System.getenv("ZERON_ANDROID_KEYSTORE")?.takeIf { file(it).exists() }
+val releaseKeystore = System.getenv("ZERON_ANDROID_KEYSTORE")?.also {
+    require(file(it).isFile) { "ZERON_ANDROID_KEYSTORE must point to a release keystore" }
+    for (key in listOf("ZERON_ANDROID_KEYSTORE_PASSWORD", "ZERON_ANDROID_KEY_ALIAS", "ZERON_ANDROID_KEY_PASSWORD")) {
+        require(!System.getenv(key).isNullOrBlank()) { "Missing $key for release signing" }
+    }
+}
 
 val buildCore by tasks.registering(Exec::class) {
     description = "Builds crates/mobile for Android and generates Kotlin bindings."
@@ -86,7 +91,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.findByName("zeron") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("zeron")
         }
     }
 

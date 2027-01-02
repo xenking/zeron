@@ -1,6 +1,10 @@
 //! Project safe display values once for all views, including previews and clipboard actions.
+use super::{Lua, Tab};
+use crate::harness::RowData;
 use jcode_session_types::assistant_text::{USER_RESPONSE_SHOWN, USER_RESPONSE_TOOL};
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Weak;
 
 pub(super) mod results;
 
@@ -50,108 +54,226 @@ fn answer(row: &Value) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn project(view: &mut Value, reveal: bool) {
     for row in view["rows"].as_array_mut().into_iter().flatten() {
-        let detail = &row["detail"];
-        let memory = &detail["memory"];
-        let memory_tool = ["name", "tool"].iter().any(|&k| {
-            let name = if k == "name" {
-                &detail[k]
-            } else {
-                &detail[k]["name"]
-            };
-            name.as_str()
-                .is_some_and(|n| n.eq_ignore_ascii_case("memory"))
-        });
-        if row["role"] == "memory" || !memory.is_null() || memory_tool {
-            let action = memory["action"].as_str().unwrap_or("unknown");
-            let kind = match action {
-                "auto_recalled" | "recalled" | "searched" | "listed" | "related" => "Memory read",
-                "saved" | "tagged" | "linked" | "forgot" => "Memory write",
-                _ => "Memory activity",
-            };
-            let count = memory["items"].as_array().map(Vec::len).unwrap_or_default();
-            let label = if count > 0 {
-                format!("{kind} · {action} · {count}")
-            } else {
-                kind.to_owned()
-            };
-            if !reveal {
-                row["detail"] = json!({"hidden":true, "entries":count});
-                row["text"] = json!("Content hidden");
-            }
-            row["role"] = json!(label);
-        } else if row["role"] == "tool"
-            && let Some(content) = answer(row)
-        {
-            row["detail"] = json!({"stats": detail["stats"]});
-            row["text"] = Value::String(content);
-            row["role"] = json!("assistant");
-        } else if row["role"] == "tool"
-            && let Some((handle, size)) = row["text"]
-                .as_str()
-                .and_then(|s| results::receipt(s, detail))
-        {
-            row["result_ref"] = json!({"handle":handle,"bytes":size});
-        } else if matches!(row["role"].as_str(), Some("user" | "human"))
-            && let Some(text) = row["text"].as_str()
-            && let (visible, true) = jcode_session_types::strip_transcription(text)
-        {
-            // A saved voice prompt may end with instructions meant only for the model.
-            let prompt = jcode_sdk::transcript::user_prompt_text(&visible).unwrap_or_default();
-            row["text"] = Value::String(prompt.to_owned());
-            row["dictated"] = Value::Bool(true);
-        } else if row["role"] == "assistant"
-            && let Some(text) = row["text"].as_str()
-            && let std::borrow::Cow::Owned(clean) = super::citations::clean(text)
-        {
-            row["text"] = Value::String(clean);
-        }
+        project_row(row, reveal);
     }
 }
 
-// A failed check can open changes made by an earlier edit in the same turn.
-// Mirror workspace::git::receipts boundaries without rebuilding the patch for
-// every button. The workspace verifies the attachment again when opened.
-pub(super) fn mark_turn_diffs(view: &mut Value, tab: &super::Tab) {
-    let workspace = &tab.workspace.view;
-    if tab.managed
-        || view["online"] != true
-        || !workspace.can_browse
-        || view["session_id"] != workspace.session
+fn project_row(row: &mut Value, reveal: bool) {
+    let detail = &row["detail"];
+    let memory = &detail["memory"];
+    let memory_tool = ["name", "tool"].iter().any(|&k| {
+        let name = if k == "name" {
+            &detail[k]
+        } else {
+            &detail[k]["name"]
+        };
+        name.as_str()
+            .is_some_and(|n| n.eq_ignore_ascii_case("memory"))
+    });
+    if row["role"] == "memory" || !memory.is_null() || memory_tool {
+        let action = memory["action"].as_str().unwrap_or("unknown");
+        let kind = match action {
+            "auto_recalled" | "recalled" | "searched" | "listed" | "related" => "Memory read",
+            "saved" | "tagged" | "linked" | "forgot" => "Memory write",
+            _ => "Memory activity",
+        };
+        let count = memory["items"].as_array().map(Vec::len).unwrap_or_default();
+        let label = if count > 0 {
+            format!("{kind} · {action} · {count}")
+        } else {
+            kind.to_owned()
+        };
+        if !reveal {
+            row["detail"] = json!({"hidden":true, "entries":count});
+            row["text"] = json!("Content hidden");
+        }
+        row["role"] = json!(label);
+    } else if row["role"] == "tool"
+        && let Some(content) = answer(row)
     {
-        return;
+        row["detail"] = json!({"stats": detail["stats"]});
+        row["text"] = Value::String(content);
+        row["role"] = json!("assistant");
+    } else if row["role"] == "tool"
+        && let Some((handle, size)) = row["text"]
+            .as_str()
+            .and_then(|s| results::receipt(s, detail))
+    {
+        row["result_ref"] = json!({"handle":handle,"bytes":size});
+    } else if matches!(row["role"].as_str(), Some("user" | "human"))
+        && let Some(text) = row["text"].as_str()
+        && let (visible, true) = jcode_session_types::strip_transcription(text)
+    {
+        // A saved voice prompt may end with instructions meant only for the model.
+        let prompt = jcode_sdk::transcript::user_prompt_text(&visible).unwrap_or_default();
+        row["text"] = Value::String(prompt.to_owned());
+        row["dictated"] = Value::Bool(true);
+    } else if row["role"] == "assistant"
+        && let Some(text) = row["text"].as_str()
+        && let std::borrow::Cow::Owned(clean) = super::citations::clean(text)
+    {
+        row["text"] = Value::String(clean);
     }
-    let Some(rows) = view["rows"].as_array_mut() else {
-        return;
-    };
-    if rows.len() != tab.harness.view.rows.len() {
-        return;
-    }
-    let starts = |r: &crate::harness::Row| {
-        r.role == "user" || r.role.starts_with("Agent ") || r.role.starts_with("Automation ")
-    };
-    let mut first = 0;
-    for turn in tab.harness.view.rows.chunk_by(|_, r| !starts(r)) {
-        let end = first + turn.len();
-        if starts(&turn[0])
-            && turn
-                .iter()
-                .any(|r| r.role == "tool" && r.has_file_receipt())
-        {
-            for row in &mut rows[first..end] {
-                if matches!(row["role"].as_str(), Some("tool" | "assistant")) {
-                    row["turn_diff"] = Value::Bool(true);
-                }
+}
+
+// Only the visible panes of the last frame. The weak handle prevents address
+// reuse without retaining large tool results. A writer changes identity via
+// Arc::make_mut even when the renderer holds the sole weak reference.
+#[derive(Default)]
+pub(super) struct Frame(HashMap<(*const RowData, bool, bool), (Weak<RowData>, Lua)>);
+
+impl Frame {
+    fn rows(&mut self, previous: &Frame, tab: &Tab, active: bool, online: bool) -> Option<Lua> {
+        let view = &tab.harness.view;
+        let workspace = &tab.workspace.view;
+        let reveal = active && tab.reveal_memory;
+        let diffs = active
+            && online
+            && !tab.managed
+            && workspace.can_browse
+            && view.session_id.as_ref() == Some(&workspace.session);
+        let starts = |r: &crate::harness::Row| {
+            r.role == "user" || r.role.starts_with("Agent ") || r.role.starts_with("Automation ")
+        };
+        let mut rows = Vec::with_capacity(view.rows.len());
+        for turn in view.rows.chunk_by(|_, r| !starts(r)) {
+            let diff = diffs
+                && starts(&turn[0])
+                && turn
+                    .iter()
+                    .any(|r| r.role == "tool" && r.has_file_receipt());
+            for row in turn {
+                let identity = row.identity();
+                let include_diff = diff && matches!(row.role.as_str(), "tool" | "assistant");
+                let key = (identity.as_ptr(), reveal, include_diff);
+                let item = if let Some((_, display)) = previous.0.get(&key) {
+                    display.clone()
+                } else {
+                    let mut data = json!(row);
+                    project_row(&mut data, reveal);
+                    if include_diff && matches!(data["role"].as_str(), Some("tool" | "assistant")) {
+                        data["turn_diff"] = Value::Bool(true);
+                    }
+                    Lua::from_json(&data.to_string())?
+                };
+                self.0.insert(key, (identity, item.clone()));
+                rows.push(item);
             }
         }
-        first = end;
+        Some(Lua::List(rows.into()))
+    }
+
+    pub(super) fn publish(&mut self, desk: &super::Desktop, mut state: Value) -> Option<Lua> {
+        fn with(metadata: &Value, key: &str, child: Lua) -> Option<Lua> {
+            let Lua::Map(fields) = Lua::from_json(&metadata.to_string())? else {
+                return None;
+            };
+            Some(Lua::record(
+                fields
+                    .iter()
+                    .cloned()
+                    .chain([zgx_script::Field(key.into(), child)]),
+            ))
+        }
+
+        let mut next = Self::default();
+        let active = state["j"].take();
+        let rows = next.rows(self, desk.tab(), true, active["online"] == true)?;
+        let view = with(&active, "rows", rows)?;
+        let mut peers = state["peers"].take();
+        let mut visible = Vec::new();
+        for (pane, peer) in peers.as_object_mut()? {
+            let summary = peer["view"].take();
+            let rows = if peer["online"] == true {
+                let tab = desk
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.pane == *pane && tab.token() == peer["token"])?;
+                next.rows(self, tab, false, true)?
+            } else {
+                Lua::List(Vec::<Lua>::new().into())
+            };
+            visible.push((
+                pane.as_str(),
+                with(peer, "view", with(&summary, "rows", rows)?)?,
+            ));
+        }
+        let Lua::Map(fields) = with(&state, "j", view)? else {
+            return None;
+        };
+        let published = Lua::record(
+            fields
+                .iter()
+                .cloned()
+                .chain([zgx_script::Field("peers".into(), Lua::record(visible))]),
+        );
+        *self = next;
+        Some(published)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_reuses_unchanged_rows_without_sharing_hidden_memory_or_stale_text() {
+        use crate::desktop::{Desktop, Store};
+        use crate::harness::Row;
+        fn at(value: &Lua, index: usize) -> &zgx_script::Map {
+            let row = &value.field("j").unwrap().field("rows").unwrap().list()[index];
+            let Lua::Map(fields) = row else { panic!("row") };
+            fields
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = Desktop::new(Store::open(dir.path().join("drafts")).unwrap()).unwrap();
+        let tab = &mut desk.tabs[0];
+        let mut row = Row::default();
+        row.role = "memory".into();
+        row.id = "memory".into();
+        row.text = "private memo".into();
+        tab.harness.view.rows.push(row);
+        for n in 0..500 {
+            let mut row = Row::default();
+            row.id = n.to_string();
+            row.role = "assistant".into();
+            row.text = "history".repeat(125);
+            tab.harness.view.rows.push(row);
+        }
+        let first = desk.published().unwrap();
+        assert!(!first.to_json().contains("private memo"));
+        let prior = desk.tabs[0].harness.view.rows.clone();
+        desk.tabs[0].harness.view.rows[500].text = "visible update".into();
+        let second = desk.published().unwrap();
+        assert!(!prior[500].text.contains("visible update"));
+        assert!(second.to_json().contains("visible update"));
+        for n in 0..500 {
+            assert!(zgx_script::Slice::ptr_eq(at(&first, n), at(&second, n)));
+        }
+        assert!(!zgx_script::Slice::ptr_eq(
+            at(&first, 500),
+            at(&second, 500)
+        ));
+        desk.tabs[0].reveal_memory = true;
+        assert!(desk.published().unwrap().to_json().contains("private memo"));
+        desk.tabs[0].reveal_memory = false;
+        let hidden = desk.published().unwrap();
+        assert!(!hidden.to_json().contains("private memo"));
+        // A renderer weak reference alone must invalidate on a second edit.
+        desk.tabs[0].harness.view.rows[500].text = "latest revision".into();
+        assert!(
+            desk.published()
+                .unwrap()
+                .to_json()
+                .contains("latest revision")
+        );
+        desk.tabs[0].harness.view.rows.clear();
+        desk.published().unwrap();
+        assert!(desk.frame.borrow().0.is_empty());
+    }
     #[test]
     fn user_response_preserves_markdown_on_live_and_restored_rows_only_after_success() {
         let payload = json!({"title":"Check","content":"**Done**"});

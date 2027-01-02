@@ -273,7 +273,11 @@ fn sidebar_waiting_first_and_archive_are_stable_across_grouping_and_hide() {
             "{pending:?}, {current:?}"
         );
         assert!(app.tree().contains("No timestamp"));
-        assert!(!app.tree().contains("2973w"));
+        assert!(!app.texts().iter().any(|text| {
+            text.strip_suffix('w')
+                .and_then(|value| value.parse::<u64>().ok())
+                .is_some_and(|weeks| weeks > 1000)
+        }));
         if app.find(OLD).is_none() {
             app.click(r#"#shell-sidebar >> "Archived""#);
             app.frames(45);
@@ -751,6 +755,7 @@ fn file_panel_is_restored_only_on_the_attached_host_and_without_message_text() {
             signal.set(Value::from_json(&state.to_string()).unwrap());
             app.frames(48);
         };
+        assert_eq!(state["j"]["rows"][1]["text"], "Review changes");
         select(&mut app, &mut state, "first", true);
         if !restart {
             assert!(app.host.run_command("shell.toggle_files"));
@@ -766,12 +771,21 @@ fn file_panel_is_restored_only_on_the_attached_host_and_without_message_text() {
         assert_eq!(app.error(), None);
         app.host.save();
     }
-    for entry in std::fs::read_dir(profile.path()).unwrap().flatten() {
-        if entry.path().is_file() {
-            let data = std::fs::read(entry.path()).unwrap();
-            assert!(!String::from_utf8_lossy(&data).contains("Review changes"));
+    let mut folders = vec![profile.path().to_path_buf()];
+    let mut saved = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(entry.path());
+            } else {
+                let data = std::fs::read(entry.path()).unwrap();
+                assert!(!String::from_utf8_lossy(&data).contains("Review changes"));
+                saved += 1;
+            }
         }
     }
+    assert!(saved > 0);
 }
 
 #[test]

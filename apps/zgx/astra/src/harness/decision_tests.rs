@@ -156,6 +156,7 @@ fn root_routes_one_answer_per_snapshot_and_never_replays_closed_questions() {
         assert!(w.decide(vec![duplicate]).is_err());
         event(w, ask("leaf", 2));
         assert!(w.view.decisions.is_empty());
+        let phase = w.view.status.clone();
         event(w, ask("peer", 1));
         let late = vote(w, "ask:peer", "B");
         event(
@@ -164,7 +165,13 @@ fn root_routes_one_answer_per_snapshot_and_never_replays_closed_questions() {
             "closure":{"outcome":"answered","by":"a second window"}}),
         );
         assert!(w.decide(vec![late]).is_err());
-        assert!(w.view.status.contains("second window"));
+        assert_eq!(w.view.status, phase);
+        assert!(
+            w.view
+                .decision_notice
+                .as_deref()
+                .is_some_and(|n| n.contains("second window"))
+        );
     });
     assert_eq!(trace.len(), 1);
     assert_eq!(trace[0]["session_id"], "root");

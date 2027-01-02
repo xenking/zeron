@@ -102,10 +102,10 @@ fn guest_connections_and_trace() {
     ui.settle(|_| true);
     ui.app.frames(22);
     assert!(ui.app.find("#trace-page").is_none());
-    if !ui.desk.borrow().tab().workspace.view.can_browse {
-        println!("Remote files not advertised by this server.");
-        return;
-    }
+    assert!(
+        ui.desk.borrow().tab().workspace.view.can_browse,
+        "The paired server must offer remote files"
+    );
     assert!(ui.app.host.run_command("shell.toggle_files_tab"));
     ui.settle(|d| {
         d.tab()

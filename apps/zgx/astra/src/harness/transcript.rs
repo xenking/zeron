@@ -112,12 +112,14 @@ fn carry_observations(previous: &[Row], saved: &mut [Row]) {
 
 #[test]
 fn observed_turn_follows_a_single_new_pair_then_requires_stable_ids() {
-    let row = |id: &str, role: &str, text: &str| Row {
-        id: id.into(),
-        role: role.into(),
-        text: text.into(),
-        detail: json!({}),
-        ..Default::default()
+    let row = |id: &str, role: &str, text: &str| {
+        Row::from(crate::harness::RowData {
+            id: id.into(),
+            role: role.into(),
+            text: text.into(),
+            detail: json!({}),
+            ..Default::default()
+        })
     };
     let mut live = [
         row("local:1", "user", "go"),
@@ -161,14 +163,14 @@ impl Worker {
 
     pub(super) fn append(&mut self, role: &str, text: String) {
         let id = self.row_id();
-        self.view.rows.push(Row {
+        self.view.rows.push(Row::from(crate::harness::RowData {
             id,
             role: role.into(),
             text,
             timestamp_ms: observed_ms(),
             live: true,
-            ..Row::default()
-        });
+            ..Default::default()
+        }));
     }
 
     pub(super) fn saved(&mut self, message: sdk::HistoryMessage) -> Row {
@@ -258,7 +260,7 @@ impl Worker {
         if let Some(memory) = message.memory {
             detail["memory"] = json!(memory);
         }
-        Row {
+        Row::from(crate::harness::RowData {
             id: message.id.unwrap_or_else(|| self.row_id()),
             files,
             images: Vec::new(),
@@ -272,7 +274,7 @@ impl Worker {
             detail,
             html_report,
             live: false,
-        }
+        })
     }
 
     pub(super) fn history(&mut self, earlier: bool) -> Result {
@@ -439,14 +441,14 @@ impl Worker {
                 row.text.push_str(&text);
             }
         } else {
-            self.view.rows.push(Row {
+            self.view.rows.push(Row::from(crate::harness::RowData {
                 id: key,
                 role: "assistant".into(),
                 text,
                 timestamp_ms: observed_ms(),
                 live: true,
-                ..Row::default()
-            });
+                ..Default::default()
+            }));
         }
         self.trace_answer(&anchor);
     }
@@ -459,13 +461,13 @@ impl Worker {
             .iter()
             .rposition(|r| (r.live && r.id == id) || (!r.live && r.html_call() == Some(&call_id)))
             .unwrap_or_else(|| {
-                self.view.rows.push(Row {
+                self.view.rows.push(Row::from(crate::harness::RowData {
                     id,
                     role: "tool".into(),
                     live: true,
                     detail: json!({"complete":false}),
-                    ..Row::default()
-                });
+                    ..Default::default()
+                }));
                 self.view.rows.len() - 1
             });
         &mut self.view.rows[index]
@@ -598,14 +600,14 @@ impl Worker {
                 ..
             } if session_id == id => {
                 let row_id = self.row_id();
-                self.view.rows.push(Row {
+                self.view.rows.push(Row::from(crate::harness::RowData {
                     id: row_id,
                     role: "memory".into(),
                     text: content,
                     detail: json!({"memory":memory}),
                     live: true,
-                    ..Row::default()
-                });
+                    ..Default::default()
+                }));
             }
             // Clean history is a server paging option. Preserve live tool events,
             // including failures and ask settlements, in either display mode.

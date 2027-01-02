@@ -563,7 +563,7 @@ fn option_pictures_load_only_for_the_visible_local_owner() {
 #[test]
 fn rich_options_preview_diagrams_tables_and_code_without_answering_on_focus() {
     window(|app, state, trace| {
-        crate::mermaid::install(&app.host, None);
+        crate::mermaid::install(&app.host);
         let mut card = request();
         card["questions"][0]["options"] = json!([
             {"label":"Dictation (Recommended)", "description":"Voice input in chat and answers.\n\nKeep the **microphone** inside the field.\n\n```mermaid\nflowchart LR\n A[Speech] --> B[Text]\n B --> C[Draft]\n B --> D[Cancel]\n```"},

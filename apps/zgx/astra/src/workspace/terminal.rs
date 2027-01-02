@@ -126,7 +126,7 @@ fn launch(root: &super::Checkout, shell: String) -> Result<TerminalOptions> {
 [ "$(/usr/bin/stat -f '%d:%i' .)" = "$ZERON_DIRECTORY_ID" ] || exit 1
 exec /usr/bin/env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" \
     PATH="$PATH" LANG="$LANG" TMPDIR="$TMPDIR" TERM="$TERM" \
-    COLORTERM="$COLORTERM" SHELL="$ZERON_SHELL" "$ZERON_SHELL" -l"#;
+    SSH_AUTH_SOCK="$SSH_AUTH_SOCK" COLORTERM="$COLORTERM" SHELL="$ZERON_SHELL" "$ZERON_SHELL" -l"#;
     let mut env = vec![
         ("ZERON_ROOT".into(), dir.into()),
         (

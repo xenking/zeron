@@ -49,3 +49,35 @@ jobs:
           github.repository == 'xenking/zeron' &&
           (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         run: python3 scripts/ci/verify-zgx-macos.py
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      ZERON_ANDROID_ABIS: arm64-v8a
+      CARGO_BUILD_JOBS: "4"
+      CARGO_PROFILE_MOBILE_DEBUG: "0"
+      CARGO_PROFILE_MOBILE_OPT_LEVEL: "1"
+      CARGO_PROFILE_MOBILE_INCREMENTAL: "false"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check out the pinned justrust client
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: xenking/justrust
+          ref: 36b722336d1dea755bb25bc706fe06dc26e04769
+          persist-credentials: false
+          path: .ci-justrust
+      - name: Prepare native builds
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y librsvg2-bin
+          sdkmanager "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.14206865"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android
+          cargo install --locked --path .ci-justrust
+          cargo install --locked cargo-ndk --version 4.1.2
+      - name: Compile ARM64 and test the Android client
+        working-directory: apps/android
+        run: ./gradlew --max-workers=3 :app:assembleDebug :app:testDebugUnitTest

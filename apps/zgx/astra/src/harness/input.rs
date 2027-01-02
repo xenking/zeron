@@ -729,7 +729,10 @@ impl Worker {
                         }
                     }
                 }
-                self.view.status = format!("Removal: {outcome:?}");
+                if outcome == api::QueuedPromptRemovalOutcome::InFlight {
+                    self.sync_queue()?;
+                    return Err("This message is already being delivered.".into());
+                }
             }
             Hold { id, editing } => {
                 self.supports("queued_prompt_editing")?;
@@ -761,7 +764,12 @@ impl Worker {
                         attachments,
                     )
                     .map_err(reason)?;
-                self.view.status = format!("Edit: {outcome:?}");
+                if outcome != api::QueuedPromptEditOutcome::Edited {
+                    self.sync_queue()?;
+                    return Err(
+                        "The message already left the queue. The change was not sent.".into(),
+                    );
+                }
             }
             Mode { id, mode } => {
                 if self.session.retired_prompts.contains(&id) {

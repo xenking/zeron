@@ -19,10 +19,16 @@ clean() {
     echo "Release requires one clean commit throughout packaging" >&2; exit 1
   }
 }
+on_main() {
+  [[ "$(gh api "repos/$repo/commits/main" --jq .sha)" == "$sha" ]] || {
+    echo "Publish the reviewed main revision" >&2
+    exit 1
+  }
+}
 clean
 if [[ ${2:-} == --publish ]]; then
   [[ -z ${ASTRA_BIN:-} ]] || { echo "Publishing requires a fresh build" >&2; exit 1; }
-  [[ "$(gh api "repos/$repo/commits/$sha" --jq .sha)" == "$sha" ]] || exit 1
+  on_main
 fi
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
@@ -73,6 +79,15 @@ print(asset.attrib[ns + "edSignature"])
 PY
 )"
 "$bin/sign_update" --account "$account" --verify "$archive" "$signature"
+assets=("$archive" "$feed")
+if [[ -n ${ZERON_ANDROID_APK:-} ]]; then
+  apk="$out/Zeron-Jcode-$version-$build-Android-arm64.apk"
+  cp "$ZERON_ANDROID_APK" "$apk"
+  scripts/android/verify-release.sh "$apk" "$version" "$build"
+  assets+=("$apk")
+fi
+(cd "$out" && shasum -a 256 "${assets[@]##*/}" > SHA256SUMS)
+assets+=("$out/SHA256SUMS")
 clean
 if [[ ${2:-} == --publish ]]; then
   # Never re-use a tag. GitHub ignores --target for an existing tag.
@@ -84,7 +99,8 @@ if [[ ${2:-} == --publish ]]; then
     [.[][] | select(.draft==false and .prerelease==false) | .tag_name
     | capture("^zeron-jcode-v[0-9.]+-(?<build>[0-9]+)$").build | tonumber] | max // 0')"
   [[ "$latest" =~ ^[0-9]+$ && "$build" -gt "$latest" ]] || { echo "Increase the build number" >&2; exit 1; }
+  on_main
   gh release create "$tag" -R "$repo" --target "$sha" --latest \
-    --title "Zeron Jcode $version ($build)" --notes-file "${archive%.zip}.txt" "$archive" "$feed"
+    --title "Zeron Jcode $version ($build)" --notes-file "${archive%.zip}.txt" "${assets[@]}"
 fi
 echo "$out"

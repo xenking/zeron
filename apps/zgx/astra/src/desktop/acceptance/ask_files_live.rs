@@ -372,7 +372,8 @@ fn isolated_native_ask_files() {
     assert!(w.app.tree().contains("Pasted image.png") && visible.contains("notes.txt"));
     assert!(!visible.contains("session-file://") && !visible.contains("client astra-zgx"));
     w.capture("ask-files-done");
-    if client.supports(jcode_session_types::HISTORY_ATTACHMENTS_CAPABILITY) {
+    assert!(client.supports(jcode_session_types::HISTORY_ATTACHMENTS_CAPABILITY));
+    {
         // Neither the editor nor the staged source survives this restart.
         // Opening a chip must read the stored answer from its original row.
         drop(w);

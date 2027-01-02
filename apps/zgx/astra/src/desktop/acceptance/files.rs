@@ -66,6 +66,7 @@ fn checkout_window(clipboard: bool) -> (tempfile::TempDir, Peer, Window, PathBuf
             socket.to_str().unwrap(),
             "--host",
             "workspace-test",
+            "--skills",
             "--finish-after",
             "0.02",
         ],

@@ -82,10 +82,13 @@ scripts/release-zgx-macos.sh /absolute/path/notes.txt
 
 The printed directory contains a signed feed with embedded notes and
 the arm64 ZIP. The script verifies both signatures and the extracted
-app. To publish an approved revision already on GitHub, run the same
+app. To include the matching signed Android build, set `ZERON_ANDROID_APK`
+to its absolute path and `ANDROID_HOME` to the SDK. The script verifies the
+Android application ID, version, ABI, alignment and pinned signer.
+To publish the approved tip of `main` on GitHub, run the same
 command with `--publish` on the signing Mac with GitHub CLI access.
 That flag rebuilds from source and creates a GitHub Release containing
-both assets. A local dry run does not publish or move any tag.
+the verified assets and SHA-256 checksums. A local dry run does not publish or move any tag.
 
 ### Testing
 

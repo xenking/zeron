@@ -534,16 +534,24 @@ fn only_local_studio_and_known_routes_are_allowed() {
     ] {
         assert!(origin(url).is_err());
     }
-    let local = "http://127.0.0.1:9440";
-    assert_eq!(origin("http://127.0.0.1:9440/").unwrap(), local);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let local = &format!("http://{}", listener.local_addr().unwrap());
+    assert_eq!(origin(&format!("{local}/")).unwrap(), *local);
     for route in [
         "/api/studio/people/self",
         "/api/places/home/press/frame/../people",
         "//example.test",
         "/api/studio/agents/%2e%2e/send",
     ] {
-        assert!(studio_press_frame(local, route).is_err());
-        assert!(studio_json(local, route, Some(json!({}))).is_err());
+        assert_eq!(
+            studio_press_frame(local, route).unwrap_err(),
+            "Unknown Studio route."
+        );
+        assert_eq!(
+            studio_json(local, route, Some(json!({}))).unwrap_err(),
+            "Unknown Studio route."
+        );
     }
     for (route, write) in [
         ("/api/studio/machines/local/agents/a%40rig/current", false),
@@ -565,6 +573,10 @@ fn only_local_studio_and_known_routes_are_allowed() {
             "Unknown Studio route."
         );
     }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]

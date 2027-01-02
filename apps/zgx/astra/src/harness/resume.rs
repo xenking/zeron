@@ -17,18 +17,6 @@ fn delay(attempt: usize) -> Duration {
     )
 }
 
-pub(super) fn owner_conflict(error: &sdk::Error, id: &str) -> bool {
-    matches!(
-        error.kind,
-        sdk::ErrorKind::Harness(api::ErrorCode::UnknownSession | api::ErrorCode::Internal)
-    ) && (error.message
-        == format!(
-            "Session '{id}' is already live but could not be shared safely with this connection."
-        )
-        || error.message
-            == format!("Failed to restore session: Session {id} still has a runtime owner"))
-}
-
 impl Worker {
     pub(super) fn wait_for_owner(&mut self, id: &str, read_only: bool, attempt: usize) -> Result {
         self.active()?;

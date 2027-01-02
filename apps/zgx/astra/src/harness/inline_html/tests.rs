@@ -68,10 +68,10 @@ fn inline_html_replay_reuses_the_same_call_across_page_and_stream_ids() {
             ));
             let changed =
                 w.saved(serde_json::from_value(message("saved", "<h1>Changed</h1>")).unwrap());
-            assert_ne!(changed.html_report.unwrap().0["id"], live["id"]);
+            assert_ne!(changed.html_report.as_ref().unwrap().0["id"], live["id"]);
             w.view.session_id = Some("other".into());
             let other = w.saved(serde_json::from_value(message("saved", source)).unwrap());
-            assert_ne!(other.html_report.unwrap().0["id"], live["id"]);
+            assert_ne!(other.html_report.as_ref().unwrap().0["id"], live["id"]);
         },
     );
     assert_eq!(

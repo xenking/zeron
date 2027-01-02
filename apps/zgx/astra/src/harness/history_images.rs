@@ -154,13 +154,13 @@ pub(super) fn visible<S: serde::Serializer>(
 }
 
 pub(super) fn standalone(images: Vec<Image>, live: bool) -> Row {
-    Row {
+    Row::from(crate::harness::RowData {
         id: format!("inline:{}", images[0].src),
         role: "assistant".into(),
         images,
         live,
-        ..Row::default()
-    }
+        ..Default::default()
+    })
 }
 
 pub(super) fn by_row(

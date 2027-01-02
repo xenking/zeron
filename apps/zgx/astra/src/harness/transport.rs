@@ -1,7 +1,7 @@
 use super::*;
 use jcode_build_support::runtime_generation as generation;
 use sdk::{ConnectOptions, Transport};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 
 mod local_start;
 
@@ -226,7 +226,7 @@ impl Profile {
                 {
                     return Err("Local bridge process changed.".into());
                 }
-                let c = JcodeClient::connect_with(Box::new(Versioned(stream)), options)
+                let c = JcodeClient::connect_with(Box::new(stream), options)
                     .map_err(reason)?;
                 if owned_socket(socket)? != identity {
                     return Err("Harness socket changed".into());
@@ -281,7 +281,7 @@ impl Profile {
                 let policy = RelayPolicy::read(&home.join("config.toml"), relay_urls)?;
                 let connection = policy.connect(target, &home)?;
                 let stream = sdk::IrohTransport::open(connection).map_err(reason)?;
-                JcodeClient::connect_with(Box::new(Versioned(stream)), options)
+                JcodeClient::connect_with(Box::new(stream), options)
             }
             Self::Paired { origin, token, revocation } => {
                 let debug = std::env::var("ASTRA_DEBUG_LOOPBACK").as_deref() == Ok("1");
@@ -413,134 +413,48 @@ fn can_discover(socket: &Path) -> bool {
     default_route(socket) && local_start::missing(socket)
 }
 
-pub(crate) const SDK_REVISION: &str = "7871c14d9b4504aa2c0a79c7e4d74fb32489eb16";
-const BUNDLE_081: &str = "6780266a4450b95a8d0620dd5127005662460425";
-const BUNDLE_080: &str = "a5b18b39d09d0f78476257462837d23091e8395d";
-const BUNDLE_075: &str = "cd555c0c089eacd5fac80b7bc21821fe98412150";
-const BUNDLE_074: &str = "3227174fa150bbedc6533988b0b3926a3af5ccee";
-const BUNDLE_073: &str = "0d3dd9499e3a1b3fb4adc9bcc37e1cb31f4169fc";
-const BUNDLE_072: &str = "afa5f7eba24842544d9e2c4dc6f5dbff34ec4be2";
-const BUNDLE_061: &str = "5dbd6da36bf4ca3e3449ced9a0a3e810a24b7f65";
-const BUNDLE_050: &str = "92b23c83b0ca637c6d556f76c9341bf808218b78";
-const BUNDLE_042: &str = "c839a0e6183a184eed8d0fe4c7481f1c72220aa5";
-const PREVIOUS_BUNDLE: &str = "e8f1d4c4436a2ee5a9d5822a08016c7c74eba261";
-fn bundle_revisions() -> impl Iterator<Item = &'static str> {
-    // Packaged companions stamp the whole commit. Git may lengthen a dev
-    // build's short ID as the repository grows (9 and 10 are both in use).
-    [
-        SDK_REVISION,
-        BUNDLE_081,
-        BUNDLE_080,
-        BUNDLE_075,
-        BUNDLE_074,
-        BUNDLE_073,
-        BUNDLE_072,
-        BUNDLE_061,
-        BUNDLE_050,
-        BUNDLE_042,
-        PREVIOUS_BUNDLE,
-    ]
-    .into_iter()
-    .flat_map(|rev| [rev, &rev[..10], &rev[..9]])
-}
-
+pub(crate) const SDK_REVISION: &str = "bbb67e40c32e1977850ed002afa319ae2eaf0805";
 fn bundle_endpoint(
     base: &Path,
     companion: &Path,
 ) -> Result<(PathBuf, generation::ImmutableTarget)> {
-    // Keep this revision aligned with jcode-sdk. Pin by file identity without
-    // executing another app, searching PATH or enumerating local sockets.
+    // The signed Desktop bundle records the embedded CLI's exact report.
+    // Discover only the endpoint for that file and revision. Never probe
+    // executables, enumerate sockets or fall through to a different build.
     let mut target = generation::pin_path(companion)
         .map_err(|_| "No local Harness socket or installed Jcode Desktop companion")?;
     if target.binary_path != companion {
         return Err("Unexpected Jcode Desktop companion path".into());
     }
-    // A hardened bundle stamps the full revision; a normal dev build uses
-    // its short form. A previous Zeron client can still have its bridge up.
-    // Only try the next known name when the first path does not exist. Never
-    // bypass a stale, untrusted or unverifiable endpoint. open_transport checks
-    // the file, the peer process and Hello against the selected exact target.
-    for hash in bundle_revisions() {
-        target.git_hash = Some(hash.into());
-        let socket = sdk::bundle_bridge::bundle_bridge_socket(base, &target);
-        match socket.symlink_metadata() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            _ => return Ok((socket, target)),
+    let stamp = companion
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("Invalid companion location")?
+        .join("Resources/JcodeRevision");
+    let invalid = "Invalid Jcode Desktop revision. Check the installed bundle.";
+    let revision = match stamp.symlink_metadata() {
+        // An unstamped development install can only match this client's pin.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => SDK_REVISION.to_owned(),
+        Ok(meta) if meta.is_file() && meta.len() <= 41 => {
+            let mut value = String::new();
+            std::fs::File::open(stamp)
+                .and_then(|f| f.take(42).read_to_string(&mut value))
+                .map_err(|_| invalid)?;
+            let hash = value.strip_suffix('\n').unwrap_or(&value);
+            if !(7..=40).contains(&hash.len())
+                || !hash
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                return Err(invalid.into());
+            }
+            hash.to_owned()
         }
-    }
-    target.git_hash = Some(SDK_REVISION.into());
+        _ => return Err(invalid.into()),
+    };
+    target.git_hash = Some(revision);
     let socket = sdk::bundle_bridge::bundle_bridge_socket(base, &target);
     Ok((socket, target))
-}
-
-// The pinned SDK negotiates v1 but drops hello_ok.version from its public result.
-struct Versioned<T>(T);
-
-impl<T: Transport> Transport for Versioned<T> {
-    #[cfg(unix)]
-    fn local_socket(&self) -> Option<&std::os::unix::net::UnixStream> {
-        self.0.local_socket()
-    }
-
-    fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
-        self.0.shutdown_handle()
-    }
-
-    fn split(self: Box<Self>) -> sdk::Result<(Box<dyn BufRead + Send>, Box<dyn Write + Send>)> {
-        let (reader, writer) = Box::new(self.0).split()?;
-        Ok((
-            Box::new(BufReader::new(HelloReader {
-                reader,
-                first: None,
-            })),
-            writer,
-        ))
-    }
-}
-
-struct HelloReader<R> {
-    reader: R,
-    first: Option<io::Cursor<Vec<u8>>>,
-}
-
-impl<R: BufRead> Read for HelloReader<R> {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if self.first.is_none() {
-            let mut line = Vec::new();
-            self.reader
-                .by_ref()
-                .take(1024 * 1024)
-                .read_until(b'\n', &mut line)?;
-            let hello: api::ServerFrame = serde_json::from_slice(&line)?;
-            if hello.v != api::API_VERSION_MAJOR
-                || matches!(&hello.event, ApiEvent::HelloOk { version, .. } if *version != api::API_VERSION_MAJOR)
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    UNSUPPORTED_PROTOCOL,
-                ));
-            }
-            if !line.ends_with(b"\n")
-                || !matches!(
-                    hello.event,
-                    ApiEvent::HelloOk { .. } | ApiEvent::Error { .. }
-                )
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Incompatible Harness hello",
-                ));
-            }
-            self.first = Some(io::Cursor::new(line));
-        }
-        if let Some(first) = &mut self.first {
-            let count = first.read(out)?;
-            if count > 0 {
-                return Ok(count);
-            }
-        }
-        self.reader.read(out)
-    }
 }
 
 fn owned_socket(path: &Path) -> Result<(u64, u64)> {
@@ -950,48 +864,37 @@ for line in sys.stdin:
             client
                 .runtime_identity
                 .as_ref()
-                .is_some_and(|r| bundle_revisions().any(|hash| hash == r.git_hash))
+                .is_some_and(|r| !r.git_hash.is_empty())
         );
     }
 
     #[test]
-    fn previous_bundle_is_used_only_when_the_new_endpoint_is_absent() {
-        use std::os::unix::{fs::symlink, net::UnixListener};
+    fn bundle_discovery_reads_the_exact_revision_and_never_falls_back_on_invalid_metadata() {
+        use std::os::unix::fs::symlink;
         let temp = tempfile::tempdir().unwrap();
-        let base = temp.path().join("api.sock");
-        let executable = std::env::current_exe().unwrap().canonicalize().unwrap();
-        let (current, mut old) = bundle_endpoint(&base, &executable).unwrap();
-        old.git_hash = Some(PREVIOUS_BUNDLE.to_owned());
-        let previous = sdk::bundle_bridge::bundle_bridge_socket(&base, &old);
-        let _listener = UnixListener::bind(&previous).unwrap();
-        let (endpoint, identity) = bundle_endpoint(&base, &executable).unwrap();
-        assert_eq!(endpoint, previous);
-        assert_eq!(identity.git_hash.as_deref(), Some(PREVIOUS_BUNDLE));
-        old.git_hash = Some(BUNDLE_042.to_owned());
-        let recent = sdk::bundle_bridge::bundle_bridge_socket(&base, &old);
-        let _recent_listener = UnixListener::bind(&recent).unwrap();
-        let (endpoint, identity) = bundle_endpoint(&base, &executable).unwrap();
-        assert_eq!(endpoint, recent);
-        assert_eq!(identity.git_hash.as_deref(), Some(BUNDLE_042));
-        for hash in [
-            &BUNDLE_075[..9],
-            BUNDLE_075,
-            &BUNDLE_080[..9],
-            BUNDLE_080,
-            &SDK_REVISION[..9],
-            &SDK_REVISION[..10],
-        ] {
-            old.git_hash = Some(hash.to_owned());
-            let path = sdk::bundle_bridge::bundle_bridge_socket(&base, &old);
-            let _current = UnixListener::bind(&path).unwrap();
-            let (endpoint, identity) = bundle_endpoint(&base, &executable).unwrap();
-            assert_eq!(endpoint, path);
-            assert_eq!(identity.git_hash.as_deref(), Some(hash));
+        let root = temp.path().canonicalize().unwrap();
+        let base = root.join("api.sock");
+        let exe = root.join("MacOS/jcode");
+        let stamp = root.join("Resources/JcodeRevision");
+        std::fs::create_dir(root.join("MacOS")).unwrap();
+        std::fs::create_dir(root.join("Resources")).unwrap();
+        std::fs::write(&exe, b"not executable").unwrap();
+        let (pinned, _) = bundle_endpoint(&base, &exe).unwrap();
+        for revision in ["abcdef123", "ba0123456789abcdef0123456789abcdef012345"] {
+            std::fs::write(&stamp, format!("{revision}\n")).unwrap();
+            let (socket, target) = bundle_endpoint(&base, &exe).unwrap();
+            assert_ne!(socket, pinned);
+            assert_eq!(target.git_hash.as_deref(), Some(revision));
+            symlink(root.join("missing"), &socket).unwrap();
+            assert!(owned_socket(&bundle_endpoint(&base, &exe).unwrap().0).is_err());
         }
-        symlink(temp.path().join("missing"), &current).unwrap();
-        let (invalid, _) = bundle_endpoint(&base, &executable).unwrap();
-        assert_eq!(invalid, current);
-        assert!(owned_socket(&invalid).is_err());
+        for invalid in ["", "../etc/passwd", "0123456\nabcdef0", &"a".repeat(41)] {
+            std::fs::write(&stamp, invalid).unwrap();
+            assert!(bundle_endpoint(&base, &exe).is_err());
+        }
+        std::fs::remove_file(&stamp).unwrap();
+        symlink(&exe, &stamp).unwrap();
+        assert!(bundle_endpoint(&base, &exe).is_err());
     }
 
     #[test]

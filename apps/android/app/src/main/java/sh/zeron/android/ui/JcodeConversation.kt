@@ -1,5 +1,6 @@
 package sh.zeron.android.ui
 
+import sh.zeron.android.core.CloudStore
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.ui.graphics.asImageBitmap
@@ -32,7 +33,6 @@ import sh.zeron.android.transcript.Transcript
 import sh.zeron.android.transcript.TranscriptActions
 import sh.zeron.android.transcript.TranscriptState
 import uniffi.zeron_core.*
-import java.util.UUID
 
 private data class Preview(val title: String, val content: String, val mono: Boolean)
 private enum class Picker(val heading: String) { Models("Models"), Effort("Reasoning effort"), Speed("Speed"), Skills("Skills"), Files("Project files") }
@@ -40,7 +40,7 @@ private enum class Picker(val heading: String) { Models("Models"), Effort("Reaso
 @Composable
 internal fun ColumnScope.JcodeConversation(
     host: JcodeHost, session: JcodeSession, state: JcodeDraft,
-    delivery: Delivery, chooseDelivery: (Delivery) -> Unit, back: () -> Unit, disconnect: () -> Unit,
+    delivery: Delivery, chooseDelivery: (Delivery) -> Unit, back: () -> Unit, reconnect: () -> Unit, reconnecting: Boolean,
 ) {
     val draft = state.composer
     val context = LocalContext.current
@@ -51,8 +51,10 @@ internal fun ColumnScope.JcodeConversation(
     var failed by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf(false) }
-    var attempt by remember { mutableIntStateOf(0) }
     var models by remember { mutableStateOf<JcodeModels?>(null) }
+    var changes by remember { mutableStateOf(false) }
+    var accounts by remember { mutableStateOf(false) }
+    var document by remember { mutableStateOf<JcodeFile?>(null) }
     var picker by remember { mutableStateOf<Picker?>(null) }
     var preview by remember { mutableStateOf<Preview?>(null) }
     val locked = pending || state.request != null || state.sending
@@ -75,7 +77,7 @@ internal fun ColumnScope.JcodeConversation(
     }
     viewing?.let { ImageViewer(it) { viewing = null } }
     DisposableEffect(transcript) { onDispose { transcript.close() } }
-    LaunchedEffect(attempt) {
+    LaunchedEffect(host, session.id) {
         var opened: JcodeChat? = null
         failed = false
         issue = null
@@ -92,7 +94,7 @@ internal fun ColumnScope.JcodeConversation(
                 delay(16)
             }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { failed = true; issue = e.message ?: "Could not open chat" }
+        catch (e: Exception) { failed = true; issue = CloudStore.message(e) }
         finally {
             chat = null
             withContext(NonCancellable + Dispatchers.IO) { opened?.close() }
@@ -114,7 +116,7 @@ internal fun ColumnScope.JcodeConversation(
                 val result = withContext(Dispatchers.IO) { action(connection) }
                 if (chat === connection) done(result)
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { issue = e.message ?: "Action failed" }
+            catch (e: Exception) { issue = CloudStore.message(e) }
             finally { pending = false }
         }
     }
@@ -132,7 +134,7 @@ internal fun ColumnScope.JcodeConversation(
                 }
                 accepted = true
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { issue = e.message ?: "Could not confirm delivery" }
+            catch (e: Exception) { issue = CloudStore.message(e) }
             finally { state.finish(submission.id, accepted) }
         }
     }
@@ -149,14 +151,22 @@ internal fun ColumnScope.JcodeConversation(
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(back) { ZIcon(ZIcons.Back, "Sessions") }
         Column(Modifier.weight(1f)) {
-            Text(session.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(live?.title ?: session.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(session.directory.substringAfterLast('/').ifBlank { "Jcode" }, style = MaterialTheme.typography.bodySmall, maxLines = 1)
         }
         var details by remember { mutableStateOf(false) }
         Box {
             IconButton({ details = true }, enabled = chat != null) { ZIcon(ZIcons.Context, "Session details") }
             DropdownMenu(details, { details = false }) {
-                models?.account?.let { Text("In use · $it", Modifier.padding(12.dp), style = MaterialTheme.typography.labelMedium) }
+                if (chat?.hasRouting() == true) {
+                    DropdownMenuItem({ Text("Routing & limits") }, { details = false; accounts = true })
+                } else models?.account?.let { Text("In use · $it", Modifier.padding(12.dp), style = MaterialTheme.typography.labelMedium) }
+                for (path in state.documents.keys) {
+                    DropdownMenuItem({ Text("Edit · $path", maxLines = 2, overflow = TextOverflow.Ellipsis) }, {
+                        details = false
+                        perform({ it.projectFile(path) }) { document = it }
+                    })
+                }
                 for (section in listOf("Tasks", "Usage", "Context", "Agents")) {
                     DropdownMenuItem({ Text(section) }, {
                         details = false
@@ -165,13 +175,13 @@ internal fun ColumnScope.JcodeConversation(
                 }
             }
         }
+        if (chat?.hasGit() == true) IconButton({ changes = true }) { ZIcon(ZIcons.Branch, "Project changes") }
         IconButton({ picker = Picker.Files }, enabled = chat != null) { ZIcon(ZIcons.Folder, "Project files") }
     }
     if (failed || issue != null) issue?.let { ConnectionIssue(it) { issue = null } }
     if (failed) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            TextButton({ attempt++ }) { Text("Retry chat") }
-            TextButton(disconnect) { Text("Reconnect host") }
+            TextButton(reconnect, enabled = !reconnecting) { Text(if (reconnecting) "Reconnecting…" else "Reconnect") }
         }
     }
     val working = live?.working == true
@@ -191,6 +201,12 @@ internal fun ColumnScope.JcodeConversation(
         if (live?.empty == true && !working) {
             Text("What should we work on?", Modifier.align(Alignment.Center), style = MaterialTheme.typography.titleLarge)
         }
+        if (live?.hasEarlier == true && transcript.offset <= 4f) {
+            FilledTonalButton(
+                onClick = { transcript.following = false; perform({ it.earlier() }) },
+                enabled = enabled, modifier = Modifier.align(Alignment.TopCenter).padding(4.dp)
+            ) { Text("Load earlier messages") }
+        }
         if (!transcript.following) SmallFloatingActionButton(
             onClick = { transcript.following = true }, modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp)
         ) { ZIcon(ZIcons.ArrowDown, "Jump to latest") }
@@ -198,30 +214,14 @@ internal fun ColumnScope.JcodeConversation(
     if (pending || working || state.sending) LinearProgressIndicator(Modifier.fillMaxWidth())
     live?.prompt?.let { prompt ->
         key(prompt.id, prompt.revision) {
-            QuestionCard(prompt, enabled) { allow, answers ->
-                perform({ it.answer(prompt.id, prompt.revision, allow, answers) })
+            QuestionCard(prompt, enabled) { answers ->
+                perform({ it.answer(prompt.id, prompt.revision, answers) })
             }
         }
     }
-    if (!live?.queued.isNullOrEmpty()) {
-        LazyColumn(Modifier.heightIn(max = 116.dp).padding(horizontal = 12.dp)) {
-            items(live?.queued.orEmpty(), key = { it.id }) { row ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ZIcon(if (row.steering) ZIcons.ArrowRight else ZIcons.Queue, if (row.steering) "Steering" else "Queued")
-                    Text(row.text.ifBlank { "Image" }, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (row.editing) {
-                        Text("Editing", style = MaterialTheme.typography.labelSmall)
-                    } else if (working) {
-                        val next = if (row.steering) Delivery.Queue else Delivery.Steer
-                        TextButton({ perform({ it.deliverQueued(row.id, next.wire) }) }, enabled = enabled) {
-                            ZIcon(if (row.steering) ZIcons.Queue else ZIcons.ArrowRight, null, Modifier.size(16.dp))
-                            Text(next.label)
-                        }
-                        TextButton({ perform({ it.deliverQueued(row.id, "interrupt") }) }, enabled = enabled) { Text("Interrupt") }
-                    }
-                    IconButton({ perform({ it.removeQueued(row.id, UUID.randomUUID().toString()) }) }, enabled = enabled) { ZIcon(ZIcons.Delete, "Remove from queue") }
-                }
-            }
+    live?.let { snapshot ->
+        if (snapshot.queued.isNotEmpty() || state.queuedEdits.isNotEmpty()) {
+            JcodeQueue(snapshot.queued, state, working, enabled) { action, done -> perform(action) { done() } }
         }
     }
     Surface(Modifier.fillMaxWidth().padding(10.dp), shape = RoundedCornerShape(26.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -277,6 +277,11 @@ internal fun ColumnScope.JcodeConversation(
         }
     }
     val connection = chat
+    if (connection != null) {
+        if (changes) ProjectChanges(connection) { changes = false }
+        if (accounts) RoutingDialog(connection, !working && enabled, { accounts = false }) { models = it }
+        document?.let { file -> ProjectDocument(connection, file, state) { document = null } }
+    }
     if (connection != null) picker?.let { kind ->
         SelectionDialog(kind, connection, models, { picker = null }) { name ->
             picker = null
@@ -285,7 +290,7 @@ internal fun ColumnScope.JcodeConversation(
                 Picker.Effort -> perform({ it.effort(name); it.models() }) { models = it }
                 Picker.Speed -> perform({ it.speed(name); it.models() }) { models = it }
                 Picker.Skills -> state.skill = name
-                Picker.Files -> perform({ it.read(name) }) { preview = Preview(name, it, true) }
+                Picker.Files -> perform({ it.projectFile(name) }) { document = it }
             }
         }
     }
@@ -300,6 +305,7 @@ internal fun ColumnScope.JcodeConversation(
 @Composable
 private fun SelectionDialog(kind: Picker, chat: JcodeChat, models: JcodeModels?, dismiss: () -> Unit, choose: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
+    var skills by remember { mutableStateOf<Map<String, JcodeSkill>>(emptyMap()) }
     var rows by remember { mutableStateOf<List<String>?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     val remote = if (kind == Picker.Files) query else ""
@@ -308,30 +314,45 @@ private fun SelectionDialog(kind: Picker, chat: JcodeChat, models: JcodeModels?,
         problem = null
         if (remote.isNotEmpty()) delay(250)
         try {
+            val catalog = if (kind == Picker.Skills) withContext(Dispatchers.IO) { chat.skills() } else emptyList()
+            skills = catalog.associateBy { it.name }
             rows = withContext(Dispatchers.IO) {
                 when (kind) {
                     Picker.Models -> chat.models().names
                     Picker.Files -> chat.files(remote)
-                    Picker.Skills -> chat.skills()
+                    Picker.Skills -> catalog.map { it.name }
                     Picker.Effort -> models?.efforts.orEmpty()
                     Picker.Speed -> models?.speeds.orEmpty()
                 }
             }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { problem = e.message }
+        catch (e: Exception) { problem = CloudStore.message(e) }
     }
     AlertDialog(onDismissRequest = dismiss, title = { Text(kind.heading) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (kind != Picker.Effort && kind != Picker.Speed) OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search") })
-            val visible = rows?.filter { kind == Picker.Files || it.contains(query, true) }
+            val visible = rows?.filter { kind == Picker.Files || it.contains(query, true) ||
+                skills[it]?.origin?.contains(query, true) == true || skills[it]?.description?.contains(query, true) == true }
             when {
                 problem != null -> Text(problem.orEmpty())
                 visible == null -> LinearProgressIndicator()
                 visible.isEmpty() -> Text("No matches on this host")
                 else -> LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     items(visible) { item ->
-                        ListItem(headlineContent = { Text(item) }, modifier = Modifier.clickable { choose(item) },
-                            trailingContent = { if ((kind == Picker.Models && item == models?.current) || (kind == Picker.Effort && item == models?.effort) || (kind == Picker.Speed && item == models?.speed)) ZIcon(ZIcons.Check, "Current") })
+                        val skill = skills[item]
+                        val selected = (kind == Picker.Models && item == models?.current) ||
+                            (kind == Picker.Effort && item == models?.effort) ||
+                            (kind == Picker.Speed && item == models?.speed)
+                        Surface(shape = MaterialTheme.shapes.medium, color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                            else androidx.compose.ui.graphics.Color.Transparent) {
+                            Column(Modifier.fillMaxWidth().clickable { choose(item) }.padding(12.dp)) {
+                                Text(item, style = MaterialTheme.typography.titleSmall)
+                                if (!skill?.origin.isNullOrBlank()) Text(skill?.origin.orEmpty(), style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary)
+                                if (!skill?.description.isNullOrBlank()) Text(skill?.description.orEmpty(), style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 }
             }
@@ -340,20 +361,21 @@ private fun SelectionDialog(kind: Picker, chat: JcodeChat, models: JcodeModels?,
 }
 
 @Composable
-private fun QuestionCard(prompt: JcodePrompt, enabled: Boolean, submit: (Boolean?, List<JcodeReply>) -> Unit) {
+private fun QuestionCard(prompt: JcodePrompt, enabled: Boolean, submit: (List<JcodeReply>) -> Unit) {
     val replies = remember { mutableStateListOf<JcodeReply>().apply { repeat(prompt.questions.size) { add(JcodeReply(emptyList(), null)) } } }
     Surface(Modifier.fillMaxWidth().padding(10.dp), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
         Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()).padding(14.dp)) {
             when {
                 prompt.unsupported -> Text("This form needs to be answered on Desktop.")
-                prompt.permission != null -> {
-                    Text(prompt.permission.orEmpty())
-                    Row {
-                        TextButton({ submit(false, emptyList()) }, enabled = enabled) { Text("Deny") }
-                        Button({ submit(true, emptyList()) }, enabled = enabled) { Text("Allow once") }
-                    }
-                }
                 else -> {
+                    prompt.approval?.let { approval ->
+                        Text(listOfNotNull(approval.worker, approval.server, approval.tool).joinToString(" · "),
+                            style = MaterialTheme.typography.titleMedium)
+                        SelectionContainer {
+                            Text(approval.arguments, Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                                fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                     prompt.questions.forEachIndexed { index, question ->
                         val reply = replies[index]
                         Text(question.text, style = MaterialTheme.typography.titleSmall)
@@ -376,7 +398,7 @@ private fun QuestionCard(prompt: JcodePrompt, enabled: Boolean, submit: (Boolean
                             }, enabled = enabled, placeholder = { Text("Your answer") })
                         }
                     }
-                    Button({ submit(null, replies.toList()) }, enabled = enabled && replies.all { it.selected.isNotEmpty() || !it.other.isNullOrBlank() }) { Text("Submit") }
+                    Button({ submit(replies.toList()) }, enabled = enabled && replies.all { it.selected.isNotEmpty() || !it.other.isNullOrBlank() }) { Text("Submit") }
                 }
             }
         }

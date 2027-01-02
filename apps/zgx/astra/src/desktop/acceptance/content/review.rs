@@ -94,7 +94,7 @@ fn message_times_below_prompt_and_reply_follow_display_mode_without_reflow() {
 fn whole_turn_time_is_separate_from_tool_time_and_not_copied() {
     let row = Row::replay_for_test(json!({"role":"assistant","content":"All tests pass.",
         "response_stats":{"duration_secs":12.5,"tool_calls":3}}));
-    let mut ui = content(&row.text, &row.role, row.detail);
+    let mut ui = content(&row.text, &row.role, row.detail.clone());
     let mut state = ui.desk.borrow().state();
     state["j"]["rows"][0]["timestamp_ms"] = json!(1_735_689_600_000_i64);
     publish(&mut ui, &state);
@@ -138,7 +138,7 @@ fn compaction_stays_out_of_the_feed_after_history_reload() {
     let row = Row::replay_for_test(json!({"role":"compaction","content":
         "compacted · 12400→3210 · 2.1 s\n\nPreserved the branch and pending changes."}));
     assert_eq!(row.role, "compaction");
-    let mut ui = content(&row.text, &row.role, row.detail);
+    let mut ui = content(&row.text, &row.role, row.detail.clone());
     for mode in ["#transcript-full", "#transcript-clean"] {
         ui.app.click(mode);
         ui.app.frames(24);

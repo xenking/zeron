@@ -6,12 +6,9 @@ use zgx_desktop::{
 };
 use zgx_script::ScriptHost;
 
-#[path = "../../src/math.rs"]
 mod math;
-#[path = "../../src/mermaid.rs"]
 mod mermaid;
 #[cfg(target_os = "macos")]
-#[path = "../../src/system_sound.rs"]
 mod system_sound;
 
 mod desktop;
@@ -135,7 +132,7 @@ fn window(cx: &mut WindowContext, path: PathBuf) {
     host.window_size(cx.viewport.clone());
     host.window_zoom(&cx.ui);
     host.shared("platform", "macos");
-    mermaid::install(&host, None);
+    mermaid::install(&host);
     if let Err(err) = store.and_then(|(store, _)| desktop::install(cx, &host, store, log.clone())) {
         log.event("app", "failed", None, 1);
         eprintln!("Zeron Jcode: {err}");

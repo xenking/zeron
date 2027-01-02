@@ -570,9 +570,11 @@ fn r1_distinct_hosts_replay_filters_and_partial_graph() {
             "private reasoning",
             "session_a",
             "http://127.",
-            "111111111111",
         ] {
             assert!(!text.contains(marker));
+        }
+        for name in ["a", "b", "c", "d", "e", "g"] {
+            assert!(!text.contains(&test_proof(name)[..12]));
         }
     }
     for bad in ["", "..", ".", "a/b", "a?x", "127.0.0.1%2F", "a\\b"] {

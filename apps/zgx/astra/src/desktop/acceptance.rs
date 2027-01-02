@@ -74,7 +74,7 @@ impl Window {
                     .workspace
                     .mount_terminal(rt)
             });
-            crate::mermaid::install(&host, None);
+            crate::mermaid::install(&host);
             host.window_size(rt.signal((1320., 846.)));
             host.shared(
                 "astra",

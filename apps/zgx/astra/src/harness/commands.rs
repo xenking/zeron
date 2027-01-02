@@ -486,7 +486,9 @@ impl Worker {
             } => {
                 self.mcp_action(&action, server, revision, uri)?;
             }
-            Compact => self.view.status = self.client.compact(self.id()?).map_err(reason)?,
+            Compact => {
+                self.client.compact(self.id()?).map_err(reason)?;
+            }
             Threshold { tokens } => {
                 self.supports(api::CONTEXT_BREAKDOWN_CAPABILITY)?;
                 let effective = self

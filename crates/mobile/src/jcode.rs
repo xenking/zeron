@@ -26,7 +26,14 @@ use crate::{
     layout::{TranscriptInput, TranscriptView},
 };
 
+mod project;
+mod routing;
+
 type Result<T> = std::result::Result<T, CoreError>;
+fn host_error(e: jcode_sdk::Error) -> CoreError {
+    err(e.message)
+}
+
 fn err(e: impl Display) -> CoreError {
     CoreError::HostError {
         message: e.to_string(),
@@ -49,8 +56,10 @@ enum Connection {
 
 fn client(conn: &Connection) -> Result<JcodeClient> {
     let transport: Box<dyn Transport> = match conn {
-        Connection::Iroh(c) => Box::new(IrohTransport::open(c.clone()).map_err(err)?),
-        Connection::Ssh(opts) => Box::new(NativeSshTransport::connect(opts).map_err(err)?),
+        Connection::Iroh(c) => Box::new(IrohTransport::open(c.clone()).map_err(host_error)?),
+        Connection::Ssh(opts) => Box::new(
+            NativeSshTransport::connect_with_workspace_access(opts, true).map_err(host_error)?,
+        ),
     };
     JcodeClient::connect_with(
         transport,
@@ -64,7 +73,7 @@ fn client(conn: &Connection) -> Result<JcodeClient> {
             ..Default::default()
         },
     )
-    .map_err(err)
+    .map_err(host_error)
 }
 
 #[derive(uniffi::Record)]
@@ -109,7 +118,7 @@ fn ssh_key(directory: &str) -> Result<NativeSshKey> {
         }
     }
     let key = zeroize::Zeroizing::new(fs::read_to_string(path).map_err(err)?);
-    NativeSshKey::from_openssh(&key).map_err(err)
+    NativeSshKey::from_openssh(&key).map_err(host_error)
 }
 #[uniffi::export]
 pub fn jcode_ssh_public_key(directory: String) -> Result<String> {
@@ -137,7 +146,7 @@ impl JcodeHost {
         };
         let builder =
             Endpoint::builder(presets::N0).secret_key(identity(&directory)?.into_secret_key());
-        let conn = Connection::Iroh(IrohConnection::dial(builder, address).map_err(err)?);
+        let conn = Connection::Iroh(IrohConnection::dial(builder, address).map_err(host_error)?);
         let catalog = client(&conn)?;
         Ok(Arc::new(Self { conn, catalog }))
     }
@@ -170,13 +179,19 @@ impl JcodeHost {
         Ok(Arc::new(Self { conn, catalog }))
     }
     pub fn fork(&self, id: String) -> Result<JcodeSession> {
-        self.catalog.fork_session(&id).map(Into::into).map_err(err)
+        self.catalog
+            .fork_session(&id)
+            .map(Into::into)
+            .map_err(host_error)
     }
     pub fn restore(&self, id: String) -> Result<()> {
-        self.catalog.restore_session(&id).map_err(err)
+        self.catalog.restore_session(&id).map_err(host_error)
     }
     pub fn sessions(&self) -> Result<Vec<JcodeSession>> {
-        let mut sessions = self.catalog.list_sessions().map_err(err)?;
+        let mut sessions = self
+            .catalog
+            .list_sessions_with_options(true, None)
+            .map_err(host_error)?;
         sessions.sort_by_key(|s| std::cmp::Reverse(s.last_active_at_ms.or(s.updated_at_ms)));
         Ok(sessions.into_iter().map(Into::into).collect())
     }
@@ -184,21 +199,24 @@ impl JcodeHost {
         self.catalog
             .create_session(directory)
             .map(Into::into)
-            .map_err(err)
+            .map_err(host_error)
     }
     pub fn rename(&self, id: String, title: String) -> Result<()> {
-        self.catalog.rename_session(&id, Some(title)).map_err(err)
+        self.catalog
+            .rename_session(&id, Some(title))
+            .map_err(host_error)
     }
     pub fn archive(&self, id: String) -> Result<()> {
-        self.catalog.archive_session(&id).map_err(err)
+        self.catalog.archive_session(&id).map_err(host_error)
     }
     pub fn open(&self, id: String) -> Result<Arc<JcodeChat>> {
         let client = client(&self.conn)?;
         let stream = client.events(Some(&id));
-        let info = client.attach_session(&id).map_err(err)?;
+        let info = client.attach_session(&id).map_err(host_error)?;
         let mut feed = Feed::default();
+        feed.state.title = info.title.filter(|title| !title.trim().is_empty());
         feed.status(&info.status);
-        feed.refresh(&client, &stream, &id)?;
+        feed.bootstrap(&client, &stream, &id)?;
         Ok(Arc::new(JcodeChat {
             client,
             id,
@@ -214,6 +232,19 @@ pub struct JcodeOption {
     description: String,
 }
 #[derive(Clone, uniffi::Record)]
+pub struct JcodeApproval {
+    server: String,
+    tool: String,
+    arguments: String,
+    worker: Option<String>,
+}
+#[derive(uniffi::Record)]
+pub struct JcodeSkill {
+    name: String,
+    origin: String,
+    description: String,
+}
+#[derive(Clone, uniffi::Record)]
 pub struct JcodeQuestion {
     text: String,
     choices: Vec<JcodeOption>,
@@ -224,7 +255,7 @@ pub struct JcodeQuestion {
 pub struct JcodePrompt {
     id: String,
     revision: Option<u64>,
-    permission: Option<String>,
+    approval: Option<JcodeApproval>,
     questions: Vec<JcodeQuestion>,
     unsupported: bool,
 }
@@ -239,15 +270,18 @@ pub struct JcodeQueued {
     text: String,
     steering: bool,
     editing: bool,
+    attachments: u32,
 }
 #[derive(Clone, Default, uniffi::Record)]
 pub struct JcodeState {
+    title: Option<String>,
     working: bool,
     prompt: Option<JcodePrompt>,
     queued: Vec<JcodeQueued>,
     confirmed: Option<String>,
     error: Option<String>,
     empty: bool,
+    has_earlier: bool,
 }
 #[derive(uniffi::Record)]
 pub struct JcodeModels {
@@ -282,7 +316,6 @@ impl JcodeChat {
         if self.client.is_closed() {
             return Err(err("Disconnected from Jcode. Reconnect to resume."));
         }
-        let mut refresh = false;
         for i in 0..128 {
             let timeout = if i == 0 && !feed.dirty {
                 Duration::from_millis(180)
@@ -292,14 +325,7 @@ impl JcodeChat {
             let Some(event) = stream.next_timeout(timeout) else {
                 break;
             };
-            refresh |= matches!(event, ApiEvent::TurnDone { .. });
             feed.event(event, false);
-            if refresh {
-                break;
-            }
-        }
-        if refresh {
-            feed.refresh(&self.client, stream, &self.id)?;
         }
         if feed.dirty {
             view.set_input(TranscriptInput {
@@ -320,6 +346,21 @@ impl JcodeChat {
         feed.state.error = None;
         Ok(state)
     }
+    pub fn earlier(&self) -> Result<()> {
+        let Some(before) = self.reader.lock().map_err(err)?.1.before.clone() else {
+            return Ok(());
+        };
+        let page = self
+            .client
+            .get_history_page(&self.id, Some(before.clone()))
+            .map_err(host_error)?;
+        let mut reader = self.reader.lock().map_err(err)?;
+        let feed = &mut reader.1;
+        if feed.before.as_ref() == Some(&before) {
+            feed.prepend(page, &self.id);
+        }
+        Ok(())
+    }
     pub fn image(&self, reference: String) -> Result<Option<String>> {
         let data = self
             .reader
@@ -336,7 +377,7 @@ impl JcodeChat {
                 .client
                 .get_history_image(&self.id, key)
                 .map(Some)
-                .map_err(err),
+                .map_err(host_error),
             None => Ok(data),
         }
     }
@@ -376,7 +417,7 @@ impl JcodeChat {
                     editing: false,
                 },
             )
-            .map_err(err)?;
+            .map_err(host_error)?;
         if mode == "interrupt" {
             // Only the accepted replacement may interrupt. If the host already
             // consumed it, do not stop whatever it is running now.
@@ -389,7 +430,7 @@ impl JcodeChat {
             return self
                 .client
                 .interrupt_queued_prompts(&self.id, vec![id])
-                .map_err(err);
+                .map_err(host_error);
         }
         let mode = match mode.as_str() {
             "queue" => api::QueuedPromptMode::Queue,
@@ -398,13 +439,72 @@ impl JcodeChat {
         };
         self.client
             .set_queued_prompt_mode(&self.id, &id, mode)
-            .map_err(err)
+            .map_err(host_error)
+    }
+    pub fn reorder_queued(&self, order: Vec<String>, request: String) -> Result<()> {
+        self.client
+            .reorder_queued_prompts(&self.id, &request, order)
+            .map_err(host_error)
+    }
+    pub fn hold_queued(&self, id: String, request: String, editing: bool) -> Result<()> {
+        self.client
+            .set_queued_prompt_editing(&self.id, &request, &id, editing)
+            .map_err(host_error)
+    }
+    pub fn edit_queued(
+        &self,
+        id: String,
+        request: String,
+        original: String,
+        text: String,
+    ) -> Result<()> {
+        // Only the text crosses the mobile editor. Preserve files and photos
+        // from the authoritative held prompt; deleting a paste marker removes
+        // just its anchored text, never another paste of the same size.
+        let current = self
+            .client
+            .get_queued_prompts(&self.id)
+            .map_err(host_error)?
+            .into_iter()
+            .find(|row| row.client_id == id && row.editing && row.content == original)
+            .ok_or_else(|| err("This message changed. Reopen it before saving."))?;
+        let mut keep = Vec::new();
+        for file in current.attachments {
+            if let api::Attachment::PastedText {
+                anchor: Some(anchor),
+                ..
+            } = &file
+            {
+                match text.matches(&format!("[#paste {anchor}]")).count() {
+                    0 => continue,
+                    1 => (),
+                    _ => return Err(err("Each paste can appear only once.")),
+                }
+            }
+            keep.push(file);
+        }
+        match self
+            .client
+            .edit_queued_prompt_with_attachments(
+                &self.id,
+                &request,
+                &id,
+                text,
+                current.images,
+                keep,
+            )
+            .map_err(host_error)?
+        {
+            api::QueuedPromptEditOutcome::Edited => Ok(()),
+            api::QueuedPromptEditOutcome::InFlight => Err(err("This message is being delivered.")),
+            _ => Err(err("This message is no longer queued.")),
+        }
     }
     pub fn remove_queued(&self, id: String, request: String) -> Result<()> {
         match self
             .client
             .remove_queued_prompt(&self.id, &request, &id)
-            .map_err(err)?
+            .map_err(host_error)?
         {
             api::QueuedPromptRemovalOutcome::InFlight => {
                 Err(err("This message is being delivered"))
@@ -418,10 +518,10 @@ impl JcodeChat {
         }
     }
     pub fn stop(&self) -> Result<()> {
-        self.client.cancel(&self.id).map_err(err)
+        self.client.cancel(&self.id).map_err(host_error)
     }
     pub fn models(&self) -> Result<JcodeModels> {
-        let (names, current) = self.client.list_models(&self.id).map_err(err)?;
+        let (names, current) = self.client.list_models(&self.id).map_err(host_error)?;
         let info = self.client.get_runtime_info(&self.id).ok();
         let current = info.as_ref().and_then(|r| r.model.clone()).or(current);
         let route = info.as_ref().and_then(|r| {
@@ -463,7 +563,10 @@ impl JcodeChat {
             "Standard" => api::SpeedMode::Standard,
             _ => return Err(err("Invalid speed")),
         };
-        self.client.set_speed_mode(mode).map(drop).map_err(err)
+        self.client
+            .set_speed_mode(mode)
+            .map(drop)
+            .map_err(host_error)
     }
     pub fn details(&self, section: String) -> Result<String> {
         let command = match section.as_str() {
@@ -471,7 +574,7 @@ impl JcodeChat {
             "Context" => api::RuntimeCommand::Context,
             "Agents" => api::RuntimeCommand::Swarm,
             "Tasks" => {
-                let tasks = self.client.todo_state(&self.id).map_err(err)?;
+                let tasks = self.client.todo_state(&self.id).map_err(host_error)?;
                 let mut rows: Vec<_> = tasks
                     .todos
                     .into_iter()
@@ -494,46 +597,47 @@ impl JcodeChat {
         self.client
             .runtime_command(&self.id, command, vec![])
             .map(|r| r.message)
-            .map_err(err)
+            .map_err(host_error)
     }
     pub fn model(&self, name: String) -> Result<()> {
-        self.client.set_model(&self.id, &name).map_err(err)
+        self.client.set_model(&self.id, &name).map_err(host_error)
     }
     pub fn effort(&self, level: String) -> Result<()> {
         self.client
             .set_reasoning_effort(&self.id, &level)
-            .map_err(err)
+            .map_err(host_error)
     }
-    pub fn skills(&self) -> Result<Vec<String>> {
+    pub fn skills(&self) -> Result<Vec<JcodeSkill>> {
         Ok(self
             .client
             .list_draft_skills(self.directory.as_deref())
-            .map_err(err)?
+            .map_err(host_error)?
             .into_iter()
-            .filter_map(|s| s.get("name").and_then(|n| n.as_str()).map(str::to_owned))
+            .filter_map(|s| {
+                let name = s["name"].as_str()?.trim();
+                let mut sources = ["package", "source"]
+                    .into_iter()
+                    .filter_map(|key| s[key].as_str())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>();
+                sources.dedup();
+                (!name.is_empty()).then(|| JcodeSkill {
+                    name: name.to_owned(),
+                    origin: sources.join(" · "),
+                    description: s["description"].as_str().unwrap_or_default().to_owned(),
+                })
+            })
             .collect())
     }
     pub fn files(&self, query: String) -> Result<Vec<String>> {
         self.client
             .find_files(&self.id, &query, Some(100))
-            .map_err(err)
-    }
-    pub fn read(&self, path: String) -> Result<String> {
-        let f = self
-            .client
-            .read_file(&self.id, &path, Some(128 * 1024))
-            .map_err(err)?;
-        Ok(if f.truncated {
-            format!("{}\n… (preview truncated)", f.content)
-        } else {
-            f.content
-        })
+            .map_err(host_error)
     }
     pub fn answer(
         &self,
         id: String,
         revision: Option<u64>,
-        allow: Option<bool>,
         replies: Vec<JcodeReply>,
     ) -> Result<()> {
         let prompt = self
@@ -549,16 +653,14 @@ impl JcodeChat {
         if prompt.unsupported {
             return Err(err("Answer this form on Desktop"));
         }
-        if prompt.permission.is_some() {
-            let decision = match allow {
-                Some(true) => api::PermissionDecision::Allow,
-                Some(false) => api::PermissionDecision::Deny,
-                None => return Err(err("Choose Allow or Deny")),
-            };
-            self.client
-                .respond_to_permission(&self.id, &id, decision)
-                .map_err(err)?;
-        } else {
+        {
+            if prompt.approval.is_some()
+                && !matches!(replies.as_slice(),
+                [answer] if answer.other.is_none() && matches!(answer.selected.as_slice(),
+                [choice] if prompt.questions[0].choices.iter().any(|offered| &offered.label == choice)))
+            {
+                return Err(err("Select an offered approval option"));
+            }
             if replies.len() != prompt.questions.len() {
                 return Err(err("Answer every question"));
             }
@@ -580,7 +682,7 @@ impl JcodeChat {
                         ..Default::default()
                     },
                 )
-                .map_err(err)?;
+                .map_err(host_error)?;
         }
         self.reader
             .lock()
@@ -594,6 +696,7 @@ impl JcodeChat {
 
 #[derive(Default)]
 struct Feed {
+    before: Option<String>,
     retired: HashSet<String>,
     images: HashMap<String, String>,
     inputs: HashMap<String, String>,
@@ -639,6 +742,7 @@ impl Feed {
                 text: p.content,
                 steering: p.mode == api::QueuedPromptMode::Steer,
                 editing: p.editing,
+                attachments: (p.images.len() + p.attachments.len()) as u32,
             })
             .collect();
     }
@@ -677,15 +781,33 @@ impl Feed {
         self.rows.push(Arc::new(row));
         self.dirty = true;
     }
-    fn refresh(&mut self, client: &JcodeClient, stream: &EventStream, id: &str) -> Result<()> {
-        let snapshot = stream.history_snapshot(client, id).map_err(err)?;
-        self.rows.clear();
-        self.images.clear();
-        self.inputs.clear();
+    fn bootstrap(&mut self, client: &JcodeClient, stream: &EventStream, id: &str) -> Result<()> {
+        let (page, preceding) = stream
+            .history_page_snapshot(client, id)
+            .map_err(host_error)?;
+        self.prepend(page, id);
+        for event in preceding {
+            self.event(event, true);
+        }
+        if client.supports("queued_prompts")
+            && let Ok(prompts) = client.get_queued_prompts(id)
+        {
+            self.queue(prompts);
+        }
+        Ok(())
+    }
+    // Loading older history must not truncate the stream, reset the active
+    // message, or unpin the row the user is reading.
+    fn prepend(&mut self, page: jcode_sdk::HistoryPage, id: &str) {
+        let newer = std::mem::take(&mut self.rows);
+        self.before = page.before;
+        self.state.has_earlier = self.before.is_some();
+        self.serial += 1;
+        let batch = self.serial;
         let mut user_images: HashMap<usize, Vec<String>> = HashMap::new();
         let mut at: HashMap<usize, Vec<String>> = HashMap::new();
-        let count = snapshot.messages.len();
-        for image in snapshot.images {
+        let count = page.messages.len();
+        for image in page.images {
             if image.data.is_empty() {
                 continue;
             }
@@ -701,8 +823,7 @@ impl Feed {
             }
         }
         let mut ordinal = 0;
-        self.active = None;
-        for (index, mut m) in snapshot.messages.into_iter().enumerate() {
+        for (index, mut m) in page.messages.into_iter().enumerate() {
             for reference in at.remove(&index).unwrap_or_default() {
                 self.picture(reference)
             }
@@ -724,7 +845,7 @@ impl Feed {
                 }
                 ordinal += 1;
             }
-            let key = format!("history-{index}-{}", m.id.unwrap_or_default());
+            let key = format!("history-{batch}-{index}-{}", m.id.unwrap_or_default());
             let mut row = entry(key, m.role == "user");
             row.created_at = m.timestamp_ms.unwrap_or_default() as _;
             if let Some(t) = m.tool {
@@ -748,18 +869,17 @@ impl Feed {
         for reference in at.remove(&count).unwrap_or_default() {
             self.picture(reference)
         }
-        for e in snapshot.preceding {
-            self.event(e, true);
-        }
-        if client.supports("queued_prompts")
-            && let Ok(prompts) = client.get_queued_prompts(id)
-        {
-            self.queue(prompts);
-        }
+        self.rows.extend(newer);
         self.dirty = true;
-        Ok(())
     }
     fn text(&mut self, user: bool, text: String, message: Option<String>, replace: bool) {
+        if user
+            && self.state.title.is_none()
+            && self.rows.is_empty()
+            && let Some(first) = text.trim().lines().next()
+        {
+            self.state.title = Some(first.chars().take(100).collect());
+        }
         self.dirty = true;
         let key = message
             .map(|id| format!("stream-{id}"))
@@ -789,10 +909,31 @@ impl Feed {
     }
     fn event(&mut self, event: ApiEvent, snapshot: bool) {
         match event {
+            ApiEvent::SessionRenamed {
+                display_title,
+                title,
+                ..
+            } => {
+                self.state.title = Some(if display_title.trim().is_empty() {
+                    title
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or_else(|| "New chat".into())
+                } else {
+                    display_title
+                });
+            }
             ApiEvent::SessionStatus { status, .. } => self.status(&status),
             ApiEvent::TurnDone { .. } => {
+                // The ordered live stream already carries completed messages.
+                // Keep the pages the reader loaded instead of downloading the
+                // entire session again on every turn.
+                if let Some(key) = self.active.take()
+                    && let Some(row) = self.rows.iter_mut().rev().find(|row| row.id == key)
+                {
+                    Arc::make_mut(row).status = Some(MessageStatus::Complete);
+                }
+                self.inputs.clear();
                 self.status("idle");
-                self.active = None;
             }
             ApiEvent::Error { message, .. } => self.state.error = Some(message),
             ApiEvent::QueuedPrompts { prompts, .. } => self.queue(prompts),
@@ -825,32 +966,54 @@ impl Feed {
                     self.state.error = Some(message);
                 }
             }
-            ApiEvent::PermissionRequest {
-                request_id,
-                tool_name,
-                description,
-                ..
-            } => {
-                self.prompts.retain(|p| p.id != request_id);
-                self.prompts.push(JcodePrompt {
-                    id: request_id,
-                    permission: Some(format!("{tool_name}\n{description}")),
-                    revision: None,
-                    questions: vec![],
-                    unsupported: false,
-                });
-            }
             ApiEvent::AskRequest {
                 request_id,
                 questions,
+                kind,
                 revision,
                 body,
                 ..
             } => {
+                use jcode_session_types::AskKind;
+                if self
+                    .prompts
+                    .iter()
+                    .any(|p| p.id == request_id && p.revision.unwrap_or(0) >= revision.unwrap_or(0))
+                {
+                    return;
+                }
                 self.prompts.retain(|p| p.id != request_id);
-                let unsupported = body.is_some()
-                    || questions.is_empty()
-                    || questions.iter().any(|q| q.approval.is_some());
+                let approval = match (kind, questions.as_slice()) {
+                    (AskKind::McpApproval | AskKind::WorkerMcpApproval, [q])
+                        if !q.multi_select && !q.allow_other =>
+                    {
+                        q.approval
+                            .as_ref()
+                            .filter(|a| {
+                                !a.choices.is_empty()
+                                    && a.choices.len() == q.options.len()
+                                    && a.choices
+                                        .iter()
+                                        .zip(&q.options)
+                                        .all(|(c, opt)| c.label() == opt.label)
+                                    && a.choices.iter().collect::<HashSet<_>>().len()
+                                        == a.choices.len()
+                            })
+                            .map(|a| JcodeApproval {
+                                server: a.server.clone(),
+                                tool: a.tool.clone(),
+                                arguments: serde_json::to_string_pretty(&a.arguments)
+                                    .expect("JSON value"),
+                                worker: a.worker.clone(),
+                            })
+                    }
+                    _ => None,
+                };
+                // Owner-only, computer use, custom views and untyped approvals
+                // never become plain choice buttons on a remote phone.
+                let ordinary = kind.is_question() && questions.iter().all(|q| q.approval.is_none());
+                let unsupported =
+                    body.is_some() || questions.is_empty() || (!ordinary && approval.is_none());
                 let questions = questions
                     .into_iter()
                     .map(|q| JcodeQuestion {
@@ -869,7 +1032,7 @@ impl Feed {
                     .collect();
                 self.prompts.push(JcodePrompt {
                     id: request_id,
-                    permission: None,
+                    approval,
                     questions,
                     revision,
                     unsupported,

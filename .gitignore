@@ -1,5 +1,7 @@
 /target
 **/*.rs.bk
+*.keystore
+*.jks
 /ignore/
 *.pdb
 .DS_Store

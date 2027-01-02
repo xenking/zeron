@@ -1,5 +1,6 @@
 package sh.zeron.android.ui
 
+import sh.zeron.android.core.CloudStore
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -62,9 +63,9 @@ class DirectWorkspace(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             try { publicId = withContext(Dispatchers.IO) { jcodeDeviceId(directory) } }
-            catch (e: Exception) { problem = e.message }
+            catch (e: Exception) { problem = CloudStore.message(e) }
             try { sshKey = withContext(Dispatchers.IO) { jcodeSshPublicKey(directory) } }
-            catch (e: Exception) { problem = e.message }
+            catch (e: Exception) { problem = CloudStore.message(e) }
         }
     }
 
@@ -78,9 +79,9 @@ class DirectWorkspace(app: Application) : AndroidViewModel(app) {
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (token == generation) {
                 problem = when {
-                    e.message?.contains("connection lost", true) == true && !ssh ->
+                    !ssh && CloudStore.message(e).contains("connection lost", true) ->
                         "Connection closed. Check that the host has allowed this phone and Iroh is enabled."
-                    else -> e.message ?: "Host unavailable"
+                    else -> CloudStore.message(e)
                 }
             } }
             finally { if (token == generation) busy = false }
@@ -88,6 +89,9 @@ class DirectWorkspace(app: Application) : AndroidViewModel(app) {
     }
 
     fun connect() = request {
+        // A retry re-dials the same authenticated target. Keep the current
+        // conversation and its immutable submissions until the new host is ready.
+        val previous = host
         val address = target.trim()
         val token = generation
         var pending: JcodeHost? = null
@@ -102,6 +106,7 @@ class DirectWorkspace(app: Application) : AndroidViewModel(app) {
                 sessions = list
                 host = pending
                 pending = null
+                if (previous != null) viewModelScope.launch(Dispatchers.IO) { previous.close() }
                 prefs.edit().apply {
                     putBoolean("ssh", ssh)
                     if (ssh) {
@@ -151,9 +156,17 @@ internal fun JcodeWorkspace(exit: () -> Unit) {
     val state = viewModel<DirectWorkspace>()
     val session = state.current
     val host = state.host
+    var confirmDisconnect by remember { mutableStateOf(false) }
+    if (confirmDisconnect) AlertDialog(
+        onDismissRequest = { confirmDisconnect = false },
+        title = { Text("Disconnect and discard drafts?") },
+        text = { Text("This clears unsent messages and unsaved file edits on this phone. Your sessions stay on the computer.") },
+        dismissButton = { TextButton({ confirmDisconnect = false }) { Text("Keep connected") } },
+        confirmButton = { TextButton({ confirmDisconnect = false; state.disconnect() }) { Text("Disconnect") } })
     fun back() {
         when {
             session != null -> { state.current = null; state.update() }
+            host != null && state.drafts.values.any { it.hasUnsentWork } -> confirmDisconnect = true
             host != null || state.busy -> state.disconnect()
             else -> exit()
         }
@@ -162,15 +175,18 @@ internal fun JcodeWorkspace(exit: () -> Unit) {
     Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 840.dp).fillMaxSize()) {
             if (host != null && session != null) {
+                if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                state.problem?.let { ConnectionIssue(it) { state.problem = null } }
                 key(host, session.id) {
                     JcodeConversation(host, session, state.drafts.getOrPut(session.id) { JcodeDraft() },
-                        state.delivery, state::chooseDelivery, ::back, state::disconnect)
+                        state.delivery, state::chooseDelivery, ::back, state::connect, state.busy)
                 }
             } else {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = ::back) { ZIcon(if (host == null) ZIcons.Back else ZIcons.Logout, if (host == null) "Back" else "Disconnect") }
                     Text(if (host == null) "Connect to Jcode" else "Sessions", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                     if (host != null) {
+                        if (state.problem != null) TextButton(state::connect, enabled = !state.busy) { Text("Reconnect") }
                         IconButton(onClick = { state.update() }, enabled = !state.busy) { ZIcon(ZIcons.Refresh, "Refresh sessions") }
                     }
                 }
