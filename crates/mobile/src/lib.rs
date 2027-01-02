@@ -15,3 +15,5 @@ pub fn core_version() -> String {
 
 #[cfg(target_os = "android")]
 mod jcode;
+#[cfg(any(target_os = "android", test))]
+mod jcode_response;

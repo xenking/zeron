@@ -271,7 +271,7 @@ impl Desktop {
             let v = &t.harness.view;
             let online = v.online && t.target == v.session_id;
             let view = if online {
-                json!({"online":true,"has_decisions":!v.decisions.is_empty(),"running":v.running,"model":v.model,"clean":v.clean,"session_id":v.session_id})
+                json!({"online":true,"has_decisions":!v.decisions.is_empty(),"running":v.running,"model":v.model,"clean":v.clean,"capabilities":v.capabilities,"session_id":v.session_id})
             } else {
                 json!({})
             };

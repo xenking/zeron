@@ -44,7 +44,13 @@ fn check_chips(ui: &mut Window, active: usize, lanes: &[String]) {
     }
     let d = ui.desk.borrow();
     let peer = &d.tabs[1 - active];
-    assert_eq!(d.peers()[&peer.pane]["files"], json!([NAMES[1 - active]]));
+    let peers = d.peers();
+    let snapshot = &peers[&peer.pane];
+    assert_eq!(snapshot["files"], json!([NAMES[1 - active]]));
+    assert_eq!(
+        snapshot["view"]["capabilities"],
+        json!(peer.harness.view.capabilities)
+    );
 }
 
 #[test]

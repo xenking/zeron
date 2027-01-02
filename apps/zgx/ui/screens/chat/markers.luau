@@ -269,8 +269,7 @@ local function move(by, bookmark)
 	local index = locate(s, rows) or (if by < 0 then #rows + 1 else 0)
 	local target = if bookmark then previous(s, rows, index) else index + by
 	if not bookmark then
-		local raw = projected(s)
-		while rows[target] and (rows[target].role == "wake" or (raw[target] and private(raw[target]))) do
+		while rows[target] and rows[target].role == "wake" do
 			target += by
 		end
 	end
@@ -300,8 +299,7 @@ function M.install()
 			if not s or not active or active.which() ~= s.j.session_id then return end
 			local rows = store.messages:peek()
 			local index = locate(s, rows) or #rows
-			local raw = projected(s)
-			while index > 0 and (rows[index].role == "wake" or (raw[index] and private(raw[index]))) do
+			while index > 0 and rows[index].role == "wake" do
 				index -= 1
 			end
 			if index > 0 then toggle_bookmark(s, index) end
